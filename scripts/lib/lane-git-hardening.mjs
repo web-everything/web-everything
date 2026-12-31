@@ -801,7 +801,12 @@ export function launcherPushEnv(env = process.env, { home } = {}) {
 
 /** Lane settings a launcher refuses on top of {@link riskyLaneConfig}: programs a diff runs, and a second remote a
  *  missing object would be fetched from. */
-const LAUNCHER_REFUSED_KEY_RE = /^(diff\.external|diff\..+\.(command|textconv)|push\.recursesubmodules|push\.followtags|submodule\.recurse|remote\.(?!origin\.).+\.(promisor|partialclonefilter))$/is;
+const LAUNCHER_REFUSED_KEY_RE = /^(diff\.external|diff\..+\.(command|textconv)|push\.recursesubmodules|push\.followtags|submodule\.recurse)$/is;
+const PROMISOR_KEY_RE = /^remote\.[^\n]+\.(promisor|partialclonefilter)$/i;
+
+/** Only the remote named exactly `origin` may supply missing objects; git keeps the case of a remote's name. */
+const launcherRefusedKey = (key) => LAUNCHER_REFUSED_KEY_RE.test(key)
+  || (PROMISOR_KEY_RE.test(key) && key.slice(key.indexOf('.') + 1, key.lastIndexOf('.')) !== 'origin');
 
 /** Why a launcher may not run git in the lane that gave this {@link LANE_CONFIG_LIST_ARGS} listing, else null. Pure. */
 export function laneSettingsRefusal(listOutput) {
@@ -810,7 +815,7 @@ export function laneSettingsRefusal(listOutput) {
   const found = [...riskyLaneConfig(listOutput), ...hidingLaneSettings(listOutput)];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     if (parts[i] !== 'local' && parts[i] !== 'worktree') continue;
-    const key = configKeyCandidates(parts[i + 1]).find((c) => LAUNCHER_REFUSED_KEY_RE.test(c));
+    const key = configKeyCandidates(parts[i + 1]).find(launcherRefusedKey);
     if (key !== undefined) found.push(key);
     // Where missing objects are fetched from: only the lane's own origin.
     const [name, value] = parts[i + 1].split('\n');

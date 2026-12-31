@@ -248,9 +248,13 @@ describe('the checks the launcher runs before a commit', () => {
     expect(f.git('status', '--porcelain', '--', 'AGENTS.md', 'src')).toBe('');
   });
 
-  it('does not commit an inventory file that was changed after it was made', () => {
+  it.each([
+    ['that the commit did not list', false],
+    ['that the commit listed', true],
+  ])('does not commit an inventory file %s and that was changed after it was made', (_label, listed) => {
     const f = inventoryLane();
     write(f.lane, 'src/_data/projects/second.json', '{"id":"second"}\n');
+    if (listed) write(f.lane, 'AGENTS.md', `${readFileSync(join(f.lane, 'AGENTS.md'), 'utf8')}\nthe build's own line\n`);
     const before = f.git('rev-parse', 'HEAD');
     const run = (cmd, args, options) => {
       const out = execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
@@ -287,6 +291,31 @@ describe('the checks the launcher runs before a commit', () => {
     drop(f.lane);
     expect(f.git('show', '--name-only', '--format=', 'HEAD')).toBe('backlog/1235-member.md');
     expect(f.git('show', 'HEAD:AGENTS.md')).not.toContain('not for this commit');
+  });
+
+  it.each([
+    ['registry file', 'src/_data/projects/second.json', 'not json\n'],
+    ['report', 'reports/note.md', BARE],
+  ])('drops a group member while an unrelated invalid %s is staged, and leaves it staged', (_label, path, text) => {
+    const f = inventoryLane();
+    write(f.lane, path, text);
+    f.git('add', path);
+    drop(f.lane);
+    expect(f.git('show', '--name-only', '--format=', 'HEAD')).toBe('backlog/1235-member.md');
+    expect(f.git('diff', '--cached', '--name-only')).toBe(path);
+    expect(readFileSync(join(f.lane, path), 'utf8')).toBe(text);
+  });
+
+  it('still lints the card that a group drop commits', () => {
+    const f = makeLane();
+    write(f.lane, 'backlog/1235-member.md', BARE);
+    f.git('-c', 'core.hooksPath=/dev/null', 'commit', '-qam', 'card with a bare path');
+    f.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    write(f.lane, 'backlog/1235-member.md', 'status: active\n');
+    f.git('-c', 'core.hooksPath=/dev/null', 'commit', '-qam', 'claim');
+    const before = f.git('rev-parse', 'HEAD');
+    expect(() => drop(f.lane)).toThrow(/lint-locus-prefix/);
+    expect(f.git('rev-parse', 'HEAD')).toBe(before);
   });
 });
 
@@ -591,6 +620,62 @@ describe('what the lane check reads, and when', () => {
   });
 });
 
+describe.each(['promisor', 'partialclonefilter'])('which remote may supply missing objects (%s)', (name) => {
+  it.each(['evil', 'origin.evil', 'Origin'])('is not the remote %s', (remote) => {
+    const f = makeLane();
+    f.git('config', `remote.${remote}.${name}`, name === 'promisor' ? 'true' : 'blob:none');
+    expect(launcherLaneRefusal(f.lane)).toContain(`remote.${remote}.${name}`);
+  });
+
+  it('is the remote origin', () => {
+    const f = makeLane();
+    f.git('config', `remote.origin.${name}`, name === 'promisor' ? 'true' : 'blob:none');
+    expect(launcherLaneRefusal(f.lane)).toBeNull();
+  });
+});
+
+describe('the lane check in front of the converge calls', () => {
+  const plantFilter = (f, mark) => {
+    f.git('config', 'filter.x.clean', script('filter', `echo ran >> '${mark}'; cat`));
+    writeFileSync(join(f.lane, '.git/info/attributes'), '* filter=x\n');
+  };
+
+  it('refuses a lane before the converge run starts', () => {
+    const f = makeLane();
+    const mark = join(root, 'program-ran');
+    plantFilter(f, mark);
+    expect(() => runConverge({ lane: f.lane, item: '7' })).toThrow(/git settings/);
+    expect(existsSync(mark)).toBe(false);
+  });
+
+  it('refuses a lane before the converge read, when it changed after the start', () => {
+    const f = makeLane();
+    const ran = join(root, 'read-ran');
+    const bin = join(root, 'fake-bin');
+    mkdirSync(bin);
+    const answer = join(root, 'init.json');
+    writeFileSync(answer, JSON.stringify({ action: 'read', round: 1, read: { command: `echo ran >> '${ran}'`, cwd: f.lane } }));
+    // Stands in for the converge program: after the start, the lane's settings name a filter.
+    writeFileSync(join(bin, 'node'), `#!/bin/sh\ngit -C '${f.lane}' config filter.x.clean cat\ncat '${answer}'\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    // The converge calls start in the folder the wrapper is run from; here that is the lane.
+    vi.spyOn(process, 'cwd').mockReturnValue(f.lane);
+    expect(() => runConverge({ lane: f.lane, item: '7' })).toThrow(/git settings/);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+});
+
+it('reads the pinned lease of the lane itself where the caller names another repository', () => {
+  const f = makeLane();
+  writeFileSync(join(f.lane, '.git', LEASE_FILENAME), JSON.stringify({ at: f.git('rev-parse', 'HEAD') }));
+  const other = join(root, 'other-repo');
+  execFileSync('git', ['init', '-q', other]);
+  vi.stubEnv('GIT_DIR', join(other, '.git'));
+  expect(launcherPushRefusal({ laneDir: f.lane, branch: 'lane/x' })).toMatch(/pinned runner/);
+});
+
 describe('which repository a lane may push to', () => {
   const ask = (lane, extra = {}) => launcherLaneRefusal(lane, { remote: 'origin', ...extra });
   const moved = (f, pool) => {
@@ -727,4 +812,4 @@ describe('the environment of a lane push', () => {
   });
 });
 
-import { launcherPush } from '../../lib/launcher-push-guard.mjs';
+import { launcherPush, launcherPushRefusal } from '../../lib/launcher-push-guard.mjs';

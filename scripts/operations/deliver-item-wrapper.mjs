@@ -246,24 +246,35 @@ function assertCommitIdentity(lane, runFn) {
  * The lane's pre-commit checks, asked by the launcher right before each of its commits: the author, the locus lint
  * of the staged files, and the inventory made anew from the index. The programs are the launcher's own copies, never
  * the lane's. Only web-everything lanes have the last two, and only a lane root is checked. Throws on refusal.
+ * With `takesInventory: false` the commit holds `paths` (cards) and nothing else, so the lint reads those alone.
  * @returns {string[]} the paths to commit, with `AGENTS.md` added when the inventory changed it
  */
 function checkBeforeCommit(lane, paths, runFn, { takesInventory = true } = {}) {
   assertCommitIdentity(lane, runFn);
   if (!laneRootOf(lane) || (repoProfileForLanePath(lane)?.canonicalPrefix ?? 'we') !== 'we') return paths;
   const env = ownGitEnv();
-  for (const script of ['lint-locus-prefix.mjs', 'gen-inventory.mjs']) {
+  const check = (script, args) => {
     try {
-      runFn('node', [join(dirname(fileURLToPath(import.meta.url)), '..', script), '--staged', `--root=${lane}`], { cwd: lane, env });
+      runFn('node', [join(dirname(fileURLToPath(import.meta.url)), '..', script), ...args], { cwd: lane, env });
     } catch (error) { throw new CommitCheckRefused(`${script} refused the commit: ${String(error?.message ?? error)}`); }
+  };
+  if (!takesInventory) {
+    for (const path of paths) {
+      // A path that the commit leaves as it was is not part of it.
+      const changed = runFn('git', ['diff', '--name-only', '--no-ext-diff', '--diff-filter=ACMR', 'HEAD', '--', path], { cwd: lane });
+      if (String(changed ?? '').trim()) check('lint-locus-prefix.mjs', [path]);
+    }
+    return paths;
   }
+  for (const script of ['lint-locus-prefix.mjs', 'gen-inventory.mjs']) check(script, ['--staged', `--root=${lane}`]);
+  const listed = paths.includes('AGENTS.md');
   const staged = String(runFn('git', ['diff', '--cached', '--name-only', '--', 'AGENTS.md'], { cwd: lane }) ?? '');
-  if (!takesInventory || !staged.split('\n').includes('AGENTS.md') || paths.includes('AGENTS.md')) return paths;
-  // The commit takes the file as it stands in the folder, so that has to be what the check staged.
+  if (!listed && !staged.split('\n').includes('AGENTS.md')) return paths;
+  // The commit takes the file as it stands in the folder, so that has to be what the check saw staged.
   if (String(runFn('git', ['diff', '--name-only', '--no-ext-diff', '--', 'AGENTS.md'], { cwd: lane }) ?? '').trim()) {
     throw new CommitCheckRefused('AGENTS.md was changed after the inventory was made; not committing it');
   }
-  return [...paths, 'AGENTS.md'];
+  return listed ? paths : [...paths, 'AGENTS.md'];
 }
 // #3580 — the REAL Codex implementation of the `DeliveryAgentProvider` port below. Its own file header carries
 // the full live-verification trail (which flags, which invocation blocks, and what replaces the Claude-only

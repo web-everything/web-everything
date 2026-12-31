@@ -36,7 +36,7 @@ function lane(address) {
   return { dir, git };
 }
 
-function check(dir, path = process.env.PATH) {
+function check(dir, path = process.env.PATH, { args = ['--check'], provider = 'listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" })', env = {} } = {}) {
   // No request is open: a `gh` that says so, so nothing asks GitHub.
   const forge = join(root, 'forge');
   mkdirSync(forge, { recursive: true });
@@ -47,7 +47,7 @@ function check(dir, path = process.env.PATH) {
     './lib/lane-verify.mjs': 'export const readVerifyMarker = () => null; export const verifyGateDecision = () => ({ ok: true });',
     './conveyor/fix-procedure.mjs': 'export const pushRefusal = () => null; export const repoKeyForCheckout = () => "we";',
     './lib/pr-size-admission.mjs': 'export const createSizeAdmissionRunner = () => async request => ({ body: request.body, status: "small" });',
-    './lib/forge-land-provider.mjs': 'export const createGhLandProvider = () => ({ listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" }) });',
+    './lib/forge-land-provider.mjs': `export const createGhLandProvider = () => ({ ${provider} });`,
   };
   const loader = join(root, 'loader.mjs');
   const preload = join(root, 'preload.mjs');
@@ -62,9 +62,9 @@ function check(dir, path = process.env.PATH) {
   writeFileSync(preload, `import { register } from 'node:module';
     register(${JSON.stringify(pathToFileURL(loader).href)});`);
   return spawnSync(process.execPath, ['--import', preload, resolve('scripts/pr-land.mjs'), `--repo=${dir}`,
-    '--ref=lane/x', '--check', '--json', '--body=Update a leaf card.'], {
+    '--ref=lane/x', ...args, '--json', '--body=Update a leaf card.'], {
     cwd: dir, encoding: 'utf8', timeout: 60_000, maxBuffer: 2 * 1024 * 1024,
-    env: { ...process.env, TMPDIR: root, WE_COORDINATION_ROOT: root, WE_POLICY_CASCADE_LOG: '0', WE_REVIEW_LEDGER_MODE: 'off', PATH: `${forge}:${path}` },
+    env: { ...process.env, TMPDIR: root, WE_COORDINATION_ROOT: root, WE_POLICY_CASCADE_LOG: '0', WE_REVIEW_LEDGER_MODE: 'off', ...env, PATH: `${forge}:${path}` },
   });
 }
 
@@ -102,5 +102,46 @@ describe('pr-land reading the base of a lane', () => {
     expect(settings.get('core.hooksPath')).toBe('/dev/null');
     expect(settings.get('core.fsmonitor')).toBe('false');
     expect(settings.has('credential.helper')).toBe(false);
+  }, 90_000);
+});
+
+describe('pr-land pushing main from a lane in the git fallback', () => {
+  /** The create names no request, so the fallback merges and pushes main. `git` takes everything that would leave the host. */
+  function fallback({ afterMerge = null } = {}) {
+    const { dir, git } = lane(`https://github.com/${CONSTELLATION_REPOS.we.slug}.git`);
+    git('config', 'user.name', 't');
+    git('config', 'user.email', 't@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    git('update-ref', 'refs/remotes/origin/lane/x', 'HEAD');
+    const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const bin = join(root, 'bin');
+    const log = join(root, 'push-env');
+    mkdirSync(bin, { recursive: true });
+    const changed = afterMerge ? `*' merge --no-ff '*) '${real}' "$@"; s=$?; '${real}' -C '${dir}' config ${afterMerge}; exit $s;; ` : '';
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *' push origin main:main '*) env -0 > '${log}'; exit 0;; *' push '*|*' fetch '*|*' ls-remote '*) exit 0;; ${changed}esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const child = check(dir, `${bin}:${process.env.PATH}`, {
+      args: ['--fallback-git', '--no-heal', '--no-regen', '--no-sync-primary'],
+      provider: 'listOpenByHead: () => [], create: () => "no address", viewPr: () => ({ labels: [], comments: [], body: "" })',
+      env: { WE_MERGE_BREAK_GLASS: '1' },
+    });
+    return { child, log };
+  }
+
+  it('pushes under the launcher\'s own settings', () => {
+    const { child, log } = fallback();
+    expect(existsSync(log), child.stderr + child.stdout).toBe(true);
+    const env = Object.fromEntries(readFileSync(log, 'utf8').split('\0').filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+    const settings = new Map(Array.from({ length: Number(env.GIT_CONFIG_COUNT ?? 0) },
+      (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]));
+    expect(settings.get('core.hooksPath')).toBe('/dev/null');
+    expect(env.MAIN_PUSH_OK).toBe('1');
+  }, 90_000);
+
+  it('does not push from a lane whose settings the check refuses', () => {
+    const { child, log } = fallback({ afterMerge: 'diff.external made' });
+    expect(child.stdout, child.stderr).toMatch(/fallback-failed/);
+    expect(child.stdout).toMatch(/git settings/);
+    expect(existsSync(log)).toBe(false);
   }, 90_000);
 });

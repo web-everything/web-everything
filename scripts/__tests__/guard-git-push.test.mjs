@@ -12,6 +12,18 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { mainPushRefs, pushGuardDecision, readPushLease } from '../guard-git-push.mjs';
 
+// What `readSync` was asked for and gave, with short reads when a test sets a `cap`.
+const reading = vi.hoisted(() => ({ calls: [], cap: Infinity }));
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal();
+  const readSync = (fd, buffer, offset, length, position) => {
+    const got = fs.readSync(fd, buffer, offset, Math.min(length, reading.cap), position);
+    reading.calls.push({ offset, length, got });
+    return got;
+  };
+  return { ...fs, default: { ...fs, readSync }, readSync };
+});
+
 // A pre-push stdin line: `<localRef> <localSha> <remoteRef> <remoteSha>`.
 const line = (localRef, remoteRef) => `${localRef} ${'a'.repeat(40)} ${remoteRef} ${'b'.repeat(40)}`;
 
@@ -89,6 +101,15 @@ describe('readPushLease on a real marker', () => {
     ['a folder', (m) => mkdirSync(m)],
   ])('refuses %s', (_label, make) => {
     withMarker(make, (m) => expect(() => read(m)).toThrow());
+  });
+  it.each([['whole', Infinity], ['short', 1000]])('asks for at most the size limit plus one byte, with %s reads', (_label, cap) => {
+    withMarker((m) => writeFileSync(m, body(LIMIT * 4)), (m) => {
+      Object.assign(reading, { calls: [], cap });
+      try { expect(() => read(m)).toThrow(/too large/); } finally { reading.cap = Infinity; }
+      expect(reading.calls.length).toBeGreaterThan(0);
+      for (const { offset, length } of reading.calls) expect(offset + length).toBeLessThanOrEqual(LIMIT + 1);
+      expect(reading.calls.reduce((sum, { got }) => sum + got, 0)).toBe(LIMIT + 1);
+    });
   });
   it('refuses a named pipe without waiting for it', () => {
     withMarker((m) => execFileSync('mkfifo', [m]), (m) => {

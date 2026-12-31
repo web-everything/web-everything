@@ -17,7 +17,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { linkSync, mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { regenerateStaged, START, END } from '../gen-inventory.mjs';
@@ -61,6 +61,13 @@ describe('regenerateStaged writes only a plain file of the repository', () => {
     git('add', 'AGENTS.md');
     expect(() => regenerateStaged({ root: dir, body: NEW_BODY })).toThrow(/not a plain file/);
     expect(readFileSync(outside, 'utf8')).toBe(OUTSIDE_TEXT);
+  });
+
+  it('refuses a file that has a second name outside the repository', () => {
+    rmSync(outside);
+    linkSync(join(dir, 'AGENTS.md'), outside);
+    expect(() => regenerateStaged({ root: dir, body: NEW_BODY })).toThrow(/not a plain file/);
+    expect(readFileSync(outside, 'utf8')).toBe(AGENTS_TEMPLATE(OLD_BODY));
   });
 
   it('refuses a link under an index entry with a flag set', () => {

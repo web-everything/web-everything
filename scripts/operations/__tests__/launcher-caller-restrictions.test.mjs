@@ -326,6 +326,12 @@ it.each([
   expect(() => launcherGitEnv({ ...process.env, GIT_CONFIG_GLOBAL: file() })).toThrow('the git settings in the environment cannot be read');
 });
 
+it('reads no system settings file, named or not, where the caller switched it off', () => {
+  const env = { ...process.env, GIT_CONFIG_SYSTEM: settingsFile('[protocol\n'), GIT_CONFIG_NOSYSTEM: '1' };
+  expect(() => execFileSync('git', ['-C', join(root, 'work'), 'config', '--list'], { env, stdio: 'pipe' })).not.toThrow();
+  expect(launcherGitEnv(env).GIT_CONFIG_NOSYSTEM).toBe('1');
+});
+
 /** Stands in for the signing program, found by name as git finds the real one. */
 function signer({ fails = false } = {}) {
   const bin = join(root, 'signer');
