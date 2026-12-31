@@ -193,7 +193,7 @@
 
 <h4>Basic Linear Workflow</h4>
 {% highlight "html" %}
-<form workflow progression="linear" validation="gate">
+<form workflow progression="linear" validation="gate" method="post">
     <!-- Step indicator (auto-generated or manual) -->
     <workflow-indicator></workflow-indicator>
 
@@ -249,7 +249,7 @@
 
 <h4>Branching Workflow (Progressive)</h4>
 {% highlight "html" %}
-<form workflow progression="branching" validation="gate">
+<form workflow progression="branching" validation="gate" method="post">
     <workflow-indicator></workflow-indicator>
 
     <fieldset workflow-step="type" name="steps">
@@ -389,7 +389,7 @@ workflowEl.addEventListener('workflow-step-before-change', async (e) => {
 </we-data-table>
 
 {% highlight "html" %}
-<form workflow progression="linear" persistence="sessionStorage"
+<form workflow method="post" progression="linear" persistence="sessionStorage"
       persistence-key="checkout-v1">
     <!-- Data auto-saved to sessionStorage on step change -->
     <!-- On mount, hydrates form from stored data and restores step position -->
