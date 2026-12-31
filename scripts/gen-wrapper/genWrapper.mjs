@@ -623,6 +623,8 @@ const vueListener = (decl, event) => {
   const key = eventHandlerName(event.name);
   // Also `click-once`: a page's `@click-once` is `onClickOnce`, with which Vue listens once to `click`.
   if (/(?:Once|Passive|Capture)$/.test(key)) throw new Error(`genWrapper: <${decl.tagName}> has an event whose last word Vue takes for an option of the listener, at ${placeOf(decl, 'events', event)}`);
+  // Vue calls such a listener as a hook of its own: with a node of its tree and not with an event, or never.
+  if (key.startsWith('onVnode')) throw new Error(`genWrapper: <${decl.tagName}> has an event that Vue takes for a hook of its own, at ${placeOf(decl, 'events', event)}`);
   const heard = key.slice(2).replace(/\B([A-Z])/g, '-$1').toLowerCase();
   return heard === event.name ? `'${key}'` : quoted(`on:${event.name}`);
 };
@@ -694,25 +696,23 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           for (const name of $given.keys()) try { $first.set(name, $element[name]); } catch { $first.set(name, undefined); }
         }
         // What is left out again goes back first, so that it can't replace what is given.
-        const $failed: unknown[] = [];
-        let $restoring = false;
-        for (const [name, value] of $given) {
-          if (value !== undefined || !$previous.has(name)) continue;
-          $restoring = true; // Even a setter that throws can change another property.
-          try {
-            $element[name] = $first.get(name);
-            $previous.delete(name); // after the write: one that fails is tried again
-          } catch (error) { $failed.push(error); } // told below, when what is given has been written
+        // Twice, as one may be cut by a limit that goes back after it: the second time only what does not read as at first.
+        const $back = [...$given.keys()].filter((name) => $given.get(name) === undefined && $previous.has(name));
+        const $failed = new Map<string, unknown>();
+        for (const again of [false, true]) for (const name of $back) {
+          if (again) try { if (Object.is($element[name], $first.get(name))) continue; } catch { continue; } // it can't be read
+          try { $element[name] = $first.get(name); } catch (error) { if (!$failed.has(name)) $failed.set(name, error); } // told below
         }
+        for (const name of $back) if (!$failed.has(name)) $previous.delete(name); // one that failed is tried again
         for (const [name, value] of $given) {
           if (value === undefined) continue;
-          // Restoring another property can change this one even when its prop is unchanged.
-          if ($restoring || !$previous.has(name) || !Object.is($previous.get(name), value)) {
+          // Restoring another property, also by a setter that throws, can change this one even when its prop is unchanged.
+          if ($back.length || !$previous.has(name) || !Object.is($previous.get(name), value)) {
             $element[name] = value;
             $previous.set(name, value);
           }
         }
-        if ($failed.length) throw $failed[0];
+        for (const error of $failed.values()) throw error; // the first one, when what is given has been written
       };
 ` : ''}      return h(
         ${quoted(tag)},

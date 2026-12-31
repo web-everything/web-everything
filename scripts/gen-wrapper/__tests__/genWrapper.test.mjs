@@ -341,6 +341,93 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect(size).toBe(3);
   });
 
+  describe('brings back two properties that limit each other when both are left out in one update', () => {
+    // The setters keep the value between the two limits, as a range field does.
+    const range = () => ({
+      kept: 80, limits: [70, 100], writes: 0,
+      set(place, limit) { this.limits[place] = limit; this.value = this.kept; },
+      get min() { return this.limits[0]; }, set min(limit) { this.set(0, limit); },
+      get max() { return this.limits[1]; }, set max(limit) { this.set(1, limit); },
+      get value() { return this.kept; }, set value(next) { this.writes += 1; this.kept = Math.max(this.limits[0], Math.min(this.limits[1], next)); },
+    });
+    const drawn = (names, element, first) => {
+      const props = { ...first };
+      const render = vueOf(names.map((name) => field(name, 'number'))).setup(props, { slots: {}, emit: () => {} });
+      render().onVnodeBeforeMount({ el: element });
+      return (next) => {
+        for (const name of names) delete props[name];
+        Object.assign(props, next);
+        render().onVnodeUpdated({ el: element });
+      };
+    };
+
+    it.each([
+      [['value', 'max'], { value: 20, max: 30 }], [['max', 'value'], { value: 20, max: 30 }],
+      [['value', 'min'], { value: 95, min: 90 }], [['min', 'value'], { value: 95, min: 90 }],
+    ])('members %j, given %j', (names, first) => {
+      const element = range();
+      const update = drawn(names, element, first);
+      expect(element.value).not.toBe(80);
+      update({});
+      expect([element.min, element.value, element.max]).toEqual([70, 80, 100]);
+      element.value = 85;
+      update({}); // the way back is over: what the element does by itself stays
+      expect(element.value).toBe(85);
+    });
+
+    it.each([[['value', 'max', 'min']], [['max', 'min', 'value']]])('what is still given wins: members %j', (names) => {
+      const element = range();
+      const update = drawn(names, element, { value: 20, max: 30, min: 10 });
+      expect(element.value).not.toBe(80);
+      update({ min: 90 });
+      expect([element.min, element.value, element.max]).toEqual([90, 90, 100]);
+    });
+
+    it('writes at most twice what never reads as at first', () => {
+      let writes = 0;
+      const element = { get size() { return writes; }, set size(_next) { writes += 1; } };
+      const update = drawn(['size'], element, { size: 9 });
+      expect(writes).toBe(1);
+      update({});
+      expect(writes).toBe(3);
+      update({});
+      expect(writes).toBe(3);
+    });
+
+    it('writes once what reads as at first, also when that is no number', () => {
+      let size = NaN;
+      let writes = 0;
+      const element = { get size() { return size; }, set size(next) { writes += 1; size = next; } };
+      const update = drawn(['size'], element, { size: 9 });
+      update({});
+      expect([size, writes]).toEqual([NaN, 2]);
+    });
+
+    it('a second write that fails is told, and tried again at the next update', () => {
+      const element = range();
+      const update = drawn(['value', 'max'], element, { value: 20, max: 30 });
+      const { set } = Object.getOwnPropertyDescriptor(element, 'value');
+      const fails = [false, true]; // the two writes of 80 in the first update; after them all work
+      Object.defineProperty(element, 'value', { configurable: true, get() { return element.kept; }, set(next) {
+        if (next === 80 && fails.shift()) throw new Error('closed');
+        set.call(element, next);
+      } });
+      expect(() => update({})).toThrow('closed');
+      expect(element.kept).toBe(70); // its first write was cut by the limit, its second one failed
+      update({});
+      expect([element.kept, element.max]).toEqual([80, 100]);
+    });
+  });
+
+  it.each(['vnode-mounted', 'vnode-before-update', 'vnode-unmounted', 'vnode-anything'])('refuses an event that Vue takes for a hook of its own: %s', (name) => {
+    expect(() => vueOf([field('enabled', 'boolean')], [{ name }])).toThrow('has an event that Vue takes for a hook of its own');
+    expect(() => vueOf([], [{ name }])).toThrow('has an event that Vue takes for a hook of its own');
+  });
+
+  it('an event with a name that only looks alike is passed on', () => {
+    expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'v-node-mounted' }, { name: 'node-mounted' }])).not.toThrow();
+  });
+
   it('refuses an event that would take the place of the hook before the mount', () => {
     expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-before-mount' }])).toThrow('two names that become one, "onVnodeBeforeMount"');
   });
