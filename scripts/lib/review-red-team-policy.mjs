@@ -163,7 +163,8 @@ const missCountUnshown = r => r?.confirmedMissCount !== undefined && r.confirmed
 /** A row whose record of breaks cannot be trusted: a miss count not shown, a confirmation flag that is no boolean, or a
  *  verdict or outcome that says there is a break where no flag does. Beside a newer row it is read as holding a break,
  *  never as clean. PURE. */
-const damagedBreakRecord = r => missCountUnshown(r)
+const damagedBreakRecord = r => !Array.isArray(r?.findings) || !Array.from(r.findings).every(plainObject)
+  || missCountUnshown(r)
   || (r?.foldedVerdict === 'changes' && !listed(r).some(recordedBreak))
   || listed(r).some(f => (f?.recheckOutcome === 'confirmed' && !recordedBreak(f))
     || [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'));
@@ -173,16 +174,32 @@ const damagedBreakRecord = r => missCountUnshown(r)
 export const rowsRecordBreak = rows => rows.some(r => isMissRow(r) || listed(r).some(recordedBreak) || missCountUnshown(r));
 
 /** Does another of one head's rows record a break that `last` does not hold? Breaks are compared by the keys the seal
- *  uses, cut by `shape` when `last` keeps fewer fields, and a damaged row counts. Rows before the last ruled rerun were
- *  ruled on. `rows` in the order written. PURE. */
+ *  uses, cut by `shape` when `last` keeps fewer fields, and a damaged row counts. A later ruled rerun releases only
+ *  its recorded break keys; missing release evidence never discards history. `rows` in the order written. PURE. */
 export const breakOnAnotherRow = (rows, last, shape = keys => keys) => {
   const keys = r => shape(sealedBreakKeys(listed(r)));
   const held = new Set(keys(last));
   const heldMisses = new Set(shape(sealedBreakKeys(listed(last).filter(recordedBreak).map(missFinding))));
-  return rows.slice(Math.max(0, rows.findLastIndex(r => !isMissRow(r) && r?.ruledResult != null)))
-    .some(r => r !== last && (isMissRow(r)
-      ? unreadableMiss(r) || shape(sealedBreakKeys(r.findings.map(missFinding))).some(key => !heldMisses.has(key))
-      : damagedBreakRecord(r) || keys(r).some(key => !held.has(key))));
+  const released = new Set(), releasedMisses = new Set();
+  // Keep impact in the miss projection; these rows omit scenario and classification fields.
+  const missKey = key => JSON.stringify(JSON.parse(key).slice(0, 5));
+  for (const r of [...rows].reverse()) {
+    if (r !== last && (isMissRow(r)
+      ? unreadableMiss(r) || sealedBreakKeys(r.findings.map(missFinding))
+        .filter(key => !releasedMisses.has(missKey(key))).some(key => !heldMisses.has(shape([key])[0]))
+      : damagedBreakRecord(r) || sealedBreakKeys(listed(r))
+        .filter(key => !released.has(key)).some(key => !held.has(shape([key])[0])))) return true;
+    if (!isMissRow(r) && r?.ruledResult != null && Array.isArray(r.releasedBreakKeys)) {
+      for (const key of r.releasedBreakKeys) {
+        try {
+          if (typeof key !== 'string' || !Array.isArray(JSON.parse(key)) || JSON.parse(key).length !== 10) continue;
+          released.add(key);
+          releasedMisses.add(missKey(key));
+        } catch { /* Unreadable release evidence releases nothing. */ }
+      }
+    }
+  }
+  return false;
 };
 
 export const redTeamRowUnfinished = r => Array.isArray(r?.findings)

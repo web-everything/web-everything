@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { applyRecheck, buildMissRows, createRedTeamIo, parseSeatAnswer,priorRedTeamRow, RED_TEAM_SEAT, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
 import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
+import { sealedBreakKeys } from '../../lib/red-team-shared.mjs';
 import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
 import { isRedTeamSubLine, isWholeRedTeamComment, isWriterRedTeamComment, parseRedTeamComment, redTeamHoldDecision,
   redTeamMarker } from '../../lib/red-team-gate.mjs';
@@ -727,7 +728,9 @@ describe('a break on another row of the same head stops a clean row', () => {
     it('a lone break prevents a fresh pass after a failed writer', async () => {
       const w = world({ records: [make()] });
       w.io.redTeamStatus({ status: 'finished', result: 'failed' });
-      await w.run({ redTeamMode: 'fresh' });
+      const out = await w.run({ redTeamMode: 'fresh' });
+      expect(out.reason).toBe('a stored row of this head records a break with no ruling on it; not re-run; inspect stored evidence before retrying — no call launched');
+      expect(w.io.readRedTeamStatus().retryCount).toBeUndefined();
       expect(w.posted).toEqual([]);
       expect(w.asked).not.toHaveBeenCalled();
       expect(w.plan().mode).toBe('skip');
@@ -863,9 +866,10 @@ describe('a break on another row of the same head stops a clean row', () => {
     expect(out.held).toBe(true);
   });
 
-  it('a miss with different stored impact is not covered by a milder seat row', () => {
+  it.each(shapes)('a miss with different stored impact is not covered by a milder seat row: %s', (_name, shape) => {
     const miss = misses()[0];
-    const out = attempt({ result: 'ran', rows: () => [
+    const result = shape === 'ran' ? shape : { ...shape, foldedVerdict: 'changes', confirmedMissCount: 1, findings: [kept] };
+    const out = attempt({ result, rows: () => [
       { ...miss, findings: miss.findings.map(f => ({ ...f, impactIfUnfixed: 'broken' })) }, broke(),
     ] });
     expect(out.status).toBe('held');
@@ -873,8 +877,20 @@ describe('a break on another row of the same head stops a clean row', () => {
     expect(out.held).toBe(true);
   });
 
+  describe.each([0, undefined])('unreadable older findings hold publication with miss count %s', confirmedMissCount => {
+    it.each([undefined, null, 'unreadable', {}, [null], [7]].map(findings => ({ findings })))('rejects $findings before normalization', ({ findings }) => {
+      const records = [row({ findings, confirmedMissCount, callId: 'older' }), row()];
+      for (const [, result] of shapes) {
+        const out = attempt({ result, rows: () => records });
+        expect(out.status).toBe('held');
+        expect(out.posted).not.toHaveBeenCalled();
+        expect(out.held).toBe(true);
+      }
+    });
+  });
+
   it.each([false, true])('a ruled rerun clears only earlier misses (miss after ruling: %s)', async after => {
-    const ruled = row({ ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' } });
+    const ruled = row({ ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' }, releasedBreakKeys: sealedBreakKeys([broken]) });
     const records = after ? [ruled, ...misses(), row()] : [...misses(), ruled, row()];
     const w = world({ records });
     expect((await w.run()).status).toBe(after ? 'error' : 'resumed');
@@ -972,8 +988,37 @@ describe('a break on another row of the same head stops a clean row', () => {
   });
 
   // The recovery way refuses every head with a ruled row, before and after.
+  it('rows [break A, break B, ruled on B, clean] still hold the unruled break A', async () => {
+    const other = { ...broken, summary: 'another break', line: 2 };
+    const records = [broke({ findings: [other] }), broke(),
+      row({ ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' }, releasedBreakKeys: sealedBreakKeys([broken]) }), row()];
+    const w = world({ records });
+    expect((await w.run()).status).toBe('error');
+    expect(w.posted).toEqual([]);
+    const out = attempt({ result: object('error'), rows: () => records });
+    expect(out.status).toBe('held');
+    expect(out.held).toBe(true);
+  });
+
+  it.each([undefined, null, [], ['unreadable'], [JSON.stringify(['short'])]].map(releasedBreakKeys => ({ releasedBreakKeys })))(
+    'a ruled row with missing or unreadable released keys $releasedBreakKeys does not discard earlier breaks', async ({ releasedBreakKeys }) => {
+    const records = [broke(), row({ ruledResult: { id: 7 }, releasedBreakKeys }), row()];
+    expect((await world({ records }).run()).status).toBe('error');
+    expect(attempt({ result: object('error'), rows: () => records }).held).toBe(true);
+  });
+
+  it.each(['another break', 'different impact'])('a ruling does not clear an earlier miss with %s', variant => {
+    const miss = misses()[0];
+    const findings = miss.findings.map(f => ({ ...f, ...(variant === 'another break'
+      ? { summary: 'another break' } : { impactIfUnfixed: 'broken' }) }));
+    const records = [{ ...miss, findings }, row({ ruledResult: { id: 7 }, releasedBreakKeys: sealedBreakKeys([broken]) }), row()];
+    const out = attempt({ result: object('error'), rows: () => records });
+    expect(out.status).toBe('held');
+    expect(out.held).toBe(true);
+  });
+
   it('a clean row after a ruled rerun is not stopped by the break that was ruled on', async () => {
-    const ruledStuck = row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed', ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' }, callId: 'r' });
+    const ruledStuck = row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed', ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' }, releasedBreakKeys: sealedBreakKeys([broken]), callId: 'r' });
     const w = world({ records: [broke(), ruledStuck, row()] });
     expect((await w.run()).status).toBe('resumed');
     expect(w.posted).toHaveLength(1);
@@ -1038,9 +1083,10 @@ describe('the hold for a direct post checks the evidence before it takes the bre
 describe('an empty list with no verdict and no count is stored as unreadable', () => {
   it('when its comment is already up', () => {
     let current = { repo: REPO, pr: PR, head: REV, status: 'finished', result: { status: 'ran', comment: 'withheld', findings: [] } };
-    publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere', withLock: (_path, fn) => fn(),
+    const out = publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere', withLock: (_path, fn) => fn(),
       readStatus: () => current, publishNeedsYou: () => {}, writeStatus: next => { current = next; }, postComment: () => {},
-      listComments: () => [{ ...trusted, body: clean() }] });
+      readHeadRows: () => [], listComments: () => [{ ...trusted, body: clean() }] });
+    expect(out.status).toBe('skipped');
     expect(current.sealedBreaks).toBe('unreadable');
   });
 });

@@ -452,7 +452,7 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
       expect(rows[0].findings[0]).toMatchObject({ reportedSecurityClass: 'attacker-same-user' });
     });
-    it.each(['category', 'writer'])('P9 publication re-check: fresh %s security evidence inside the lock is not published', async source => {
+    it.each(['category', 'writer', 'orphan miss'])('P9 publication re-check: fresh %s security evidence inside the lock is not published', async source => {
       const { f, rows } = source === 'writer' ? await writtenSameUserRows() : { f: setup(), rows: null };
       const queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
       let strictReads = 0, locked = false;
@@ -462,6 +462,8 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       const readRecords = vi.fn(options => {
         if (options?.strict && ++strictReads === 2) {
           expect(locked).toBe(true);
+          if (source === 'orphan miss') return [...f.priorRows, { dispatchKind: 'red-team-miss', repo: REPO, pr, rev: head,
+            missCount: 1, findings: [{ ...f.finding, category: 'security' }] }];
           return rows ?? [{ ...f.priorRows[0], findings: [f.finding, { category: 'security', confirmedByRecheck: false }] }];
         }
         return f.priorRows;
@@ -528,6 +530,16 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       const { out, provider, runSeat, postComment } = await guard(f, { rows });
       expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
       expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled();
+      expect(runSeat).not.toHaveBeenCalled();
+      expect(postComment).not.toHaveBeenCalled();
+    });
+    it('an orphan security miss refuses the ruled rerun before provider admission', async () => {
+      const f = setup();
+      const rows = [...f.priorRows, { dispatchKind: 'red-team-miss', repo: REPO, pr, rev: head,
+        missCount: 1, findings: [{ ...f.finding, category: 'security' }] }];
+      const { out, provider, runSeat, postComment } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
       expect(provider).not.toHaveBeenCalled();
       expect(runSeat).not.toHaveBeenCalled();
       expect(postComment).not.toHaveBeenCalled();
@@ -686,6 +698,7 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } };
     const out = await runRedTeam(input, io);
     expect(out).toMatchObject({ status: 'ran', comment: { status: 'posted' }, ruledResult: f.ruledResult });
+    expect(rows.find(row => row.seat === 'red-team').releasedBreakKeys).toEqual(sealedBreakKeys([f.finding]));
     expect(runSeat).toHaveBeenCalledTimes(1); expect(postComment).toHaveBeenCalledTimes(1);
     records.push(...rows);
     expect((await runRedTeam(input, io)).status).toBe('not-owed');

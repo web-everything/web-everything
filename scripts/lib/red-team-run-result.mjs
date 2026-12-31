@@ -25,7 +25,7 @@ export function statusSecurityFinding(status) {
 }
 
 /** Condition (5) on ALL stored evidence, before a ruled run's model call and again before its result is published.
- * `rows`: the exact-head red-team seat rows. Inspect every non-ruled row, including failed executions that retain findings.
+ * `rows`: the exact-head red-team seat and miss rows. Inspect every non-ruled row, including failed executions that retain findings.
  * Separately require a completed predecessor. Fails closed: rows unreadable, no completed predecessor, or unreadable findings. */
 export function storedRedTeamSecurity(status, rows) {
   try {

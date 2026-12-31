@@ -102,7 +102,7 @@ import { resolveBuilder as resolveBuilderShared } from '../lib/review-seat-routi
 import { logDelegationTrial } from '../conveyor/log-delegation-trial.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { withCommentAccounts } from '../lib/comment-accounts.mjs';
-import { RED_TEAM_UNVERIFIABLE_TAG, readRedTeamProbes, RED_TEAM_COMMENT_MARKER, RED_TEAM_CONFIRMED_TAG, RED_TEAM_UNCONFIRMED_TAG, redTeamMarker, redTeamForHead, isRepoPath } from '../lib/red-team-gate.mjs';
+import { RED_TEAM_UNVERIFIABLE_TAG, readRedTeamProbes, RED_TEAM_COMMENT_MARKER, RED_TEAM_CONFIRMED_TAG, RED_TEAM_UNCONFIRMED_TAG, redTeamMarker, redTeamForHead, isRepoPath, postedBreakKeys } from '../lib/red-team-gate.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(THIS_FILE), '..', '..');
@@ -1738,7 +1738,7 @@ async function finishRedTeamEffects({
           const status = io.readRedTeamStatus({ repo, pr, head: rev });
           const standingRuling = io.readStandingRuling({ repo, pr: { number: pr, headRefOid: rev, comments } });
           const release = releasedRuledRedTeamResult({ comments, pr, head: rev, sealed: sealedFromStatus(status, rev), repo, standingRuling, env: io.env });
-          const storedRows = seatRows(io.readRecords({ strict: true })).filter(row => row.seat === RED_TEAM_SEAT.seat && row.repo === repo && Number(row.pr) === Number(pr) && row.rev === rev);
+          const storedRows = headRedTeamRows(io.readRecords({ strict: true }), pr, rev, repo);
           // Condition (5): the seat guard's stored proof, re-applied to a fresh strict store read inside the lock.
           if (storedRedTeamSecurity(status, storedRows)) return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
           if (io.readRecoveryHead({ repo, pr }) !== rev || release?.id !== ruledResult.id || release?.at !== ruledResult.at)
@@ -1909,8 +1909,8 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
         ruled = Boolean(release) && (!redTeamAdmission?.ruledResult
           || release.id === redTeamAdmission.ruledResult.id && release.at === redTeamAdmission.ruledResult.at);
       }
-      // Condition (5): the seal keeps confirmed breaks only; the exact-head seat rows keep every stored finding.
-      if (ruled && storedRedTeamSecurity(status, rows)) return refuse('ruled rerun refused: stored evidence holds a security finding or cannot prove none', true);
+      // Condition (5): inspect seat and miss rows, including a miss whose seat write was lost.
+      if (ruled && storedRedTeamSecurity(status, headRedTeamRows(records, pr, head, repo))) return refuse('ruled rerun refused: stored evidence holds a security finding or cannot prove none', true);
     } catch { return refuse('ruled rerun evidence unreadable', true); }
   }
   if (redTeamForHead(comments, pr, head) && !ruled) return refuse('red-team result already on head', true);
@@ -2240,7 +2240,7 @@ export async function speculateRedTeam({
     }
     return {
       status: 'speculated', rev, readFingerprint: redTeamReadFingerprint(read), title: read.title ?? '', body: read.body ?? '',
-      ...(ruledResult ? { ruledResult } : {}),
+      ...(ruledResult ? { ruledResult, releasedBreakKeys: postedBreakKeys({ findings: ruledFindings }) } : {}),
       changedFiles: read.netChangedFiles ?? null, provider, model, effort, callId, call, parsed, evidence, quota, durationMs, startedAt, finishedAt,
       ...(call.rawAnswerPath ? { rawAnswerPath: call.rawAnswerPath } : {}),
       headMessage, findings, recheckStatus, callsUsedToday: usedByProvider[provider] + 1, dailyCap: caps[provider],
@@ -2287,7 +2287,7 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
 
     const row = {
       ...seatRow,
-      ...(pass.ruledResult ? { ruledResult: pass.ruledResult } : {}),
+      ...(pass.ruledResult ? { ruledResult: pass.ruledResult, releasedBreakKeys: pass.releasedBreakKeys } : {}),
       rev,
       rubricVersion: RED_TEAM_RUBRIC,
       recheckStatus,
