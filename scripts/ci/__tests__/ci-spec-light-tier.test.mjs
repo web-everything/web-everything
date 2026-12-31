@@ -103,6 +103,63 @@ describe('spec tier detect interlock', () => {
   });
 });
 
+describe('the answer of the deciding script', () => {
+  // The script's answer, with the tiers this step allowed: git stub exit 0 = deciding files untouched.
+  const written = (said, { untouched = true, event = 'pull_request' } = {}) => fixture(({ root, env, program, shell }) => {
+    Object.assign(env, { SPEC_TIER: 'pr', EVENT_NAME: event, BASE_REF: 'main', MG_BASE_REF: 'refs/heads/main', SAID: said });
+    program('git', ['case "$*" in', `  rev-parse*|merge-base*) printf "%s\\n" ${'c'.repeat(40)} ;;`, `  *"diff --quiet"*) exit ${untouched ? 0 : 1} ;;`, 'esac'].join('\n'));
+    program('timeout', 'shift\nexec "$@"');
+    program('sh', 'exit 0');
+    program('node', '[ -z "${GITHUB_OUTPUT+set}" ] || exit 9\nprintf "%s\\n" "$SAID"');
+    const result = shell(detect.run);
+    expect(result.status, result.stderr).toBe(0);
+    return readFileSync(join(root, 'output'), 'utf8');
+  });
+
+  it.each(['light=false', 'light=true', 'light=true\ntier=spec', 'light=true\ntier=standards'])('passes on %j where it is allowed', (said) => {
+    expect(written(said)).toBe(`${said}\n`);
+  });
+  it.each([
+    ['a tier this step did not allow', 'light=true\ntier=standards', { untouched: false }],
+    ['the spec tier with deciding files changed', 'light=true\ntier=spec', { untouched: false }],
+    ['the spec tier in the queue', 'light=true\ntier=spec', { event: 'merge_group' }],
+    ['an unknown tier', 'light=true\ntier=other', {}],
+    ['a second answer after the first', 'light=false\nlight=true', {}],
+    ['another spelling of an output', 'light=true\ntier<<X\nstandards\nX', {}],
+    ['no answer', '', {}],
+  ])('%s means the full suite', (_name, said, options) => {
+    expect(written(said, options)).toBe('light=false\n');
+  });
+
+  describe.each(['pull_request', 'merge_group'])('on %s', event => {
+    it('plain light=true with changed deciding files means the full suite', () => {
+      expect(written('light=true', { untouched: false, event })).toBe('light=false\n');
+    });
+
+    it.each([true, false])('delimiter-bearing answers mean the full suite (untouched=%s)', untouched => {
+      for (const said of [
+        'light=true/extra',
+        'light=false/extra',
+        'light=false/\nlight=true\ntier=standards',
+        'light=true\ntier=spec/1/\ntier=standards',
+        'light=true\ntier=standards/0/1',
+        'light=true/\nlight=true\ntier=spec',
+      ]) {
+        expect(written(said, { untouched, event }), JSON.stringify(said)).toBe('light=false\n');
+      }
+    });
+
+    it.each([
+      'light=true\r\ntier=standards', 'light=true\u2028tier=standards',
+      'light=true\ntier=standards\nlight=true', 'light=true\ntier=spec\ntier=standards',
+      'light=true`extra`', '"light=true"', '--light=true', 'light=true/..',
+      'ｌight=true', 'light=true\u200b', 'light=truelight=true',
+    ])('altered answer %j means the full suite', said => {
+      expect(written(said, { event })).toBe('light=false\n');
+    });
+  });
+});
+
 describe('standards tier detect interlock', () => {
   const sha = 'c'.repeat(40);
   // git stub: the two `diff --quiet` guards are told apart by their left side (HEAD^1 or the merge base with main).

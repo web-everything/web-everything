@@ -32,6 +32,7 @@ const REFUSED = [
   'tests/interaction/serve.mjs', 'tests/interaction/helpers.ts', 'tests/content/a.spec.ts', 'tests/visual/home.spec.ts',
   'blocks/renderers/jsx/index.ts', 'src/_data/backlog.js', 'src/_data/weSiteTheme.js', 'src/_data/designKnowledgeWatch.json',
   'src/_data/unknownRegistry/a.json', 'src/_layouts/base.njk', 'src/assets/js/a.js', 'src/_includes/a.js',
+  'src/_includes/backlog-badges.njk', 'src/_includes/display-toolbar.njk', 'src/_includes/other/project-a.njk', 'src/_includes/project-a/b.njk',
   'src/_includes/block-descriptions/other-example/a.mjs', 'conformance-vectors/run.mjs',
   // Odd spellings.
   'conformance-vectors/../scripts/a.ts', 'conformance-vectors/.hidden.ts', 'conformance-vectors/a b.ts',
@@ -57,6 +58,10 @@ describe('standards tier diff: any doubt means full', () => {
   });
   it('needs at least one standards path: cards and docs alone stay on their own light path', () => {
     expect(isStandardsOnlyRawDiff(record('backlog/12-a-card.md') + record('AGENTS.md'))).toBe(false);
+  });
+  it.each(['docs/agent/reviewer-expectations.md', 'docs/agent/a/b.md', 'docs/Agent/a.md', 'CLAUDE.md'])('%s beside it means full, changed or gone', (page) => {
+    expect(isStandardsOnlyRawDiff(good + record(page))).toBe(false);
+    expect(isStandardsOnlyRawDiff(good + record(page, 'D'))).toBe(false);
   });
   it('one other change means full', () => {
     expect(isStandardsOnlyRawDiff(good + record('scripts/a.mjs'))).toBe(false);
@@ -136,6 +141,7 @@ describe('standards tier tests', () => {
       'scripts/__tests__/intents-plugs-fold-acceptance.test.mjs',
       'scripts/__tests__/intents-plugs-fold-contracts.test.mjs',
       'scripts/__tests__/plug-summary-markup.test.mjs',
+      'scripts/ci/__tests__/shard-assign.test.mjs',
       'scripts/gen-wrapper/__tests__/genWrapper.test.mjs',
     ]);
     expect(standards.filter((f) => /^(skills-src|bun-trial)\//.test(f))).toEqual([]);
