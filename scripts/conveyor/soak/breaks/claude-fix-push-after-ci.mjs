@@ -23,6 +23,7 @@ export default {
     let pushes = 0;
     let complete = false;
     const io = {
+      readOwner: () => 'ours',
       pushPolicy: () => ({ pushBeforeGate: true }),
       fixTimingPolicy: () => ({ pushAfterCi: true, pushAfterCiMaxMin: 2 }),
       readPreviousHead: () => 'b'.repeat(40),

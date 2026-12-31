@@ -18,7 +18,8 @@ const repoQuery = (kind) => `query($ids:[ID!]!,$owner:String!,$name:String!){rep
 /** A comment's or PR's author never changes, so an answer is kept for the life of the process. */
 const answered = new Map();
 
-const needsLookup = (c) => accountFacts(c)?.id === undefined && isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false });
+// A comment by the reading sign-in is looked up too, whatever its login: its number must decide, not the reader flag.
+const needsLookup = (c) => accountFacts(c)?.id === undefined && isTrustedMarkerAuthor(c);
 
 /** The query and its repository fields for `repo` (`owner/name`); `null` is the current repository, named by nobody. */
 function target(repo, kind) {

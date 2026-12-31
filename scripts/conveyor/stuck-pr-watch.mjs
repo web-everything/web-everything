@@ -220,8 +220,34 @@ export function watchStuckPrs({
     });
   }
 
+  // Who opened each stuck request is asked BEFORE the cap: one we may not inspect never keeps a place. Reading stops
+  // once the free places are filled; the rest are deferred by the cap as before.
   const liveInspectCount = countLiveInspections({});
-  const { toDispatch, deferred } = planStuckDispatches({ candidates, liveInspectCount, maxConcurrent: cap });
+  const free = planStuckDispatches({ candidates, liveInspectCount, maxConcurrent: cap }).toDispatch.length;
+  // The cap's own order, so the places go to the same requests as before when all are ours.
+  const ordered = planStuckDispatches({ candidates, liveInspectCount: 0, maxConcurrent: candidates.length }).toDispatch;
+  let resolvedRepo = repo;
+  const eligible = [];
+  let filled = 0;
+  for (const c of ordered) {
+    if (!dryRun && filled < free) {
+      try {
+        if (resolvedRepo == null) resolvedRepo = provider.currentRepo();
+        const owner = readOwner({ pr: c.num, repo: resolvedRepo });
+        if (owner !== 'ours') {
+          results.push({ num: c.num, stage: c.stage, minutesSince: c.minutesSince, thresholdMinutes: c.thresholdMinutes,
+            activityAt: c.activityAt, verdict: 'stuck', skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' });
+          continue;
+        }
+        filled++;
+      } catch (e) {
+        results.push({ num: c.num, stage: c.stage, verdict: 'stuck', error: String((e && e.message) || e).split('\n')[0] });
+        continue;
+      }
+    }
+    eligible.push(c);
+  }
+  const { toDispatch, deferred } = planStuckDispatches({ candidates: eligible, liveInspectCount, maxConcurrent: cap });
 
   for (const c of deferred) {
     results.push({
@@ -231,7 +257,6 @@ export function watchStuckPrs({
   }
 
   const dispatched = [];
-  let resolvedRepo = repo;
   for (const c of toDispatch) {
     const base = {
       num: c.num, stage: c.stage, minutesSince: c.minutesSince, thresholdMinutes: c.thresholdMinutes,
@@ -242,9 +267,6 @@ export function watchStuckPrs({
     let markerPosted = false;
     try {
       if (resolvedRepo == null) resolvedRepo = provider.currentRepo();
-      // Before the marker: a request that is not ours gets no comment.
-      const owner = readOwner({ pr: c.num, repo: resolvedRepo });
-      if (owner !== 'ours') { results.push({ ...base, skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' }); continue; }
       const { sessionSlug } = planInspectDispatch({ pr: c.num, repo: resolvedRepo });
       provider.postComment(resolvedRepo, c.num, buildStuckDispatchComment({
         stage: c.stage, minutesSince: c.minutesSince, thresholdMinutes: c.thresholdMinutes,

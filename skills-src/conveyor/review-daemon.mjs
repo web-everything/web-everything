@@ -103,7 +103,7 @@ import { diskFloorAdmission } from '../../scripts/lib/disk-floor.mjs';
 import { pidAlive } from '../../scripts/lib/pid-alive.mjs';
 import { sampleHost } from '../../scripts/lib/host-sample.mjs';
 import { DEFAULT_MAX_REVIEW_DISPATCH_PER_TICK, loadHostOverloadSettings } from '../../scripts/lib/host-overload-settings.mjs';
-import { runRedTeamOnSkip } from '../../scripts/lib/review-red-team-on-skip.mjs';
+import { runRedTeamOnSkip, ownRequestsOnly } from '../../scripts/lib/review-red-team-on-skip.mjs';
 import { createRedTeamFeed } from '../../scripts/lib/red-team-feed.mjs';
 import { createRedTeamDispatchQueue, loadRedTeamQueueFloor, raiseReviewStartsPerTick, runWithRedTeamQueue, readLiveRedTeamPr } from '../../scripts/lib/red-team-dispatch-queue.mjs';
 import { syncResultOnHeadLabels } from '../../scripts/lib/red-team-result-label-sync.mjs';
@@ -1634,7 +1634,10 @@ export function cliReviewTickOpts({ log = console, factCache = null, listCommand
       return options.redTeamOnSkip({ repo, plan: { ...plan, dispatch: [], refusals }, rawPrs,
         inventoryComplete: false, capacity, paused: false });
     },
-    redTeamOnSkip: o => {
+    redTeamOnSkip: listed => {
+      // Before the label repair, gate catch-up, audit, feed and queue below: each sees only our own requests.
+      const o = { ...listed, ...ownRequestsOnly({ repo: listed.repo, plan: listed.plan, rawPrs: listed.rawPrs,
+        log: line => log.error(line) }) };
       let rawPrs = o.rawPrs;
       try {
         ({ rawPrs } = syncResultOnHeadLabels({ repo: o.repo, refusals: o.plan?.refusals,

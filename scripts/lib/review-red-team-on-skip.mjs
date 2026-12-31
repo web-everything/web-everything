@@ -28,6 +28,7 @@ import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { isRealHead, safeErrorText, settleRedTeamSkip, noWayInStillHolds, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
 import { PreStartDispatchRefusalError } from './main-staleness.mjs';
 import { runGhSync } from './gh-throttle.mjs';
+import { requestOwner, OWN_REQUESTS_ONLY } from './our-account.mjs';
 import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId,
   POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -1295,6 +1296,30 @@ export function settlePendingFor({ provider, env = process.env } = {}) {
   };
 }
 
+/**
+ * Recovery settles, labels and dispatches, so it sees only our own requests. The owner is the reader's stamp on the
+ * row, else what the row's own facts say. Another request, or one whose owner was not read, is dropped from the rows
+ * and the refusals, with one line for a person; the next pass reads again. Nothing dropped: the inputs are returned as
+ * they are.
+ */
+export function ownRequestsOnly({ repo, plan, rawPrs, log = () => {} }) {
+  if (!Array.isArray(rawPrs)) return { plan, rawPrs };
+  const held = new Map();
+  for (const pr of rawPrs) {
+    const owner = pr?.requestOwner ?? requestOwner(pr);
+    if (owner !== 'ours') held.set(Number(pr?.number), { owner, pr });
+  }
+  if (!held.size) return { plan, rawPrs };
+  for (const [number, { owner, pr }] of held) {
+    const pending = (Array.isArray(pr?.labels) ? pr.labels : []).some(l => (typeof l === 'string' ? l : l?.name) === 'red-team:pending');
+    if (pending || (plan?.refusals ?? []).some(r => r?.kind === 'already-reviewed-head' && Number(r.prNumber) === number)) {
+      log(`review-daemon: ${repo}#${number} red-team recovery not run — ${owner === 'unknown' ? 'whose request this is could not be read' : OWN_REQUESTS_ONLY}`);
+    }
+  }
+  return { rawPrs: rawPrs.filter(pr => !held.has(Number(pr?.number))),
+    plan: plan && { ...plan, refusals: (plan.refusals ?? []).filter(r => !held.has(Number(r?.prNumber))) } };
+}
+
 const hasReviewCapacity = capacity => capacity?.lanes > 0
   && (!capacity.budget || capacity.budget.left > 0)
   && (capacity.remainingStarts == null || capacity.remainingStarts > 0);
@@ -1309,7 +1334,7 @@ export const carriedCheckPublisher = ({ repo, env = process.env, run = runGhSync
  * `capacity.remainingStarts` caps starts after ordinary dispatches; `capacity.take()` consumes one shared
  * host start on success or an unknown outcome. Both are optional for standalone callers.
  */
-export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log = () => {}, dryRun = false,
+export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, capacity, dispatch, log = () => {}, dryRun = false,
   env = process.env, setting,
   readEvidence = readDrainRedTeamEvidence, readStatus = readRedTeamStatus,
   readCarry = key => readRedTeamCarry({ ...key, env }),
@@ -1317,16 +1342,16 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
   readReviews, readCompleteReviews,
   // Test defaults use the supplied fixture without external IO. Race tests inject live readers.
   provider = isUnderTest() || isUnderTest(env) ? {
-    readPrState: (_repo, pr) => rawPrs?.find(raw => Number(raw.number) === Number(pr)),
+    readPrState: (_repo, pr) => listedPrs?.find(raw => Number(raw.number) === Number(pr)),
     setLabels: () => {}, ensureLabel: () => {},
   } : createGhProvider({ exec: (args, options) => runGhSync(args,
     { ...options, env, encoding: 'utf8', timeout: 60_000 }) }),
   readComments = ({ repo, pr }) => isUnderTest() || isUnderTest(env)
-    ? rawPrs?.find(raw => Number(raw.number) === Number(pr))?.comments
+    ? listedPrs?.find(raw => Number(raw.number) === Number(pr))?.comments
     : readCompletePrComments(Number(pr), { repo,
       exec: (_file, args, options) => runGhSync(args, { ...options, env }) }),
   readHeadFiles = key => isUnderTest() || isUnderTest(env)
-    ? rawPrs?.find(raw => Number(raw.number) === Number(key.number))?.netFiles
+    ? listedPrs?.find(raw => Number(raw.number) === Number(key.number))?.netFiles
     : readBacklogOnlyNetFiles(key),
   exec = execFileSync, cwd = process.cwd(), mainRef = 'origin/main',
   proveMove = move => proveCardOnlyHeadMove({ ...move, exec, cwd, mainRef }),
@@ -1390,6 +1415,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
   };
   const note = line => { try { log(safeLine(line)); } catch { /* diagnostic only */ } };
   try {
+    const { plan, rawPrs } = ownRequestsOnly({ repo, plan: listedPlan, rawPrs: listedPrs, log: note });
     const at = now();
     const resolved = setting ?? resolveReviewRedTeamOnSkip({ env, log: note }).value;
     const mergeCarry = mergeOnlyCarry ?? resolveMergeOnlyCarry({ env }), rebaseCarry = carryAcrossRebase ?? resolveCarryAcrossRebase({ env });

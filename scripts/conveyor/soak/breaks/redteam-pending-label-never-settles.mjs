@@ -46,7 +46,7 @@ export default {
       const unfinished = { ok: false, reason: 'review-unfinished' };
       const replay = (name, over = {}) => {
         const calls = { pending: [], sync: [], escalate: [], dispatch: [], settle: [] };
-        const raw = { number: pr, state: 'OPEN', headRefOid: head,
+        const raw = { number: pr, state: 'OPEN', headRefOid: head, requestOwner: 'ours',
           labels: ['review:accepted', 'red-team:pending'], comments: [accept], reviews: [], ...over.raw };
         const out = runRedTeamOnSkip({ repo, env: {},
           plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }] }, rawPrs: [raw],

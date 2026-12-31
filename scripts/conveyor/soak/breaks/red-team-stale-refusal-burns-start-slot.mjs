@@ -33,7 +33,7 @@ export default {
       const lastDispatch = new Map(), logs = [], attempts = [];
       let at = 2_000_000, takes = 0;
       const capacity = { lanes: 1, budget: { left: 1 }, remainingStarts: 1, take: () => { takes++; } };
-      const raw = { number: pr, headRefOid: head, state: 'OPEN',
+      const raw = { number: pr, headRefOid: head, state: 'OPEN', requestOwner: 'ours',
         labels: ['review:accepted', 'red-team:pending'], reviews: [],
         comments: [{ author: { login: 'web-everything' },
           body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->` }] };

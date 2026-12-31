@@ -37,7 +37,7 @@ export default {
       app: { id: 15368, slug: 'github-actions' }, check_suite: { id: suite }, status: 'completed', conclusion,
       actions: { runId: 700, attempt: id === 101 ? 1 : 2 },
       completed_at: id === 101 ? '2026-10-13T11:59:00Z' : '2026-10-13T12:01:00Z' });
-    const pr = { number: 5981, headRefOid: head, headRefName: 'lane/r123-auto-proceed', baseRefName: 'main',
+    const pr = { number: 5981, headRefOid: head, headRefName: 'lane/r123-auto-proceed', baseRefName: 'main', requestOwner: 'ours',
       rowsComplete: true, rowsHead: head,
       labels: [], files: [], body: '', comments,
       statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] };

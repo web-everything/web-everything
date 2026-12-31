@@ -343,6 +343,13 @@ describe('checkStackBeforeReview', () => {
     });
     return { out, calls };
   };
+  it.each([['not-ours', 'not-our-request'], ['unknown', 'owner-unread']])('writes no carried accept when the owner answer is %s', (owner, code) => {
+    const asked = [];
+    const { out, calls } = probe({ base: null, comments: [comment()], readOwner: o => { asked.push(o.pr); return owner; } });
+    expect(out.skipped).toBe(code);
+    expect(asked).toEqual([4631]);
+    expect(calls.carry).toEqual([]);
+  });
   it('returns and logs the stack base when no accept has been recorded', () => {
     const { out, calls } = probe();
     expect(out).toEqual({ base: STACK });

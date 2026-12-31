@@ -71,6 +71,27 @@ it('CLI catches up gates after label repair, before capacity recovery, and survi
   } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
 });
 
+it('CLI hands label repair, gate catch-up and the queue only our own requests', () => {
+  const repo = 'web-everything/web-everything';
+  const row = (number, requestOwner) => ({ number, headRefOid: String(number).padStart(40, '0'), requestOwner, labels: [], comments: [] });
+  const rawPrs = [row(7001, 'ours'), row(7002, 'not-ours')];
+  const refusals = rawPrs.map(pr => ({ kind: 'already-reviewed-head', prNumber: pr.number, headSha: pr.headRefOid }));
+  const labels = vi.spyOn(resultLabelSync, 'syncResultOnHeadLabels').mockImplementation(input => ({ rawPrs: input.rawPrs }));
+  const gate = vi.spyOn(gateCatchUp, 'runGateCatchUp').mockReturnValue(undefined);
+  const recovery = vi.spyOn(redTeamRecovery, 'runRedTeamOnSkip').mockReturnValue({ dispatched: [] });
+  vi.stubEnv('WE_RED_TEAM_QUEUE_FILE', QUEUE_FILE);
+  try {
+    const production = cliReviewTickOpts({ readLivePr: livePrReader(rawPrs), log: { error: vi.fn() } });
+    production.redTeamOnSkip({ repo, plan: { refusals }, rawPrs, lastDispatch: new Map(),
+      capacity: { lanes: 2, budget: { left: 2 }, remainingStarts: 2, take: vi.fn() }, paused: false });
+    const numbers = input => [input.rawPrs.map(pr => pr.number), (input.refusals ?? input.plan.refusals).map(r => r.prNumber)];
+    expect(numbers(labels.mock.calls[0][0])).toEqual([[7001], [7001]]);
+    expect(numbers(gate.mock.calls[0][0])).toEqual([[7001], [7001]]);
+    expect(numbers(recovery.mock.calls[0][0])).toEqual([[7001], [7001]]);
+    expect(readQueueFile() ?? '').not.toContain('7002');
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+
 /** Mocks evidence for N owed PRs (heads derived per PR) and returns the owed plan/rawPrs. */
 function owedPrs(repo, prs) {
   const head = pr => String(pr).padStart(40, '0');

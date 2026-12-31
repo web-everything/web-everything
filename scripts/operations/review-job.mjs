@@ -109,7 +109,7 @@ import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { RED_TEAM_STATUS_LABEL_META } from '../lib/red-team-status-label-meta.mjs';
 import { publishAttention } from './needs-you-feed.mjs';
-import { readRequestOwner } from '../lib/request-owner-io.mjs';
+import { readRequestOwner, defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 
 import { randomUUID } from 'node:crypto';
@@ -2289,6 +2289,7 @@ export function checkStackBeforeReview({ pr, repo, strict = false, root = REPO_R
   mainText = (pin) => mainNetDiffText(pin, { root }),
   readBottom = (marker) => readBottomLanded({ marker, repo, root }),
   carry = (n, decision) => carryStackAccept({ pr: n, repo, root, env, decision }),
+  readOwner = defaultReadOwner(),
   log = (line) => writeLineSync(2, line) } = {}) {
   if (!resolveStackAwareReview(env) || repoKeyForSlug(repo) !== 'we') return { base: null };
   const base = readStack(pr);
@@ -2319,6 +2320,13 @@ export function checkStackBeforeReview({ pr, repo, strict = false, root = REPO_R
   if (decision.action === 'review' && decision.why) log(`review-job: ${repo}#${pr} ${decision.why} — reviewing as usual`);
   if (decision.action === 'held') return { base, skipped: decision.why };
   if (decision.action === 'carry') {
+    // The carry writes an accept, so it asks whose request this is right before writing. Not ours: nothing is
+    // written and nothing is dispatched; the next pass reads again.
+    const owner = readOwner({ pr: Number(pr), repo, cwd: root });
+    if (owner !== 'ours') {
+      log(`review-job: ${repo}#${pr} stack accept not carried — ${owner === 'unknown' ? 'whose request this is could not be read' : OWN_REQUESTS_ONLY}`);
+      return { base, skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' };
+    }
     const done = carry(pr, { ...decision, head: thread.headRefOid, fingerprint: mainFingerprint });
     if (done?.ok) { log(`review-job: ${repo}#${pr} ${decision.why} — accept carried forward`); return { base, skipped: decision.why }; }
     if (strict) throw Error('stack accept carry failed');

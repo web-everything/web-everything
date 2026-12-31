@@ -43,6 +43,8 @@ import {
 import { readVerifyMarker, verifyGateDecision } from '../lib/lane-verify.mjs';
 import { computeWorkingTreeHash } from '../lib/verify-lane-gate.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 import { laneGitConfigArgs, laneGitHardeningEnv, laneFilterDrivers, LANE_CONFIG_LIST_ARGS } from '../lib/lane-git-hardening.mjs';
 import { defaultPoolRoot } from '../lib/lane-pool-paths.mjs';
 import { readFixDispatchClaim } from './fix-claim-store.mjs';
@@ -569,6 +571,7 @@ async function ciRedStillFailing({ io, record, limits }) {
 export async function runAwaitVerifyPass({
   io, nowMs = Date.now(), ttlMs = resolveAwaitVerifyTtlMs(), limits = AWAIT_VERIFY_LIMITS, allowResume = true,
   resumedUnclearable = UNCLEARABLE_DONE, pushPolicy = null, retryPolicy = null, loggedPolicyLine = LOGGED_POLICY_LINE,
+  readOwner = io.readOwner ?? defaultReadOwner(),
 } = {}) {
   const rows = [];
   const timing = io.fixTimingPolicy?.();
@@ -643,6 +646,21 @@ export async function runAwaitVerifyPass({
         row.result = `${row.result ? `${row.result}; ` : ''}persist-failed`;
         return false;
       };
+      // Whose request it is: asked at most once per record per pass, before its first push or resume. A delivery or
+      // prepare wait has no request. Not ours: the wait is cleared. Not read: it is kept, nothing is counted against it,
+      // and the next pass reads again.
+      let owner = null;
+      const notCleared = () => {
+        if (isNoPushRecord(record)) return false;
+        if (owner === null) {
+          owner = readOwner({ pr: record.pr, repo: record.repo });
+          if (owner !== 'ours') {
+            if (owner === 'not-ours' && io.clearRecord(key, record)?.cleared === false) resumedUnclearable.add(`${key}|${record.requestedAt}`);
+            row.result = `${row.result ? `${row.result}; ` : ''}${owner === 'unknown' ? 'owner-unread: whose request this is could not be read; wait kept' : `not-our-request: wait cleared. ${OWN_REQUESTS_ONLY}`}`;
+          }
+        }
+        return owner !== 'ours';
+      };
       let earlyOwed = !(record?.infraRetry?.scheduled && d.action === 'wait') && isEarlyPushOwed({ record, decision: d, policy, limits });
       const ciReadiness = earlyOwed || d.action === 'push'
         ? await previousCiPushGate({ io, record, nowMs, policy: timing, persist }) : null;
@@ -676,7 +694,10 @@ export async function runAwaitVerifyPass({
       // Keep processing local verify recovery while an early push is held by CI.
       // A handoff marker records intent. Its pending resume blocks early pushes until delivery
       // completes and the fixer re-marks, including on ticks after a busy/paused/failed resume.
-      if (earlyOwed && ciReadiness?.action !== 'wait' && !record.pendingResume) {
+      const earlyDue = earlyOwed && ciReadiness?.action !== 'wait' && !record.pendingResume;
+      if (earlyDue && notCleared()) {
+        if (owner === 'not-ours') { rows.push(row); continue; }
+      } else if (earlyDue) {
         const early = runEarlyPush({ io, record, nowMs, policy, persist: (next) => (io.writeRecord(next)?.ok === true ? ((record = next), true) : false) });
         // `record` now carries `earlyPush`; the rest of this record's handling keeps it.
         if (early) rows.push({ key, pr: record.pr, repo: record.repo, sha: record.sha, ...early });
@@ -836,6 +857,7 @@ export async function runAwaitVerifyPass({
         if (gate.hold && !gate.overdue) { holdHandBack(row, record, gate, persist, nowMs); rows.push(row); continue; }
         const srOverdue = gate.overdue;
         const srNote = gate.note;
+        if (notCleared()) { rows.push(row); continue; }
         const attempt = record.pushRetries ?? 0;
         if (!persist({ ...record, pushRetries: attempt + 1 })) { rows.push(row); continue; }
         const pushed = d.skipPush ? { ok: true, upToDate: true }
@@ -884,6 +906,7 @@ export async function runAwaitVerifyPass({
         rows.push(row); continue;
       }
       if (isSessionBusy(session)) { row.result = row.result ?? 'session-busy'; rows.push(row); continue; }
+      if (notCleared()) { rows.push(row); continue; }
       const prompt = buildAwaitVerifyResumePrompt({
         kind: record.pendingResume.kind, record, marker: record.pendingResume.marker ?? marker, detail: record.pendingResume.detail,
       });

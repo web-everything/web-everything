@@ -187,7 +187,10 @@ describe('each program asks again at its start', () => {
 
   it('repair', () => {
     const spawnAgent = vi.fn();
-    expect(dispatchFix(planned, { readOwner: notOurs, spawnAgent }).reason).toBe('not-our-request');
+    const out = dispatchFix(planned, { readOwner: notOurs, spawnAgent });
+    expect(out).toMatchObject({ refused: true, notStarted: true, outcome: 'not-our-request' });
+    expect(out.reason).toContain('our own accounts');
+    expect(out.held).toBeUndefined();
     expect(spawnAgent).not.toHaveBeenCalled();
   });
   it('repair resume', () => {
@@ -249,7 +252,7 @@ describe('each program asks again at its start', () => {
       }
       // An ordinary request asks with the marker set and every launcher stubbed.
       const spawnAgent = vi.fn(), stubbed = { spawnAgent, executorDecision: direct, wrapFix: false };
-      expect(dispatchFix(planned, { readOwner: asked(), ...stubbed }).reason).toBe('not-our-request');
+      expect(dispatchFix(planned, { readOwner: asked(), ...stubbed }).outcome).toBe('not-our-request');
       expect(spawnAgent).not.toHaveBeenCalled();
       readOwner = asked();
       await dispatchCiHeal(sentinel, { readOwner, pollAttempts: () => [] });
@@ -334,7 +337,7 @@ describe('an unread owner starts nothing, with each program\'s own reader', () =
 
   it('repair', () => {
     const spawnAgent = vi.fn(), acquireClaim = vi.fn(() => ({ ok: false }));
-    expect(dispatchFix(planned, { spawnAgent, acquireClaim }).reason).toBe('owner-unread');
+    expect(dispatchFix(planned, { spawnAgent, acquireClaim }).outcome).toBe('owner-unread');
     expect(spawnAgent).not.toHaveBeenCalled();
     expect(acquireClaim).not.toHaveBeenCalled();
   });

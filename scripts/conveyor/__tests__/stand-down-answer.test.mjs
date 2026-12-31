@@ -786,7 +786,8 @@ describe('explicit no-code-owed ceremony', () => {
     ['a newer verdict', [...comments, trusted('🔁 review — changes requested', 'IC_verdict')]],
     ['an already honoured answer', [begin, stop, rearm(stop.id)]],
     ['a malformed claim', [{ ...begin, body: begin.body.replace(HEAD.slice(0, 9), 'unreadable') }, stop]],
-    ['an untrusted stand-down', [begin, { ...stop, author: { login: 'outsider' }, viewerDidAuthor: true }]],
+    // The account is named on the row, so nothing is looked up: another account's number is refused despite the flag.
+    ['an untrusted stand-down', [begin, { ...stop, author: { login: 'outsider', __typename: 'User', databaseId: 1 }, viewerDidAuthor: true }]],
     ['the plain waiver cap', comments, false],
   ])('CLI and guard both refuse %s before a write', (_name, thread, noCodeOwed = true) => {
     const candidate = { standDownId: thread.at(-1).id, disposition: 'rearm-review', noCodeOwed };

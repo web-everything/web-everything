@@ -200,7 +200,7 @@ export default {
         };
         const tick = () => runRedTeamOnSkip({ repo, env: daemonEnv,
           plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }] },
-          rawPrs: [{ number: pr, headRefOid: head, comments, labels: ['review:accepted'], reviews: [] }],
+          rawPrs: [{ number: pr, headRefOid: head, comments, labels: ['review:accepted'], reviews: [], requestOwner: 'ours' }],
           readWitness, readEvidence, readStatus: () => evidence.readRedTeamStatus(key),
           setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map(),
           capacity: { lanes: 1 }, settle, syncLabels: () => {},

@@ -397,6 +397,13 @@ export function withRestAuthors(rows, { readOnly = false, repo, readRest = ghRes
   loadAuthors();
   const startedAt = now();
   let lookups = 0;
+  let unreadable = null;
+  // One author that cannot be read leaves that row marked (the planner holds it) and the rest of the list goes on.
+  // When no row at all has an author, the read itself fails, as before.
+  const withoutAuthor = (pr, error) => {
+    unreadable = error;
+    return { ...pr, authorUnreadable: true, requestOwner: 'unknown' };
+  };
   const out = rows.map(pr => {
     if (pr?.author || !Number.isInteger(pr?.number)) return pr;
     const key = `${repo}#${pr.number}`;
@@ -411,15 +418,19 @@ export function withRestAuthors(rows, { readOnly = false, repo, readRest = ghRes
         // A gh SLOT throttle (no slot within the wait, not a server failure) defers the WHOLE read: never accept the row
         // without its author, never hard-fail — the tick retries next time. A genuine 4xx / missing login still fails closed.
         if (isGhThrottled(cause) || isGhCallTimeout(cause)) throw Object.assign(new Error(`author lookup of ${key} throttled or timed out — deferring the read`, { cause }), { authorLookupDeferred: true });
-        throw Object.assign(new Error(`author of ${key} unreadable — refusing to accept the row without it`, { cause }), { code: 'pr-author-unreadable', stderr: cause?.stderr });
+        return withoutAuthor(pr, Object.assign(new Error(`author of ${key} unreadable — refusing to accept the row without it`, { cause }), { code: 'pr-author-unreadable', stderr: cause?.stderr }));
       }
-      if (!u?.login) throw Object.assign(new Error(`author of ${key} missing from the REST response — refusing to accept the row without it`), { code: 'pr-author-unreadable' });
+      if (!u?.login) return withoutAuthor(pr, Object.assign(new Error(`author of ${key} missing from the REST response — refusing to accept the row without it`), { code: 'pr-author-unreadable' }));
       authorByPr.set(key, { login: u.login, is_bot: u.type === 'Bot', ...(typeof u.type === 'string' && typeof u.id === 'number' ? { type: u.type, id: u.id } : {}) });
       if (!readOnly) saveAuthors();
     }
     const author = authorByPr.get(key);
     return { ...pr, author };
   });
+  if (unreadable) {
+    if (!out.some(pr => pr?.author)) throw unreadable;
+    for (const pr of out) if (pr?.authorUnreadable) console.error(`reconcile-pass: ${repo}#${pr.number} held: its author could not be read; the next pass reads again`);
+  }
   for (const flag of ['sampled', 'discoveryIncomplete']) if (rows[flag] === true) Object.defineProperty(out, flag, { value: true }); // .map drops non-enumerable flags
   return out;
 }
@@ -442,6 +453,8 @@ export function stampRequestOwner(rows, o) {
   };
   const out = rows.map(row => {
     let pr = row;
+    // The list read of this same pass already found this author unreadable: not asked twice.
+    if (pr?.authorUnreadable) return { ...pr, requestOwner: 'unknown' };
     // The rows of a shared list carry no account facts; a failed or over-budget read leaves such a row unknown.
     if (!accountFacts(pr)) {
       const before = lookups;
@@ -1961,13 +1974,17 @@ export function runReconcilePass({ owedFixIo,
   const covered = hydrated.prs.filter(pr => pr.rowsComplete === true && pr.rowsHead === pr.headRefOid).length;
   console.error(`check-evidence-coverage: ${covered}/${hydrated.prs.length} PRs rowsComplete===true && rowsHead===headRefOid`);
   // Evidence is applied before every downstream CI reader, including main-red attribution.
-  const answerablePrs = skipStandDownPrs ? hydrated.prs.filter(pr => !skipStandDownPrs(pr)) : hydrated.prs;
+  // An automatic answer releases a hold, so only a confirmed own request is offered one (the planner's own reading of
+  // the owner). The others stay in the list unchanged, and the planner still reports the refusal.
+  const answerable = pr => (pr?.requestOwner ?? requestOwner(pr)) === 'ours' && !skipStandDownPrs?.(pr);
+  const offered = hydrated.prs.filter(answerable);
+  const answerablePrs = offered.length === hydrated.prs.length ? hydrated.prs : offered;
   const answeredPrs = !readOnly && allowStandDownAutoProceed === true ? enrichStandDownAutoProceed(answerablePrs, {
     repo: CONSTELLATION_REPOS[repoKey].slug, requiredChecks, defaultBranch, env,
   }) : answerablePrs;
   const answeredByNumber = new Map(answeredPrs.map(pr => [pr.number, pr]));
-  const autoProceedPrs = skipStandDownPrs
-    ? hydrated.prs.map(pr => answeredByNumber.get(pr.number) ?? pr) : answeredPrs;
+  const autoProceedPrs = answerablePrs === hydrated.prs
+    ? answeredPrs : hydrated.prs.map(pr => answeredByNumber.get(pr.number) ?? pr);
   let holdPrs = autoProceedPrs;
   try {
     holdPrs = excuseMergeGateHolds(autoProceedPrs, {

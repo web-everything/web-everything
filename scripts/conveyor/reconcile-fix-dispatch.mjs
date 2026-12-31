@@ -1855,7 +1855,9 @@ export function dispatchFix(planned, {
     && (!wrapFix || launchWrapped !== launchWrappedClaudeWorker);
   const owner = smokeStub ? 'ours' : readOwner({ pr: planned.pr, repo });
   if (owner !== 'ours') {
-    return { held: true, reason: owner === 'unknown' ? 'owner-unread' : 'not-our-request', heldBy: null,
+    const code = owner === 'unknown' ? 'owner-unread' : 'not-our-request';
+    return { refused: true, notStarted: true, outcome: code,
+      reason: `${code}: PR #${planned.pr} not launched. ${OWN_REQUESTS_ONLY}`,
       pr: planned.pr, itemNum: planned.itemNum, lane: planned.lane };
   }
 
