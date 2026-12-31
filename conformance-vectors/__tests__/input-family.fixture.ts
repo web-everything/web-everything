@@ -844,7 +844,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   };
   type Fit = 'start' | 'typed' | 'set' | 'attributes' | 'width' | 'typeface' | 'pull';
   /** Sets the height of the text area anew; a faulty part leaves some of the reasons out. */
-  const fit = (why: Fit) => {
+  const fitHeight = (why: Fit) => {
     if (!isArea) return;
     if (why === 'width' && is('keeps the height when the width changes')) return;
     if (why === 'typeface' && is('keeps the height when the typeface arrives')) return;
@@ -1684,7 +1684,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     return true;
   };
 
-  fit('start');
+  fitHeight('start');
 
   /** Why the height of a text area is set anew after a step. */
   const reasons: Record<string, Fit> = {
@@ -1702,7 +1702,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
         if (isSelect) take(readerPick);
         else content = readerPick;
       }
-      fit(reasons[step.do] ?? 'typed');
+      fitHeight(reasons[step.do] ?? 'typed');
       if (is('warns at once about a value that is not there')) warn();
     },
     endOfTurn: () => {
