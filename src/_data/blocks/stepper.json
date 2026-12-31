@@ -3,7 +3,7 @@
   "name": "Stepper",
   "status": "active",
   "type": "Component",
-  "summary": "The steps of a flow, one at a time, in the page's order. The page's own buttons move, each step is checked before it goes on, and the marks say where the reader is and what is done.",
+  "summary": "The steps of a flow, one at a time, in the page's order. The page's own buttons move, each step is checked before it goes on, and the marks say where the reader is and what is done. This description is that of the `we-stepper` element; `StepperOptions` in `@webeverything/contracts/stepper`, with its live region and `stepLabel`, is a separate, earlier interface.",
   "implementedBy": "@frontierui/blocks/stepper/index.ts",
   "exports": [
     "StepperElement",

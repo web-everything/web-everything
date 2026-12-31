@@ -144,6 +144,12 @@ case names are short for `notification/region/<name>`.
 | gives an error the short time without a duration | `danger-stays-as-long-as-an-error` | `shownEach` |
 | says a danger politely | `danger-is-error` | `said` |
 | gives a danger the short time | `danger-stays-as-long-as-an-error` | `shownEach` |
+| makes a new one wait at a limit of one | `limit-not-a-whole-number` | `shown` `events` |
+| makes a new one wait at a limit of one | `limit-of-zero` | `shown` `events` |
+| makes a new one wait at a limit of one | `limit-below-zero` | `shown` `events` |
+| replaces without an event | `limit-not-a-whole-number` | `events` |
+| replaces without an event | `limit-of-zero` | `events` |
+| replaces without an event | `limit-below-zero` | `events` |
 
 ## Running them against an implementation
 

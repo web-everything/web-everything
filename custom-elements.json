@@ -6024,7 +6024,7 @@
         {
           "kind": "class",
           "name": "PaginationElement",
-          "description": "Previous and next with the range of the records shown, and page numbers with shortening when the total is known. The part changes nothing by itself: a press asks the host for a page with `page-change`, or, with `param`, the controls are links. The paged form of the Collection Operations `page` stage.",
+          "description": "Previous and next with the range of the records shown, and page numbers with shortening when the total is known. The part changes nothing by itself: a press asks the host for a page with `page-change`, or, with `param`, the controls are links. The paged form of the Collection Operations `page` stage. This description is that of the `we-pagination` element; the Pagination renderer contract (`PaginationOptions`, its example cases and the Pagination Playground) is a separate, earlier interface.",
           "customElement": true,
           "tagName": "we-pagination",
           "attributes": [
@@ -11158,7 +11158,7 @@
         {
           "kind": "class",
           "name": "StepperElement",
-          "description": "The steps of a flow, one at a time, in the page's order. The page's own buttons move, each step is checked before it goes on, and the marks say where the reader is and what is done.",
+          "description": "The steps of a flow, one at a time, in the page's order. The page's own buttons move, each step is checked before it goes on, and the marks say where the reader is and what is done. This description is that of the `we-stepper` element; `StepperOptions` in `@webeverything/contracts/stepper`, with its live region and `stepLabel`, is a separate, earlier interface.",
           "customElement": true,
           "tagName": "we-stepper",
           "attributes": [
