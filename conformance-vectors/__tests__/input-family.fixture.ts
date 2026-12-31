@@ -176,6 +176,13 @@ export const samples = [
   'tells the new value only when it is let go', 'moves the cursor to the end when the field becomes required',
   'writes the number anew when a limit changes', 'loses what is typed when it is switched off',
   'moves the cursor to the end when the type changes', 'takes a step below a millionth for none',
+  // the year 0000
+  'takes year 0000 for a year in a day', 'takes year 0000 for a year in a date and time',
+  // the number properties of a slider
+  'does not take min set as a property', 'does not take max set as a property',
+  'does not take step set as a property', 'gives no default where a number property has no setting',
+  'gives a number property as text', 'keeps what a number property gave first',
+  'sends events when a number property is set',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -222,6 +229,8 @@ type Step = {
   method?: 'focus' | 'select' | 'checkValidity' | 'reportValidity';
   valueText?: ValueWords | null;
   same?: boolean;
+  /** A slider: the number property that a `set` step sets in place of `value`. */
+  property?: 'min' | 'max' | 'step';
   value?: string | number;
   at?: number;
   of?: string[];
@@ -272,8 +281,11 @@ const spelled = (type: string, at: number) => {
 };
 /** The model knows the short spellings that the cases use, not every one that a platform takes. */
 const shaped = (type: string, text: string) => shapes[type]!.test(text);
-/** A day, a time or a moment that exists. */
-const wellFormed = (type: string, text: string) => shaped(type, text) && spelled(type, instant(type, text)) === text;
+/** Set for the faulty samples that take year 0000 for a year, in a day or in a date and time. */
+let yearZeroTaken: 'date' | 'datetime-local' | undefined;
+/** A day, a time or a moment that exists. There is no year 0000 for the platform's date fields; 0001 is the first. */
+const wellFormed = (type: string, text: string) => shaped(type, text) && spelled(type, instant(type, text)) === text
+  && !(type !== 'time' && text.startsWith('0000') && type !== yearZeroTaken);
 /** A time of day is counted in seconds, a day in days. */
 const units = (type: string, text: string) => instant(type, text) / (type === 'date' ? 86400000 : 1000);
 const epochs: Record<string, string> = { date: '1970-01-01', time: '00:00', 'datetime-local': '1970-01-01T00:00' };
@@ -695,7 +707,22 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     send('input');
     send('change');
   };
-  const applySlider = (step: Step) => {
+  /** What the properties `min`, `max` and `step` of a slider give. */
+  const numberProperties = (): Record<string, number | string | null> => Object.fromEntries(
+    ([['min', 0], ['max', 100], ['step', 1]] as const).map(([name, fallback]) => {
+      const got = num(name) ?? (is('gives no default where a number property has no setting') ? null : fallback);
+      return [name, got !== null && is('gives a number property as text') ? String(got) : got];
+    }),
+  );
+  const firstProperties = isSlider ? numberProperties() : null;
+  const applySlider = (asWritten: Step) => {
+    let step = asWritten;
+    if (step.do === 'set' && step.property !== undefined) {
+      /* The page sets `min`, `max` or `step`: it counts as that setting, and no event goes out. */
+      if (is(`does not take ${step.property} set as a property`)) return;
+      if (is('sends events when a number property is set')) bothSent();
+      step = { do: 'change', attributes: { [step.property]: String(step.value) } };
+    }
     const stopped = !usable() || (has('readonly') && is('lets readonly stop a slider'));
     if (step.do === 'key') {
       if (stopped || is('does not take the arrow keys')) return;
@@ -1552,6 +1579,8 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     requiredTold: requirable() && !is('does not tell that it is required'),
     requiredSeen: within(seenWords(), 'required'),
     value: value(),
+    numberProperties: is('keeps what a number property gave first') ? firstProperties
+      : isSlider ? numberProperties() : null,
     typed: content,
     caret,
     events: [...events],
@@ -1777,6 +1806,8 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   earlyYearsMoved = fault === 'takes a year before 100 for one of the nineteen hundreds';
+  yearZeroTaken = fault === 'takes year 0000 for a year in a day' ? 'date'
+    : fault === 'takes year 0000 for a year in a date and time' ? 'datetime-local' : undefined;
   const steps = vector.steps as unknown as Step[];
   const is = (sample: Sample) => fault === sample;
   const first = steps[0];

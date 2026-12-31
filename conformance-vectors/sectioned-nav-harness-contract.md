@@ -182,9 +182,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws no head at all | `a-press-opens-a-section` | `expanded` `shown` `told` `events` `openAtEvent` `aroundEvents` `cancelTook` |
 | draws no head at all | `a-press-closes-a-section` | `readings` `toldClosed` `shown` `told` `reached` `events` `openAtEvent` |
 | draws no head at all | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
-| draws no head at all | `enter-closes-a-section` | `toldClosed` `events` |
+| draws no head at all | `enter-closes-a-section` | `readings` `toldClosed` `shown` `told` `reached` `events` |
 | draws no head at all | `space-opens-a-section` | `expanded` `events` |
-| draws no head at all | `space-closes-a-section` | `toldClosed` `events` |
+| draws no head at all | `space-closes-a-section` | `readings` `toldClosed` `shown` `told` `reached` `events` |
 | draws no head at all | `two-presses-two-events` | `events` `openAtEvent` |
 | draws no head at all | `opening-one-leaves-the-others` | `expanded` `shown` `events` |
 | draws no head at all | `links-of-a-closed-section` | `shown` `told` `reached` |
@@ -300,8 +300,8 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | does not take open | `an-address-with-a-password` | `shown` `linked` |
 | does not take open | `a-link-without-an-address` | `shown` `linked` `reached` |
 | does not take open | `a-press-closes-a-section` | `readings` `expanded` `toldClosed` `shown` `told` `reached` `events` `openAtEvent` |
-| does not take open | `enter-closes-a-section` | `expanded` `toldClosed` `events` |
-| does not take open | `space-closes-a-section` | `expanded` `toldClosed` `events` |
+| does not take open | `enter-closes-a-section` | `readings` `expanded` `toldClosed` `shown` `told` `reached` `events` |
+| does not take open | `space-closes-a-section` | `readings` `expanded` `toldClosed` `shown` `told` `reached` `events` |
 | does not take open | `opening-one-leaves-the-others` | `expanded` `toldClosed` `shown` |
 | does not take open | `links-of-a-closed-section` | `shown` `told` `reached` |
 | does not take open | `escape-in-a-link` | `expanded` `focused` |
@@ -434,8 +434,8 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | cannot open a section | `opened-by-the-reader-and-the-page-says-closed` | `expanded` `shown` `events` |
 | cannot open a section | `sections-in-a-new-order` | `expanded` `shown` `events` |
 | cannot close a section | `a-press-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` `openAtEvent` |
-| cannot close a section | `enter-closes-a-section` | `expanded` `toldClosed` `events` |
-| cannot close a section | `space-closes-a-section` | `expanded` `toldClosed` `events` |
+| cannot close a section | `enter-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
+| cannot close a section | `space-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
 | cannot close a section | `two-presses-two-events` | `expanded` `events` `openAtEvent` |
 | cannot close a section | `the-present-page-moves-into-a-section-the-reader-closed` | `readings` `events` |
 | cannot close a section | `the-present-page-moves-within-a-closed-section` | `readings` `events` |
@@ -450,11 +450,11 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | takes only one press of a head | `the-present-page-moves-within-a-closed-section` | `currentTold` `headSays` `events` |
 | takes only one press of a head | `opening-again-ends-the-word` | `headSays` `expanded` |
 | ignores Enter on a head | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
-| ignores Enter on a head | `enter-closes-a-section` | `expanded` `toldClosed` `events` |
+| ignores Enter on a head | `enter-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
 | ignores Space on a head | `space-opens-a-section` | `expanded` `events` |
-| ignores Space on a head | `space-closes-a-section` | `expanded` `toldClosed` `events` |
+| ignores Space on a head | `space-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
 | turns over twice at Space | `space-opens-a-section` | `expanded` `events` |
-| turns over twice at Space | `space-closes-a-section` | `expanded` `toldClosed` `events` |
+| turns over twice at Space | `space-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
 | sends no event | `an-id-with-a-blank` | `events` |
 | sends no event | `a-press-opens-a-section` | `events` `openAtEvent` `aroundEvents` `cancelTook` |
 | sends no event | `a-press-closes-a-section` | `events` `openAtEvent` |
@@ -785,12 +785,22 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | does not tell whether a section is open | `without-open-a-section-starts-closed` | `toldClosed` |
 | says nothing about a section being closed | `without-open-a-section-starts-closed` | `toldClosed` |
 | says nothing about a section being closed | `a-press-closes-a-section` | `toldClosed` |
-| does not tell whether a section is open | `enter-closes-a-section` | `toldClosed` |
+| does not tell whether a section is open | `enter-closes-a-section` | `readings` `toldClosed` |
 | says nothing about a section being closed | `enter-closes-a-section` | `toldClosed` |
 | stops telling the state of a head that a key closed | `enter-closes-a-section` | `toldClosed` |
-| does not tell whether a section is open | `space-closes-a-section` | `toldClosed` |
+| does not tell whether a section is open | `space-closes-a-section` | `readings` `toldClosed` |
 | says nothing about a section being closed | `space-closes-a-section` | `toldClosed` |
 | stops telling the state of a head that a key closed | `space-closes-a-section` | `toldClosed` |
+| keeps the links of a closed section in sight | `enter-closes-a-section` | `shown` |
+| keeps the links of a closed section in sight | `space-closes-a-section` | `shown` |
+| keeps the links of a closed section told | `enter-closes-a-section` | `told` |
+| keeps the links of a closed section told | `space-closes-a-section` | `told` |
+| keeps the links of a closed section in the Tab order | `enter-closes-a-section` | `reached` |
+| keeps the links of a closed section in the Tab order | `space-closes-a-section` | `reached` |
+| keeps the links of a section that a key closed | `enter-closes-a-section` | `shown` `told` `reached` |
+| keeps the links of a section that a key closed | `space-closes-a-section` | `shown` `told` `reached` |
+| skips the heads with Tab | `enter-closes-a-section` | `reached` |
+| skips the heads with Tab | `space-closes-a-section` | `reached` |
 
 ## Running them against an implementation
 

@@ -42,7 +42,9 @@ platform's own control for several lines is meant. A **line** of its height is o
 - `pressLabel`: press the words of the label with a pointer.
 - `type`: the reader types that text where the cursor is, one key at a time, in the input.
 - `caret`: the reader puts the cursor after that many characters.
-- `set`: the page sets `value` to that, a number for a number field and a slider and a text for any other.
+- `set`: the page sets `value` to that, a number for a number field and a slider and a text for any other. Where
+  the step has `property` (`min`, `max` or `step`), the page sets that property of the slider to the number in
+  `value` instead, and `value` of the slider is not set.
 - `enter`: the reader puts a whole `value` into a date or time field as one act (such as picking it in the
   platform's own picker, or the driver's way of filling a field), which gives one `input` and then one `change`. A
   driver that can only type the parts one by one reports as incomplete a case that asks for `events`, or for what the
@@ -196,6 +198,7 @@ in the expected order, the entries for which the key holds.
 | `values` | what the page reads as `value` of each field, in their order |
 | `wrongFields` | the places (1, 2) of the fields that are told to be wrong |
 | `limits` | for each field in order, the `min` and the `max` that its input has; `null`: none |
+| `numberProperties` | for a slider, what the page reads from its properties `min`, `max` and `step`, under those names, each as the kind of value it is given (a number, a text or `null`); where the case also asks `limits`, `value` or `thumbAt`, those are read from what is drawn, not from these |
 | `answers` | for each `call` of `checkValidity` or `reportValidity`, in order, what it returned: `true` or `false`; `null`: the field has no such method or it returned neither |
 | `invalidEvents` | how many `invalid` events the page has heard on the field, or on anything inside it, since the start of the case. **Web only** |
 | `group` | the `name`, which is the accessible name of the group that holds the inputs, and `inputs`, the accessible names of the inputs inside that group, in order; `null`: the page made no group |
@@ -2042,6 +2045,140 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | loses what is typed when it is switched off | `datetime-disabled-later` | `value` |
 | moves the cursor to the end when the type changes | `type-changes-while-typing` | `caret` |
 | takes a step below a millionth for none | `a-very-small-step` | `value` |
+| sends events when the page sets the value | `slider-value-then-max-property-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-max-property-then-value-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-value-then-min-property-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-value-then-step-property-in-one-turn` | `events` |
+| does not show the value the page sets | `date-year-0000-as-property` | `warned` |
+| does not show the value the page sets | `datetime-year-0000-as-property` | `warned` |
+| does not show the value the page sets | `date-in-year-99` | `value` `typed` |
+| does not show the value the page sets | `slider-value-then-max-property-in-one-turn` | `value` `thumbAt` |
+| does not show the value the page sets | `slider-max-property-then-value-in-one-turn` | `value` `thumbAt` |
+| does not show the value the page sets | `slider-value-then-min-property-in-one-turn` | `value` `thumbAt` |
+| does not show the value the page sets | `slider-value-then-step-property-in-one-turn` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-min-set-as-a-property` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-max-set-as-a-property` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-step-set-as-a-property` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-value-then-max-property-in-one-turn` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-value-then-min-property-in-one-turn` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-value-then-step-property-in-one-turn` | `value` `thumbAt` |
+| reads an empty field as 0 | `date-year-0000-as-attribute` | `value` |
+| reads an empty field as 0 | `date-year-0000-as-property` | `value` |
+| reads an empty field as 0 | `datetime-year-0000-as-attribute` | `value` |
+| reads an empty field as 0 | `datetime-year-0000-as-property` | `value` |
+| keeps a text that is no day or time | `date-year-0000-as-attribute` | `value` `typed` |
+| keeps a text that is no day or time | `date-year-0000-as-property` | `value` `typed` |
+| keeps a text that is no day or time | `datetime-year-0000-as-attribute` | `value` `typed` |
+| keeps a text that is no day or time | `datetime-year-0000-as-property` | `value` `typed` |
+| does not warn about a text that is no day or time | `date-year-0000-as-attribute` | `warned` |
+| does not warn about a text that is no day or time | `date-year-0000-as-property` | `warned` |
+| does not warn about a text that is no day or time | `datetime-year-0000-as-attribute` | `warned` |
+| does not warn about a text that is no day or time | `datetime-year-0000-as-property` | `warned` |
+| reads a day as it is written on the screen | `date-max-in-year-0000` | `value` |
+| reads a day as it is written on the screen | `datetime-max-in-year-0000` | `value` |
+| reads a day as it is written on the screen | `date-in-year-1` | `value` |
+| reads a day as it is written on the screen | `date-in-year-99` | `value` |
+| reads a day as it is written on the screen | `datetime-in-year-1` | `value` |
+| does not take a limit that the page changes | `slider-number-properties-give-the-settings` | `readings` `numberProperties` |
+| does not take a limit that the page changes | `slider-min-set-as-a-property` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-max-set-as-a-property` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-value-then-max-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-max-property-then-value-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-value-then-min-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| draws the thumb away from the value | `slider-min-set-as-a-property` | `thumbAt` |
+| draws the thumb away from the value | `slider-max-set-as-a-property` | `thumbAt` |
+| draws the thumb away from the value | `slider-step-set-as-a-property` | `thumbAt` |
+| draws the thumb away from the value | `slider-value-then-max-property-in-one-turn` | `thumbAt` |
+| draws the thumb away from the value | `slider-max-property-then-value-in-one-turn` | `thumbAt` |
+| draws the thumb away from the value | `slider-value-then-min-property-in-one-turn` | `thumbAt` |
+| draws the thumb away from the value | `slider-value-then-step-property-in-one-turn` | `thumbAt` |
+| reads the value of a slider as text | `slider-number-properties-without-settings` | `value` |
+| reads the value of a slider as text | `slider-min-set-as-a-property` | `readings` `value` |
+| reads the value of a slider as text | `slider-max-set-as-a-property` | `readings` `value` |
+| reads the value of a slider as text | `slider-step-set-as-a-property` | `readings` `value` |
+| reads the value of a slider as text | `slider-value-then-max-property-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-max-property-then-value-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-value-then-min-property-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-value-then-step-property-in-one-turn` | `readings` `value` |
+| starts a slider without a value at its min | `slider-number-properties-without-settings` | `value` |
+| keeps a value outside the limits | `slider-min-set-as-a-property` | `value` |
+| keeps a value outside the limits | `slider-max-set-as-a-property` | `value` |
+| keeps a value between two steps | `slider-step-set-as-a-property` | `value` |
+| cuts a value to the limit of before | `slider-value-then-max-property-in-one-turn` | `value` `thumbAt` |
+| cuts a value to the limit of before | `slider-value-then-min-property-in-one-turn` | `value` `thumbAt` |
+| cuts a value to the limit of before | `slider-value-then-step-property-in-one-turn` | `value` |
+| sends events when the page changes a limit | `slider-number-properties-give-the-settings` | `events` |
+| sends events when the page changes a limit | `slider-min-set-as-a-property` | `events` |
+| sends events when the page changes a limit | `slider-max-set-as-a-property` | `events` |
+| sends events when the page changes a limit | `slider-value-then-max-property-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-max-property-then-value-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-value-then-min-property-in-one-turn` | `events` |
+| moves the value to the end when max grows | `slider-value-then-max-property-in-one-turn` | `value` `thumbAt` |
+| keeps a value above a max that falls | `slider-max-set-as-a-property` | `value` |
+| starts in the middle again when a limit changes | `slider-min-set-as-a-property` | `value` `thumbAt` |
+| starts in the middle again when a limit changes | `slider-max-set-as-a-property` | `value` `thumbAt` |
+| starts in the middle again when a limit changes | `slider-value-then-max-property-in-one-turn` | `value` `thumbAt` |
+| starts in the middle again when a limit changes | `slider-value-then-min-property-in-one-turn` | `value` `thumbAt` |
+| keeps a day or time that does not exist | `date-year-0000-as-attribute` | `value` `typed` `warned` |
+| keeps a day or time that does not exist | `date-year-0000-as-property` | `value` `typed` `warned` |
+| keeps a day or time that does not exist | `datetime-year-0000-as-attribute` | `value` `typed` `warned` |
+| keeps a day or time that does not exist | `datetime-year-0000-as-property` | `value` `typed` `warned` |
+| rolls a day or time that does not exist over | `date-year-0000-as-attribute` | `value` `typed` `warned` |
+| rolls a day or time that does not exist over | `date-year-0000-as-property` | `value` `typed` `warned` |
+| rolls a day or time that does not exist over | `datetime-year-0000-as-attribute` | `value` `typed` `warned` |
+| rolls a day or time that does not exist over | `datetime-year-0000-as-property` | `value` `typed` `warned` |
+| compares a limit that does not exist as text | `date-max-in-year-0000` | `invalid` `valid` `checkPasses` |
+| compares a limit that does not exist as text | `datetime-max-in-year-0000` | `invalid` `valid` `checkPasses` |
+| rolls a limit that does not exist over | `date-max-in-year-0000` | `invalid` `valid` `checkPasses` |
+| rolls a limit that does not exist over | `datetime-max-in-year-0000` | `invalid` `valid` `checkPasses` |
+| takes a year before 100 for one of the nineteen hundreds | `date-in-year-1` | `value` `typed` `warned` |
+| takes a year before 100 for one of the nineteen hundreds | `date-in-year-99` | `value` `typed` `warned` |
+| takes a year before 100 for one of the nineteen hundreds | `datetime-in-year-1` | `value` `typed` `warned` |
+| keeps the place of the thumb when min falls | `slider-value-then-min-property-in-one-turn` | `value` `thumbAt` |
+| takes year 0000 for a year in a day | `date-year-0000-as-attribute` | `value` `typed` `warned` |
+| takes year 0000 for a year in a day | `date-year-0000-as-property` | `value` `typed` `warned` |
+| takes year 0000 for a year in a day | `date-max-in-year-0000` | `invalid` `valid` `checkPasses` |
+| takes year 0000 for a year in a date and time | `datetime-year-0000-as-attribute` | `value` `typed` `warned` |
+| takes year 0000 for a year in a date and time | `datetime-year-0000-as-property` | `value` `typed` `warned` |
+| takes year 0000 for a year in a date and time | `datetime-max-in-year-0000` | `invalid` `valid` `checkPasses` |
+| does not take min set as a property | `slider-min-set-as-a-property` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take min set as a property | `slider-value-then-min-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take max set as a property | `slider-max-set-as-a-property` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take max set as a property | `slider-value-then-max-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take max set as a property | `slider-max-property-then-value-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take step set as a property | `slider-step-set-as-a-property` | `numberProperties` `value` |
+| does not take step set as a property | `slider-value-then-step-property-in-one-turn` | `numberProperties` `value` |
+| gives no default where a number property has no setting | `slider-number-properties-without-settings` | `numberProperties` |
+| gives no default where a number property has no setting | `slider-min-set-as-a-property` | `readings` `numberProperties` |
+| gives no default where a number property has no setting | `slider-max-set-as-a-property` | `readings` `numberProperties` |
+| gives no default where a number property has no setting | `slider-step-set-as-a-property` | `readings` |
+| gives no default where a number property has no setting | `slider-value-then-max-property-in-one-turn` | `numberProperties` |
+| gives no default where a number property has no setting | `slider-max-property-then-value-in-one-turn` | `numberProperties` |
+| gives no default where a number property has no setting | `slider-value-then-min-property-in-one-turn` | `numberProperties` |
+| gives a number property as text | `slider-number-properties-without-settings` | `numberProperties` |
+| gives a number property as text | `slider-number-properties-give-the-settings` | `readings` `numberProperties` |
+| gives a number property as text | `slider-min-set-as-a-property` | `readings` `numberProperties` |
+| gives a number property as text | `slider-max-set-as-a-property` | `readings` `numberProperties` |
+| gives a number property as text | `slider-step-set-as-a-property` | `readings` `numberProperties` |
+| gives a number property as text | `slider-value-then-max-property-in-one-turn` | `numberProperties` |
+| gives a number property as text | `slider-max-property-then-value-in-one-turn` | `numberProperties` |
+| gives a number property as text | `slider-value-then-min-property-in-one-turn` | `numberProperties` |
+| gives a number property as text | `slider-value-then-step-property-in-one-turn` | `numberProperties` |
+| keeps what a number property gave first | `slider-number-properties-give-the-settings` | `readings` `numberProperties` |
+| keeps what a number property gave first | `slider-min-set-as-a-property` | `numberProperties` |
+| keeps what a number property gave first | `slider-max-set-as-a-property` | `numberProperties` |
+| keeps what a number property gave first | `slider-step-set-as-a-property` | `numberProperties` |
+| keeps what a number property gave first | `slider-value-then-max-property-in-one-turn` | `numberProperties` |
+| keeps what a number property gave first | `slider-max-property-then-value-in-one-turn` | `numberProperties` |
+| keeps what a number property gave first | `slider-value-then-min-property-in-one-turn` | `numberProperties` |
+| keeps what a number property gave first | `slider-value-then-step-property-in-one-turn` | `numberProperties` |
+| sends events when a number property is set | `slider-min-set-as-a-property` | `events` |
+| sends events when a number property is set | `slider-max-set-as-a-property` | `events` |
+| sends events when a number property is set | `slider-step-set-as-a-property` | `events` |
+| sends events when a number property is set | `slider-value-then-max-property-in-one-turn` | `events` |
+| sends events when a number property is set | `slider-max-property-then-value-in-one-turn` | `events` |
+| sends events when a number property is set | `slider-value-then-min-property-in-one-turn` | `events` |
+| sends events when a number property is set | `slider-value-then-step-property-in-one-turn` | `events` |
 
 ## Running them against an implementation
 
@@ -2069,9 +2206,9 @@ need a real browser; elsewhere report those cases as not run.
 | IN-13 | `unit-beside-the-number` | where beside the number the unit stands |
 | The focus is seen | `focus-is-seen` | how strong the mark is: a person looks |
 | DT-1 | `date-label-seen-and-pressed` `time-label-seen-and-pressed` `datetime-label-seen-and-pressed` `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-type-from-the-page` `time-type-from-the-page` `datetime-type-from-the-page` `date-help-and-error-told` `date-error-comes-while-in-field` `date-error-taken-away` `date-required-not-wrong-at-start` `date-disabled-later` `date-read-only-later` `date-words-change-while-in-field` `date-label-missing` `date-aria-label-names` `date-label-hidden` `date-other-attributes-reach-the-input` `time-required-not-wrong-at-start` `datetime-required-not-wrong-at-start` `time-disabled-later` `datetime-disabled-later` `time-read-only-later` `datetime-read-only-later` `time-label-hidden` `datetime-label-hidden` `time-label-missing` `datetime-label-missing` | autofill, undo and copying; an error that comes or is taken away, and other attributes, on the time and the date and time field: help and error are graded there by the markup cases |
-| DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` `date-half-entered-not-left` `date-limit-comes-while-half-entered` `time-half-entered` `datetime-half-entered` `date-half-entered-is-not-valid` `date-impossible-day-as-attribute` `date-impossible-month-as-property` `time-impossible-hour-as-attribute` `time-impossible-minute-as-property` `datetime-impossible-day-as-attribute` `datetime-impossible-hour-as-property` `date-min-comes-while-half-entered` `time-step-comes-while-half-entered` `date-limit-let-in-when-emptied` | what the warning says; which events a half entry sends, and what a form sends then: the platform's own |
+| DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` `date-half-entered-not-left` `date-limit-comes-while-half-entered` `time-half-entered` `datetime-half-entered` `date-half-entered-is-not-valid` `date-impossible-day-as-attribute` `date-impossible-month-as-property` `time-impossible-hour-as-attribute` `time-impossible-minute-as-property` `datetime-impossible-day-as-attribute` `datetime-impossible-hour-as-property` `date-min-comes-while-half-entered` `time-step-comes-while-half-entered` `date-limit-let-in-when-emptied` `date-year-0000-as-attribute` `date-year-0000-as-property` `datetime-year-0000-as-attribute` `datetime-year-0000-as-property` `date-in-year-1` `date-in-year-99` `datetime-in-year-1` | what the warning says; which events a half entry sends, and what a form sends then: the platform's own |
 | DT-3 | `date-east-of-utc` `date-west-of-utc` `datetime-east-of-utc` `datetime-hour-the-clocks-leave-out` | that a page which means a moment says so in `help`: the page's duty |
-| DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-before-min-in-a-year-before-100` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` `date-typed-past-max-not-left` `date-typed-past-max-and-left` `date-picked-past-max` `date-limit-in-thai` `time-steps-from-a-min-with-minutes` `time-before-a-min-with-minutes` `time-on-steps-and-past-max` `date-between-two-steps` `datetime-between-two-steps` `date-impossible-min` `date-impossible-max` `time-impossible-min` `time-impossible-max` `datetime-impossible-max` `time-typed-past-max-not-left` | whether words that stand from before go or stay while the reader types anew; where the steps of a date or a time start without `min`; whether the developer is warned about a limit that no day or time is (DT-4 would need to say so); a span of times within one day |
+| DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-before-min-in-a-year-before-100` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` `date-typed-past-max-not-left` `date-typed-past-max-and-left` `date-picked-past-max` `date-limit-in-thai` `time-steps-from-a-min-with-minutes` `time-before-a-min-with-minutes` `time-on-steps-and-past-max` `date-between-two-steps` `datetime-between-two-steps` `date-impossible-min` `date-impossible-max` `time-impossible-min` `time-impossible-max` `datetime-impossible-max` `time-typed-past-max-not-left` `date-max-in-year-0000` `datetime-max-in-year-0000` | whether words that stand from before go or stay while the reader types anew; where the steps of a date or a time start without `min`; whether the developer is warned about a limit that no day or time is (DT-4 would need to say so); a span of times within one day |
 | DT-5 | `span-two-named-fields` `span-no-limit-of-its-own` `span-from-later-than-to` `span-one-limit-set` `span-limit-comes-while-from-is-half-entered` |  |
 | DT-6 | `date-markup-stays-words` `time-markup-stays-words` `datetime-markup-stays-words` | a placeholder on a date or time field, which the platform does not show; the platform's calendar button, which a driver cannot read the same way in every browser; the size of the letters and PP-3 to PP-5: a person looks |
 | SE-1 | `select-label-seen-and-pressed` `select-chosen-and-sent` `select-help-and-error-told` `select-error-comes-and-goes` `select-required-not-wrong-at-start` `select-required-wrong-after-leaving` `select-required-filled-in` `select-required-words-in-german` `select-disabled-later` `select-label-missing` `select-other-attributes-reach-the-control` `select-read-only-warns` `select-words-change-while-in-field` `select-required-words-there-in-german` `select-label-help-and-error-markup-stays-words` `select-label-hidden` | which words stand for a missing choice in a language other than English, beyond that there are words and they are not the English ones; autofill and undo |
@@ -2083,10 +2220,10 @@ need a real browser; elsewhere report those cases as not run.
 | SE-7 | `select-long-choice-in-a-narrow-place` `select-long-label-in-a-narrow-place` | how the cut off words look, and that the platform's open list shows them whole on the screen: a person looks; PP-3 to PP-5: a person looks |
 
 | SL-1 | `slider-label-seen-and-pressed` `slider-label-hidden` `slider-label-missing` `slider-moved-and-sent` `slider-help-and-error-told` `slider-error-comes-and-goes` `slider-disabled-later` `slider-words-change-while-in-field` `slider-required-warns` `slider-read-only-warns` `slider-reset-goes-back-to-the-start` `slider-reset-goes-back-to-the-middle` `slider-given-outside-its-limits-is-valid` `slider-error-of-the-page-is-not-its-validity` `slider-label-help-and-error-markup-stays-words` | what the warning says; autofill; what `validity`, `checkValidity` and `reportValidity` say of a slider that is not valid: a range input always is, and no setting of the slider makes it otherwise |
-| SL-2 | `slider-with-decimals-reaches-its-end` `slider-max-then-value-setting-in-one-turn` `slider-value-setting-before-max-in-one-turn` `slider-value-setting-in-a-later-turn` `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` | a `max` below `min`, and a step that is no number above 0: the platform's own; what a reset goes back to after the page has changed the `value` setting |
+| SL-2 | `slider-with-decimals-reaches-its-end` `slider-max-then-value-setting-in-one-turn` `slider-value-setting-before-max-in-one-turn` `slider-value-setting-in-a-later-turn` `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` `slider-number-properties-without-settings` `slider-number-properties-give-the-settings` `slider-value-then-max-property-in-one-turn` `slider-max-property-then-value-in-one-turn` `slider-value-then-min-property-in-one-turn` `slider-value-then-step-property-in-one-turn` | a `max` below `min`, and a step that is no number above 0: the platform's own; what a reset goes back to after the page has changed the `value` setting |
 | SL-3 | `slider-words-function-that-throws` `slider-words-function-that-gives-nothing` `slider-words-function-that-gives-no-text` `slider-words-from-a-function` `slider-words-as-a-plain-text` `slider-words-hidden-from-sight` `slider-number-without-words` `slider-words-taken-away` `slider-words-after-a-key` `slider-words-after-a-pull` `slider-words-after-a-set` `slider-words-heard-with-a-key` `slider-words-heard-during-a-pull` `slider-same-function-asked-anew` `slider-another-plain-text` `slider-function-gets-a-number` `slider-words-with-markup-stay-words` `slider-seen-words-are-not-announced` `slider-words-after-a-max-cuts-the-value` `slider-words-after-a-min-raises-the-value` `slider-words-after-a-step-moves-the-value` `slider-plain-words-with-markup-stay-words` `slider-words-stay-hidden-after-a-key` | that the function uses nothing but the number: the page's duty |
 | SL-4 | `slider-arrow-keys` `slider-pull` `slider-key-at-the-upper-end` `slider-key-at-the-lower-end` `slider-script-sends-no-events` | the keys Home, End, Page Up and Page Down, and a press on the line: the platform's own; a pull by touch |
-| SL-5 | `slider-second-finger-during-a-pull` `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` `slider-min-falls-below-the-value` `slider-min-rises-during-a-pull` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |
+| SL-5 | `slider-second-finger-during-a-pull` `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` `slider-min-falls-below-the-value` `slider-min-rises-during-a-pull` `slider-min-set-as-a-property` `slider-max-set-as-a-property` `slider-step-set-as-a-property` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |
 | SL-6 | `slider-right-to-left-starts-on-the-right` `slider-right-to-left-up-and-down` | which of ArrowLeft and ArrowRight makes more on a right-to-left page: browsers differ |
 | SL-7 | `slider-thumb-large-enough` `slider-line-and-thumb-stand-out` `slider-line-and-thumb-stand-out-on-a-dark-page` `slider-long-label-in-a-narrow-place` `slider-long-words-in-a-narrow-place` `slider-long-label-and-words-in-a-narrow-place` | that the slider's words are never hidden by the page (PP-3): the page's duty |
 | TA-1 | `area-label-seen-and-pressed` `area-label-hidden` `area-label-missing` `area-placeholder-is-no-label` `area-help-and-error-told` `area-error-comes-while-in-field` `area-error-taken-away` `area-required-not-wrong-at-start` `area-required-wrong-after-leaving` `area-required-filled-is-not-wrong` `area-checks-are-the-controls` `area-sent-under-its-name` `area-disabled-later` `area-value-set-by-the-page` `area-typing-sends-events` `area-other-attributes-reach-the-control` `area-type-changes-nothing` `area-attributes-change-while-typing` `area-text-between-the-tags` `area-value-attribute-before-the-text-between-the-tags` `area-focus-is-seen` `area-placeholder-beside-a-label` | autofill and undo; what a warning says; a change of `disabled` or `required` while the reader types |

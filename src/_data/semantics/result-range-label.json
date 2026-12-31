@@ -1,5 +1,5 @@
 {
   "term": "result-range label",
-  "definition": "A status label that names the visible slice of a paged collection — e.g. ‘showing 21–40 of 500’. The part ‘of 500’ needs a known total; without one, as with most cursor protocols, the label is only ‘21–40’.",
+  "definition": "A status label that names the visible slice of a paged collection — e.g. ‘showing 21–40 of 500’. The part ‘of 500’ needs a known total; without one, as with most cursor protocols, the label is only ‘21–40’. Without a total the end of a last page isn’t known, and the label there says where the slice begins: ‘from 41’.",
   "usage": "The <code>rangeLabel</code> dimension of the Collection Operations Intent, surfaced by the Pagination block's <code>withRangeLabel</code> trait. The rules for its words are PG-3 on the <a href=\"/blocks/pagination/#pg-3\">Pagination block</a>; page sizes and the label without a total were checked in <a href=\"/backlog/060-pagination-range-labels-page-size/\">backlog #060</a>."
 }

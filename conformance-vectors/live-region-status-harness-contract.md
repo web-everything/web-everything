@@ -28,6 +28,7 @@ uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` and
 | `late` | The messages of `notAfter` (on `mount`) that are written later than their time, or never. |
 | `early` | The messages of `notBefore` (on `mount`) that are written sooner than their time. |
 | `commitsSaid` | Of the texts written into the region, in order, those that are the message of a `send` of kind `commit`. |
+| `madeElements` | The names of the elements made from the text of a message, from the start of the case on, in the order in which they were made: also ones taken away again before the write ends, and ones never put into the page; empty: none. The driver watches from before the announcer starts and does not ask it (web: a mutation observer over the whole page, which also reports what was taken away, the platform's ways of turning a text into nodes, and requests for an address that stands in a message). |
 | `saidIn` | For each text of `said`, in order, the language that assistive technology is given for it: the nearest `lang` of where it stands in the region; `null`: none. |
 | `cancelled` | For each `send`, in order, whether its event is marked as cancelled once its dispatch has returned. |
 | `toldAs` | For each text of `said`, in order, how assistive technology is told of it: `polite` (said when the reader is idle) or `assertive` (it interrupts). |
@@ -166,7 +167,8 @@ other cases too.
 | cancels only the events of counts | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
 | takes an event and does not cancel it | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
 | cancels only the first event it takes | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
-| reads a message as markup | `text/markup-is-said-as-words` | `said` |
+| reads a message as markup | `text/markup-is-said-as-words` | `said`, `madeElements` |
+| reads a message as markup and then puts the plain text back | `text/markup-is-said-as-words` | `madeElements` |
 | drops a count or loading message that is passed | `region/errors-stay-polite-and-focus-stays` | `toldAs` |
 | drops a count or loading message that is passed | `commit/errors-do-not-count-toward-a-lost-text` | `said` |
 | drops a count or loading message that is passed | `text/loading-goes-before-a-count-sent-first` | `said` |
@@ -194,8 +196,8 @@ other cases too.
 
 ## Rules, their cases and what is not graded
 
-The page has no rule numbers; these lines cover the cases named `region/`, one `commit/` case and one `text/`
-case, and what stays open beside them.
+The page has no rule numbers; these lines cover the cases named `region/`, one `commit/` case and two `text/`
+cases, and what stays open beside them.
 
 | Rule | Cases | Not graded |
 |---|---|---|
@@ -203,4 +205,5 @@ case, and what stays open beside them.
 | One region, which sources share; the page's own is taken first | `region/two-sources-share-one` `region/the-page-gives-the-region` | two announcers on one page; a region that the page gives later; that a made region exists before the first text |
 | Errors do not count toward the turn of a lost text | `commit/errors-do-not-count-toward-a-lost-text` | |
 | Precedence of loading over count | `text/loading-goes-before-a-count-sent-first` | |
+| A message is words: it never makes an element, also none that is gone again | `text/markup-is-said-as-words` | |
 | What a source has to do, such as one tag for a load and what follows it | none: it is asked of the source, not of the announcer | |

@@ -33,7 +33,9 @@ const spoken = (
     /** The page has an empty region of its own, which it names to the announcer. */
     pageRegion?: true;
     /** What is read of the regions, besides what is written. */
-    region?: { regions?: number; intoPageRegion?: boolean; toldAs?: string[]; focusMoved?: boolean };
+    region?: {
+      regions?: number; intoPageRegion?: boolean; toldAs?: string[]; focusMoved?: boolean; madeElements?: string[];
+    };
     /** For each send, whether its event is cancelled. */
     cancelled?: boolean[];
     notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number;
@@ -142,7 +144,7 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
     // A name that somebody typed is said as it stands; it never becomes an element.
     spoken('text/markup-is-said-as-words', [
       count(0, '3 results for <b>milk</b> &amp; <i>'), commit(0, '<img src="x"> dropped', 'a'), send(1500, 'error', '<p>Not saved'),
-    ], ['3 results for <b>milk</b> &amp; <i>', '<img src="x"> dropped', '<p>Not saved']),
+    ], ['3 results for <b>milk</b> &amp; <i>', '<img src="x"> dropped', '<p>Not saved'], { region: { madeElements: [] } }),
     spoken('text/empty-with-no-tag-does-nothing',
       [count(0), send(0, 'move', 'Milk at 2'), count(500, '5 results'), send(700, 'move', ''), send(700, 'count', '')],
       ['3 results', 'Milk at 2', '5 results']),
