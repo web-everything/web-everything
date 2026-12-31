@@ -20,7 +20,7 @@ export const CARD_ONLY_PREFIXES = Object.freeze(['backlog/']);
 /** @param {string} path */
 export function isCardPath(path) {
   if (typeof path !== 'string' || !path || path.includes('\0')) return false;
-  if (path.split('/').includes('..')) return false;
+  if (path.split('/').includes('..') || isAgentDocsPath(path)) return false;
   if (/^backlog\/raised-by\/(?:\d{1,5}|x[a-z0-9]{6})\/\d+-[a-f0-9]{24}\.md$/.test(path)) return true;
   return /^backlog\/[^/\\\s]+\.md$/.test(path);
 }
@@ -114,8 +114,10 @@ export function onlyInventoryChanged(before, after) {
  * Parse --raw -z --no-renames --no-abbrev output (a rename is a delete plus an add, so both names are judged).
  * Plain 100644 files only. At least one standards path; cards and docs may ride along, but not the pages our tools and
  * agents work from. Any doubt is false.
+ * `queueEntry`: the last entry of a merge group. It may hold standards paths and cards, and needs none of the former.
+ * Of the documents only the top AGENTS.md passes, which the caller holds to new counts, as for the whole group.
  */
-export function isStandardsOnlyRawDiff(raw) {
+export function isStandardsOnlyRawDiff(raw, { queueEntry = false } = {}) {
   if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw, 'utf8') > SPEC_DIFF_MAX_BYTES || !raw.endsWith('\0')) return false;
   const fields = raw.slice(0, -1).split('\0');
   if (fields.length % 2 || fields.length > 1000) return false;
@@ -129,10 +131,10 @@ export function isStandardsOnlyRawDiff(raw) {
     // A deleted block or vector source can take coverage with it, and the coverage bar does not run in this tier.
     if (header[4] === 'D' && /^(?:blocks|conformance-vectors)\/.*\.tsx?$/.test(path)) return false;
     const standards = isStandardsPath(path);
-    if (!standards && !isCardPath(path) && !isDocsPath(path)) return false;
+    if (!standards && !isCardPath(path) && !(queueEntry ? path === 'AGENTS.md' : isDocsPath(path))) return false;
     hasStandards ||= standards;
   }
-  return hasStandards;
+  return queueEntry || hasStandards;
 }
 
 /**
@@ -265,34 +267,44 @@ function main() {
       if (diffBase === null) throw new Error(`no trusted diff basis: ${note}`);
       // --no-renames lists BOTH sides of a rename, so a move out of backlog/ is never hidden.
       const passes = [];
+      const rawDiff = (from) => ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', from, head, '--'];
       const strictPass = (tier, from, accepts, accepted) => ({ tier, from, accepts, accepted,
-        rest: ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', from, head, '--'],
-        limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
+        rest: rawDiff(from), limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
       if (flags['spec-tier'] === '1' && flags.event === 'pull_request') {
         passes.push(strictPass('spec', diffBase, isSpecOnlyRawDiff, 'spec-only regular additions/modifications'));
       }
       if (STANDARDS_TIER_ENABLED && flags['standards-tier'] === '1') {
         // Only ever from fresh main: an event base (stacked request, or no base ref) does not qualify.
         const from = flags.event === 'merge_group' || basis === 'fresh-main-merge-base' ? diffBase : null;
-        if (from) passes.push(strictPass('standards', from, isStandardsOnlyRawDiff, 'standards side only'));
+        // In the queue the last entry's own list must pass too: what it took back is not in the group's net diff.
+        const pass = from && strictPass('standards', from, isStandardsOnlyRawDiff, 'standards side only');
+        if (pass && flags.event === 'merge_group') pass.entry = rawDiff(flags.base);
+        if (pass) passes.push(pass);
         else process.stderr.write('ci-card-only: no fresh-main basis for the standards tier\n');
       }
       // In the queue the last entry's own list is judged too: what it took back is not in the group's net diff.
       const lists = flags.event === 'merge_group' ? [diffBase, flags.base] : [diffBase];
       for (const from of lists) passes.push({ rest: ['--name-only', '--no-renames', '-z', from, head, '--'] });
       const agents = (rev) => exec('git', ['cat-file', 'blob', `${rev}:AGENTS.md`], { timeout: 20_000, maxBuffer: SPEC_DIFF_MAX_BYTES });
-      for (const { tier, from, accepts, accepted, rest, limits } of passes) {
+      const diff = (rest, limits) => exec('git', ['diff', ...rest], limits);
+      for (const { tier, from, accepts, accepted, rest, limits, entry } of passes) {
         try {
-          const output = exec('git', ['diff', ...rest], limits);
+          const output = diff(rest, limits);
           if (tier) {
-            if (accepts(output) && (!output.includes('\0AGENTS.md\0') || onlyInventoryChanged(agents(from), agents(head)))) {
+            const countsOnly = (raw, since) => !raw.includes('\0AGENTS.md\0') || onlyInventoryChanged(agents(since), agents(head));
+            const last = entry && diff(entry, limits);
+            if (accepts(output) && countsOnly(output, from)
+              && (!entry || (accepts(last, { queueEntry: true }) && countsOnly(last, flags.base)))) {
               process.stderr.write(`ci-card-only: ${accepted}\n`);
               process.stdout.write(`light=true\ntier=${tier}\n`);
               return;
             }
             process.stderr.write(`ci-card-only: strict ${tier} diff declined; using legacy classifier\n`);
           } else {
-            files = files.concat(output.split('\0').filter(Boolean));
+            const list = output.split('\0').filter(Boolean);
+            // Each list on its own: an empty one must not hide behind the other.
+            if (!list.length) throw new Error('empty changed-file list');
+            files = files.concat(list);
             if (files.includes('AGENTS.md')) inventoryOnly = onlyInventoryChanged(agents(diffBase), agents(head));
           }
         } catch (e) {

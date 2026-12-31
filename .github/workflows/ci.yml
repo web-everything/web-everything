@@ -134,7 +134,8 @@ jobs:
             BASE_SHA="$MG_BASE_SHA"
             if [ "$MG_BASE_REF" = "refs/heads/main" ]; then BASE_REF=main; fi
           fi
-          if [ "$BASE_REF" = "main" ]; then
+          # No script of the checkout runs where what decides differs: nothing but full could be accepted there.
+          if [ "$BASE_REF" = "main" ] && [ "$DECIDERS_SAME" = "1" ]; then
             fetched=0
             if [ "$EVENT_NAME" = "merge_group" ]; then
               # Inline on purpose: no script from the queued group runs before the group as a whole is checked.
@@ -161,14 +162,21 @@ jobs:
             DECIDERS_SAME=0
           fi
           # The answer counts only in one of its known forms, and a tier only where this step allowed it.
-          DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG")
+          # The "x" keeps every line end of the answer: $() would drop them, and the whole answer is compared.
+          DECIDED=$'light=false\nx'
+          if [ "$DECIDERS_SAME" = "1" ]; then
+            DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" && printf x)
+          else
+            echo "ci-card-only: the deciding files differ, or this event decides nothing; full suite" >&2
+          fi
           ANSWER_ALLOWED=0
           case "$DECIDED" in
-            light=false) ANSWER_ALLOWED=1 ;;
-            light=true) ANSWER_ALLOWED="$DECIDERS_SAME" ;;
-            $'light=true\ntier=spec') ANSWER_ALLOWED="$SPEC_TIER_ARG" ;;
-            $'light=true\ntier=standards') ANSWER_ALLOWED="$STANDARDS_TIER_ARG" ;;
+            $'light=false\nx') ANSWER_ALLOWED=1 ;;
+            $'light=true\nx') ANSWER_ALLOWED="$DECIDERS_SAME" ;;
+            $'light=true\ntier=spec\nx') ANSWER_ALLOWED="$SPEC_TIER_ARG" ;;
+            $'light=true\ntier=standards\nx') ANSWER_ALLOWED="$STANDARDS_TIER_ARG" ;;
           esac
+          DECIDED=${DECIDED%$'\nx'}
           if [ "$ANSWER_ALLOWED" != "1" ]; then
             echo "ci-card-only: answer not allowed here; full suite" >&2
             DECIDED=light=false

@@ -165,8 +165,15 @@ describe('standards tier tests', () => {
       'scripts/__tests__/intents-plugs-fold-acceptance.test.mjs',
       'scripts/__tests__/intents-plugs-fold-contracts.test.mjs',
       'scripts/__tests__/plug-summary-markup.test.mjs',
+      'scripts/__tests__/repo-scan-tests.test.mjs',
+      'scripts/__tests__/testing-notes-advisory.test.mjs',
+      'scripts/__tests__/undeclared-deps.test.mjs',
       'scripts/ci/__tests__/shard-assign.test.mjs',
       'scripts/gen-wrapper/__tests__/genWrapper.test.mjs',
+      'scripts/lib/__tests__/could-let-somebody-in.test.mjs',
+      'scripts/lib/__tests__/hermetic-test-scan.test.mjs',
+      'scripts/readiness/__tests__/forge-flagged-name-rule.test.mjs',
+      'scripts/readiness/__tests__/forge-key-structure-tracked.test.mjs',
     ]);
     expect(standards.filter((f) => /^(skills-src|bun-trial)\//.test(f))).toEqual([]);
     expect(standards).toContain('blocks/__tests__/unit/renderers/crossStrategy.test.ts');

@@ -370,10 +370,13 @@ describe('merge_group card-only light path', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ci-group-workflow-'));
     try {
       writeFileSync(join(cwd, 'node'), '#!/bin/sh\nprintf "%s\n" "$@" > "$CAPTURE"\n', { mode: 0o755 });
+      // The script is asked only where the deciding files are untouched, against main too in a merge group.
+      writeFileSync(join(cwd, 'git'), `#!/bin/sh\ncase "$*" in rev-parse*|merge-base*) echo ${'c'.repeat(40)} ;; esac\n`, { mode: 0o755 });
+      writeFileSync(join(cwd, 'timeout'), '#!/bin/sh\nshift\nexec "$@"\n', { mode: 0o755 });
       const capture = join(cwd, 'args');
       const base = 'a'.repeat(40);
       execFileSync('bash', ['-e', '-c', script], { cwd, env: { ...process.env, PATH: `${cwd}:${process.env.PATH}`,
-        EVENT_NAME: 'merge_group', MG_BASE_SHA: base, BASE_SHA: '', BASE_REF: '',
+        EVENT_NAME: 'merge_group', MG_BASE_SHA: base, MG_BASE_REF: 'refs/heads/main', BASE_SHA: '', BASE_REF: '',
         CAPTURE: capture, GITHUB_OUTPUT: join(cwd, 'output') }, stdio: ['ignore', 'pipe', 'pipe'] });
       expect(readFileSync(capture, 'utf8').split('\n')).toContain(`--base=${base}`);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
@@ -545,6 +548,40 @@ describe('spec tier (opt-in)', () => {
     git('rm', '-q', 'scripts/code.mjs'); write('backlog/2-y.md', 'card'); commit();
     expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier)).toBe('light=false\n');
   }));
+
+  it('queue group, standards tier: the last entry is judged too, so a taken-back code change means full', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const on = withStandardsTier(true);
+    const answer = (entryAhead) => cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', entryAhead, on);
+    write('custom-elements.json', '{}'); const standards = commit();
+    write('backlog/2-y.md', 'card'); commit();
+    expect(answer(standards)).toBe('light=true\ntier=standards\n'); // cards may follow
+    write('scripts/code.mjs', 'x'); const code = commit();
+    git('rm', '-q', 'scripts/code.mjs'); write('custom-elements.json', '{"changed":true}'); commit();
+    expect(answer(code)).toBe('light=false\n');
+  }));
+
+  it('queue group, standards tier: a rule of AGENTS.md that the last entry takes back means full', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    write('AGENTS.md', inventory(98)); const main = commit();
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('AGENTS.md', inventory(98, 'Other rules.')); const earlier = commit();
+    write('AGENTS.md', inventory(99)); write('custom-elements.json', '{}'); commit();
+    expect(cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier, withStandardsTier(true))).toBe('light=false\n');
+  }));
+
+  it.each(['adds nothing behind a card', 'takes back the only card'])('queue group: a last entry that %s means the full suite', (kind) => fixture(({ git, write, commit, cli }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('backlog/2-y.md', 'card'); const earlier = commit();
+    if (kind === 'takes back the only card') { git('rm', '-q', 'backlog/2-y.md'); commit(); }
+    else git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'empty');
+    expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier)).toBe('light=false\n');
+  }));
+
+  it.each(['backlog/AGENTS.md', 'backlog/CLAUDE.md', 'backlog/GEMINI.md', 'backlog/SKILL.md', 'backlog/skill.md'])('an agent page is no card for any caller: %s', (path) => {
+    expect(isCardPath(path)).toBe(false);
+  });
 
   it('pull request: the top AGENTS.md goes light on the docs route only with new counts alone', () => fixture(({ write, commit, cli }) => {
     write('AGENTS.md', inventory(98)); const base = commit();
