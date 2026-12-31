@@ -33,6 +33,7 @@ export { appShellSuite } from './app-shell.vectors.js';
 export { reliabilitySuite } from './reliability.vectors.js';
 export { webthemeSuite } from './webtheme.vectors.js';
 export { timeTrackSuite } from './time-track.vectors.js';
+export { relativeTimeSuite } from './relative-time.vectors.js';
 export { badgeSuite } from './badge.vectors.js';
 export { buttonSuite } from './button.vectors.js';
 export { copyButtonSuite } from './copy-button.vectors.js';
@@ -110,6 +111,7 @@ import { appShellSuite } from './app-shell.vectors.js';
 import { reliabilitySuite } from './reliability.vectors.js';
 import { webthemeSuite } from './webtheme.vectors.js';
 import { timeTrackSuite } from './time-track.vectors.js';
+import { relativeTimeSuite } from './relative-time.vectors.js';
 import { badgeSuite } from './badge.vectors.js';
 import { buttonSuite } from './button.vectors.js';
 import { copyButtonSuite } from './copy-button.vectors.js';
@@ -171,6 +173,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   reliabilitySuite,
   webthemeSuite,
   timeTrackSuite,
+  relativeTimeSuite,
   badgeSuite,
   buttonSuite,
   copyButtonSuite,
