@@ -78,6 +78,7 @@ key MUST fail.
 | `cancelReasons` | the `detail.reason` of each `dialog-cancel`, in order; `null`: none was given |
 | `tabReached` | where the focus was after each of the first three `tab` steps, in the words of `focused`, sorted alphabetically; a place reached twice stands twice |
 | `tabAgain` | whether the fourth `tab` step put the focus where the first one did |
+| `contentFirst` | whether a `tab` step put the focus on `note` before any put it on `done`, wherever Close stands |
 | `focusAtClosed` | for each `dialog-closed`, in order, where the focus was when the page heard it, in the words of `focused` |
 | `typed` | the text that is in the field `note`; empty: none |
 | `returnValue` | what the page reads as `returnValue` of `first`; empty: nothing |
@@ -121,7 +122,7 @@ The case names are short for `dialog/modal/<name>`.
 | does not open by the property | `the-focus-goes-to-the-title` | `focused` |
 | does not open by the property | `the-focus-goes-to-autofocus` | `focused` |
 | does not open by the property | `without-a-title-the-focus-goes-to-close` | `focused` |
-| does not open by the property | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` |
+| does not open by the property | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` `contentFirst` |
 | does not open by the property | `the-close-control-closes` | `readings` `events` `reasons` `focusAtClosed` |
 | does not open by the property | `escape-closes` | `readings` `events` `reasons` |
 | does not open by the property | `a-press-beside-closes` | `readings` `events` `reasons` |
@@ -213,6 +214,7 @@ The case names are short for `dialog/modal/<name>`.
 | puts the focus on Close first | `the-focus-goes-to-the-title` | `focused` |
 | does not look for autofocus | `the-focus-goes-to-autofocus` | `focused` |
 | lets Tab leave the dialog | `tab-stays-in-the-dialog` | `tabAgain` |
+| reaches the actions before the content | `tab-stays-in-the-dialog` | `contentFirst` |
 | shows no Close control | `the-label-is-the-title-and-the-name` | `closeSeen` |
 | shows no Close control | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` |
 | shows no Close control | `the-close-control-closes` | `shown` `openProperty` `events` `reasons` `focused` `focusAtClosed` |
