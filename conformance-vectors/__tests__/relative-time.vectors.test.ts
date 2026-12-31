@@ -82,6 +82,9 @@ const lines = section('## Faulty samples')
 describe('the relative time on the model', () => {
   it.each([
     ['ordinary tags', '<i>soon</i>', 'soon'],
+    ['double-quoted delimiters', '<i title="later > now">soon</i>', 'soon'],
+    ['single-quoted delimiters', "<i title='later > now'>soon</i>", 'soon'],
+    ['nested script delimiters', '<scr<script>ipt>soon</scr<script>ipt>', 'iptsoonipt'],
     ['nested delimiters', 'before <i<i>>soon</i<i>> after', 'before soon after'],
     ['unfinished tags', 'before <marker', 'before marker'],
     ['a lone closing delimiter', 'soon > later', 'soon  later'],

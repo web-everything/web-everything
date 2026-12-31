@@ -93,6 +93,28 @@ const relatives = (lang: string, options: Intl.RelativeTimeFormatOptions) =>
 const numbers = (lang: string, options: Intl.NumberFormatOptions) =>
   kept('number', lang, options, () => new Intl.NumberFormat(lang, options));
 
+/** Model tag removal without ever copying a markup delimiter into the returned text. */
+function withoutMarkup(source: string): string {
+  const text: string[] = [];
+  let tag: string[] | undefined;
+  let quote: string | undefined;
+  for (const char of source) {
+    if (char === '<') {
+      tag ??= [];
+    } else if (char === '>' && quote === undefined) {
+      tag = undefined;
+    } else if (tag !== undefined) {
+      if (char === quote) quote = undefined;
+      else if (quote === undefined && (char === '"' || char === "'")) quote = char;
+      if (char !== '>') tag.push(char);
+    } else {
+      text.push(char);
+    }
+  }
+  // Keep the words of an unfinished tag, as the model did before, excluding its delimiters.
+  return text.join('') + (tag?.join('') ?? '');
+}
+
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   const steps = vector.steps as unknown as Step[];
@@ -198,8 +220,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (given === undefined && inside === '' && is('tells of a missing datetime with nothing inside')) tell(t, 'missing');
       let words = is('drops the words inside at no moment') ? '' : inside;
       if (is('reads the words inside as markup')) {
-        // The faulty sample drops tags; also remove delimiters left by nested or unfinished tags.
-        words = words.replace(/<[^>]*>/g, '').replace(/[<>]/g, '');
+        words = withoutMarkup(words);
       }
       if (words === '') {
         words = lang === 'de' && !is('says not known in English only') ? 'nicht bekannt' : 'not known';
