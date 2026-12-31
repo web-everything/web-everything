@@ -44,6 +44,7 @@ export default {
       const resumed = [];
       const cleaned = [];
       const io = {
+        readOwner: () => 'ours',
         listRecords: () => [...store].map(([key, record]) => ({ key, record })),
         clearRecord: key => { store.delete(key); },
         clearStoredRecordIf: (key, expected) => {

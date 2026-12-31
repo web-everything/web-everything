@@ -211,7 +211,7 @@ export default {
       };
       const retryCap = () => recovery?.runRedTeamOnSkip({ repo,
         plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: 5839, headSha: head }] },
-        rawPrs: [{ number: 5839, headRefOid: head, comments: [] }],
+        rawPrs: [{ number: 5839, headRefOid: head, comments: [], requestOwner: 'ours' }],
         readEvidence: () => ({ loopPayload: cappedPayload, recorded: false }), readStatus: () => status,
         setting, lastDispatch: capHistory, now: () => at, capacity: { lanes: 1 },
         dispatch: options => { job = runReviewJob(options, io); return { jobPid: 42 }; },

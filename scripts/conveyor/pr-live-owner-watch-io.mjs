@@ -101,7 +101,9 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
       timeout: Math.min(5000, deadline - Date.now()), maxBuffer: MAX_BYTES });
   };
   const readGh = args => JSON.parse(readGhText(args));
-  const readOwner = adapters.readOwner ?? defaultReadOwner();
+  // The owner read goes through the same bounded reader, so it counts against this tick's calls and deadline.
+  const readOwner = adapters.readOwner ?? (o => defaultReadOwner()({ ...o,
+    exec: (cmd, args, opts) => cmd === 'gh' ? readGhText(args) : execFileSync(cmd, args, opts) }));
   // The observed row carries no owner facts: read them, or the planner holds the request.
   const owned = pr => pr.requestOwner !== undefined ? pr : { ...pr, requestOwner: readOwner({ pr: pr.number, repo: pr.repo }) };
   const probe = adapters.probePid ?? (row => {

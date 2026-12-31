@@ -27,7 +27,7 @@ describe('red-team CLI --resume-only', () => {
         import { runExtraSeatsCli } from ${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../review-extra-seats.mjs')).href)};
         const calls = { provider: 0, reserve: 0, model: 0, recheck: 0 };
         const forbid = key => () => { calls[key]++; throw Error('unexpected ' + key); };
-        await runExtraSeatsCli(process.argv.slice(1), { redTeamIo: {
+        await runExtraSeatsCli(process.argv.slice(1), { readOwner: () => 'ours', redTeamIo: {
           now: () => 1000, log: () => {},
           readRecords: () => { ${store === 'unreadable' ? "throw Error('EIO');" : 'return [];'} },
           cliAvailable: forbid('provider'), reserveCalls: forbid('reserve'),
@@ -329,7 +329,7 @@ describe('red-team CLI recovery mode plumbing', () => {
           const admissionFile = loopFile + '.admission.json';
           if (admission) writeFileSync(admissionFile, JSON.stringify(admission));
           const argv = redTeamRunnerArgs({ pr, repo, lanePath, loopFile, redTeamMode: mode, redTeamAdmission: admission ? admissionFile : undefined });
-          await runExtraSeatsCli(argv.slice(1), { redTeamIo: io });
+          await runExtraSeatsCli(argv.slice(1), { redTeamIo: io, readOwner: () => 'ours' });
         }
         process.stdout.write(JSON.stringify(calls) + '\\n');
       `;

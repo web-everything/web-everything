@@ -6,6 +6,8 @@ import { cascadePolicy, readPlatformPreferences } from './policy-cascade.mjs';
 import { gitExec, defaultGitDirFor } from '../operations/free-scope-io.mjs';
 import { redTeamForHead, redTeamMarker } from './red-team-gate.mjs';
 import { syncRedTeamStatusLabels } from './red-team-status-labels.mjs';
+import { OWN_REQUESTS_ONLY } from './our-account.mjs';
+import { defaultReadOwner } from './request-owner-io.mjs';
 
 export const RULE = 'backlog-only';
 export const REASON = 'Red team not required on this head: backlog-only';
@@ -96,7 +98,7 @@ export function backlogOnlyPrepClear({ enabled, head, files, labels } = {}) {
   return { ok: true, rule: RULE };
 }
 
-function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, readLive, publishCheck, sealRefusal, post, syncLabels, env, log, dryRun }) {
+function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, readLive, publishCheck, sealRefusal, post, syncLabels, readOwner, env, log, dryRun }) {
   const pr = Number(raw.number), head = raw.headRefOid;
   const row = { prNumber: pr, head, action: 'skip', rule: RULE };
   try {
@@ -133,6 +135,9 @@ function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, re
     if (typeof sealRefusal !== 'function') throw Error('seal check unavailable');
     const refusal = sealRefusal({ pr, head });
     if (refusal !== null) throw Error(refusal || 'seal check unreadable');
+    // Asked again right before the first write: the check, the comment and the labels are only for our own requests.
+    const owner = readOwner({ pr, repo });
+    if (owner !== 'ours') throw Error(owner === 'unknown' ? 'whose request this is could not be read' : OWN_REQUESTS_ONLY);
     const published = publishCheck(pr, head);
     if (published?.ok !== true) throw Error(published?.reason || 'policy-clear publication unconfirmed');
     post({ ...key, body: `${redTeamMarker(pr, head)}\n\n${REASON}` });
@@ -142,7 +147,7 @@ function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, re
 }
 
 export function runBacklogOnlyPrep({ repo, rawPrs, env = process.env, log = () => {}, dryRun = false,
-  readComments, readHeadFiles: readFiles = readBacklogOnlyNetFiles, readLive, publishCheck, sealRefusal, post, syncLabels = syncRedTeamStatusLabels, enabled } = {}) {
+  readComments, readHeadFiles: readFiles = readBacklogOnlyNetFiles, readLive, publishCheck, sealRefusal, post, syncLabels = syncRedTeamStatusLabels, readOwner = defaultReadOwner(), enabled } = {}) {
   const note = safeLog(log);
   const candidates = (rawPrs ?? []).filter(raw => candidate(names(raw?.labels)));
   if (!candidates.length) return [];
@@ -150,7 +155,7 @@ export function runBacklogOnlyPrep({ repo, rawPrs, env = process.env, log = () =
   note(`red-team: backlog-only prep enabled=${effective}`);
   if (effective !== true) return [];
   return candidates.map(raw => {
-    const row = settleCandidate({ repo, raw, env, log: note, dryRun, readComments, readHeadFiles: readFiles, readLive, publishCheck, sealRefusal, post, syncLabels });
+    const row = settleCandidate({ repo, raw, env, log: note, dryRun, readComments, readHeadFiles: readFiles, readLive, publishCheck, sealRefusal, post, syncLabels, readOwner });
     note(`red-team: ${repo}#${row.prNumber} backlog-only prep ${row.action}: ${row.why}`);
     return row;
   });

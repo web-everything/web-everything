@@ -36,6 +36,7 @@ export default {
       let delayed = true;
       let pushes = 0;
       const io = {
+        readOwner: () => 'ours',
         pushPolicy: () => ({ pushBeforeGate: true, source: 'standard', invalid: [] }),
         listRecords: () => [...store.entries()].map(([key, record]) => ({ key, record })),
         writeRecord: r => { store.set(r.sessionId, r); return { ok: true }; },
@@ -78,6 +79,7 @@ export default {
       const prompts = [];
       let pushes = 0;
       const io = {
+        readOwner: () => 'ours',
         pushPolicy: () => ({ pushBeforeGate: true, source: 'standard', invalid: [] }),
         listRecords: () => [...store.entries()].map(([key, record]) => ({ key, record })),
         writeRecord: r => { store.set(r.sessionId, r); return { ok: true }; },
@@ -134,6 +136,7 @@ export default {
         const prompts = [];
         let pushes = 0;
         const io = {
+        readOwner: () => 'ours',
           pushPolicy: () => ({ pushBeforeGate: true, source: 'standard', invalid: [] }),
           listRecords: () => [...store.entries()].map(([key, record]) => ({ key, record })),
           writeRecord: r => { store.set(r.sessionId, r); return { ok: true }; },

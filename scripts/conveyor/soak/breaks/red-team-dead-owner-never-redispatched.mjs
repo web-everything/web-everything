@@ -59,7 +59,7 @@ export default {
         runRedTeam: () => { calls++; comments.push({ body: redTeamMarker(pr, head), author: { login: 'web-everything' } }); return { status: 'ran', findings: [], comment: { status: 'posted' } }; } };
       const tick = () => r.runRedTeamOnSkip({ repo, env, readWitness, readEvidence: () => ({}), readStatus: () => e.readRedTeamStatus(key),
         plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }] },
-        rawPrs: [{ number: pr, headRefOid: head, comments }], capacity: { lanes: 1 },
+        rawPrs: [{ number: pr, headRefOid: head, comments, requestOwner: 'ours' }], capacity: { lanes: 1 },
         setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map(),
         abandon: () => { const result = r.abandonStaleRedTeamRun(key, { readWitness, ...(claimProbe ? { probe: claimProbe } : {}) }); events.push('abandon'); return result; },
         dispatch: options => j.dispatchReviewJob({ ...options, root: dir, dir: join(dir, 'jobs'),

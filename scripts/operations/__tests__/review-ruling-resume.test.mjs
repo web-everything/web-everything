@@ -10,7 +10,7 @@
 import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -367,11 +367,17 @@ describe('ordinary review-pr CLI resume preserves the saved roster', () => {
       vi.stubEnv('REVIEW_PR_ANTIGRAVITY_REVIEW', '0');
       // Resolve a filesystem path without Vite rewriting a relative new URL as a browser asset.
       const cliPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'run.mjs');
+      // The command asks whose request this is before it resumes: a stand-in `gh` answers that one read, as our App.
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const repo = { repo: { full_name: 'o/n' } };
+      writeFileSync(join(bin, 'gh'), '#!/bin/sh\n[ "$*" = "api -X GET repos/o/n/pulls/4361" ] || exit 1\n'
+        + `echo '${JSON.stringify({ user: { id: 332649731, type: 'Bot' }, head: repo, base: repo })}'\n`, { mode: 0o755 });
       for (const earlierFlags of [[], ['--resume=missing-earlier-run']]) {
         const cli = spawnSync(process.execPath, [cliPath,
           'review-pr', ...earlierFlags, `--resume=${parked.run.id}`, '--json'], {
           encoding: 'utf8', timeout: 30_000,
-          env: { ...process.env, WE_DAEMON_MANAGED_CLONE: '1', OPERATION_CALLS_DIR: join(dir, 'calls') },
+          env: { ...process.env, WE_DAEMON_MANAGED_CLONE: '1', OPERATION_CALLS_DIR: join(dir, 'calls'), PATH: `${bin}:${process.env.PATH}` },
         });
         expect(cli.error).toBeUndefined();
         expect(cli.status, cli.stdout + cli.stderr).toBe(0);

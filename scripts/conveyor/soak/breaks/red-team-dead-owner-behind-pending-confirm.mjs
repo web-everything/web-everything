@@ -41,7 +41,7 @@ export default {
       utimesSync(statusPath, old, old);
       const readWitness = () => e.readRecoveryWitness({ ...key, readScorecards: () => [] });
       const witness = readWitness(), setting = { enabled: true, retryCooldownMin: 30 };
-      const rawPr = { number: pr, headRefOid: head, comments: [], reviews: [], labels: [] };
+      const rawPr = { number: pr, headRefOid: head, comments: [], reviews: [], labels: [], requestOwner: 'ours' };
       const calls = [], forbidden = [], lines = [];
       const refuse = name => (...args) => { forbidden.push(name); return name === 'escalate' ? undefined : { ok: false, args }; };
       // Drive the daemon's red-team runner itself: plan, abandon the dead owner, then dispatch. Every external IO is

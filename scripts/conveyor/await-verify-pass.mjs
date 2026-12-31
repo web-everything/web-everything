@@ -43,6 +43,8 @@ import {
 import { readVerifyMarker, verifyGateDecision } from '../lib/lane-verify.mjs';
 import { computeWorkingTreeHash } from '../lib/verify-lane-gate.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 import { laneGitConfigArgs, laneGitHardeningEnv, laneFilterDrivers, LANE_CONFIG_LIST_ARGS } from '../lib/lane-git-hardening.mjs';
 import { defaultPoolRoot } from '../lib/lane-pool-paths.mjs';
 import { readFixDispatchClaim } from './fix-claim-store.mjs';
@@ -569,6 +571,7 @@ async function ciRedStillFailing({ io, record, limits }) {
 export async function runAwaitVerifyPass({
   io, nowMs = Date.now(), ttlMs = resolveAwaitVerifyTtlMs(), limits = AWAIT_VERIFY_LIMITS, allowResume = true,
   resumedUnclearable = UNCLEARABLE_DONE, pushPolicy = null, retryPolicy = null, loggedPolicyLine = LOGGED_POLICY_LINE,
+  readOwner = io.readOwner ?? defaultReadOwner(),
 } = {}) {
   const rows = [];
   const timing = io.fixTimingPolicy?.();
@@ -884,6 +887,16 @@ export async function runAwaitVerifyPass({
         rows.push(row); continue;
       }
       if (isSessionBusy(session)) { row.result = row.result ?? 'session-busy'; rows.push(row); continue; }
+      // A stored wait resumes a repair, so it asks whose request it is. A delivery or prepare wait has no request.
+      // Not ours: the wait is cleared. Not read: it is kept, no failed resume is counted, and the next pass reads again.
+      if (!isNoPushRecord(record)) {
+        const owner = readOwner({ pr: record.pr, repo: record.repo });
+        if (owner !== 'ours') {
+          if (owner === 'not-ours' && io.clearRecord(key, record)?.cleared === false) resumedUnclearable.add(`${key}|${record.requestedAt}`);
+          row.result = `${row.result ? `${row.result}; ` : ''}${owner === 'unknown' ? 'owner-unread: whose request this is could not be read; wait kept' : `not-our-request: wait cleared. ${OWN_REQUESTS_ONLY}`}`;
+          rows.push(row); continue;
+        }
+      }
       const prompt = buildAwaitVerifyResumePrompt({
         kind: record.pendingResume.kind, record, marker: record.pendingResume.marker ?? marker, detail: record.pendingResume.detail,
       });

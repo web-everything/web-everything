@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 import { redTeamRouteByBuilder, readReviewSeatPolicy } from '../lib/review-seat-caps.mjs';
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { renderNoPromptCommandRules } from '../lib/no-prompt-command-rules.mjs';
@@ -2563,8 +2565,11 @@ export function replayPayload({ view, diffText }) {
 
 // ── CLI ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** Every subcommand that starts a seat or writes its result. */
+const SEAT_COMMANDS = ['run', 'red-team', 'red-team-speculate', 'seats-speculate', 'seats-finish', 'red-team-finish', 'red-team-replay'];
+
 /** CLI boundary; injected red-team effects keep recovery tests free of paid calls. */
-export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seatsIo } = {}) {
+export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seatsIo, readOwner = defaultReadOwner() } = {}) {
   const [sub, ...rest] = argv;
   const flag = (name) => {
     const hit = rest.find((a) => a.startsWith(`--${name}=`));
@@ -2581,7 +2586,18 @@ export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seat
     for (const line of render(result)) process.stderr.write(`${line}\n`);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   };
-  if (sub === 'run' && flag('pr') && flag('repo') && flag('lane') && flag('loop-json')) {
+  // Asked at this worker's own start, before any read of the request, any seat or any write. Not ours: nothing starts.
+  if (SEAT_COMMANDS.includes(sub) && flag('pr') && flag('repo')) {
+    const owner = readOwner({ pr: Number(flag('pr')), repo: flag('repo') });
+    if (owner !== 'ours') {
+      const result = { status: 'skipped', reason: owner === 'unknown' ? 'owner-unread: whose request this is could not be read' : `not-our-request: ${OWN_REQUESTS_ONLY}` };
+      // The job waits for a speculative worker's own output file, so the answer goes there too.
+      if (sub.endsWith('-speculate') && flag('out')) writeFileSync(flag('out'), `${JSON.stringify(result)}\n`);
+      emit(result, sub.startsWith('red-team') ? renderRedTeamSummary : renderSeatSummary);
+      return Promise.resolve();
+    }
+  }
+  if (sub === 'run' &&flag('pr') && flag('repo') && flag('lane') && flag('loop-json')) {
     return runExtraSeats({ pr: Number(flag('pr')), repo: flag('repo'), lanePath: flag('lane'), loopPayload: readPayload() }, seatsIo)
       .then((result) => emit(result, renderSeatSummary));
   } else if (sub === 'red-team' && flag('pr') && flag('repo') && flag('lane') && flag('loop-json')) {

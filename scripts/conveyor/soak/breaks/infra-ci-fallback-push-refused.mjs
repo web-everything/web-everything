@@ -24,6 +24,7 @@ export default {
     const prompts = [];
     let pushes = 0;
     const io = {
+      readOwner: () => 'ours',
       listRecords: () => [...store.entries()].map(([key, r]) => ({ key, record: r })),
       writeRecord: r => { store.set(r.sessionId, r); return { ok: true }; },
       clearRecord: key => { store.delete(key); },
