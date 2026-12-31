@@ -22,14 +22,19 @@ const rows = (from: string, to: string | undefined, head: string) => contract
   .split('\n')
   .filter((line) => line.startsWith('| ') && !line.startsWith(head))
   .map((line) => line.split('|').map((cell) => cell.trim()).slice(1));
-const quoted = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+const quoted = (cell = '') => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1] ?? '');
 const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
+  .map((row) => {
+    // Three columns, each filled, and what stands after the last bar. A row without its keys must not pass as one that names none.
+    if (row.length !== 4 || row.slice(0, 3).includes('')) throw new Error(`not a row of three columns: ${row.join(' | ')}`);
+    return row;
+  })
   .map(([words, where, keys]) => ({ words: words as Sample, where: quoted(where), keys: quoted(keys) }));
 
 describe('record strip on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordStripSuite)).not.toThrow();
-    expect(cases).toHaveLength(46);
+    expect(cases).toHaveLength(87);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
@@ -66,8 +71,8 @@ describe('record strip on the model', () => {
   it('every key is broken by a sample, and has one row', () => {
     const asked = [...new Set(cases.flatMap((v) => v.observeVia))].sort();
     expect(asked.filter((key) => !lines.some((line) => line.keys.includes(key)))).toEqual([]);
-    const defined = rows('## What a driver returns', '**Web only:**', '| Key').filter(([key]) => !key.startsWith('---'))
-      .map(([key]) => quoted(key)[0]);
+    const defined = rows('## What a driver returns', '**Web only:**', '| Key').filter(([key = '']) => !key.startsWith('---'))
+      .map(([key]) => quoted(key)[0] ?? '');
     expect([...defined].sort()).toEqual(asked);
   });
 

@@ -109,6 +109,7 @@ export const samples = [
   'leaves the warning out of the text on hover and focus',
   'gives the origin of a linked box only on hover and focus',
   'gives the warning of a linked box only on hover and focus', 'gives a link only the name of its record',
+  'gives a link the whole text as its name where not all words fit',
   'gives a hidden amount in the text on hover and focus',
   'reads the text on hover as markup',
   'reads the text on focus as markup',
@@ -741,7 +742,12 @@ export function runVector(
     ],
     boxLinks,
     boxKeyLinks,
-    boxLinkNames: byBox((one) => (is('gives a linked box no name') ? '' : name(one.item))),
+    boxLinkNames: byBox((one) => {
+      if (is('gives a linked box no name')) return '';
+      // The name and the description together stay the same, so only the name itself tells.
+      return is('gives a link the whole text as its name where not all words fit') && fit(one.item.r) !== 'all'
+        ? [name(one.item), ...fullText(one.item.r).slice(1), one.link.origin].join(', ') : name(one.item);
+    }),
     boxOrigins: is('does not say where a box leads') ? {} : Object.fromEntries(links
       .filter((one) => one.link.saysOrigin && !(fit(one.item.r) === 'none' && is('does not say where a box without words leads')))
       .map((one) => [one.item.r, one.link.origin])),

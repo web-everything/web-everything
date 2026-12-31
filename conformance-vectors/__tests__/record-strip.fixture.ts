@@ -3,6 +3,7 @@
  * a driver observe, or what a part with one named fault would. Every fault works in every case. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { pageView, type PageStep } from './meter-limit.fixture.js';
 
 /** The faulty samples, by the words of their lines in the harness contract. */
 export const samples = [
@@ -34,6 +35,24 @@ export const samples = [
   'takes a max-cells of zero as a limit', 'drops the sign of a max-cells below zero',
   'draws every cell together once the room runs out', 'takes small cells together across a large one',
   'ends the list before twelve groups', 'ends the list after ten groups where there are more than twelve', 'warns of a whole beside a hidden size',
+  'ignores said-beside', 'hides the words it was pointed at', 'hides the picture without looking', 'does not look again',
+  'does not look whether the words are empty', 'does not look whether the words are hidden from assistive technology',
+  'looks at the element and not around it', 'does not look whether the words are seen',
+  'does not look whether the words are displayed', 'takes an element that holds the part',
+  'takes an element inside the part', 'watches only the element for changes', 'takes an element with another id',
+  'does not warn of words that are not there', 'warns although the words are there', 'warns without said-beside',
+  'drops the name of the picture that it keeps', 'hides the whole part under said-beside',
+  'draws no strip under said-beside',
+  'does not look into a closed fold', 'takes words that are hidden until found',
+  'does not look at content-visibility', 'takes content-visibility auto as hidden',
+  'does not look whether the words are faded out', 'takes a fading element as gone at once',
+  'does not look at the end of a transition', 'looks at the words as a whole and not at what is in them',
+  'needs the signs too', 'takes only what has a letter as words', 'takes only what has a digit as words',
+  'takes either reader for both', 'does not look whether a piece is visible',
+  'misses another tab in a shadow root', 'misses a box that is checked', 'misses a style sheet added later',
+  'does not look behind a modal dialog', 'takes any open dialog as modal',
+  'takes the words in its own dialog as behind it', 'does not look again when a dialog changes',
+  'never goes silent again', 'forces the words it was pointed at to be shown',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -42,11 +61,46 @@ type Lists = {
   labels?: (string | null)[]; texts?: (string | null)[]; tones?: (string | null)[]; values?: unknown[]; sizes?: unknown[];
   absences?: (Entry | Entry[])[]; keys?: unknown[];
 };
-type Step = { do: string; cell?: number; width?: number; direction?: string; attributes?: Record<string, string>; properties?: Lists };
+type Step = {
+  do: string; cell?: number; width?: number; direction?: string; attributes?: Record<string, string>; properties?: Lists;
+  id?: string; text?: string; within?: Record<string, string>; around?: boolean; inside?: boolean; remove?: boolean;
+  of?: string[];
+};
+
+/**
+ * The page as the steps go by: what the strip gets from `said-beside` at the end, at each `read`, and whether the
+ * developer was told on the way.
+ */
+function saidBeside(all: Step[], asked: string | undefined, is: (sample: Sample) => boolean) {
+  const truth = pageView(() => false);
+  const view = pageView(is as (sample: string) => boolean);
+  let built = false;
+  let told = false;
+  let spoke = false;
+  const reads: { there: boolean; told: boolean; reach: string }[] = [];
+  const there = () => asked !== undefined && !is('ignores said-beside') && view.there(asked)
+    && !(spoke && is('never goes silent again'));
+  const reach = () => (is('hides the words it was pointed at') ? (truth.reach() === 'both' || truth.reach() === 'seen' ? 'seen' : 'neither')
+    : is('forces the words it was pointed at to be shown') && truth.words ? 'both' : truth.reach());
+  for (const s of all) {
+    truth.apply(s as unknown as PageStep);
+    view.apply(s as unknown as PageStep);
+    if (s.do === 'render') built = true;
+    if (!built) continue;
+    if (s.do === 'read') reads.push({ there: there(), told, reach: reach() });
+    if (!there()) {
+      spoke = true;
+      if (asked !== undefined && !is('does not warn of words that are not there')) told = true;
+    }
+  }
+  if (asked !== undefined && there() && is('warns although the words are there')) told = true;
+  if (asked === undefined && is('warns without said-beside')) told = true;
+  return { there: there(), told, reads, reach: reach(), named: truth.words };
+}
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const all = vector.steps as unknown as Step[];
-  const first = all[0];
+  const first = all.find((one) => one.do === 'render')!;
   const set = all.find((one) => one.do === 'set');
   const is = (sample: Sample) => fault === sample;
   const attributes: Record<string, string> = { ...first.attributes, ...(is('keeps the first attributes after a change') ? {} : set?.attributes) };
@@ -222,9 +276,27 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const tip = under ? [under.label, under.text, ...(is('shows more in a tooltip than the name says') ? [String(under.value)] : [])] : [];
   const nameWords = name.split(' ');
 
+  const once = saidBeside(all, attributes['said-beside'], is);
+  const images = (hidden: boolean) => (is('draws the cells without one image') || (nothing && !is('draws a strip with no cell'))
+    || hidden ? 0 : 1);
+  const warnedOfShares = whole !== null && whole < sum && (!hiddenShare || is('warns of a whole beside a hidden size'))
+    && !is('does not warn the developer');
+  const warnedOfWords = once.told && !is('does not warn the developer');
+  const shown = once.there && is('hides the whole part under said-beside') ? '' : seen;
+
   return {
-    images: is('draws the cells without one image') ? 0 : nothing && !is('draws a strip with no cell') ? 0 : 1,
-    nameStart: label,
+    images: images(once.there),
+    reach: once.reach,
+    nameStart: attributes['said-beside'] !== undefined && !once.there && is('drops the name of the picture that it keeps')
+      ? null : label,
+    wordsHeard: once.named !== undefined && once.named.attributes['aria-hidden'] !== 'true'
+      && !is('hides the words it was pointed at'),
+    shownAndTold: list('shownAndTold').filter((part) => shown.includes(part)),
+    readings: once.reads.map((at, n) => {
+      const values: Record<string, unknown> = { images: images(at.there), warned: at.told, reach: at.reach };
+      const step = all.filter((one) => one.do === 'read')[n]!;
+      return Object.fromEntries(step.of!.map((key) => [key, values[key]]));
+    }),
     nameItems,
     firstItems: nameItems.slice(0, ((vector.expect as Record<string, unknown>).firstItems as unknown[] | undefined)?.length ?? 0),
     nameHas: list('nameHas').filter((part) => name.includes(part) && !(markup && part.startsWith('<'))),
@@ -237,7 +309,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     noElement: list('noElement').filter((tag) => !(markup && tag === 'u')
       && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     places,
-    cellsDrawn,
+    cellsDrawn: once.there && is('draws no strip under said-beside') ? 0 : cellsDrawn,
     piecesHeld: list('piecesHeld').filter((piece) => (piece === 'cell' && places.length > 0)
       || (piece === 'left-out' && leftOutSaid !== null && !is('gives the left-out count no part name'))),
     unlikeZero: drawn.filter((r) => r.missing).map(() => !is('draws what has no value like a zero')),
@@ -259,8 +331,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     sameDrawingWhenSizesChange: hiddenShare && !is('draws the shares of the sizes that are not hidden')
       && !(whole !== null && is('keeps the empty rest of a whole beside a hidden size')),
     leftOutSaid,
-    warned: whole !== null && whole < sum && (!hiddenShare || is('warns of a whole beside a hidden size'))
-      && !is('does not warn the developer'),
+    warned: warnedOfShares || warnedOfWords,
     startSide: first.direction === 'rtl' && !is('starts at the left in a right-to-left page') ? 'right' : 'left',
     stops: is('makes each cell a stop for the tab key') ? places.length : 0,
     pressable: is('makes a cell a button') && places.length ? 1 : 0,
