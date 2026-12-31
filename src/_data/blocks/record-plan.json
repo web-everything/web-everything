@@ -1,0 +1,57 @@
+{
+  "id": "record-plan",
+  "name": "Record Plan",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, what a step needs, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
+  "tagName": "we-record-plan",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the plan. Required." },
+    { "name": "from", "type": "string", "description": "Start of the window, a date and time with an offset." },
+    { "name": "to", "type": "string", "description": "End of the window." },
+    { "name": "zone", "type": "string", "description": "The IANA time zone in which times are written. Without it the reader's zone." },
+    { "name": "now", "type": "string", "description": "The present moment, as the page gives it. The part never reads the clock." },
+    { "name": "earliest", "type": "string", "description": "The earliest time the plan may be done." },
+    { "name": "latest", "type": "string", "description": "The latest time the plan may be done." },
+    { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only." },
+    { "name": "empty", "type": "string", "description": "What to say when there is no step. Without it the part uses its own words." },
+    { "name": "outside", "type": "number", "description": "Steps the host left out as outside the window." },
+    { "name": "unreadable", "type": "number", "description": "Steps the host could not read." },
+    { "name": "hidden-count", "type": "number", "description": "Steps hidden from this reader." }
+  ],
+  "properties": [
+    { "name": "labels", "type": "readonly (string | null)[]", "description": "The name of each step, in the order shown." },
+    { "name": "texts", "type": "readonly (string | null)[]", "description": "A second text per step." },
+    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each step, to name it in needs and to find it again after a redraw. Never shown." },
+    { "name": "links", "type": "readonly unknown[]", "description": "The link of each step, carried by its name." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why the name of a step is missing." },
+    { "name": "tones", "type": "readonly (string | null)[]", "description": "neutral, info, success, warning or error." },
+    { "name": "starts", "type": "readonly (string | null)[]", "description": "The planned start of each step." },
+    { "name": "ends", "type": "readonly (string | null)[]", "description": "The planned end of each step." },
+    { "name": "works", "type": "readonly (string | null)[]", "description": "The time somebody works on a step, such as PT3H30M." },
+    { "name": "workFrom", "type": "readonly ('estimated' | 'measured' | 'earlier' | null)[]", "description": "Where the hours of work come from." },
+    { "name": "waitsFor", "type": "readonly (string | null)[]", "description": "What the step waits for, in the page's words." },
+    { "name": "needs", "type": "readonly (readonly unknown[] | null)[]", "description": "Per step, the keys of the steps that must be finished first." },
+    { "name": "realStarts", "type": "readonly (string | null)[]", "description": "When each step really started." },
+    { "name": "realEnds", "type": "readonly (string | null)[]", "description": "When each step really ended." },
+    { "name": "rounds", "type": "readonly (number | null)[]", "description": "How many rounds a step took, from 1." },
+    { "name": "firstEnds", "type": "readonly (string | null)[]", "description": "The planned end as it was first." },
+    { "name": "dropped", "type": "readonly (boolean | null)[]", "description": "true when a step was dropped." }
+  ],
+  "webStandards": {
+    "nonTextContent": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+      "usage": "The drawing is hidden from assistive technology and everything it shows is written in the words of each step",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    },
+    "reflow": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.4.10 Reflow",
+      "usage": "In a narrow box the name stands above its bar and nothing scrolls sideways",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}

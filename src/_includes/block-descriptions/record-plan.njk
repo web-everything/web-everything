@@ -1,0 +1,64 @@
+<h2>Record Plan</h2>
+<h3 id="record-plan-promise">What a reader always gets</h3>
+<ul>
+  <li>The plan's name. With a usable window, where it starts and ends and in which time zone, in words.</li>
+  <li>One ordered list of the steps. Each step says in words its name, its planned start and end, what it waits for and what really happened, so that nobody needs the drawing.</li>
+  <li>One time scale for all steps, and nothing said by colour alone.</li>
+  <li>What is missing, hidden, unreadable or left out is said.</li>
+  <li>Missing and unreadable values: <a href="/blocks/record-table/#rv-1">RV-1</a> and <a href="/blocks/record-table/#rv-3">RV-3</a>.</li>
+</ul>
+<h3 id="record-plan-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="/blocks/badge/#pp-6">PP-6</a> says which of it holds on every platform. <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply.</p>
+<p>A read-only plan on a time line, one row for each step. The host orders the steps. The <a href="/blocks/record-table/#record-values">Record values</a> rules apply.</p>
+<p>Take <a href="/blocks/record-lanes/">Record Lanes</a> for what happened: spans of work, several of them in one lane. Take Record Plan for what is planned: steps that wait for each other, with what really happened beside the plan.</p>
+<p>The data fits iCalendar (RFC 5545 with RFC 9253), where the relation stands at the step that comes first and points to the next one, while <code>needs</code> stands at the step that waits, so an adapter turns it round.</p>
+
+<h3 id="record-plan-rules">Rules</h3>
+<ul>
+  <li id="pl-1"><strong>PL-1 Name and input.</strong> The part MUST be a figure named by <code>label</code>; <code>caption-hidden</code> hides the name from sight only. One record is one step, and steps stand in the order given. Per step it takes <code>labels</code>, <code>texts</code>, <code>links</code>, <code>absences</code> (why the name is missing), <code>tones</code>, optional <code>keys</code> (<a href="/blocks/record-table/#rv-16">RV-16</a>), <code>starts</code> and <code>ends</code> (planned), <code>works</code>, <code>workFrom</code>, <code>waitsFor</code>, <code>needs</code>, <code>realStarts</code>, <code>realEnds</code>, <code>rounds</code>, <code>firstEnds</code> and <code>dropped</code>. There are as many steps as the longest of <code>labels</code>, <code>starts</code>, <code>ends</code>, <code>realStarts</code> and <code>realEnds</code>. For the whole plan it takes <code>from</code>, <code>to</code>, <code>zone</code>, <code>now</code>, <code>earliest</code> and <code>latest</code>. A time is a date and time with an offset (<a href="/blocks/record-lanes/#rn-3">RN-3</a>).</li>
+  <li id="pl-2"><strong>PL-2 One scale.</strong> Every bar MUST stand on the same time scale, where its times fall, within 0.01 of the width of the drawing. The window is as in <a href="/blocks/record-lanes/#rn-2">RN-2</a>: said in words with its zone, and said to be unusable rather than replaced, and then no bar is drawn while the list stays. A bound not given is taken from the planned and real times, <code>earliest</code> and <code>latest</code>; <code>now</code> does not stretch it. The scale has marks for days or hours that fit the width; two of them never overlap, there are fewer instead. The mark of a day stands at midnight in the zone, so a day of 23 or 25 hours is drawn that long. Lengths and differences are time that passed.</li>
+  <li id="pl-3"><strong>PL-3 Work and waiting.</strong> <code>works</code> is the time somebody works on a step, as hours and minutes (<code>PT3H30M</code>; <code>PT90M</code> is allowed). With it the bar has two parts, work and waiting, the rest of the planned length. Waiting is drawn as an outline, never hatched, so the two differ by more than colour; a key names both, and the words of the step give both, to the minute. The bar shows how much is work, not at which hour, and the part says so once. <code>PT0M</code> is a step that only waits. More work than the step is long fills the bar, and the words say the true hours. A bar narrower than 12 CSS pixels is drawn whole, and only the words tell the two apart. Without <code>works</code> the bar is whole, not drawn as waiting, and nothing is said of work. A <code>works</code> that cannot be read counts as not given, and the developer is told. <code>workFrom</code> says where the hours come from: <code>estimated</code>, <code>measured</code> or <code>earlier</code> (the middle of earlier steps of the same kind), and the words say it. Without it nothing is said of the source; an unknown word is told to the developer. <code>waitsFor</code> is the page's own words for what the step waits for, said as given, with or without <code>works</code>.</li>
+  <li id="pl-4"><strong>PL-4 What it needs.</strong> An entry of <code>needs</code> is a list of the keys of the steps that must be finished first. The words of the step name those steps, each once. A name that is hidden is never said; a name missing for any reason is said with that reason's words. A key that is not in the list, or that two steps have, is said as a step that is not shown, never by the key, and the developer is told. Without <code>keys</code> every entry is such a step, and the developer is told once. A circle of needs, a step that needs itself among them, is told to the developer. A step whose planned start is before the planned end of one it needs says by how much. A step that needs a dropped one says that it was dropped, and nothing about starting before it ends.</li>
+  <li id="pl-5"><strong>PL-5 Now.</strong> The page gives <code>now</code>; the part MUST NOT read the clock. <code>now</code> is a mark on the track of each step, with the word once, at the scale; there is no line across the list. Outside the window there is no mark, and the words say that now lies before or after it. When it moves, nothing is announced.</li>
+  <li id="pl-6"><strong>PL-6 Planned beside real.</strong> A real start gives a second bar right below the planned one, told apart by its shape; the key names both, planned and real. The words give the real times and, with a planned end, the difference between the real and the planned end, or that it ended on time. A step with a real start and no real end is still running: its real bar reaches <code>now</code>, and with <code>now</code> past its planned end the words say by how much. Without <code>now</code> it has no real bar and is only said to be running. A real end without a real start is said, with its difference, and has no bar. A real time that is not given says nothing: neither late nor not started.
+    <br><code>rounds</code> is a whole number from 1; from 2 on the words say it, and one round is not said. <code>firstEnds</code> is the end that was planned first: when it differs from the planned end, the words say that the planned end moved, from which time to which. It is not drawn, and lateness counts from the planned end of now. A <code>rounds</code> or <code>firstEnds</code> that cannot be read counts as not given, and the developer is told.
+    <br>A step whose <code>dropped</code> is <code>true</code> says so. Its planned bar stays, told apart by more than colour. Nothing is said of it being late or running, it gives no room, and its ends do not count as the end of the plan. It has a real bar only when both its real times are given.</li>
+  <li id="pl-7"><strong>PL-7 Earliest, planned, latest.</strong> <code>earliest</code> and <code>latest</code> are for the whole plan; the likely time is the last planned end. With one of them the words give it, the last planned end and the other one, and each has its mark on the tracks, with its word once, at the scale. With <code>latest</code> the plan says how much room is left up to it, or by how much it ends after it, counted from the end that counts: per step the real end where there is one, else the planned one, and of these the last. Room is rounded down and lateness up. Room is drawn as neither work nor waiting. Ending after <code>latest</code> has a sign beside any colour. An <code>earliest</code> after the last planned end, or after <code>latest</code>, is said as given and told to the developer. A <code>now</code>, <code>earliest</code> or <code>latest</code> that cannot be read is said to be unreadable. The part only subtracts: it works out no critical path and moves no step.</li>
+  <li id="pl-8"><strong>PL-8 Read without the drawing.</strong> The steps are one ordered list, seen by everybody: in each step the name, its bars, then the words. The bars and the scale are hidden from assistive technology. Nothing is found only by pointing. A step's link is on its name (<a href="/blocks/record-list/#rl-2">RL-2</a>), by <a href="/blocks/record-table/#rv-6">RV-6</a>, <a href="/blocks/record-table/#rv-7">RV-7</a> and <a href="/blocks/record-table/#rv-8">RV-8</a>, and Tab goes to links only. A tone is a sign at the name, never the fill of a bar (<a href="/blocks/record-table/#rv-5">RV-5</a>); a step whose name is hidden has no tone and no link (<a href="/blocks/record-table/#rv-2">RV-2</a>). Text is text (<a href="/blocks/record-table/#rv-10">RV-10</a>). When lists are set anew, the focus stays with the step by its key (<a href="/blocks/record-table/#rv-16">RV-16</a>).</li>
+  <li id="pl-9"><strong>PL-9 Small screens.</strong> In a box 320 or 360 CSS pixels wide the name stands above its bar and the words below it, whole, and nothing scrolls sideways. A bar is at least 2 CSS pixels wide, and at the end of the window it grows to the inside. (WCAG 2.2 1.4.10)</li>
+  <li id="pl-10"><strong>PL-10 Missing and wrong.</strong> A step without a readable planned start and end stays in the list, says which of them is missing or unreadable, and has no planned bar; an end before its start makes both unreadable. A real bar stays. A step with neither planned time given says that it is not planned when it has a real time, and nothing about it is late; with no time at all it says that no time is known. A step with nothing inside the window is left out and counted, as are the steps the host left out (<code>outside</code>, <code>unreadable</code>, <code>hidden-count</code>; <a href="/blocks/record-lanes/#rn-8">RN-8</a>). With no step the part says its name, the <code>empty</code> text and the counts. A value that these rules allow is not reported to the developer.</li>
+</ul>
+
+<h3 id="record-plan-examples">Examples</h3>
+<p>Four steps with work, waiting, needs, now, a real time and a latest day:</p>
+<pre><code>&lt;we-record-plan label="Release" zone="Europe/Paris"
+    now="2031-03-04T12:00:00+01:00" latest="2031-03-07T18:00:00+01:00"&gt;&lt;/we-record-plan&gt;
+&lt;script type="module"&gt;
+  const plan = document.querySelector('we-record-plan[label="Release"]');
+  plan.keys = ['build', 'security', 'review', 'release'];
+  plan.labels = ['Build', 'Security check', 'Review', 'Release'];
+  plan.starts = ['2031-03-03T09:00:00+01:00', '2031-03-04T09:00:00+01:00', '2031-03-05T09:00:00+01:00', '2031-03-06T09:00:00+01:00'];
+  plan.ends = ['2031-03-04T09:00:00+01:00', '2031-03-05T09:00:00+01:00', '2031-03-06T09:00:00+01:00', '2031-03-06T12:00:00+01:00'];
+  plan.works = ['PT6H', 'PT3H', 'PT2H', 'PT1H'];
+  plan.workFrom = ['measured', 'estimated', 'estimated', 'earlier'];
+  plan.waitsFor = ['tests', 'the scan', 'a reviewer', null];
+  plan.needs = [null, ['build'], ['security'], ['review']];
+  plan.realStarts = ['2031-03-03T09:00:00+01:00', '2031-03-04T11:00:00+01:00'];
+  plan.realEnds = ['2031-03-04T11:00:00+01:00'];
+&lt;/script&gt;</code></pre>
+<p>The smallest plan, with names, starts and ends only:</p>
+<pre><code>&lt;we-record-plan label="Move" zone="Europe/Paris"&gt;&lt;/we-record-plan&gt;
+&lt;script type="module"&gt;
+  const move = document.querySelector('we-record-plan[label="Move"]');
+  move.labels = ['Pack', 'Drive'];
+  move.starts = ['2031-04-01T08:00:00+02:00', '2031-04-01T14:00:00+02:00'];
+  move.ends = ['2031-04-01T14:00:00+02:00', '2031-04-01T18:00:00+02:00'];
+&lt;/script&gt;</code></pre>
+
+<h3 id="record-plan-properties">Custom properties</h3>
+<p>Besides those of <a href="/blocks/record-table/#record-properties">all parts</a>:</p>
+<ul>
+  <li><code>--record-note-size</code>: text size of the words of a step.</li>
+  <li><code>--record-mark-size</code>: height of a bar.</li>
+  <li><code>--series-1</code>: colour of a bar.</li>
+</ul>
