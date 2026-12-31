@@ -549,6 +549,40 @@ describe('spec tier (opt-in)', () => {
     expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier)).toBe('light=false\n');
   }));
 
+  it('queue group, standards tier: the last entry is judged too, so a taken-back code change means full', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const on = withStandardsTier(true);
+    const answer = (entryAhead) => cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', entryAhead, on);
+    write('custom-elements.json', '{}'); const standards = commit();
+    write('backlog/2-y.md', 'card'); commit();
+    expect(answer(standards)).toBe('light=true\ntier=standards\n'); // cards may follow
+    write('scripts/code.mjs', 'x'); const code = commit();
+    git('rm', '-q', 'scripts/code.mjs'); write('custom-elements.json', '{"changed":true}'); commit();
+    expect(answer(code)).toBe('light=false\n');
+  }));
+
+  it('queue group, standards tier: a rule of AGENTS.md that the last entry takes back means full', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    write('AGENTS.md', inventory(98)); const main = commit();
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('AGENTS.md', inventory(98, 'Other rules.')); const earlier = commit();
+    write('AGENTS.md', inventory(99)); write('custom-elements.json', '{}'); commit();
+    expect(cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier, withStandardsTier(true))).toBe('light=false\n');
+  }));
+
+  it.each(['adds nothing behind a card', 'takes back the only card'])('queue group: a last entry that %s means the full suite', (kind) => fixture(({ git, write, commit, cli }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('backlog/2-y.md', 'card'); const earlier = commit();
+    if (kind === 'takes back the only card') { git('rm', '-q', 'backlog/2-y.md'); commit(); }
+    else git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'empty');
+    expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier)).toBe('light=false\n');
+  }));
+
+  it.each(['backlog/AGENTS.md', 'backlog/CLAUDE.md', 'backlog/GEMINI.md', 'backlog/SKILL.md', 'backlog/skill.md'])('an agent page is no card for any caller: %s', (path) => {
+    expect(isCardPath(path)).toBe(false);
+  });
+
   it('pull request: the top AGENTS.md goes light on the docs route only with new counts alone', () => fixture(({ write, commit, cli }) => {
     write('AGENTS.md', inventory(98)); const base = commit();
     write('AGENTS.md', inventory(99)); write('docs/a.md', 'x'); commit();
