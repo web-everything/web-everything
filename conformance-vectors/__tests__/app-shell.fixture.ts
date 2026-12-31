@@ -60,6 +60,8 @@ export const samples = [
   'leaves the focus out of sight when nothing else is in sight', 'leaves the focus nowhere when nothing is in sight',
   'keeps its scroll padding when the header starts to scroll',
   'lets the header cover the focus when it stays again', 'lets the header cover the focus once a link was followed',
+  'lets the header cover a link target when it stays again', 'lets the header cover a link target when it comes later',
+  'lets the header cover a link target where the page has a padding',
   'lets the header cover the focus when it comes later', 'lets the header cover the focus where the page has a padding',
   'takes the last thing in sight for the focus',
   'does not measure when the window grows',
@@ -383,6 +385,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'headerStays': return stays();
       case 'underHeader': return stays() && ((focusUnder && is('lets the header cover the focus'))
         || (targetUnder && is('lets the header cover a link target'))
+        || (targetUnder && scrolledAway && is('lets the header cover a link target when it stays again'))
+        || (targetUnder && spec.partLater && is('lets the header cover a link target when it comes later'))
+        || (targetUnder && spec.scrollPadding && is('lets the header cover a link target where the page has a padding'))
         || (followed && is('lets the header cover the focus once a link was followed'))
         || (focusUnder && spec.partLater && is('lets the header cover the focus when it comes later'))
         || (focusUnder && spec.scrollPadding && is('lets the header cover the focus where the page has a padding'))

@@ -540,6 +540,28 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | lets the header cover the focus when it comes later | `the-page-gets-its-scroll-padding-back` | `readings` |
 | lets the header cover the focus where the page has a padding | `the-page-gets-its-scroll-padding-back` | `readings` |
 | lets the header cover the focus where the page has a padding | `the-scroll-padding-follows-the-header` | `underHeader` |
+| does not keep the header | `a-link-target-is-not-under-the-header-with-a-padding-of-the-page` | `headerStays` |
+| lets the header cover a link target | `a-link-target-is-not-under-the-header-with-a-padding-of-the-page` | `underHeader` |
+| lets the header cover the focus once a link was followed | `a-link-target-is-not-under-the-header-with-a-padding-of-the-page` | `underHeader` |
+| lets the header cover a link target where the page has a padding | `a-link-target-is-not-under-the-header-with-a-padding-of-the-page` | `underHeader` |
+| does not keep the header | `a-link-target-is-not-under-a-header-that-stays-again` | `headerStays` |
+| ignores scroll-header | `a-link-target-is-not-under-a-header-that-stays-again` | `readings` |
+| does not follow scroll-header when taken away | `a-link-target-is-not-under-a-header-that-stays-again` | `headerStays` |
+| lets the header cover a link target | `a-link-target-is-not-under-a-header-that-stays-again` | `underHeader` |
+| lets the header cover the focus once a link was followed | `a-link-target-is-not-under-a-header-that-stays-again` | `underHeader` |
+| lets the header cover a link target when it stays again | `a-link-target-is-not-under-a-header-that-stays-again` | `underHeader` |
+| does not keep the header | `a-link-target-is-not-under-a-header-that-is-low-again` | `headerStays` |
+| lets the header cover a link target | `a-link-target-is-not-under-a-header-that-is-low-again` | `underHeader` |
+| keeps a tall header | `a-link-target-is-not-under-a-header-that-is-low-again` | `readings` |
+| scrolls a low header away | `a-link-target-is-not-under-a-header-that-is-low-again` | `headerStays` |
+| does not measure when the header changes | `a-link-target-is-not-under-a-header-that-is-low-again` | `readings` |
+| does not measure when the header shrinks | `a-link-target-is-not-under-a-header-that-is-low-again` | `headerStays` |
+| lets the header cover the focus once a link was followed | `a-link-target-is-not-under-a-header-that-is-low-again` | `underHeader` |
+| lets the header cover a link target when it stays again | `a-link-target-is-not-under-a-header-that-is-low-again` | `underHeader` |
+| does not keep the header | `a-link-target-is-not-under-a-header-that-comes-later` | `headerStays` |
+| lets the header cover a link target | `a-link-target-is-not-under-a-header-that-comes-later` | `underHeader` |
+| lets the header cover the focus once a link was followed | `a-link-target-is-not-under-a-header-that-comes-later` | `underHeader` |
+| lets the header cover a link target when it comes later | `a-link-target-is-not-under-a-header-that-comes-later` | `underHeader` |
 
 ## Running them
 
@@ -555,7 +577,7 @@ them. `__tests__/app-shell.vectors.test.ts` runs every case on it and on every f
 | AS-2 | `the-first-stop-is-the-skip-link` `the-skip-link-goes-out-of-sight` `the-skip-link-moves-the-focus-only` `tab-goes-on-into-the-content` `the-content-region-is-no-stop` `its-words-in-english` `its-words-in-german` | |
 | AS-3 | `navigation-added-when-narrow` `markup-in-the-nav-label-stays-words` `nav-label-changed-and-taken-away` `nav-place-changed-to-an-unknown-word` `narrow-below-taken-away` `escape-tells-the-button-closed` `a-link-tells-the-button-closed` `just-above-the-default` `at-the-default` `just-below-the-default` `just-below-a-given-width` `at-a-given-width` `a-width-that-is-no-number-is-narrow-at-799` `a-width-that-is-no-number-is-wide-at-801` `narrow-below-changed` `the-navigation-scrolls-by-itself-and-stays` `nav-place-side` `nav-place-header` `nav-place-header-when-narrow` `nav-place-unknown` `nav-place-changed` `a-nav-label-names-button-and-drawer` `the-controls-stay-in-the-header-when-narrow` `the-button-is-told-closed-and-open` `the-drawer-holds-the-reader` `a-link-closes-the-drawer` | the rest of DW-1 to DW-5: graded by the drawer's own cases |
 | AS-4 | `wide-to-narrow-and-back` `narrow-to-wide-and-back` `open-drawer-when-it-becomes-wide` `the-focus-in-the-drawer-stays-when-wide` `closed-again-after-wide-and-narrow` `the-focus-in-the-navigation-goes-to-the-button` `the-focus-elsewhere-stays-when-narrow` `the-focus-elsewhere-stays-when-wide` `the-focus-on-the-button-goes-into-the-navigation` `the-focus-on-the-drawer-title-goes-into-the-navigation` `the-focus-on-close-goes-into-the-navigation` `the-focus-goes-into-a-navigation-in-the-header` `the-focus-from-the-drawer-goes-to-a-thing-in-sight` `the-focus-from-the-button-goes-to-a-thing-in-sight` `with-nothing-in-sight-the-navigation-shows-the-focus` | |
-| AS-5 | `the-header-stays` `scroll-header-lets-it-scroll` `scroll-header-added` `scroll-header-taken-away` `the-focus-is-not-under-the-header` `the-focus-is-not-under-the-header-with-a-padding-of-the-page` `a-link-target-is-not-under-the-header` `the-focus-after-a-link-is-not-under-the-header` `the-page-gets-its-scroll-padding-back` `no-scroll-padding-is-left-behind` `scroll-header-sets-nothing` `the-scroll-padding-follows-the-header` | |
+| AS-5 | `the-header-stays` `scroll-header-lets-it-scroll` `scroll-header-added` `scroll-header-taken-away` `the-focus-is-not-under-the-header` `the-focus-is-not-under-the-header-with-a-padding-of-the-page` `a-link-target-is-not-under-the-header` `a-link-target-is-not-under-the-header-with-a-padding-of-the-page` `a-link-target-is-not-under-a-header-that-stays-again` `a-link-target-is-not-under-a-header-that-is-low-again` `a-link-target-is-not-under-a-header-that-comes-later` `the-focus-after-a-link-is-not-under-the-header` `the-page-gets-its-scroll-padding-back` `no-scroll-padding-is-left-behind` `scroll-header-sets-nothing` `the-scroll-padding-follows-the-header` | |
 | AS-6 | `without-script` `without-script-in-a-small-window` | |
 | AS-7 | `long-words-when-wide` `long-words-in-the-drawer` `a-tall-header-scrolls-away` `a-low-header-stays` `a-header-that-grows-goes` `a-header-that-shrinks-stays-again` `the-window-shrinks-and-the-header-settles` `a-header-stays-again-when-the-window-grows` | print (the header is not on each printed page): a person looks at the print preview |
 | PP-3 | | that the page hides nothing: the page's duty |

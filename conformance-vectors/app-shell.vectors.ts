@@ -272,6 +272,19 @@ export const appShellSuite: ConformanceVectorSuite = {
     frame('a-link-target-is-not-under-the-header', [render(), press('to-part')], {
       underHeader: false, headerStays: true,
     }),
+    // The same for each way in which the header comes to stay, and beside a padding of the page that is too low.
+    frame('a-link-target-is-not-under-the-header-with-a-padding-of-the-page', [
+      render({}, { scrollPadding: '12px' }), press('to-part'),
+    ], { underHeader: false, headerStays: true }),
+    frame('a-link-target-is-not-under-a-header-that-stays-again', [
+      render({ 'scroll-header': true }), read('headerStays'), change({ 'scroll-header': null }), press('to-part'),
+    ], { readings: [{ headerStays: false }], underHeader: false, headerStays: true }),
+    frame('a-link-target-is-not-under-a-header-that-is-low-again', [
+      render({}, { width: 320, height: 256 }), add('controls'), read('headerStays'), remove('controls'), press('to-part'),
+    ], { readings: [{ headerStays: false }], underHeader: false, headerStays: true }),
+    frame('a-link-target-is-not-under-a-header-that-comes-later', [render({}, { partLater: true }), addPart, press('to-part')], {
+      underHeader: false, headerStays: true,
+    }),
     frame('the-focus-after-a-link-is-not-under-the-header', [render(), press('to-part'), focusOn('upper')], {
       focused: 'upper', underHeader: false, headerStays: true,
     }),
