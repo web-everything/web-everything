@@ -43,7 +43,7 @@ import { redTeamEnqueueHold, redTeamClearHoldReason, queueLabels, RED_TEAM_BREAK
 import { RED_TEAM_WAITING, RED_TEAM_UNREAD, RED_TEAM_NO_RESULT } from './lib/merge-gate-verdict.mjs';
 import { carriesAccount, isTrustedMarkerAuthor } from './lib/marker-authorship.mjs';
 import { accountFacts, ourAccount } from './lib/our-account.mjs';
-import { redTeamResultAccount, uncountedRedTeamResult, hasEditedTrustedComment } from './lib/red-team-result-counts.mjs';
+import { redTeamResultAccount, uncountedRedTeamResult } from './lib/red-team-result-counts.mjs';
 export { redTeamResultAccount };
 import { OUR_ACCOUNTS } from './lib/github-app-identity.mjs';
 import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
@@ -198,9 +198,9 @@ function brokenResult(c, num, head) {
  * is judged again without the results posted after it. Only the red team's own app can say "clean", and an edited result
  * comment counts as no result. An edited comment of any other kind (a ruling, a card, a cap record) releases nothing:
  * the thread is judged again without it. `judge` is the service's rule over a given thread. Returns the hold, or null.
- * An edited trusted comment that no longer names a result may have erased a break: without its original body we
- * cannot scope or release it, so it holds for inspection. Deleted comments still need durable evidence outside
- * the thread before this gate's setting moves to hold.
+ * A deleted comment is not seen here, and neither is an edit that leaves no result for this head in the comment.
+ * An edited comment that names no result says nothing by itself: our own services edit their park and review notes, so
+ * holding on it would stop many sound requests for good. The record outside the thread closes both (card x4f59fp).
  */
 function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedited }) {
   const rows = comments.map((c) => {
@@ -224,9 +224,6 @@ function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedi
   if (rows.some((r) => uncounted(r) === 'edited')) return { reason: 'a result comment for this head was edited, so it cannot be counted' };
   const kept = blanked(rows, (r) => !unedited.has(r.c.id)).map((c, i) => ({ ...rows[i], c }));
   if (judge(kept.map((r) => r.c)) || recordedBreak(kept)) return { reason: 'a comment that releases a break on this head was edited, so it releases nothing' };
-  if (hasEditedTrustedComment(comments, unedited)) {
-    return { reason: 'a trusted comment was edited and may have erased a break; inspect its original result before releasing this head' };
-  }
   if (judge(blanked(rows, (r) => uncounted(r) === 'not-red-team-app'))) return { reason: 'no result from the red team app counts this head as clean' };
   return null;
 }

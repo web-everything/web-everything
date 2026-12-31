@@ -70,25 +70,24 @@ describe('verdict carry', () => {
     expect(find([], [clean])?.advisoryBody).toBe(clean.body);
     expect(find([comment(written(b, [found('one')]))], [clean])?.advisoryBody).toBe(clean.body);
   });
+  it('refuses a clean result after a break on the old head that was ruled on', () => {
+    const accept = comment(`<!-- reviewed-sha: ${a} -->`), clean = comment(written(a));
+    const broke = comment(written(a, [{ summary: 'one', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true }]));
+    const find = comments => findCarriableVerdict({ comments, headSha: b, pr: 1 });
+    // A ruling and a card are for the head they name. The control: the same thread without the break carries.
+    for (const outcome of ['ruled-accept', 'operator-card']) {
+      const released = comment(redTeamGateMarker(1, a, outcome, 'one'));
+      expect(find([broke, released, accept, clean]), outcome).toBeNull();
+      expect(find([released, accept, clean])?.advisoryBody, outcome).toBe(clean.body);
+    }
+  });
   it('refuses on any edited result of the old head, also an older one', () => {
     const accept = comment(`<!-- reviewed-sha: ${a} -->`);
     // A break edited to read clean, then an unedited clean one.
     const older = comment(written(a)), newest = comment(written(a));
-    const find = ids => findCarriableVerdict({ comments: [accept, older, newest], headSha: b, pr: 1, unedited: [accept.id, ...ids] });
+    const find = ids => findCarriableVerdict({ comments: [accept, older, newest], headSha: b, pr: 1, unedited: ids });
     expect(find([older.id, newest.id])?.advisoryBody).toBe(newest.body);
     expect(find([newest.id])).toBeNull();
-  });
-  it.each([
-    ['no result', 'replaced body'],
-    ['another head', written(p)],
-    ['another PR', written(a).replace('pr=1', 'pr=2')],
-  ])('refuses clean carry after a trusted comment was edited to name %s', (_name, body) => {
-    const accept = comment(`<!-- reviewed-sha: ${a} -->`);
-    const edited = comment(body), clean = comment(written(a));
-    const comments = [edited, accept, clean];
-    expect(findCarriableVerdict({ comments, headSha: b, pr: 1 })?.advisoryBody).toBe(clean.body);
-    expect(findCarriableVerdict({ comments, headSha: b, pr: 1,
-      unedited: unedited.filter(id => id !== edited.id) })).toBeNull();
   });
   it('counts an unreadable policy as a break on the old head', () => {
     const accept = comment(`<!-- reviewed-sha: ${a} -->`), older = comment(written(a));
@@ -103,7 +102,7 @@ describe('verdict carry', () => {
     const from = (login, body) => ({ id: 'IC_result', author: by(login), body });
     const app = body => from('web-everything', body), worker = body => from('plateau-worker', body);
     const accept = comment(`<!-- reviewed-sha: ${a} -->`), clean = written(a);
-    const find = (result, ids = [accept.id, 'IC_result']) => findCarriableVerdict({ comments: [accept, result], headSha: b, pr: 1, unedited: ids });
+    const find = (result, ids = ['IC_result']) => findCarriableVerdict({ comments: [accept, result], headSha: b, pr: 1, unedited: ids });
     expect(find(app(clean))?.advisoryBody).toBe(clean);
     // A break edited into "clean" reads as clean; only the edit history tells.
     expect(find(app(clean), [])).toBeNull();
@@ -112,9 +111,9 @@ describe('verdict carry', () => {
     expect(find(from('chalbert', clean))).toBeNull();
     // A break counts whoever of ours wrote it, and goes with the carry.
     const broke = written(a, [{ summary: 'one', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true }]);
-    expect(findCarriableVerdict({ comments: [from('chalbert', broke), accept], headSha: b, pr: 1, unedited: [accept.id, 'IC_result'] })?.advisoryBody).toBe(broke);
+    expect(findCarriableVerdict({ comments: [from('chalbert', broke), accept], headSha: b, pr: 1, unedited: ['IC_result'] })?.advisoryBody).toBe(broke);
     // With the red team on its own app, today's app is just another of ours.
-    expect(findCarriableVerdict({ comments: [accept, app(clean)], headSha: b, pr: 1, unedited: [accept.id, 'IC_result'], redTeamAccount: 340758665 })).toBeNull();
+    expect(findCarriableVerdict({ comments: [accept, app(clean)], headSha: b, pr: 1, unedited: ['IC_result'], redTeamAccount: 340758665 })).toBeNull();
   });
   it('requires a trusted completed red-team record for the accepted PR and head', () => {
     const accept = comment(`<!-- reviewed-sha: ${a} -->`);
@@ -235,8 +234,7 @@ describe('cleared-head red-team carry (#7675)', () => {
   const thread = () => [accept(a), { ...comment(advisory()), id: 'IC_advisory' }, clear(a),
     { ...comment(buildCarryRecordBody({ fromSha: a, toSha: b, fingerprint, actor: 'chalbert', headDiffText: diff,
       sourceId: `IC_clear_${a}` })), id: 'IC_carrier', author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
-  const find = comments => carry.findClearedHeadCarriableVerdict({ comments, headSha: b, pr: 1,
-    unedited: [...unedited, 'IC_advisory', 'IC_carrier', `IC_clear_${a}`, `IC_clear_${b}`] });
+  const find = comments => carry.findClearedHeadCarriableVerdict({ comments, headSha: b, pr: 1, unedited: [...unedited, 'IC_advisory', 'IC_carrier'] });
   const envelope = () => [buildVerdictCarriedMarker({ fromSha: a, toSha: b, patchId: p }),
     'Review verdict carried across an identical contribution.', advisory().replace(`rev=${a}`, `rev=${b}`)].join('\n');
   it.each(['carrier latest', 'lapse then re-clear', 'direct re-clear'])('F1: %s selects the direct source advisory', order => {

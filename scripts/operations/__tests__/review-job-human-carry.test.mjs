@@ -71,11 +71,10 @@ function fixture() {
     prepareLane: () => ({ head: toSha }), acquireLane: () => ({ lanePath: 'fake-lane' }),
     updateRecord: vi.fn(), releaseLane: vi.fn(),
     carryAcrossRebaseSetting: vi.fn(() => ({ value: 'off', source: 'test' })),
-    readCarryEvidence: vi.fn(() => {
-      const comments = [trusted(`<!-- reviewed-sha: ${fromSha} -->`), trusted(clearFrom), trusted(gateFrom)]
-        .map((c, i) => ({ ...c, id: `IC_${i}` }));
-      return { headSha: toSha, comments, unedited: comments.map(c => c.id) };
-    }),
+    readCarryEvidence: vi.fn(() => ({ headSha: toSha, comments: [
+      trusted(`<!-- reviewed-sha: ${fromSha} -->`),
+      trusted(clearFrom), trusted(gateFrom),
+    ] })),
     contributionPatchId: vi.fn(() => 'd'.repeat(40)),
     restampVerdict: vi.fn(() => ({ ok: true })), postCarryComment: vi.fn(),
     runLoop: vi.fn(() => ({ status: 0, stdout: JSON.stringify({

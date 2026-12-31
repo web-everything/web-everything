@@ -13,7 +13,7 @@ import { parseExitRulingMark, buildExitRulingMark } from '../conveyor/exit-rulin
 import { parseMqFailureRoute, buildMqFailureRoute } from './mq-failure-route.mjs';
 import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, redTeamResultCommentForHead, isPublishableRedTeamResult, planRedTeamActions, readConfirmedBreaks } from './red-team-gate.mjs';
 import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
-import { redTeamResultAccount, uncountedRedTeamResult, hasEditedTrustedComment } from './red-team-result-counts.mjs';
+import { redTeamResultAccount, uncountedRedTeamResult } from './red-team-result-counts.mjs';
 import { informationalProvenance } from './carried-provenance.mjs';
 const HEX = /^[0-9a-f]{40}$/;
 const gitReader = exec => (args, input) => String(exec('git', args, { encoding: 'utf8', input, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }));
@@ -135,20 +135,17 @@ function asRedTeamResult(c, sha) {
 /**
  * The results of head `sha`, and whether they forbid carrying the newest one. Both carries ask here (verdict and "not
  * required"), so the rule is one. Only results the merge queue would count travel: one edited result of this head, or
- * a newest "clean" that is not the red team app's, refuses. Any edited trusted comment may have erased a break, so
- * inspect every trusted comment before filtering by its current text. Unknown edit history counts as edited.
+ * a newest "clean" that is not the red team app's, refuses. Unknown edit history (`unedited` missing) counts as edited.
  * A break recorded on the head (a finding the live policy sends back) is never left behind: only the newest result may
  * hold one, since it travels. Ruled or not is not judged here.
  */
 export function redTeamResultsToCarry({ comments, pr, sha, unedited, redTeamAccount = redTeamResultAccount() } = {}) {
-  const thread = Array.isArray(comments) ? comments : [];
-  const results = thread.filter(isTrustedMarkerAuthor).map(c => asRedTeamResult(c, sha))
+  const results = (Array.isArray(comments) ? comments : []).filter(isTrustedMarkerAuthor).map(c => asRedTeamResult(c, sha))
     .filter(x => x.parsed?.pr === Number(pr) && x.parsed.rev === sha);
   const latest = results.at(-1) ?? null;
   const known = new Set(Array.isArray(unedited) ? unedited : []);
   const uncounted = x => uncountedRedTeamResult(x.c, { broke: x.parsed.findings.some(f => f.confirmed), unedited: known, redTeamAccount });
-  const refused = hasEditedTrustedComment(thread, known)
-    || results.some(x => uncounted(x) === 'edited') || Boolean(latest && uncounted(latest))
+  const refused = results.some(x => uncounted(x) === 'edited') || Boolean(latest && uncounted(latest))
     || results.some(x => x.body !== latest.body && recordsBreak(x.parsed));
   return { latest, refused };
 }

@@ -13,11 +13,6 @@ export function redTeamResultAccount(identity = readDeliveryIdentity()) {
   return identity?.roles?.reviewer ? 340758665 : 332649731;
 }
 
-/** An edit may erase a result's marker or head. Check trusted comments before filtering by their current text. */
-export function hasEditedTrustedComment(comments, unedited) {
-  return comments.some(c => ourAccount(accountFacts(c)) && !unedited.has(c.id));
-}
-
 /**
  * Why one result comment does not count, or null. An edited comment never counts, and neither does one whose edit
  * history is unknown. A break counts from any trusted account; "clean" only from the red team's own app.
