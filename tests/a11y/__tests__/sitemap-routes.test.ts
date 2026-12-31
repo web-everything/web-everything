@@ -70,6 +70,15 @@ describe('deriveScopeCRoutes — scope-C filter over sitemap pathnames (#847/#77
     },
   );
 
+  it.each(['/capabilities/adapters//', '/capabilities//adapters/', '/blocks//', '//'])(
+    'leaves out a path with an empty segment: %s',
+    (malformed) => {
+      expect(deriveScopeCRoutes([malformed, '/capabilities/adapters/ui/', '/blocks/zoom/']))
+        .toEqual(['/blocks/zoom/', '/capabilities/adapters/ui/']);
+      expect(deriveScopeCRoutes([malformed])).toEqual([]);
+    },
+  );
+
   it('checks one page of each template under /capabilities/', () => {
     expect(deriveScopeCRoutes(['/capabilities/anchor/', '/capabilities/zoom/', '/capabilities/adapters/face/', '/capabilities/adapters/ui']))
       .toEqual(['/capabilities/adapters/face/', '/capabilities/anchor/']);

@@ -6,7 +6,7 @@
   "status": "poc",
   "category": "standard",
   "tier": "contextual",
-  "tierEvidence": "Frontier UI's on:* event attributes read the named contexts that an expression in the HTML asks for: @item.id asks the context item, a bare path the context state (blocks/attributes/on-event/OnEventAttribute.ts).",
+  "tierEvidence": "Frontier UI's on:* event attributes read the named contexts that an expression in the HTML asks for: @item.id asks for customContexts:item and a bare path for customContexts:state, both looked up through the injectors above the element (blocks/attributes/on-event/OnEventAttribute.ts).",
   "icon": "/assets/icons/webcontexts.svg",
   "isSvg": true
 }
