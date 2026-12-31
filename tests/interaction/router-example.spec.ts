@@ -173,6 +173,7 @@ test('the numbers and the reasons of the adapter are ones that the page allows',
   expect(Number.isInteger(inARow) && inARow > 0 && inARow <= 20, 'at most 20 redirects and restarts in a row').toBe(true);
   expect(isFreshTime(freshFor), 'a finite, nonnegative freshness time; zero disables reuse').toBe(true);
   expect(Number.isInteger(kept) && kept > 0, 'a limited number of results').toBe(true);
+  expect(typeof adapter.order.ownLoaderFirst, 'which loader starts first is said').toBe('boolean');
   for (const [name, why] of Object.entries(adapter.unchecked)) {
     expect(['keysDropped', 'expiresByItself']).toContain(name);
     expect(isReason(why), `the reason for ${name} is a text`).toBe(true);
@@ -2314,19 +2315,17 @@ test.describe('fetched ahead', () => {
     await ahead(page, '/app/loaded'); // for the new template: the fetch before is dropped
     await waiting(page, 3);
     // With zero freshness the visit did not wait: its loader started before the second fetch. Otherwise a router may wake
-    // the waiting visit before it starts the new fetch, or after: the visit's loader is one of the two.
-    let own = 1;
-    await answer(page, 1, 'data 1');
-    await settled(page);
-    if (freshFor !== 0 && (await views(page))[0] !== 'loaded') await answer(page, own = 2, 'data 2');
+    // the waiting visit before it starts the new fetch, or after: the adapter says which.
+    const own = freshFor === 0 || adapter.order.ownLoaderFirst ? 1 : 2;
+    await answer(page, own, 'own');
     await shows(page, 'loaded');
     // The one that is drawn is the visit's own, and was never stopped. The new fetch was for this page: it is stopped.
     expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true, own !== 1, own !== 2]);
     await answer(page, 0, 'old template');
-    await answer(page, 3 - own, 'too late');
+    await answer(page, 3 - own, 'new prefetch');
     await settled(page);
     expect((await read(page, 'loads')).length).toBe(3);
-    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe(`data ${own}`);
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('own');
   });
 
   test('only so many are kept: the oldest goes, and its fetch is stopped', async ({ page }) => {
@@ -4807,10 +4806,14 @@ test.describe('a component may navigate, or take the view out, while its page is
     ['twice, the second time right after the drawing', '() => { queueMicrotask(() => { document.body.append(t.view); }); document.body.append(t.view); }'],
     ['once, and then calls history.replaceState()', '() => { document.body.append(t.view); history.replaceState(null, "", "/app/x"); }'],
   ]) test(`one that moves the view ${how}: its page is drawn, with one route-change, and starts at the top`, async ({ page }) => {
-    // With room for one restart only, the second move is left out: the limit has its own tests.
-    await acts(page, 'comes', how.startsWith('twice') && inARow < 2 ? '() => { document.body.append(t.view); }' : act);
-    await poll(async () => (await read(page, 'changes')).length).toBe(1);
+    await acts(page, 'comes', act);
+    await poll(async () => (await read(page, 'changes')).length + errors.get(page)!.length).toBeGreaterThan(0);
     await settled(page);
+    if (how.startsWith('twice') && inARow < 2 && errors.get(page)!.length > 0) { // a router may count both moves: then this is the limit
+      expect([await all(page), errors.get(page)!.length]).toEqual([[[], null, '/app/x'], 1]);
+      expect(errors.get(page)!.join()).toContain('/app/x');
+      return;
+    }
     expect([await all(page), await place(page), errors.get(page)]).toEqual([[['x'], '/app/x', '/app/x'], 0, []]);
     expect((await read(page, 'changes')).length).toBe(1);
   });
@@ -5073,14 +5076,22 @@ test.describe('a component may navigate, or take the view out, while its page is
     await answerOthers(page, now, 'first');
     await settled(page);
     expect([await views(page), await read(page, 'events')]).toEqual([['a'], []]);
-    let last = now;
-    if (inARow > 1) { // the move may have counted as one restart already
-      before = await opened(page);
-      await clear(page); // the last one can still be started again
-      [last] = await running(page, 1, 3, before);
-      expect(last).toBeGreaterThan(now);
-      await answerOthers(page, last, 'before');
+    before = await opened(page);
+    await clear(page); // the last one can still be started again
+    await settled(page);
+    if (inARow < 2 && errors.get(page)!.length > 0) { // a router may count the move as a restart: then this is the limit
+      await poll(() => path(page)).toBe('/app/a');
+      await answerOthers(page, -1, 'late');
+      await settled(page);
+      expect([await views(page), errors.get(page)!.length]).toEqual([['a'], 1]);
+      expect(errors.get(page)!.join()).toContain('/app/loaded');
+      await go(page, '/app/b');
+      await shows(page, 'b');
+      return;
     }
+    const [last] = await running(page, 1, 3, before);
+    expect(last).toBeGreaterThan(now);
+    await answerOthers(page, last, 'before');
     await answer(page, last, 'last');
     await shows(page, 'loaded');
     await settled(page);

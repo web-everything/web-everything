@@ -27,6 +27,15 @@ export const limits = {
   inARow: 20, // redirects and restarts in one visit; the page allows at most 20
 };
 
+/**
+ * An order that the page leaves open. A visit waits for a fetch, and a new prefetch of the same address drops that fetch:
+ * does the visit's own loader start before the one of the new prefetch? With `freshFor: 0` no visit waits, and this is
+ * not read.
+ */
+export const order = {
+  ownLoaderFirst: false,
+};
+
 /** What a router has that the example leaves out. A test of it is skipped where the word is false. */
 export const features = {
   entry: false, // the attribute `entry`, with `base`
