@@ -86,6 +86,19 @@ describe('a changed file inside a nested repository', () => {
     expect(inspect().clean).toBe(false);
   });
 
+  it('keeps a fix lane from reading as clean while its index is folded', () => {
+    const lane = init(join(base, 'lane-1'));
+    mkdirSync(join(lane, 'far'));
+    writeFileSync(join(lane, 'far', 'file.txt'), 'one\n');
+    git(['add', 'far'], lane);
+    commit(lane, 'far');
+    const inspect = () => inspectLaneHead({ lanePath: lane, prHead: git(['rev-parse', 'HEAD'], lane), holder: 's', readLease: () => ({ holder: 's' }) });
+    expect(inspect().clean).toBe(true);
+    git(['sparse-checkout', 'set', '--cone', '--sparse-index'], lane);
+    expect(git(['status', '--porcelain'], lane)).toBe('');
+    expect(inspect().clean).toBe(false);
+  });
+
   it('makes the checkout a merge-queue tool runs from dirty', () => {
     const tool = init(join(base, 'tool'));
     const read = () => readSourceTree({ liveExec: createMqLiveReader(execFileSync), env: process.env, cwd: tool });

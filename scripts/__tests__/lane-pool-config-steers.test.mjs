@@ -223,6 +223,18 @@ describe('the pool writes its own origin back before a fetch', () => {
     expect(at(two)).not.toBe(made);
   });
 
+  it('reclaim does not take a graft of the lane for proof that origin had a commit', () => {
+    env.WE_LANE_SALVAGE_QUIET_MIN = '0';
+    const made = unpushedAsOriginMain();
+    const head = at(two);
+    const next = moveOrigin();
+    mkdirSync(join(two, '.git', 'info'), { recursive: true });
+    writeFileSync(join(two, '.git', 'info', 'grafts'), `${next} ${made}\n`);
+    const r = run(['reclaim', '--lane=2']);
+    expect(at(two), r.text).toBe(head);
+    expect(r.text).toContain('is not what this fetch brought');
+  });
+
   /** A `git` that writes a file into lane 2 while the pool's own fetch before a reset is running. */
   const writeDuringFetch = (file) => {
     const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();

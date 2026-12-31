@@ -216,6 +216,30 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(realpathSync(resolve(sibling, git(['config', 'remote.origin.url'], sibling)))).toBe(realpathSync(fui.originBare));
   });
 
+  it.each([['absolute', (link) => `${link}/../frontierui-origin.git`], ['relative', () => '../link/../frontierui-origin.git']])(
+    'reads an %s sibling origin that goes through a link as git does', (_name, address) => {
+      const fui = makeSiblingPrimary('frontierui', { withBuildTools: false });
+      makeSiblingPrimary('plateau-app', { withBuildTools: false });
+      // `link/..` is the parent of where the link leads. Read as text it is this folder, which holds another repository.
+      const far = join(base, 'far');
+      mkdirSync(join(far, 'inside'), { recursive: true });
+      const link = join(fui.checkout, '..', 'link');
+      symlinkSync(join(far, 'inside'), link);
+      git(['clone', '--quiet', '--bare', fui.originBare, join(far, 'frontierui-origin.git')], base);
+      git(['remote', 'set-url', 'origin', address(link)], fui.checkout);
+      writeFileSync(join(fui.checkout, 'file.txt'), 'far\n');
+      git(['add', 'file.txt'], fui.checkout);
+      git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'far'], fui.checkout);
+      git(['push', '--quiet', 'origin', 'main'], fui.checkout);
+
+      const provisioned = runPool(['provision', '--count=1', `--origin=${originDir}`, `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
+        { LANE_POOL_ROOT: poolRoot });
+      expect(provisioned.code).toBe(0);
+      const sibling = join(poolRoot, 'web-everything', 'frontierui');
+      expect(git(['rev-parse', 'HEAD'], sibling)).toBe(git(['rev-parse', 'HEAD'], fui.checkout));
+      expect(git(['rev-parse', 'HEAD'], sibling)).not.toBe(git(['rev-parse', 'main'], fui.originBare));
+    });
+
   it('deletes nothing in a folder a sibling is pointed at once its reset has run', () => {
     expect(provisionWePool().code).toBe(0);
     const fuiDir = join(poolRoot, 'web-everything', 'frontierui');

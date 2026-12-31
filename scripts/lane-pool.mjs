@@ -773,8 +773,9 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
   }
 
   const rawOrigin = existsSync(primary) ? tryGit(['remote', 'get-url', 'origin'], primary) : null;
-  // A relative path of the primary's is read from the primary checkout, not from the caller's folder.
-  const originUrl = rawOrigin && !/^[^/]*:/.test(rawOrigin) ? resolve(primary, rawOrigin) : rawOrigin;
+  // A relative path of the primary's is read from the primary checkout, not from the caller's folder. The path itself
+  // stays as written: `..` after a link goes on from where the link leads, which is how git reads it.
+  const originUrl = rawOrigin && !/^[^/]*:/.test(rawOrigin) && !isAbsolute(rawOrigin) ? `${resolve(primary)}/${rawOrigin}` : rawOrigin;
   if (!existing) {
     if (!originUrl) {
       log(
@@ -2880,7 +2881,8 @@ function fetchBeforeReset(repo, dir) {
 
 /** The check of {@link fetchBeforeReset} on its own, for right before the reset: local, no network. */
 function notPartOfFetch(repo, dir) {
-  const part = tryGit(['merge-base', '--is-ancestor', `refs/remotes/origin/${repo.branch}`, 'FETCH_HEAD'], dir);
+  // Asked without the files with which a lane can give a commit other parents.
+  const part = releaseEvidenceGit(['merge-base', '--is-ancestor', `refs/remotes/origin/${repo.branch}`, 'FETCH_HEAD'], dir);
   return part === null ? notBrought(repo.branch) : null;
 }
 
