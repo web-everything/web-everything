@@ -546,6 +546,12 @@ describe('declared settings', () => {
   it('parse, and every live-suite test exists with a reason', () => {
     for (const f of liveSuiteFiles(settings)) expect(existsSync(join(ROOT, f)), f).toBe(true);
   });
+  it('the folders that hold credentials are guarded, and a folder with a longer name is not', () => {
+    const ctx = buildGuardContext({ home: HOME, repoRoot: `${HOME}/workspace/webeverything`, settings });
+    expect(classifyFsPath(`${HOME}/.secrets/made-up/key.pem`, ctx)).toMatchObject({ id: 'app-keys' });
+    expect(classifyFsPath(`${HOME}/.claude/github-app-token/made-up`, ctx)).toMatchObject({ id: 'github-app-token' });
+    expect(classifyFsPath(`${HOME}/.secrets-not/x`, ctx)).toBeNull();
+  });
   it('hermetic debt may only shrink: at most HERMETIC_DEBT_MAX files, each real, each with a reason, none live', () => {
     // Lower this number when you fix a debt file. Never raise it: a new live access is fixed, not listed.
     const HERMETIC_DEBT_MAX = 4;

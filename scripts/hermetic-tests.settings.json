@@ -25,6 +25,7 @@
     { "id": "conveyor-home", "path": "~/.claude/conveyor", "why": "the conveyor runner's own state" },
     { "id": "jobs", "path": "~/.claude/jobs", "why": "live agent session registry" },
     { "id": "github-app-token", "path": "~/.claude/github-app-token", "why": "real GitHub credentials and the gh shim" },
+    { "id": "app-keys", "path": "~/.secrets", "why": "private keys of the GitHub Apps" },
     { "id": "operations", "path": "~/workspace/.operations", "why": "coordination root, telemetry, daemon clones" },
     { "id": "lane-pool", "path": "~/workspace/.lanes", "why": "other lanes and the pool's lease/cache files (the checkout under test and its sibling repos are exempt)" },
     { "id": "primary-backlog", "path": "~/workspace/webeverything/backlog", "why": "the primary checkout's live backlog (exempt when the primary IS the checkout under test)" },
