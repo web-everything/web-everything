@@ -5,6 +5,29 @@ ready PRs on GitHub's native merge queue (GraphQL `enqueuePullRequest`); GitHub 
 while the drain's merge-time gates run in the required `merge-gate` CI check. Both pieces must be in place:
 the ruleset (GitHub side) and the `mergeDelivery` repo setting (drain side).
 
+## Ask a command before every merge (the merge owner command)
+
+Off by default: with nothing set, no command is run. Set it on the host, never in this repository.
+
+Right before every merge or enqueue call, the command is run without a shell (5 s, 1 KB of output; only `PATH`,
+`HOME` and `TMPDIR` from the environment). A call for a repository that is not in the list is not asked; a call
+with no known repository is. The pass goes on with other repositories after a hold. The operator's own commands
+are not bound: another answer is printed and the call is sent. It answers in one line the name of the service that may merge now. Only the exact own name lets
+the call go; no answer, an error, a timeout, more than one line or any other name does not. The pass then ends
+its merge steps and the next pass asks again.
+
+| Environment variable | Key in the host's settings file | Meaning |
+| --- | --- | --- |
+| `WE_MERGE_OWNER_COMMAND` | `command` | JSON list: program, then arguments. |
+| `WE_MERGE_OWNER_NAME` | `ownName` | This service's own name. Default `drain`. |
+| `WE_MERGE_OWNER_MODE` | `mode` | `hold` (default), or `report`: print what would be held, then merge. |
+| `WE_MERGE_OWNER_REQUIRED` | `required` | `1` / `true`: a start without the setting is reported loudly. |
+| `WE_MERGE_OWNER_REPOS` | `repos` | JSON list of owner/name the command speaks for (case ignored). Not set: all. |
+| `WE_MERGE_OWNER_SETTINGS_FILE` | (names the file) | JSON file on the host. A variable wins over its key. |
+
+A setting that is there but cannot be read holds, unless the mode can be told to be `report`. To switch it off,
+remove the variables (and the file variable) and restart the service.
+
 ## Files
 
 - `we:scripts/rulesets/main-required-checks.merge-queue.json` — PUT body for ruleset `24883772`

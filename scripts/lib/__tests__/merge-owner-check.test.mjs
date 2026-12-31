@@ -1,0 +1,378 @@
+// @vitest-environment node
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  askMergeOwner, reportMissingMergeOwner, resolveMergeOwnerSettings, startMergeOwnerPass,
+  MERGE_OWNER_TIMEOUT_MS, MERGE_OWNER_MAX_OUTPUT,
+} from '../merge-owner-check.mjs';
+import { enqueuePr, requestOperatorQueueEntry } from '../merge-queue-enqueue.mjs';
+import { mergePr } from '../pr-merge-gate.mjs';
+import { enqueuePrestage } from '../drain-prestage.mjs';
+import { keepAliveScript } from '../test-keepalive.mjs';
+
+const HEAD = 'a'.repeat(40);
+let dir;
+const logs = () => { const lines = []; return { lines, log: { write: l => lines.push(l) } }; };
+
+// The command answers with the next line of the answers file, so a test can change the answer between two requests.
+// Each run also adds one byte to the runs file.
+const SCRIPT = `
+const fs = require('fs');
+const [answers, runs] = process.argv.slice(2);
+const n = fs.existsSync(runs) ? fs.statSync(runs).size : 0;
+fs.appendFileSync(runs, 'x');
+const list = JSON.parse(fs.readFileSync(answers, 'utf8'));
+const a = list[Math.min(n, list.length - 1)];
+if (a.hang) { ${keepAliveScript()} }
+else { process.stdout.write(a.out ?? ''); process.stderr.write(a.err ?? ''); process.exitCode = a.code ?? 0; }
+`;
+
+let seq = 0;
+function owner(answers, extra = {}) {
+  const id = ++seq;
+  const answersPath = join(dir, `answers-${id}.json`), runs = join(dir, `runs-${id}`);
+  writeFileSync(answersPath, JSON.stringify(answers.map(a => typeof a === 'string' ? { out: a } : a)));
+  return {
+    env: { WE_MERGE_OWNER_COMMAND: JSON.stringify([process.execPath, join(dir, 'owner.cjs'), answersPath, runs]), ...extra },
+    runs: () => { try { return readFileSync(runs, 'utf8').length; } catch { return 0; } },
+  };
+}
+
+beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'merge-owner-')); writeFileSync(join(dir, 'owner.cjs'), SCRIPT); });
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+beforeEach(() => startMergeOwnerPass());
+
+describe('the answer', () => {
+  it.each(['drain\n', 'drain', 'drain\r\n'])('the exact own name %j lets the call go', out => {
+    const { lines, log } = logs();
+    expect(askMergeOwner({ env: owner([out]).env, log })).toEqual({ allowed: true, asked: true });
+    expect(lines).toEqual([]);
+  });
+
+  it('another own name can be set', () => {
+    expect(askMergeOwner({ env: owner(['me'], { WE_MERGE_OWNER_NAME: 'me' }).env }).allowed).toBe(true);
+  });
+
+  it.each([
+    ['another name', 'other\n', /another name/],
+    ['nobody', 'nobody\n', /another name/],
+    ['a near name', 'drain \n', /another name/],
+    ['an empty answer', '', /no answer/],
+    ['an empty line', '\n', /no answer/],
+    ['two lines', 'drain\nother\n', /more than one line/],
+    ['a second empty line', 'drain\n\n', /more than one line/],
+    ['a non-zero exit', { out: 'drain\n', code: 1 }, /exited with 1/],
+    ['too much output', 'drain'.repeat(400), /too much/],
+  ])('%s holds', (_name, answer, reason) => {
+    const { lines, log } = logs();
+    const out = askMergeOwner({ env: owner([answer]).env, log });
+    expect(out.allowed).toBe(false);
+    expect(out.reason).toMatch(reason);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^merge held: /);
+  });
+
+  it('a missing program holds', () => {
+    const out = askMergeOwner({ env: { WE_MERGE_OWNER_COMMAND: JSON.stringify([join(dir, 'no-such-program')]) }, log: logs().log });
+    expect(out).toMatchObject({ allowed: false, reason: expect.stringMatching(/not found/) });
+  });
+
+  it('a command that hangs is stopped at the time limit and holds', () => {
+    const started = Date.now();
+    const out = askMergeOwner({ env: owner([{ hang: true }]).env, log: logs().log, timeoutMs: 300 });
+    expect(out).toMatchObject({ allowed: false, reason: expect.stringMatching(/in time/) });
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it('runs without a shell, with the stated limits', () => {
+    const run = vi.fn(() => 'drain\n');
+    askMergeOwner({ env: { WE_MERGE_OWNER_COMMAND: '["tool","a b","; rm x"]' }, run });
+    expect(run).toHaveBeenCalledWith('tool', ['a b', '; rm x'], expect.objectContaining({ timeout: MERGE_OWNER_TIMEOUT_MS, maxBuffer: MERGE_OWNER_MAX_OUTPUT }));
+    expect(run.mock.calls[0][2].shell).toBeUndefined();
+    expect([MERGE_OWNER_TIMEOUT_MS, MERGE_OWNER_MAX_OUTPUT]).toEqual([5000, 1024]);
+  });
+
+  it('the command gets PATH, HOME and TMPDIR only: a token does not arrive', () => {
+    const seen = 'process.stdout.write(process.env.MADE_UP_TOKEN || process.env.WE_MERGE_OWNER_COMMAND ? "leaked" : "drain")';
+    const env = { WE_MERGE_OWNER_COMMAND: JSON.stringify([process.execPath, '-e', seen]), MADE_UP_TOKEN: 'made up secret value', PATH: '/usr/bin', HOME: '/h', TMPDIR: '/t' };
+    expect(askMergeOwner({ env, log: logs().log })).toEqual({ allowed: true, asked: true });
+    const run = vi.fn(() => 'drain');
+    askMergeOwner({ env, run });
+    expect(run.mock.calls[0][2].env).toEqual({ PATH: '/usr/bin', HOME: '/h', TMPDIR: '/t' });
+  });
+
+  it('says a hold once per pass, and asks every time', () => {
+    const o = owner(['other']), { lines, log } = logs();
+    askMergeOwner({ env: o.env, log }); askMergeOwner({ env: o.env, log });
+    expect([lines.length, o.runs()]).toEqual([1, 2]);
+    startMergeOwnerPass();
+    askMergeOwner({ env: o.env, log });
+    expect(lines).toHaveLength(2);
+  });
+
+  it('report mode prints what it would have held and merges', () => {
+    const { lines, log } = logs();
+    expect(askMergeOwner({ env: owner(['other'], { WE_MERGE_OWNER_MODE: 'report' }).env, log }).allowed).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/would have held this merge.*merging anyway/);
+  });
+});
+
+describe('the setting', () => {
+  const hostFile = body => { const path = join(dir, `host-${++seq}.json`); writeFileSync(path, body); return path; };
+
+  it('not set: no command is run', () => {
+    const run = vi.fn(), { lines, log } = logs();
+    expect(askMergeOwner({ env: {}, run, log })).toEqual({ allowed: true, asked: false });
+    expect(run).not.toHaveBeenCalled();
+    expect(lines).toEqual([]);
+  });
+
+  it('reads the host file; a variable wins over the same key', () => {
+    const path = hostFile(JSON.stringify({ command: ['tool'], ownName: 'me', mode: 'report' }));
+    expect(resolveMergeOwnerSettings({ env: { WE_MERGE_OWNER_SETTINGS_FILE: path } }))
+      .toMatchObject({ configured: true, command: ['tool'], ownName: 'me', mode: 'report', broken: null });
+    expect(resolveMergeOwnerSettings({ env: { WE_MERGE_OWNER_SETTINGS_FILE: path, WE_MERGE_OWNER_MODE: 'hold' } }).mode).toBe('hold');
+  });
+
+  it.each([
+    ['a missing file', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: join(dir, 'absent.json') })],
+    ['a file that is not JSON', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{') })],
+    ['a file with a mistyped key', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{"comand":["x"]}') })],
+    ['a command that is not a list', () => ({ WE_MERGE_OWNER_COMMAND: 'tool --flag' })],
+    ['an empty list', () => ({ WE_MERGE_OWNER_COMMAND: '[]' })],
+    ['a mode without a command', () => ({ WE_MERGE_OWNER_MODE: 'hold' })],
+    ['an unknown mode', () => ({ WE_MERGE_OWNER_COMMAND: '["tool"]', WE_MERGE_OWNER_MODE: 'off' })],
+  ])('%s holds', (_name, env) => {
+    const run = vi.fn(() => 'drain');
+    expect(askMergeOwner({ env: env(), run, log: logs().log }).allowed).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('an unreadable setting does not hold when the mode can be told to be report', () => {
+    const env = { WE_MERGE_OWNER_SETTINGS_FILE: join(dir, 'absent.json'), WE_MERGE_OWNER_MODE: 'report' };
+    expect(askMergeOwner({ env, log: logs().log }).allowed).toBe(true);
+  });
+
+  it('required on this host and not set: reported loudly once, not held', () => {
+    const { lines, log } = logs();
+    const env = { WE_MERGE_OWNER_REQUIRED: '1' };
+    expect(reportMissingMergeOwner({ env, log })).toBe(true);
+    expect(askMergeOwner({ env, log })).toEqual({ allowed: true, asked: false });
+    expect(reportMissingMergeOwner({ env, log })).toBe(false);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/NOT SET/);
+  });
+});
+
+describe('per repository', () => {
+  const env = repos => ({ WE_MERGE_OWNER_COMMAND: '["tool"]', WE_MERGE_OWNER_REPOS: repos });
+  const ask = (e, repo) => { const run = vi.fn(() => 'other'); return { out: askMergeOwner({ env: e, repo, run, log: logs().log }), asked: run.mock.calls.length }; };
+
+  it('a repository that is not named is not asked; a named one is, case ignored', () => {
+    expect(ask(env('["Own/Named"]'), 'own/else')).toEqual({ out: { allowed: true, asked: false }, asked: 0 });
+    expect(ask(env('["Own/Named"]'), 'OWN/named')).toMatchObject({ out: { allowed: false }, asked: 1 });
+  });
+
+  it.each([undefined, null, 'bare-name'])('an unknown repository (%s) is asked', repo => {
+    expect(ask(env('["own/named"]'), repo)).toMatchObject({ out: { allowed: false }, asked: 1 });
+  });
+
+  it('no list: every repository is asked', () => {
+    expect(ask({ WE_MERGE_OWNER_COMMAND: '["tool"]' }, 'own/else')).toMatchObject({ asked: 1 });
+  });
+
+  it.each(['[]', '["name-only"]', '"own/named"', '[1]', 'own/named'])('a list that is %s holds', repos => {
+    expect(ask(env(repos), 'own/else')).toMatchObject({ out: { allowed: false, reason: expect.stringMatching(/repository list/) }, asked: 0 });
+  });
+
+  it('the file key is read', () => {
+    const path = join(dir, 'repos.json');
+    writeFileSync(path, JSON.stringify({ command: ['tool'], repos: ['own/named'] }));
+    expect(ask({ WE_MERGE_OWNER_SETTINGS_FILE: path }, 'own/else')).toMatchObject({ asked: 0 });
+  });
+
+  it('every merge call passes its repository', () => {
+    const o = owner(['other'], { WE_MERGE_OWNER_REPOS: '["own/named"]' }), exec = vi.fn(), f = forge();
+    mergePr({ pr: 1, repo: 'own/else', caller: 'drain', exec, env: o.env, log: logs().log });
+    mergePr({ pr: 2, ownerRepo: 'own/else', caller: 'drain', exec, env: o.env, log: logs().log });
+    expect(f.enqueue({ env: o.env })).toMatchObject({ ok: true }); // repo o/r is not named
+    expect(() => mergePr({ pr: 3, ownerRepo: 'own/named', caller: 'drain', exec, env: o.env, log: logs().log })).toThrow(/merge held/);
+    expect([exec.mock.calls.length, f.sent, o.runs()]).toEqual([2, ['arrival'], 1]);
+  });
+});
+
+describe('printed lines carry none of the command, its output or the file', () => {
+  const SECRETS = ['made up secret value', 'lowercase_token_abc123', 'first-line-secret', 'cut-sho'];
+  const leaked = lines => SECRETS.filter(s => lines.join('').includes(s));
+
+  it.each(['hold', 'report'])('mode %s: output, stderr, arguments and the own name', mode => {
+    const { lines, log } = logs();
+    for (const answer of [`TOKEN="made up secret value"\n`, 'lowercase_token_abc123', 'first-line-secret\nsecond\n',
+      { out: 'made up secret value', err: 'lowercase_token_abc123', code: 3 }, 'cut-sho'.repeat(400)]) {
+      startMergeOwnerPass();
+      const o = owner([answer], { WE_MERGE_OWNER_MODE: mode, WE_MERGE_OWNER_NAME: 'made up secret value' });
+      askMergeOwner({ env: o.env, log });
+    }
+    startMergeOwnerPass();
+    askMergeOwner({ env: { WE_MERGE_OWNER_COMMAND: JSON.stringify([join(dir, 'first-line-secret'), 'lowercase_token_abc123']), WE_MERGE_OWNER_MODE: mode }, log });
+    expect(lines.length).toBeGreaterThan(5);
+    expect(leaked(lines)).toEqual([]);
+  });
+
+  it('a setting that cannot be parsed', () => {
+    const { lines, log } = logs();
+    const path = join(dir, 'leaky.json');
+    writeFileSync(path, '{"command":["tool","made up secret value\nfirst-line-secret"], lowercase_token_abc123 cut-sho');
+    askMergeOwner({ env: { WE_MERGE_OWNER_SETTINGS_FILE: path }, log });
+    askMergeOwner({ env: { WE_MERGE_OWNER_COMMAND: 'lowercase_token_abc123 "made up secret value' }, log });
+    expect(lines.length).toBeGreaterThan(0);
+    expect(leaked(lines)).toEqual([]);
+  });
+});
+
+// A forge and checkout that only exist here. `sent` lists the queue mutations that went out.
+function forge({ refuseJump = false } = {}) {
+  const sent = [];
+  const exec = (cmd, args) => {
+    if (cmd === 'git') return args[0] === 'diff' ? 'a.txt\0' : '';
+    if (args[0] === 'pr') return JSON.stringify({ id: 'PR_1', headRefOid: HEAD, baseRefName: 'main' });
+    if (args.some(a => a.includes('isInMergeQueue'))) {
+      return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: sent.includes('arrival') || sent.filter(s => s === 'jump').length > 0 && !refuseJump, headRefOid: HEAD } } } });
+    }
+    const jump = args.some(a => a.includes('jump:true'));
+    sent.push(jump ? 'jump' : 'arrival');
+    return JSON.stringify(jump && refuseJump ? { errors: [{ message: 'no jump' }] }
+      : { data: { enqueuePullRequest: { mergeQueueEntry: { id: 'E', position: 1 } } } });
+  };
+  const enqueue = extra => enqueuePr({ repo: 'o/r', num: 7, headSha: HEAD, cwd: '/fixture', exec, log: logs().log, ...extra });
+  return { exec, sent, enqueue };
+}
+
+describe('every merge call asks first', () => {
+  it('enqueue: the answer changes between two requests of one round', () => {
+    const o = owner(['drain', 'other']), first = forge(), second = forge();
+    expect(first.enqueue({ env: o.env })).toMatchObject({ ok: true });
+    expect(second.enqueue({ env: o.env })).toMatchObject({ ok: false, held: true, mergeOwnerHeld: true, reason: 'merge-owner' });
+    expect([first.sent, second.sent, o.runs()]).toEqual([['arrival'], [], 2]);
+  });
+
+  it('merge: the answer changes between two requests of one round', () => {
+    const o = owner(['drain', 'other']), exec = vi.fn();
+    mergePr({ pr: 1, caller: 'drain', exec, env: o.env, log: logs().log });
+    expect(() => mergePr({ pr: 2, caller: 'drain', exec, env: o.env, log: logs().log }))
+      .toThrow(expect.objectContaining({ mergeOwnerHeld: true }));
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(o.runs()).toBe(2);
+  });
+
+  it('the second try after a refused jump asks again', () => {
+    const o = owner(['drain', 'other']), f = forge({ refuseJump: true });
+    const out = f.enqueue({ env: o.env, jump: true, sameHeadAdmission: () => ({ hold: false }) });
+    expect(out).toMatchObject({ ok: false, mergeOwnerHeld: true });
+    expect([f.sent, o.runs()]).toEqual([['jump'], 2]);
+  });
+
+  it('an already-queued request needs no question', () => {
+    const o = owner(['other']), f = forge();
+    f.sent.push('arrival');
+    expect(f.enqueue({ env: o.env })).toMatchObject({ ok: true, already: true });
+    expect(o.runs()).toBe(0);
+  });
+
+  it('report mode sends the call; not set runs no command', () => {
+    const o = owner(['other'], { WE_MERGE_OWNER_MODE: 'report' }), reported = forge(), unset = forge();
+    expect(reported.enqueue({ env: o.env })).toMatchObject({ ok: true });
+    expect(unset.enqueue({ env: {} })).toMatchObject({ ok: true });
+    expect([reported.sent, unset.sent, o.runs()]).toEqual([['arrival'], ['arrival'], 1]);
+  });
+
+  const GOES_ON = 'another service may merge now; this is the operator\'s own command, so it goes on\n';
+
+  it('the operator enqueue transport asks, says so and goes on, in hold mode too', () => {
+    const o = owner(['other']), exec = vi.fn(() => '{}'), { lines, log } = logs();
+    requestOperatorQueueEntry({ repo: 'o/r', nodeId: 'PR_1', headSha: HEAD, bin: 'gh', env: { GH_TOKEN: 'x' }, exec, ownerEnv: o.env, log });
+    expect([exec.mock.calls.length, o.runs(), lines]).toEqual([1, 1, [GOES_ON]]);
+  });
+
+  it('the shared enqueue path goes on for the operator, on both tries', () => {
+    const o = owner(['other']), f = forge({ refuseJump: true }), { lines, log } = logs();
+    expect(f.enqueue({ env: o.env, operator: true, jump: true, sameHeadAdmission: () => ({ hold: false }), log })).toMatchObject({ ok: true });
+    expect([f.sent, o.runs(), lines]).toEqual([['jump', 'arrival'], 2, [GOES_ON]]);
+  });
+
+  it('the prepared shortcut stops before its pre-landing writes and keeps its entry', async () => {
+    const beforeEnqueue = vi.fn(), enqueue = vi.fn(), drop = vi.fn();
+    const entry = { eligible: true, headSha: HEAD, labels: JSON.stringify(['ready-to-merge']), body: 'b', baseRefName: 'main', candidate: { num: 1 }, requiredChecks: ['test'] };
+    const out = await enqueuePrestage({ cache: { get: () => entry, drop }, repo: 'o/r', num: 1,
+      settings: { value: { prestageWhileCiRuns: true, prestageTtlMin: 30 } },
+      readPr: async () => ({ headRefOid: HEAD, state: 'OPEN', labels: ['ready-to-merge'], body: 'b', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+        statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], rowsComplete: true, rowsHead: HEAD }),
+      mayMerge: () => false, beforeEnqueue, enqueue, withLock: async fn => ({ result: fn() }), fixClaimHeld: () => false, recordLanded: vi.fn(), blockOnCodeQL: false });
+    expect(out).toMatchObject({ enqueued: false, kind: 'merge-owner' });
+    expect([beforeEnqueue.mock.calls.length, enqueue.mock.calls.length, drop.mock.calls.length]).toEqual([0, 0, 0]);
+  });
+});
+
+// The merge pass itself is one large function, so its handling of "not our turn" is pinned by source order.
+describe('the merge pass ends its merge steps cleanly', () => {
+  const source = readFileSync(new URL('../../merge-ai-prs.mjs', import.meta.url), 'utf8');
+  const at = text => { const i = source.indexOf(text); expect(i, text).toBeGreaterThan(-1); return i; };
+
+  it('asks before the pre-landing comments, and records no failure or outcome for a refusal', () => {
+    expect(at('if (!askMergeOwner({ env, repo: c.repo ?? localSlug }).allowed) { mergeOwnerRefused.add(ownerKey(c));')).toBeLessThan(at('const preread = fetchPrComments(c.repo, c.num);'));
+    expect(at("if (landLock.result?.kind === 'merge-owner')")).toBeLessThan(at('if (landLock.result?.enqueued === false) {'));
+    at('if (e.mergeOwnerHeld) { mergeOwnerRefused.add(ownerKey(c));');
+    at('if (mergeOwnerRefused.has(ownerKey(c)) || heldThisIteration.has(candKey(c))) continue;');
+    expect(source).not.toContain('if (mergeOwnerRefused) break;');
+    at("if (fast.kind !== 'merge-owner') recordEnqueue(");
+    at('mayMerge: () => askMergeOwner({ env, repo: localSlug }).allowed,');
+    at('startMergeOwnerPass();');
+  });
+});
+
+// A new place that merges or enqueues must go through a function that asks. This finds the ways to say it.
+describe('no merge or enqueue is sent without asking', () => {
+  const root = new URL('../../../', import.meta.url);
+  const sources = [];
+  const walk = (url) => {
+    for (const e of readdirSync(url, { withFileTypes: true })) {
+      if (['node_modules', '__tests__', '.git'].includes(e.name)) continue;
+      const next = new URL(e.name + (e.isDirectory() ? '/' : ''), url);
+      if (e.isDirectory()) walk(next);
+      else if (/\.(?:mjs|js|cjs|ts)$/.test(e.name) && !/\.test\./.test(e.name)) {
+        sources.push([next.pathname.slice(root.pathname.length), readFileSync(next, 'utf8').replace(/\/\*[\s\S]*?\*\/|(?<![:'"`\\])\/\/[^\n]*/g, '')]);
+      }
+    }
+  };
+  walk(new URL('scripts/', root));
+  walk(new URL('skills-src/', root));
+  const files = re => sources.filter(([, text]) => re.test(text)).map(([path]) => path).sort();
+
+  // The fake forge of the simulations answers these calls; it sends nothing.
+  const real = list => list.filter(path => !path.startsWith('scripts/conveyor/soak/'));
+
+  it('the enqueue mutation and the merge argv have one home each', () => {
+    expect(real(files(/enqueuePullRequest\s*\(|ENQUEUE_MUTATION|buildEnqueueArgs/))).toEqual(['scripts/lib/merge-queue-enqueue.mjs']);
+    // forge-land-provider only BUILDS the argv; pr-land re-exports it and nobody runs it.
+    expect(real(files(/['"`]pr['"`]\s*,\s*['"`]merge['"`]/))).toEqual(['scripts/lib/forge-land-provider.mjs', 'scripts/lib/pr-merge-gate.mjs']);
+    expect(real(files(/\bbuildMergeArgs\b/))).toEqual(['scripts/lib/forge-land-provider.mjs', 'scripts/pr-land.mjs']);
+    expect(sources.find(([p]) => p === 'scripts/pr-land.mjs')[1].match(/\bbuildMergeArgs\b/g)).toHaveLength(1);
+    expect(real(files(/\bbuildGateMergeArgs\b/))).toEqual(['scripts/lib/pr-merge-gate.mjs']);
+  });
+
+  it('no other way to merge is used', () => {
+    expect(real(files(/mergePullRequest\s*\(|enablePullRequestAutoMerge|mergeBranch\s*\(|pulls\/[^'"`\s]*\/merge\b(?!-)|repos\/[^'"`\s]*\/merges\b/))).toEqual([]);
+  });
+
+  it('each home asks directly before it sends', () => {
+    const text = path => sources.find(([p]) => p === path)[1];
+    const queue = text('scripts/lib/merge-queue-enqueue.mjs');
+    expect(queue.match(/buildEnqueueArgs\(\{/g)).toHaveLength(3); // the declaration and the two senders
+    expect(queue).toMatch(/askMergeOwner\(\{ repo, operator: true, env: ownerEnv, log \}\);\s*return JSON\.parse\(String\(exec\(bin, buildEnqueueArgs/);
+    expect(queue).toMatch(/const send = jump => \{\s*const owner = askMergeOwner\(\{ repo, operator, env, log \}\);\s*if \(!owner\.allowed\) return [^\n]*\s*try \{\s*const out = JSON\.parse\(exec\('gh', buildEnqueueArgs/);
+    expect(text('scripts/lib/pr-merge-gate.mjs')).toMatch(/askMergeOwner\(\{ env, log, repo: ownerRepo \?\? repo \}\);\s*if \(!owner\.allowed\) throw [^\n]*\s*return exec\('gh', buildGateMergeArgs/);
+  });
+});

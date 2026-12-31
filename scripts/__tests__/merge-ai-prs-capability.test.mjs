@@ -63,7 +63,7 @@ describe('direct land dispatch capability admission', () => {
     expect(f.run()).toEqual({ merged: true });
     expect(f.mergePr).toHaveBeenCalledTimes(1);
     expect(f.mergePr).toHaveBeenCalledWith({
-      pr: 42, repo, method: 'merge', matchHeadCommit: 'a'.repeat(40), caller: 'drain',
+      pr: 42, repo, method: 'merge', matchHeadCommit: 'a'.repeat(40), caller: 'drain', ownerRepo: repo ?? 'we',
     });
     expect(f.enqueue).not.toHaveBeenCalled();
   });

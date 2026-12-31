@@ -182,6 +182,7 @@ import { scoreEscalation, parseDeviationDisclosure, diffHunksFrom, decideReviewG
 } from './lib/review-escalation.mjs';
 import { emptyBaselineState, parseBaselineState, serializeBaselineState, getBaseline, recordBaseline, diffBaseline } from './lib/review-baseline-state.mjs';
 import { mergePr, hasNonEmptyBody, scanTestTampering, retargetStackedPrs, describeStackedTestGamingOrigin } from './lib/pr-merge-gate.mjs';
+import { askMergeOwner, startMergeOwnerPass, reportMissingMergeOwner } from './lib/merge-owner-check.mjs';
 import { DERIVED_REGEN, DERIVED_OUTPUT_PATHS, numberPendingHashes, isPostLandTreeDirty, landedNumberFor, resolveLandedItem } from './lane-drain.mjs'; // #2899 A5 — `resolveLandedItem` shares lane-drain's ONE resolve-on-land home, exactly as `numberPendingHashes` shares its numbering (never a fork)
 import { isHash } from './backlog/id.mjs'; // #2393 — a stackParent hash's bornAs-on-main lookup is hash-only
 import { withNumberingLock, withLandWriteLock, acquireDrainLease, heartbeatDrainLease, releaseDrainLease, drainLeaseStatus, drainOwner, DRAIN_LOCK_ROOT, localRepoSlug } from './readiness/drain-lock.mjs'; // #2391 — numbering-critical-section mutex + (#2683) the merge-write mutex (withLandWriteLock, same lock key) + (#2395) whole-process drain lease a `--watch` monitor holds for its lifetime + (#3440) localRepoSlug keys that lease per-repo
@@ -5898,6 +5899,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // emit/exit), so the watch loop can call it repeatedly. A gh-list failure still hard-fails (bad env).
   const drainHeavyCacheByRepo = new Map(); // Reuse heavy fields across --watch passes.
   const sweepOnce = async () => {
+    startMergeOwnerPass();
+    if (!DRY_RUN) reportMissingMergeOwner({ env });
     mqFailureRoutes.beginPass();
   const __t = createStepTimer();
   const __passStart = Date.now();
@@ -5998,11 +6001,13 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       enqueue: (c, sha, entry) => enqueueWithSameHeadGuard(c, sha, { prepared: entry.queueAdmission, comments: entry.queueAdmission.comments }, approvedHeadHold, asyncShadow),
       recordLanded: recordLandedLedgerFacts,
       requiredCheck: REQUIRED,
+      mayMerge: () => askMergeOwner({ env, repo: localSlug }).allowed,
     });
     if (!fast.fallback) {
       const result = { ok: true, prestaged: true, considered: 1, merged: [], failed: [], pendingRebased: [], deferred: [],
         enqueueOutcomes: [] };
-      recordEnqueue(result.enqueueOutcomes, localSlug,
+      // "Not our turn" is not an outcome of this request: nothing is recorded for it.
+      if (fast.kind !== 'merge-owner') recordEnqueue(result.enqueueOutcomes, localSlug,
         { num: Number(onlyPr), repo: localSlug, outcome: fast.enqueued ? 'enqueued' : 'not-enqueued', kind: fast.kind || 'prestage', ...fast });
       summarizeAsyncShadow(result.enqueueOutcomes, prestageShadowCandidate ? [prestageShadowCandidate] : []);
       return { result, merged: [], failedMerges: [], pendingRebased: [], deferred: [], duplicateIdsOnMain: [] };
@@ -7621,6 +7626,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // left `skip` so it keeps blocking its dependents and is re-read fresh next pass.
   const revalidationAborted = [];
   const requiredWorkflowsRefusals = [];
+  // Repositories for which the merge owner command named another service (or nobody): no further merge step for them.
+  const mergeOwnerRefused = new Set();
+  const ownerKey = (c) => String(c.repo ?? localSlug).toLowerCase();
   const pendingRebased = []; // #2198 — PRs rebuilt onto main this pass; CI re-running, land on a later pass
   // card xs1hdl7 — the merge-queue freshness hook. Settings from scripts/settings/merge-queue.json; off = today.
   if (MERGE_QUEUE.errors.length) process.stderr.write(`  ⚠ merge-queue settings: ${MERGE_QUEUE.errors.join('; ')} (fell back to defaults)\n`);
@@ -7838,7 +7846,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         },
         run: async (candidate) => {
         for (const c of [candidate]) { // preserve the existing serial path's continue semantics
-        if (heldThisIteration.has(candKey(c))) continue;
+        if (mergeOwnerRefused.has(ownerKey(c)) || heldThisIteration.has(candKey(c))) continue;
         // fix-couple-split — impl half: its carrier must still pass a FRESH pre-merge read right now, else hold both.
         if (isImplHalf(c)) {
           const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
@@ -8019,6 +8027,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           // #3308 / #2412 — the PR's comments, read ONCE for all three stamps below. The land stamp needs
           // them for its dedupe; the coverage notice needs them to see which durable review records exist at
           // all; the merge-trace stamp needs them for its own dedupe.
+          // Ask before the pre-landing comments and retargets too, so a request that is not this service's to merge is
+          // left untouched. The call itself (`mergePr` / `enqueuePr`) asks again.
+          if (!askMergeOwner({ env, repo: c.repo ?? localSlug }).allowed) { mergeOwnerRefused.add(ownerKey(c)); noteSplit('not this service\'s turn to merge'); continue; }
           const preread = fetchPrComments(c.repo, c.num);
           if (c.hasManifest) {
             const posted = postDrainReasonComment(c.repo, c.num, 'land', LAND_REASON, auditLineFor(c), preread.comments);
@@ -8078,7 +8089,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             if (mergeStrategy.enqueues(c.repo)) return enqueueWithSameHeadGuard(c, traceHeadSha, { comments: preread.read ? preread.comments : null }, approvedHeadHold, undefined, mqFailureRoutes); // xtpxusq — never the merge API; throws on failure
             // x2e120n — the actual `gh pr merge` round-trip, timed on its own (a sub-component of the wider
             // "mergeCascade" step below, which also covers the pre-merge stamps/retarget for every candidate).
-            __t.time('mergeCall', () => mergePr({ pr: c.num, repo: c.repo, method: 'merge', matchHeadCommit: traceHeadSha, caller: 'drain' }));
+            __t.time('mergeCall', () => mergePr({ pr: c.num, repo: c.repo, method: 'merge', matchHeadCommit: traceHeadSha, caller: 'drain', ownerRepo: c.repo ?? localSlug }));
             return { merged: true };
           }, (mergeStrategy.enqueues(c.repo) || cardGrouping.mayHold()) ? { runUnlockedOnContention: false } : {}); // xtpxusq — the enqueue's state write must never run unserialized; xym8nt4 — nor may a direct merge's group re-check (a group claim holds this lock); a refused lock retries next pass
           if (landLock.ran === false) { recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: 'merge-lock-held', reason: `merge-write mutex held by ${landLock.heldBy || '?'}` }); if (!AS_JSON) process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} enqueue skipped: merge-write mutex held by ${landLock.heldBy || '?'} — retried next pass\n`); const cc = remaining.find((x) => sameCand(x, c)); if (cc) cc.decision = 'skip'; continue; }
@@ -8116,6 +8127,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             await recordLandedLedgerFacts(c, traceHeadSha); // PR #5195 — only a confirmed enqueue writes the clearing facts
             try { asyncShadow?.recordActual({ repo: c.repo || localSlug, num: c.num, headSha: traceHeadSha }); } catch { /* timing only */ }
           }
+          // Refused at the call itself: no record, no failure, no skip mark.
+          if (landLock.result?.kind === 'merge-owner') { mergeOwnerRefused.add(ownerKey(c)); noteSplit(landLock.result.reason); continue; }
           if (landLock.result?.enqueued === false) {
             recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: landLock.result.kind || 'batching-deferred', reason: landLock.result.reason, cause: landLock.result.cause, headSha: traceHeadSha, healthSmell: !!landLock.result.healthSmell });
             if (!AS_JSON) process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} not enqueued: ${landLock.result.kind || 'batching-deferred'}: ${landLock.result.reason || 'admission deferred'} — retried next pass\n`);
@@ -8134,6 +8147,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           for (const id of landedIdsForCandidate(c, { isLocalRepo, openPrNums: otherOpenPrNums(c.repo, c.num) })) landedThisPass.add(id);
           if (!AS_JSON) process.stderr.write(`  ✓ merged ${repoTag(c.repo)}${c.num}${c.item ? ` (#${c.item})` : ''}\n`);
         } catch (e) {
+          if (e.mergeOwnerHeld) { mergeOwnerRefused.add(ownerKey(c)); noteSplit(e.message); continue; } // nothing was sent: not a failed merge
           const detail = ghListErrText(e);
           if (e.enqueueFailure) { recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', ...e.enqueueFailure }); }
           // #2683 — CONTENDED-FALLBACK idempotency recovery. If the merge write raced past the mutex (the

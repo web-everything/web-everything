@@ -343,6 +343,8 @@ export const MISS_BACKOFF_HOLD_ELIGIBILITY = Object.freeze({
   'mq-same-head-failed': false,
   'live-state-unreadable': false,
   'bornas-unreadable': false,
+  // "This service may not merge now" can end at any moment with no new head or label: ask again next pass.
+  'merge-owner': false,
   conflict: false,
   unconfirmed: false,
   'enqueue-error': false,

@@ -25,6 +25,7 @@ import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { reserve, releaseLockDirIf } from '../readiness/file-locks.mjs';
 import { writeJsonAtomic } from './atomic-json-file.mjs';
+import { askMergeOwner } from './merge-owner-check.mjs';
 
 export const REQUIRED_WORKFLOWS_UNSATISFIED = 'required-workflows-unsatisfied';
 
@@ -196,7 +197,9 @@ export function buildEnqueueArgs({ nodeId, headSha, jump = false }) {
  * the caller owns its operator gates, credential environment, response handling and queue verification.
  * This does not call the drain's `enqueuePr` or alter its workflow-edit refusal.
  */
-export function requestOperatorQueueEntry({ nodeId, headSha, bin, env, exec = execFileSync }) {
+export function requestOperatorQueueEntry({ repo, nodeId, headSha, bin, env, exec = execFileSync, ownerEnv = process.env, log = process.stderr }) {
+  // The operator's own command: another answer is printed, and the call goes on. `env` (the credential) is for gh only.
+  askMergeOwner({ repo, operator: true, env: ownerEnv, log });
   return JSON.parse(String(exec(bin, buildEnqueueArgs({ nodeId, headSha }), {
     env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000,
   }) || '{}'));
@@ -357,8 +360,10 @@ function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, hu
  *   `jump:true` asks for the front once per fresh enqueue, never bypassing a gate; a refused jump re-reads queue state,
  *   the live head/base, workflow surface, license and admission before one arrival-order fallback.
  *   Unknown outcomes and gate refusals retain the failure.
+ *   The merge owner command (`./merge-owner-check.mjs`) is asked directly before EACH mutation, the fallback too;
+ *   "not this service" comes back `{ok:false, held:true, mergeOwnerHeld:true}` and nothing is sent.
  */
-export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false }) {
+export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false, env = process.env, log = process.stderr, operator = false }) {
   const readSurface = () => readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense });
   const surface = readSurface();
   if (!surface.ok) return surface;
@@ -382,6 +387,8 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   if (denied) return denied;
   let refused = false;
   const send = jump => {
+  const owner = askMergeOwner({ repo, operator, env, log });
+  if (!owner.allowed) return { ok: false, held: true, mergeOwnerHeld: true, reason: 'merge-owner', error: owner.line };
   try {
     const out = JSON.parse(exec('gh', buildEnqueueArgs({ nodeId, headSha, jump }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 }) || '{}');
     const errs = out?.errors;

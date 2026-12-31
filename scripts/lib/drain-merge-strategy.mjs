@@ -689,7 +689,7 @@ export function createDrainMergeStrategy({
       let jump = false;
       try { jump = mainFixJump.value === 'on' && typeof c.hasManifest === 'boolean' && !isImplHalf(c) && !isCoupleCarrier(c) && isMainFix(c) === true; }
       catch (e) { say(`  merge-queue: #${c.num} main-fix signal unreadable (${firstLine(e)}) — enqueue without jump`); }
-      const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission, jump,
+      const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission, jump, env, log,
         humanOnlyLicense: () => {
           const setting = resolveApprovalLicensesEnqueue({ env, readFile });
           say(`  human-only approvalLicensesEnqueue=${setting.value} (${setting.source})`);
@@ -698,6 +698,8 @@ export function createDrainMergeStrategy({
             : { licensed: false, reason: `approvalLicensesEnqueue disabled (${setting.source}); operator must re-approve or queue it` };
         },
         ...(preparedAdmission ? { preparedSurface: prepared.preparedSurface } : {}) });
+      // Not this service's turn: no failure count, backoff, label or comment. The next pass asks again.
+      if (r.mergeOwnerHeld) return { enqueued: false, deferred: true, kind: 'merge-owner', reason: r.error };
       if (r.jump?.applied === true) say(`  merge-queue: #${c.num} main-fix jumped to position ${r.entry.position}`);
       if (r.jump?.applied === false) say(`  merge-queue: #${c.num} main-fix jump refused (${r.jump.error})${r.ok ? ' — enqueued in arrival order' : `; fallback enqueue failed (${firstLine(r.error).replace(/[\x00-\x1f\x7f-\x9f]/g, '')})`}`);
       if (!r.ok) {

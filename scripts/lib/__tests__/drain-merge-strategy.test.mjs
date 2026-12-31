@@ -124,6 +124,19 @@ function harness({ stateUnreadable = false, perPr = null, statePath = '/x/state.
   return { s, calls, logs, state: () => stored, peerEnqueue, setState: (v) => { stored = v; } };
 }
 
+// Another service's turn: deferred, with no mutation, failure count or comment.
+describe('the merge owner command', () => {
+  it('another name defers the request and records nothing against it', () => {
+    const env = { ...process.env, WE_MERGE_OWNER_COMMAND: JSON.stringify([process.execPath, '-e', 'console.log("other")']) };
+    const h = harness({ env, strategy: 'github-merge-queue' });
+    expect(h.s.enqueue({ num: 99, hasManifest: false }, HEAD)).toMatchObject({ enqueued: false, deferred: true, kind: 'merge-owner' });
+    expect(h.calls.filter(c => c.some(a => String(a).includes('enqueuePullRequest') || a === 'comment'))).toEqual([]);
+    // The one label edit left is the red-team status mirror, which states a verdict and is not a merge step.
+    expect(h.calls.filter(c => c[2] === 'edit').map(c => c.at(-1))).toEqual(['red-team:clear']);
+    expect(h.state()?.failures ?? {}).toEqual({});
+  });
+});
+
 // Main-fix tests own their filesystem, time, candidate identities, policy inputs and all command IO.
 function mainFixFixture(check, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'mq-main-fix-'));

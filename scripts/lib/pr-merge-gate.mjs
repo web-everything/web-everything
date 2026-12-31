@@ -12,6 +12,7 @@
  * non-drain merge is never silent.
  */
 import { execFileSync } from 'node:child_process';
+import { askMergeOwner, mergeOwnerHeldError } from './merge-owner-check.mjs';
 
 /** The `gh pr merge` method flag (default `--merge` = the --no-ff history the drain wants). Pure. */
 export function mergeMethodFlag(method) {
@@ -355,8 +356,12 @@ export function assertMayMerge({ caller, pr = null, repo = null, env = process.e
  * @param {{pr:(number|string), repo?:(string|null), method?:string, matchHeadCommit?:(string|null), deleteBranch?:boolean, caller:string,
  *          exec?:Function, env?:object, log?:{write:Function}}} o
  */
-export function mergePr({ pr, repo = null, method = 'merge', matchHeadCommit = null, deleteBranch = true, caller, exec = execFileSync, env = process.env, log = process.stderr } = {}) {
+export function mergePr({ pr, repo = null, method = 'merge', matchHeadCommit = null, deleteBranch = true, caller, exec = execFileSync, env = process.env, log = process.stderr, ownerRepo } = {}) {
   assertMayMerge({ caller, pr, repo, env, log });
+  // Directly before the call, on every request: only the service the merge owner command names may merge.
+  // `ownerRepo` is the full slug when `repo` is null (the local checkout); it changes nothing in the gh call.
+  const owner = askMergeOwner({ env, log, repo: ownerRepo ?? repo });
+  if (!owner.allowed) throw mergeOwnerHeldError(owner);
   return exec('gh', buildGateMergeArgs({ pr, repo, method, matchHeadCommit, deleteBranch }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
