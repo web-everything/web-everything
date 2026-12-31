@@ -103,7 +103,7 @@ For local inference, MLX is an external **to verify** runtime lead; [its documen
 
 Host contention is real evidence: the September 29 rollup at the workspace operations telemetry file named “2026-09-29.rollup” (JSON) reports the host core count, 4,677 samples, load p50 16.28 and p90 31.28. Load is not GPU utilization or proof inference will be slow. It is reason to measure build/test latency while running one local worker before increasing concurrency.
 
-See `we:docs/agent/platform-decisions.md#monetization`: flat-priced product features must not acquire uncapped external per-call costs. Its scope is product margin, not a blanket prohibition on development APIs. Use a capped hosted development bridge; keep provider swaps, the evaluation corpus and recipes portable. See `we:agent-memory-src/index-monetization.md`.
+See `we:docs/agent/platform-decisions.md#monetization`: flat-priced product features must not acquire uncapped external per-call costs. Its scope is product margin, not a blanket prohibition on development APIs. Use a capped hosted development bridge; keep provider swaps, the evaluation corpus and recipes portable.
 
 ## Recommended routing and fallbacks
 
