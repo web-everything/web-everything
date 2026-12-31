@@ -438,30 +438,36 @@ function fill(
   const raw = (value / max) * width;
   const ruled = !(is('keeps the rule for the meter alone') && part !== 'meter')
     && !(is('keeps the rule for progress alone') && part !== 'progress');
-  const narrow = width < 2 * drawing.least;
-  let length = raw;
-  if (ruled) {
-    const room = is('leaves one pixel at an almost full bar') ? 1 : drawing.least;
-    const least = is('gives a small share one pixel') ? 1 : drawing.least;
-    const upper = () => {
-      if (value < max && !is('draws an almost full bar to scale')) length = Math.min(length, width - room);
-    };
-    const lower = () => {
-      if (value > 0 && !is('draws a small share to scale')) length = Math.max(length, least);
-    };
-    // The lower end goes last, so that it wins where the bar is too narrow for both.
-    upper();
-    lower();
-    if (narrow && is('keeps both ends when the bar is too narrow for both')) upper();
-  }
-  if (is('rounds the fill to whole pixels')) length = Math.round(raw);
-  if (value === 0 && is('widens a value of 0')) length = drawing.least;
-  if (value === max && is('leaves a gap at max')) length = width - drawing.least;
-  if (narrow && is('draws nothing on a bar too narrow for both')) length = 0;
-  if (raw < drawing.least && is('fills the whole bar at a small value or 0')) length = width;
-  if (is('draws no fill at all')) length = 0;
-  length = Math.min(Math.max(length, 0), width);
-  if (dark && value === 0 && is('fills the whole bar at 0 on a dark page')) length = width;
+  /** The length that the part fills of a bar `width` wide at `value`. */
+  const lengthOf = (value: number, width: number) => {
+    const raw = (value / max) * width;
+    const narrow = width < 2 * drawing.least;
+    let length = raw;
+    if (ruled) {
+      const room = is('leaves one pixel at an almost full bar') ? 1 : drawing.least;
+      const least = is('gives a small share one pixel') ? 1 : drawing.least;
+      const upper = () => {
+        if (value < max && !is('draws an almost full bar to scale')) length = Math.min(length, width - room);
+      };
+      const lower = () => {
+        if (value > 0 && !is('draws a small share to scale')) length = Math.max(length, least);
+      };
+      // The lower end goes last, so that it wins where the bar is too narrow for both.
+      upper();
+      lower();
+      if (narrow && is('keeps both ends when the bar is too narrow for both')) upper();
+    }
+    if (is('rounds the fill to whole pixels')) length = Math.round(raw);
+    if (value === 0 && is('widens a value of 0')) length = drawing.least;
+    if (value === max && is('leaves a gap at max')) length = width - drawing.least;
+    if (narrow && is('draws nothing on a bar too narrow for both')) length = 0;
+    if (raw < drawing.least && is('fills the whole bar at a small value or 0')) length = width;
+    if (is('draws no fill at all')) length = 0;
+    length = Math.min(Math.max(length, 0), width);
+    if (dark && value === 0 && is('fills the whole bar at 0 on a dark page')) length = width;
+    return length;
+  };
+  const length = lengthOf(value, width);
 
   // The colours along the middle of a bar with no colours of the page: what is filled, and what is empty.
   const onFill = dark ? '#e2e5ea' : drawing.fill;
@@ -469,19 +475,24 @@ function fill(
   if (dark && is('leaves the track in the colour of the fill on a dark page')) onTrack = onFill;
   if (dark && is('draws the track of a dark page almost as light as the fill')) onTrack = '#b9bcc2';
   const alike = onTrack === onFill;
-  const filledLength = alike ? width : length;
-  const unfilledLength = alike ? width : width - length;
-
   /** A quarter pixel is the room for a measurement, as for `limitPast`. */
   const size = (pixels: number) => (pixels <= 0.25 ? 'none' : pixels >= 1.75 ? 'seen' : 'thin');
+  // A driver takes both colours from the bar at half of max. Where that shows one colour, it has no colour for the
+  // filled part, whether the part draws no fill or draws it in the colour of the empty part.
+  const half = lengthOf(max / 2, 300);
+  const oneColour = alike || size(half) === 'none' || size(300 - half) === 'none';
+  const filled = oneColour ? null : size(length);
+  const unfilled = size(oneColour ? width : width - length);
   const widened = Math.abs(length - raw) > 0.01 ? (length / width) * max : given;
   let side = rtl ? 'right' : 'left';
   if (rtl && is('starts the fill at the left in a right-to-left page')) side = 'left';
   if (!rtl && is('starts the fill at the right in a left-to-right page')) side = 'right';
   return {
-    filled: size(filledLength),
-    unfilled: size(unfilledLength),
-    fillSide: side,
+    oneColour,
+    filled,
+    unfilled,
+    // A side is read from the edge between the two colours; with no edge there is none.
+    fillSide: filled === null || filled === 'none' || unfilled === 'none' ? null : side,
     widened: is('reports the widened value') ? widened : null,
     words: is('writes the widened value in the words') && widened !== given ? `${widened}% used` : null,
     colourAtMiddle: length >= width / 2 ? onFill : onTrack,
@@ -526,7 +537,8 @@ export function observe(vector: ConformanceVector, drawing: Drawing, fault?: Sam
     if (step.do === 'render') renders.push({ s });
     if (!renders.length) continue;
     if (step.do === 'read') {
-      const now: Record<string, unknown> = { metersHeard: make(last_(), found()).metersHeard, reach: reach() };
+      const { metersHeard, name } = make(last_(), found());
+      const now: Record<string, unknown> = { metersHeard, name, reach: reach() };
       reads.push(Object.fromEntries(s.of!.map((key) => [key, now[key]])));
     }
     if (!found()) spoke = true;
@@ -574,7 +586,7 @@ export function observe(vector: ConformanceVector, drawing: Drawing, fault?: Sam
     emptyUnlikeFull: limits.contrastEnough(contrast(emptyColour, fullColour)),
     limitContrast: seen(),
     limitSilent: Boolean(line && !line.named),
-    sameFill: part.fillColour === parts[0]!.fillColour,
+    sameFill: bar.oneColour ? null : part.fillColour === parts[0]!.fillColour,
     noNativeZones: !part.zones,
     text: list('text').filter((t) => part.words.includes(t)),
     noText: list('noText').filter((t) => !part.words.includes(t)),

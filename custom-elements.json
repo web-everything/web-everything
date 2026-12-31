@@ -4316,9 +4316,9 @@
               "name": "reason",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "string | null"
               },
-              "description": "The attribute reason."
+              "description": "The attribute reason. Set to null, it takes the reason away."
             },
             {
               "kind": "field",

@@ -465,17 +465,23 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const helps = (g: Group, when: boolean) => Object.fromEntries(
     visible(g).filter((d) => when && d.help !== undefined).map((d) => [d.label, d.help]),
   );
-  const sent = () => {
-    const out: Record<string, string | string[]> = {};
-    if (spec.forms === 'none') return out;
-    groups.forEach((g) => {
+  /** What one form would send with these groups in it: each name with all its values, in order. */
+  const entriesOf = (inForm: Group[]) => {
+    const all = new Map<string, string[]>();
+    inForm.forEach((g) => {
       const name = attr(g, 'name');
       if (!name || (disabled(g) && !is('sends the choice of a disabled group'))) return;
       const key = is('sends the value under another name') ? 'value' : name;
-      if (g.on !== null && !is('sends nothing for a choice')) out[key] = is('sends the choice twice') ? [g.on, g.on] : g.on;
-      else if (g.on === null && is('sends an empty text when nothing is on')) out[key] = '';
+      const add = (...values: string[]) => all.set(key, [...(all.get(key) ?? []), ...values]);
+      if (g.on !== null && !is('sends nothing for a choice')) add(...(is('sends the choice twice') ? [g.on, g.on] : [g.on]));
+      else if (g.on === null && is('sends an empty text when nothing is on')) add('');
     });
-    return out;
+    return Object.fromEntries([...all].map(([key, values]) => [key, values.length === 1 ? values[0]! : values]));
+  };
+  /** Two forms are two sendings, so what they would send stands apart, one entry for each form. */
+  const sent = () => {
+    if (spec.forms === 'none') return {};
+    return spec.forms === 'two' ? groups.map((g) => entriesOf([g])) : entriesOf(groups);
   };
   const list = (g: Group) => {
     const out: ({ label: string; value: string; off?: true } | { group: string; choices: unknown[] })[] = [];

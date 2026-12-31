@@ -435,7 +435,7 @@ export const radioGroupSuite: ConformanceVectorSuite = {
     }),
     field('two-groups-with-one-name-in-two-forms', [
       two({}, {}, { forms: 'two' }), choose('Apple'), choose('Fig'),
-    ], { values: ['a', 'f'], warned: false }),
+    ], { values: ['a', 'f'], sent: [{ fruit: 'a' }, { fruit: 'f' }], warned: false }),
     field('two-groups-with-two-names-in-one-form', [two({}, { name: 'extra' }), choose('Apple'), choose('Fig')], {
       values: ['a', 'f'], sent: { fruit: 'a', extra: 'f' }, warned: false,
     }),

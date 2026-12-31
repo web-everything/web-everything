@@ -51,6 +51,7 @@ export const samples = [
   'drops the tone of a row with an unreadable value', 'takes only one entry to hide a row',
   'says nothing of a mark with no row to draw', 'drops a mark with no row to draw', 'says of every mark it is not drawn',
   'says a mark is not drawn only with both ends given',
+  'draws no point for a range outside the scale',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -305,7 +306,8 @@ function view(attrs: Attrs, p: Props, ctx: Context, fault: Sample | undefined, e
         const a = share(low);
         const b = share(high);
         if (low === high || a === b) {
-          if (!(is('lets a range of one point vanish') && low === high)) {
+          if (!(is('lets a range of one point vanish') && low === high)
+            && !(is('draws no point for a range outside the scale') && (high < from || low > to))) {
             points.push([row.i, near(a, due('points', row.i)?.[1])]);
           }
         } else {

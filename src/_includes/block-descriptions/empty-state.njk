@@ -95,7 +95,7 @@
   read();
 </script>
 {% endhighlight %}
-<p>A page that is drawn on the server and taken over by React in the browser gives the tag <code>suppressHydrationWarning</code>. A build may take the bare words inside the tag out of the page once it has drawn. React would then miss them and build its whole root again, and a field elsewhere on the page would lose what was typed.</p>
+<p>On a page that is drawn on the server and taken over by React in the browser, the children that the server drew inside the tag must stay in place until React has taken the page over. A build may take the bare words out once it has drawn, and React expects the content that the server drew (<a href="https://react.dev/reference/react-dom/client/hydrateRoot">React, <code>hydrateRoot</code></a>). <code>suppressHydrationWarning</code> does not mend this: it is for a text or an attribute that differs, not for a missing node. So either the build hides the bare words and takes out no node that React owns, or the page runs the code that defines <code>we-empty-state</code> only after React has taken over every such tag, for example from an effect. With the second way, React must not later change or remove the children of the tag.</p>
 
 <h3 id="empty-state-rules">Rules</h3>
 <p><a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. The rules are for <code>we-empty-state</code>. It is not built yet.</p>

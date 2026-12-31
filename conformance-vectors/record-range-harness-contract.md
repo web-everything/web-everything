@@ -31,7 +31,8 @@ A "row" is what the part writes for one record, and a "mark" is what it draws fo
 record, in order. The "values of a row" are its low, its middle and its high, in that order; a row speaks of those that
 it writes or says are missing. Where one statement stands for the whole row, the row speaks of one value. A "place" is a
 horizontal position on the scale, as a share of the width of the drawing area of the row: `0` at its start, `1` at its
-end. A place within 0.01 of the expected one is returned as that one, else rounded to two decimals. A record is named in
+end. The expected places are the exact ones, not rounded ones (a third, not 0.33): a place within 0.01 of the expected
+one is returned as that one, else rounded to two decimals. A record is named in
 a drawing list by its `data-record`, and such a list is in the order of the records. A value is written as: a number; for
 a duration, the text such as `1h 30m`, or `1:30:00` in the clock form; for a date, `YYYY-MM-DD`; for a time, `YYYY-MM-DD HH:MM`, from whatever usual
 written form the part uses. A time that the part writes with its seconds has them: `YYYY-MM-DD HH:MM:SS`. A time
@@ -62,7 +63,7 @@ short zone name that stands for one offset counts). A number has the digits that
 | `absenceTexts` | per row, the words of the page (`text` of an entry) that it shows, in value order |
 | `covered` | per row, `[used, of]` of the partial count, or `null` |
 | `drawn` | per band, `[record, place of its start, place of its end]` |
-| `points` | per mark that stands alone for a range (a low equal to its high, or one end without the other), `[record, place of its middle]` |
+| `points` | per mark that stands alone for a range (one end without the other, or two ends that, cut to the scale, fall on one place: a low equal to its high, or a range wholly outside the scale), `[record, place of its middle]` |
 | `openEnds` | per mark with an open end, `[record, "low" or "high"]`: the side that is open |
 | `middles` | per middle mark, `[record, place]` |
 | `cutEnds` | per sign that something lies outside the scale, `[record, "start" or "end"]`: the edge it stands at |
@@ -639,6 +640,7 @@ pass every case for which it has no line.
 | drops a mark with no row to draw | `mark/no-row-to-draw-and-no-end-given` | `markSaid` `saysMarkNotDrawn` |
 | says of every mark it is not drawn | `mark/a-number` | `saysMarkNotDrawn` |
 | says a mark is not drawn only with both ends given | `mark/no-row-to-draw-and-no-end-given` | `saysMarkNotDrawn` |
+| draws no point for a range outside the scale | `scale/a-range-wholly-outside-and-one-at-the-ends` | `points` |
 
 ## Not graded
 

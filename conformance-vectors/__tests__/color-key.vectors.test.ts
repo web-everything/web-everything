@@ -35,7 +35,7 @@ describe('the colour key on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(colorKeySuite)).not.toThrow();
     expect(conformanceSuites).toContain(colorKeySuite);
-    expect(cases).toHaveLength(57);
+    expect(cases).toHaveLength(58);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

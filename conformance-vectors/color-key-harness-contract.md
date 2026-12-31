@@ -85,10 +85,10 @@ is reported as incomplete, naming each such key, and never as passed.
 | `seen` | whether every word of every entry is seen whole, none cut off or covered |
 | `sideways` | whether the part or the page scrolls sideways |
 | `inPlace` | whether the list is the one that was there at the first drawing: it was not taken out and put in anew |
-| `redraws` | how many times, after the first drawing, what the part shows changed, counted once for each turn of the page in which it did |
+| `redraws` | how many times, after the first drawing, what the part shows was drawn anew. Every change that can be observed counts, also one that another replaces in the same turn. The driver does not only look when the turn has ended: it keeps a record of the changes as they are made (on the web, for instance, a `MutationObserver` that keeps what was there before). It reads that record after each step of a `together`, at once and again in a microtask queued behind the step, without waiting, and once more when the part is drawn. Each reading that holds a change to what is shown counts one. Where one reading shows that a word, a figure or a sign was written and then taken away or written over, that earlier drawing counts too |
 | `focus` | the place of the entry whose link has the keyboard focus, `part` when the part itself has it, or `null` when the focus is on neither |
 | `noElement` | the expected element names of which the part has no element made from a text of the page |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, a label, a title, an address or a `data-` attribute |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, a label, a title, an address or a `data-` attribute, nor in anything that assistive technology gets from it |
 | `noted` | the keys of the `note` step, as they were read then, under their names |
 
 **Web only:** `names`, `records`, `noElement`, `inPlace`.
@@ -472,6 +472,13 @@ has no line.
 | calls the figure of a gap not read no value | `a-gap-figure-not-read` | `why` |
 | calls the figure of an unreadable gap no value | `a-gap-figure-unreadable` | `why` |
 | takes the reason of a figure from an entry that is no gap | `a-figure-of-no-gap-keeps-the-usual-reasons` | `why` |
+| reads only the word hidden | `unknown-and-unreadable-figures` | `why` |
+| reads only the word hidden | `a-hidden-label-that-was-given` | `words` `labelWhy` `links` `stops` `nowhere` |
+| leaves a missing label blank | `a-hidden-label-that-was-given` | `labelWhy` |
+| calls every missing label no value | `a-hidden-label-that-was-given` | `labelWhy` |
+| links the words of a missing label | `a-hidden-label-that-was-given` | `links` `origins` `stops` `nowhere` |
+| lets the keyboard stop on every entry | `a-hidden-label-that-was-given` | `stops` |
+| reads no absence for a label that is there | `a-hidden-label-that-was-given` | `words` `labelWhy` `links` `origins` `stops` `nowhere` |
 
 ## Not graded
 
@@ -484,6 +491,7 @@ has no line.
 | that a figure that cannot be read also shows what was given (MAY, RV-3) | a choice of the implementation |
 | the page's language for numbers and the part's own words (RV-11) | the rules of all record parts, graded with them |
 | two entries with one key, or two alike without keys, leave the focus on the part (RV-16) | the rule of all record parts, graded with them; no case builds two alike |
+| two drawings made one after the other after the page's script has ended, that write no word, figure or sign twice (CK-11) | a record of changes can't tell them from one drawing |
 | the data names of the pieces for styling | the names are the web's; `names` reads only the six that key and picture share |
 
 ## Rules, their cases
@@ -496,7 +504,7 @@ has no line.
 | CK-4 | the sign of a gap | `five-gaps-have-five-signs` `a-gap-reads-the-reason-as-a-value-does` `one-reason-has-one-sign-wherever-it-stands` `a-gap-with-no-reason` `a-gap-whose-reason-cannot-be-read` |
 | CK-5 | the names that key and picture share | `the-same-with-colours-taken-away` `a-shape-set-anew` |
 | CK-6 | figures after the words | `figures-after-the-words` `a-hidden-figure` `unknown-and-unreadable-figures` `a-partial-figure` `the-hosts-wording` `no-values-no-figures` `a-gap-figure-not-read` `a-gap-figure-unreadable` `a-figure-of-no-gap-keeps-the-usual-reasons` |
-| CK-7 | an entry that opens | `a-good-link` `where-a-link-leads` `a-refused-link` `no-link-on-a-hidden-label` |
+| CK-7 | an entry that opens | `a-good-link` `where-a-link-leads` `a-refused-link` `no-link-on-a-hidden-label` `a-hidden-label-that-was-given` |
 | CK-8 | an entry that is not in the picture stays | `figures-after-the-words` |
 | CK-9 | the words are told and the sign is not | `nine-fills-the-ninth-shows-a-number` `a-list-with-its-name` |
 | CK-10 | room, and forced colours | `room-for-all` `entries-wrap` `one-entry-a-line` `a-very-long-word` `the-same-with-colours-taken-away` `forced-colours-in-the-dark` |

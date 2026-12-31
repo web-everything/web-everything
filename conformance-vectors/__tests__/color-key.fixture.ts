@@ -42,6 +42,7 @@ export const samples = [
   'leaves the shape out of the names', 'loses its numbers in the dark scheme only',
   'stays light when the colours are forced dark', 'calls the figure of a gap not read no value',
   'calls the figure of an unreadable gap no value', 'takes the reason of a figure from an entry that is no gap',
+  'reads no absence for a label that is there',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -153,7 +154,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const entries: Entry[] = p.labels.map((label, place) => {
       // The words.
       const said = asObject(p.labelAbsences?.[place]);
-      const labelHidden = said?.hidden === true || said?.reason === 'hidden';
+      const labelHidden = (said?.reason === 'hidden' || (said?.hidden === true && !is('reads only the word hidden')))
+        && !(given(label) && is('reads no absence for a label that is there'));
       let word: string | null = given(label) && !labelHidden ? String(label) : null;
       if (word !== null && is('reads a label as markup')) word = bare(word);
       let labelWhy: string | null = word !== null ? null
@@ -222,7 +224,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const value = p.values?.[place];
       if (p.values) {
         const a = asObject(absence);
-        const hidden = a?.hidden === true || a?.reason === 'hidden';
+        const hidden = a?.reason === 'hidden' || (a?.hidden === true && !is('reads only the word hidden'));
         const text = p.texts?.[place];
         const own = typeof text === 'string' && !is("drops the host's wording") ? text : undefined;
         const readable = typeof value === 'string' ? value !== '' : typeof value === 'number' && Number.isFinite(value);
