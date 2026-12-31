@@ -138,17 +138,20 @@ value is not readable, the driver returns them too.
 | `wordsHeard` | whether the element of the `page` step is still seen and still reaches assistive technology |
 | `reach` | whom all the text of the element of the `page` step reaches, read from the page as it stands and never from what the part says: `both`, `seen` (a reader who sees it, not assistive technology), `heard` (the other way round) or `neither`. Only runs with a letter or a digit count; every such run must reach a reader for it to count. Text behind a modal dialog is seen and not heard; text at `opacity` 0 is heard and not seen; text in a closed section, on a tab that is not chosen, or hidden by a style is neither |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
-| `emptyUnlikeFull` | whether the bar built with `value` 0 and the same bar built with `value` at `max`, both 300 CSS pixels wide on the same page, have colours in the middle of the bar with a contrast of 3:1 or more. Read drawn pixels. Where the empty and the filled part have one colour, `filled` and `unfilled` both give the whole bar |
+| `emptyUnlikeFull` | whether the bar built with `value` 0 and the same bar built with `value` at `max`, both 300 CSS pixels wide on the same page, have colours in the middle of the bar with a contrast of 3:1 or more. Read drawn pixels |
 | `metersHeard` | how many of the elements that `meters` counts reach assistive technology |
-| `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. A place within 1 CSS pixel of the expected one, on the drawn bar, is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width. The distance is rounded to a hundredth of a pixel before it is compared, as a browser's measures are not exact |
+| `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. Where the fill shows no side (see `fillSide`), 0 is at the end where reading starts. A place within 1 CSS pixel of the expected one, on the drawn bar, is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width. The distance is rounded to a hundredth of a pixel before it is compared, as a browser's measures are not exact |
 | `limitPast` | whether the line reaches past what is drawn of the bar, above and below, by 1.75 CSS pixels or more. MT-9 asks 2; the quarter pixel is for rounding of the measurement |
 | `limitContrast` | whether, left and right of the line at the middle of the bar, and past the bar, the line or its edge has a contrast of 3:1 or more against the colour next to it. Read drawn pixels, not the edge pixels that smoothing mixes |
 | `limitSilent` | whether the line has no role, name or text of its own |
-| `sameFill` | whether the filled part of the bar has the same colour in the last part as in the first |
+| `sameFill` | whether the filled part of the bar has the same colour in the last part as in the first; `null` where either of the two, built with `value` at half of `max`, shows one colour along the middle of its bar, so that there is no colour of a filled part to read |
 | `noNativeZones` | whether the native bar has no `low`, `high` or `optimum` attribute |
-| `filled` | how long the stretch of the bar is that is drawn in the colour of the filled part, along the middle of the bar (on a ring or gauge, along the arc): `none` for 0.25 CSS pixels or less, `seen` for 1.75 or more, else `thin`. The driver reads the colour of the filled part and of the empty part from the same part built with `value` at half of `max`, 300 CSS pixels wide. Draw at 4 or more device pixels per CSS pixel |
+| `filled` | how long the stretch of the bar is that is drawn in the colour of the filled part, along the middle of the bar (on a ring or gauge, along the arc): `none` for 0.25 CSS pixels or less, `seen` for 1.75 or more, else `thin`. The driver reads the colour of the filled part and of the empty part from the same part built with `value` at half of `max`, 300 CSS pixels wide. Draw at 4 or more device pixels per CSS pixel. Where the middle of the half-full bar shows one colour only, there is no colour of a filled part: `filled` is `null`, and that one colour counts as the colour of the empty part |
 | `unfilled` | the same for the stretch that is drawn in the colour of the empty part |
-| `fillSide` | the side of the bar, `left` or `right`, where the filled stretch starts |
+| `fillSide` | the side of the bar, `left` or `right`, where the filled stretch starts; `null` where there is no edge between the two colours to read it from: `filled` is `null` or `none`, or `unfilled` is `none` |
+
+A `null` from `filled`, `fillSide` or `sameFill` is what was read, not a key that the driver could not read: a case that
+expects a value there fails.
 
 **The browser's own look.** Where the part leaves the bar to the browser's native look, `filled`, `unfilled` and
 `fillSide` and `emptyUnlikeFull` are not graded, since PG-7 holds only for a bar that the part draws or styles; the case is reported as
@@ -234,14 +237,14 @@ Each sample MUST fail the keys of each of its lines, and no others, in the case 
 
 | Faulty sample | Case | Keys |
 |---|---|---|
-| draws a small share to scale | `meter/fill/far-below-one-percent-is-seen` | `filled` |
-| draws a small share to scale | `meter/fill/small-from-the-right` | `filled` |
 | draws a small share to scale | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
 | draws a small share to scale | `meter/fill/almost-full-on-a-very-narrow-bar` | `filled` |
-| draws a small share to scale | `progress/fill/far-below-one-percent-is-seen` | `filled` |
-| draws a small share to scale | `progress/fill/small-from-the-right` | `filled` |
 | draws a small share to scale | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
 | draws a small share to scale | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| draws a small share to scale | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws a small share to scale | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| draws a small share to scale | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws a small share to scale | `progress/fill/small-from-the-right` | `filled` `fillSide` |
 | gives a small share one pixel | `meter/fill/far-below-one-percent-is-seen` | `filled` |
 | gives a small share one pixel | `meter/fill/small-from-the-right` | `filled` |
 | gives a small share one pixel | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
@@ -251,23 +254,23 @@ Each sample MUST fail the keys of each of its lines, and no others, in the case 
 | gives a small share one pixel | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
 | gives a small share one pixel | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
 | draws an almost full bar to scale | `meter/fill/just-below-max-is-not-full` | `unfilled` |
-| draws an almost full bar to scale | `meter/fill/almost-full-from-the-right` | `unfilled` |
 | draws an almost full bar to scale | `progress/fill/just-below-max-is-not-full` | `unfilled` |
-| draws an almost full bar to scale | `progress/fill/almost-full-from-the-right` | `unfilled` |
+| draws an almost full bar to scale | `meter/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| draws an almost full bar to scale | `progress/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
 | leaves one pixel at an almost full bar | `meter/fill/just-below-max-is-not-full` | `unfilled` |
 | leaves one pixel at an almost full bar | `meter/fill/almost-full-from-the-right` | `unfilled` |
 | leaves one pixel at an almost full bar | `progress/fill/just-below-max-is-not-full` | `unfilled` |
 | leaves one pixel at an almost full bar | `progress/fill/almost-full-from-the-right` | `unfilled` |
-| rounds the fill to whole pixels | `meter/fill/far-below-one-percent-is-seen` | `filled` |
 | rounds the fill to whole pixels | `meter/fill/just-below-max-is-not-full` | `unfilled` |
-| rounds the fill to whole pixels | `meter/fill/small-from-the-right` | `filled` |
-| rounds the fill to whole pixels | `meter/fill/almost-full-from-the-right` | `unfilled` |
 | rounds the fill to whole pixels | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
-| rounds the fill to whole pixels | `progress/fill/far-below-one-percent-is-seen` | `filled` |
 | rounds the fill to whole pixels | `progress/fill/just-below-max-is-not-full` | `unfilled` |
-| rounds the fill to whole pixels | `progress/fill/small-from-the-right` | `filled` |
-| rounds the fill to whole pixels | `progress/fill/almost-full-from-the-right` | `unfilled` |
 | rounds the fill to whole pixels | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| rounds the fill to whole pixels | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `meter/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| rounds the fill to whole pixels | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `progress/fill/small-from-the-right` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `progress/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
 | widens a value of 0 | `meter/fill/zero-draws-none` | `filled` |
 | widens a value of 0 | `progress/fill/zero-draws-none` | `filled` |
 | leaves a gap at max | `meter/fill/max-is-full` | `unfilled` |
@@ -294,38 +297,46 @@ Each sample MUST fail the keys of each of its lines, and no others, in the case 
 | writes the widened value in the words | `meter/fill/just-below-max-is-not-full` | `valueText` |
 | writes the widened value in the words | `progress/fill/far-below-one-percent-is-seen` | `valueText` |
 | writes the widened value in the words | `progress/fill/just-below-max-is-not-full` | `valueText` |
-| keeps the rule for the meter alone | `progress/fill/far-below-one-percent-is-seen` | `filled` |
 | keeps the rule for the meter alone | `progress/fill/just-below-max-is-not-full` | `unfilled` |
-| keeps the rule for the meter alone | `progress/fill/small-from-the-right` | `filled` |
-| keeps the rule for the meter alone | `progress/fill/almost-full-from-the-right` | `unfilled` |
 | keeps the rule for the meter alone | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
-| keeps the rule for progress alone | `meter/fill/far-below-one-percent-is-seen` | `filled` |
+| keeps the rule for the meter alone | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| keeps the rule for the meter alone | `progress/fill/small-from-the-right` | `filled` `fillSide` |
+| keeps the rule for the meter alone | `progress/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
 | keeps the rule for progress alone | `meter/fill/just-below-max-is-not-full` | `unfilled` |
-| keeps the rule for progress alone | `meter/fill/small-from-the-right` | `filled` |
-| keeps the rule for progress alone | `meter/fill/almost-full-from-the-right` | `unfilled` |
 | keeps the rule for progress alone | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| keeps the rule for progress alone | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| keeps the rule for progress alone | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| keeps the rule for progress alone | `meter/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
 | fills the whole bar at a small value or 0 | `meter/fill/zero-draws-none` | `filled` `unfilled` |
-| fills the whole bar at a small value or 0 | `meter/fill/far-below-one-percent-is-seen` | `unfilled` |
 | fills the whole bar at a small value or 0 | `progress/fill/zero-draws-none` | `filled` `unfilled` |
-| fills the whole bar at a small value or 0 | `progress/fill/far-below-one-percent-is-seen` | `unfilled` |
-| draws no fill at all | `meter/fill/far-below-one-percent-is-seen` | `filled` |
 | draws no fill at all | `meter/fill/just-below-max-is-not-full` | `filled` |
 | draws no fill at all | `meter/fill/max-is-full` | `filled` `unfilled` |
-| draws no fill at all | `meter/fill/small-from-the-right` | `filled` |
 | draws no fill at all | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
 | draws no fill at all | `meter/fill/almost-full-on-a-very-narrow-bar` | `filled` |
-| draws no fill at all | `progress/fill/far-below-one-percent-is-seen` | `filled` |
 | draws no fill at all | `progress/fill/just-below-max-is-not-full` | `filled` |
 | draws no fill at all | `progress/fill/max-is-full` | `filled` `unfilled` |
-| draws no fill at all | `progress/fill/small-from-the-right` | `filled` |
 | draws no fill at all | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
 | draws no fill at all | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
 | widens a value of 0 | `meter/fill/empty-on-a-dark-page` | `filled` |
 | widens a value of 0 | `progress/fill/empty-on-a-dark-page` | `filled` |
 | fills the whole bar at a small value or 0 | `meter/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
 | fills the whole bar at a small value or 0 | `progress/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
-| draws no fill at all | `meter/fill/empty-on-a-dark-page` | `emptyUnlikeFull` |
-| draws no fill at all | `progress/fill/empty-on-a-dark-page` | `emptyUnlikeFull` |
+| fills the whole bar at a small value or 0 | `meter/fill/far-below-one-percent-is-seen` | `unfilled` `fillSide` |
+| fills the whole bar at a small value or 0 | `progress/fill/far-below-one-percent-is-seen` | `unfilled` `fillSide` |
+| fills the whole bar at a small value or 0 | `meter/fill/small-from-the-right` | `fillSide` |
+| fills the whole bar at a small value or 0 | `progress/fill/small-from-the-right` | `fillSide` |
+| draws no fill at all | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws no fill at all | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| draws no fill at all | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws no fill at all | `progress/fill/small-from-the-right` | `filled` `fillSide` |
+| draws no fill at all | `meter/fill/empty-on-a-dark-page` | `emptyUnlikeFull` `filled` |
+| draws no fill at all | `progress/fill/empty-on-a-dark-page` | `emptyUnlikeFull` `filled` |
+| draws no fill at all | `meter/limit/no-colour-below-it` | `sameFill` |
+| draws no fill at all | `meter/limit/no-colour-above-it` | `sameFill` |
+| draws no fill at all | `meter/fill/zero-draws-none` | `filled` |
+| draws no fill at all | `meter/fill/almost-full-from-the-right` | `fillSide` |
+| draws no fill at all | `progress/fill/zero-draws-none` | `filled` |
+| draws no fill at all | `progress/fill/almost-full-from-the-right` | `fillSide` |
 | fills the whole bar at 0 on a dark page | `meter/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
 | fills the whole bar at 0 on a dark page | `progress/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
 | leaves the track in the colour of the fill on a dark page | `meter/fill/empty-on-a-dark-page` | `filled` `emptyUnlikeFull` |
@@ -335,7 +346,7 @@ Each sample MUST fail the keys of each of its lines, and no others, in the case 
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| PG-7 | `meter/fill/*`, `progress/fill/*` | the browser's own look, where the part draws or styles nothing; a ring or a gauge, which no case draws; a bar narrower than 2 CSS pixels; whether the filled and the empty colour are far enough apart |
+| PG-7 | `meter/fill/*`, `progress/fill/*` | the browser's own look, where the part draws or styles nothing; a ring or a gauge, which no case draws; a bar narrower than 2 CSS pixels; whether the filled and the empty colour are far enough apart on a light page or on a page that sets colours of its own (only the dark-page cases ask the 3:1) |
 | MT-3 (PG-7 for a meter) | `meter/fill/*` | |
 | MT-12 | `meter/limit/said-beside-hides-the-bar`, `meter/limit/said-beside-words-around-the-part` | what the words say, which is the page's duty |
 | MT-13 | `meter/limit/said-beside-*` | a change of width or zoom; an element in another document or shadow root; ways to hide that no case uses |
@@ -354,7 +365,8 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | reports the limit as the value | `floor-is-drawn-and-said` `ceiling-is-drawn` `unreadable-is-said` `no-words-no-line` | `valueNow` |
 | writes the sentence over the value text | `floor-is-drawn-and-said` | `valueText` `saidOnce` `valueTextLacks` |
 | puts the sentence in the name | `floor-is-drawn-and-said` | `saidOnce` `nameLacks` |
-| puts the sentence in the name | `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `name` |
+| puts the sentence in the name | `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-line-goes-with-the-words` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `name` |
+| puts the sentence in the name | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
 | says the sentence twice | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
 | names a group around the meter with the sentence | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
 | keeps a second copy of the reading in hidden words | `floor-is-drawn-and-said` | `saidOnce` |
@@ -425,7 +437,8 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | takes an element that holds the part | `said-beside-words-around-the-part` | `metersHeard` |
 | keeps the line after the words are gone | `said-beside-nothing-there` `said-beside-another-id` `said-beside-line-goes-with-the-words` | `limitAt` |
 | drops the line although the sentence is there | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `limitAt` |
-| keeps the bar but drops its name | `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `name` |
+| keeps the bar but drops its name | `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-line-goes-with-the-words` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `name` |
+| keeps the bar but drops its name | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
 | takes an element with another id | `said-beside-another-id` | `metersHeard` `limitAt` |
 | hides the note under said-beside | `said-beside-keeps-the-note` | `exposedToAt` |
 | says nothing about an unreadable limit where there is no bar | `unreadable-is-said-with-no-value` | `pieceWords` |

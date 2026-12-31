@@ -13,6 +13,8 @@ type Input = {
 
 /** A day of March 2026, as a date alone. */
 const day = (d: number) => `2026-03-${String(d).padStart(2, '0')}`;
+/** The place of a value on a log scale between two ends, as a share of the width. */
+const logPlace = (value: number, from: number, to: number) => Math.log(value / from) / Math.log(to / from);
 /** Midnight of that day, in UTC. */
 const at = (d: number) => `${day(d)}T00:00:00Z`;
 
@@ -189,7 +191,7 @@ export const recordRangeSuite: ConformanceVectorSuite = {
       rows: [
         ['A', '2026-11-01 01:50 -04:00', '2026-11-01 01:10 -05:00'], ['B', '2026-11-01 03:00', '2026-11-01 03:00'],
       ],
-      endsSaid: ['2026-11-01 01:50 -04:00', '2026-11-01 03:00'], drawn: [[0, 0, 0.15]], points: [[1, 1]],
+      endsSaid: ['2026-11-01 01:50 -04:00', '2026-11-01 03:00'], drawn: [[0, 0, 20 / 130]], points: [[1, 1]],
     }),
 
     // One scale.
@@ -201,10 +203,10 @@ export const recordRangeSuite: ConformanceVectorSuite = {
       endsSaid: [0, 50], drawn: [[0, 0.04, 0.4], [1, 0.2, 0.84]], cutEnds: [], saysScaleFault: false,
     }),
     range('scale/min-alone', { attributes: { min: '0' }, properties: two }, {
-      endsSaid: [0, 42], drawn: [[0, 0.05, 0.48], [1, 0.24, 1]],
+      endsSaid: [0, 42], drawn: [[0, 2 / 42, 20 / 42], [1, 10 / 42, 1]],
     }),
     range('scale/max-alone', { attributes: { max: '82' }, properties: two }, {
-      endsSaid: [2, 82], drawn: [[0, 0, 0.23], [1, 0.1, 0.5]],
+      endsSaid: [2, 82], drawn: [[0, 0, 18 / 80], [1, 0.1, 0.5]],
     }),
     range('scale/max-now-puts-today-at-the-edge', {
       attributes: { kind: 'date', zone: 'UTC', max: 'now', mark: 'now', 'mark-label': 'Today' }, now: at(11),
@@ -248,7 +250,7 @@ export const recordRangeSuite: ConformanceVectorSuite = {
     }),
     range('scale/an-unknown-scale-word-is-even', {
       attributes: { scale: 'ratio' }, properties: { labels: ['A', 'B'], lows: [1, 100], highs: [10, 1000] },
-    }, { drawn: [[0, 0, 0.01], [1, 0.1, 1]], unevenSaid: 0 }),
+    }, { drawn: [[0, 0, 9 / 999], [1, 99 / 999, 1]], unevenSaid: 0 }),
     range('scale/an-unknown-kind-is-a-number', { attributes: { kind: 'money' }, properties: one }, {
       rows: [['Build', 2, 20]], drawn: [[0, 0, 1]], drawing: true,
     }),
@@ -266,8 +268,8 @@ export const recordRangeSuite: ConformanceVectorSuite = {
         absences: [null, [null, null, hidden]], coverage: [null, { used: 95, of: 154, missing: 59 }],
       },
     }, {
-      rows: [['A', 2, 10, 20], ['B', 4, 8, null]], drawn: [[0, 0, 1]], points: [[1, 0.11]], openEnds: [[1, 'high']],
-      middles: [[0, 0.44], [1, 0.33]], endsSaid: [2, 20], scaleKept: true, whyNot: ['hidden'],
+      rows: [['A', 2, 10, 20], ['B', 4, 8, null]], drawn: [[0, 0, 1]], points: [[1, 2 / 18]], openEnds: [[1, 'high']],
+      middles: [[0, 8 / 18], [1, 6 / 18]], endsSaid: [2, 20], scaleKept: true, whyNot: ['hidden'],
       covered: [null, null], nowhere: ['9999', '9,999', '95', '154', '59'], linkTargets: ['https://app.example/steps/1', 'https://app.example/steps/2'],
     }),
 
@@ -275,14 +277,15 @@ export const recordRangeSuite: ConformanceVectorSuite = {
     range('log/ten-times-as-large-stands-the-same-step-further', {
       attributes: { scale: 'log' }, properties: { labels: ['A', 'B'], lows: [1, 100], highs: [10, 1000] },
     }, {
-      drawn: [[0, 0, 0.33], [1, 0.67, 1]], endsSaid: [1, 1000], ticksAt: [[10, 0.33], [100, 0.67]], unevenSaid: 1,
+      drawn: [[0, 0, 1 / 3], [1, 2 / 3, 1]], endsSaid: [1, 1000], ticksAt: [[10, 1 / 3], [100, 2 / 3]], unevenSaid: 1,
     }),
     range('log/durations-write-the-round-values', {
       attributes: { scale: 'log', duration: 'largest' },
       properties: { labels: ['A', 'B'], lows: [60, 7200], highs: [600, 172800] },
     }, {
-      rows: [['A', '1m', '10m'], ['B', '2h', '2d']], drawn: [[0, 0, 0.29], [1, 0.6, 1]],
-      ticksAt: [[3600, 0.51], [86400, 0.91]], unevenSaid: 1,
+      rows: [['A', '1m', '10m'], ['B', '2h', '2d']],
+      drawn: [[0, 0, logPlace(600, 60, 172800)], [1, logPlace(7200, 60, 172800), 1]],
+      ticksAt: [[3600, logPlace(3600, 60, 172800)], [86400, logPlace(86400, 60, 172800)]], unevenSaid: 1,
     }),
     range('log/zero-and-below-are-said-and-not-drawn', {
       attributes: { scale: 'log' }, properties: { labels: ['A', 'B', 'C'], lows: [0, -5, 10], highs: [100, -1, 1000] },
@@ -313,11 +316,11 @@ export const recordRangeSuite: ConformanceVectorSuite = {
     }),
     range('band/a-middle-outside-is-said-and-drawn-where-it-is', {
       properties: { labels: ['A', 'B'], lows: [10, 10], middles: [5, 15], highs: [20, 20] },
-    }, { drawn: [[0, 0.33, 1], [1, 0.33, 1]], middles: [[0, 0], [1, 0.67]], middleOutsideSaid: [true, false] }),
+    }, { drawn: [[0, 1 / 3, 1], [1, 1 / 3, 1]], middles: [[0, 0], [1, 2 / 3]], middleOutsideSaid: [true, false] }),
 
     // What is missing.
     range('missing/no-low', { properties: { labels: ['A', 'B'], lows: [null, 2], highs: [9, 4] } }, {
-      rows: [['A', null, 9], ['B', 2, 4]], points: [[0, 1]], openEnds: [[0, 'low']], drawn: [[1, 0, 0.29]],
+      rows: [['A', null, 9], ['B', 2, 4]], points: [[0, 1]], openEnds: [[0, 'low']], drawn: [[1, 0, 2 / 7]],
       whyNot: ['none'], endsSaid: [2, 9],
     }),
     range('missing/no-high', { properties: { labels: ['A', 'B'], lows: [4, 2], highs: ['', 10] } }, {
@@ -327,7 +330,7 @@ export const recordRangeSuite: ConformanceVectorSuite = {
     range('missing/neither-end', {
       properties: { labels: ['A', 'B'], lows: [null, 2], middles: [5, 4], highs: [null, 8] },
     }, {
-      rows: [['A', null, 5, null], ['B', 2, 4, 8]], points: [], drawn: [[1, 0, 1]], middles: [[1, 0.33]], markPlaces: [1],
+      rows: [['A', null, 5, null], ['B', 2, 4, 8]], points: [], drawn: [[1, 0, 1]], middles: [[1, 1 / 3]], markPlaces: [1],
       whyNot: ['none', 'none'], endsSaid: [2, 8],
     }),
     range('missing/no-middle', {
@@ -340,7 +343,7 @@ export const recordRangeSuite: ConformanceVectorSuite = {
       },
     }, {
       rows: [['A', 60, null], ['B', 30, 300]], absenceTexts: [['later than 12 months'], []], openEnds: [[0, 'high']],
-      points: [[0, 0.11]], whyNot: ['unknown'],
+      points: [[0, 1 / 9]], whyNot: ['unknown'],
     }),
     range('missing/three-entries-for-one-row', {
       properties: {
@@ -381,7 +384,7 @@ export const recordRangeSuite: ConformanceVectorSuite = {
       attributes: { mark: '20', 'mark-label': 'Limit' },
       properties: { labels: ['A', 'B', 'C'], lows: [10, 30, null], highs: [25, 40, null] },
     }, {
-      markSaid: ['Limit', 20], markAt: 0.33, markRows: [0, 1, 2], saysMarkOutside: false, saysMarkNotDrawn: false,
+      markSaid: ['Limit', 20], markAt: 1 / 3, markRows: [0, 1, 2], saysMarkOutside: false, saysMarkNotDrawn: false,
       toneSaid: [null, null, null],
       tonesMarked: [[null, null], [null, null], [null, null]],
     }),
@@ -530,7 +533,7 @@ export const recordRangeSuite: ConformanceVectorSuite = {
         properties: { labels: ['Deploy', 'Build'], lows: [3, 1], highs: [9, 5], keys: ['b', 'a'], links: ['/steps/2', '/steps/1'] },
       }],
     }, {
-      before: { rows: [['Build', 1, 5], ['Deploy', 2, 9]], drawn: [[0, 0, 0.5], [1, 0.13, 1]] },
+      before: { rows: [['Build', 1, 5], ['Deploy', 2, 9]], drawn: [[0, 0, 0.5], [1, 1 / 8, 1]] },
       rows: [['Deploy', 3, 9], ['Build', 1, 5]], drawn: [[0, 0.25, 1], [1, 0, 0.5]], focusOn: 0, redraws: 1,
     }),
     range('redraw/a-record-that-is-gone-leaves-the-focus-on-the-part', {
@@ -550,7 +553,7 @@ export const recordRangeSuite: ConformanceVectorSuite = {
       properties: { labels: ['A', 'B'], lows: [1, 500], highs: [9, 900] },
       then: [{ do: 'read', of: ['rows', 'drawn', 'endsSaid'] }, { do: 'set', properties: { absences: [null, hidden] } }],
     }, {
-      before: { rows: [['A', 1, 9], ['B', 500, 900]], drawn: [[0, 0, 0.01], [1, 0.56, 1]], endsSaid: [1, 900] },
+      before: { rows: [['A', 1, 9], ['B', 500, 900]], drawn: [[0, 0, 8 / 899], [1, 499 / 899, 1]], endsSaid: [1, 900] },
       rows: [['A', 1, 9], ['B', null]], drawn: [[0, 0, 1]], endsSaid: [1, 9], nowhere: ['500', '900'],
     }),
     range('redraw/a-key-is-never-shown', { properties: { ...one, keys: ['key-zq91'] } }, {

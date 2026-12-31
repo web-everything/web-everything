@@ -109,7 +109,7 @@ order, the entries for which the key holds. A key is read from the first group u
 | `values` | what the page reads as `value` of each group, in their order |
 | `on` | the words of the choices that assistive technology is told are on, of all groups, in the order drawn |
 | `seenOn` | the words of the choices that have the mark, of all groups, in the order drawn |
-| `sent` | the names and values that the forms would send now: each name with its value, or with the list of its values, in order, where the name is sent more than once |
+| `sent` | the names and values that the forms would send now: each name with its value, or with the list of its values, in order, where the name is sent more than once. With `forms: "two"` each form is sent on its own: a list with one such set of names and values for each form, in the order of the forms |
 | `events` | the `input` and `change` events that reached the page from the groups, in order, from the start of the case, each one listed, also when the same name comes twice |
 | `list` | the choices as drawn, in order: for a choice its words as `label`, its `value`, and `off` (`true`) when assistive technology is told that it can't be chosen; for a group of choices its words, as told, as `group` and its choices as `choices` |
 | `stray` | the words of the page's own options that are seen, or given to assistive technology, anywhere else than in the drawn choices |
@@ -337,7 +337,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | does not take the options of the page | `chosen-is-not-told-by-colour-alone` | `seenOn` `moreThanColour` |
 | does not take the options of the page | `two-groups-with-one-name-outside-a-form` | `values` `on` `seenOn` |
 | does not take the options of the page | `two-groups-keep-their-start-outside-a-form` | `values` `on` |
-| does not take the options of the page | `two-groups-with-one-name-in-two-forms` | `values` |
+| does not take the options of the page | `two-groups-with-one-name-in-two-forms` | `values` `sent` |
 | does not take the options of the page | `two-groups-with-two-names-in-one-form` | `values` `sent` |
 | does not take the options of the page | `arrows-stay-in-their-group` | `focused` `values` |
 | does not take the options of the page | `each-group-has-its-own-stop` | `readings` `focused` |
@@ -727,7 +727,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | shares the choice of two groups outside a form | `two-groups-keep-their-start-outside-a-form` | `values` `on` |
 | shares the choice of two groups outside a form | `arrows-stay-in-their-group` | `values` |
 | shares the choice of two groups outside a form | `each-group-has-its-own-stop` | `focused` |
-| shares the choice of two groups in two forms | `two-groups-with-one-name-in-two-forms` | `values` |
+| shares the choice of two groups in two forms | `two-groups-with-one-name-in-two-forms` | `values` `sent` |
 | shares the choice of groups with two names | `two-groups-with-two-names-in-one-form` | `values` `sent` |
 | does not warn about one name twice in a form | `two-groups-with-one-name-in-one-form` | `warned` |
 | warns about one name twice outside a form | `two-groups-with-one-name-outside-a-form` | `warned` |
@@ -973,6 +973,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends the choice twice | `value-set-back-by-a-listener-of-the-page` | `sent` |
 | sends the choice twice | `two-groups-with-two-names-in-one-form` | `sent` |
 | sends the choice twice | `disabled-taken-away` | `sent` |
+| sends the value under another name | `two-groups-with-one-name-in-two-forms` | `sent` |
+| sends the choice twice | `two-groups-with-one-name-in-two-forms` | `sent` |
+| sends nothing for a choice | `two-groups-with-one-name-in-two-forms` | `sent` |
 
 ## Running them against an implementation
 

@@ -25,8 +25,9 @@ joins two pieces (punctuation and blanks) is left out. A piece is one of:
 
 ## Steps
 
-The page is in `en` unless `render` names another language. After every top-level step, and after `render`, the driver
-lets the page's turn end and the tasks that are then due run.
+The page is in `en` unless `render` names another language. After each step that stands on its own, the driver lets
+the page's turn end and the tasks that are then due run. A `together` is one such step: the driver does not wait after a
+step inside it, also not after a `render`.
 
 - `render`: build a page with `parts`, in order, and connect them in one turn. Each part has its settings in
   `attributes`, set before it is connected, and may have `content`, what stands inside it, in order. A `content` entry
@@ -64,7 +65,7 @@ collapsed. Prove the driver first: for each key, one sample that breaks that key
 |---|---|
 | `seen` | for each part, in page order, the pieces that a reader sees of it |
 | `told` | for each part, in page order, the pieces that assistive technology gets from it where it stands |
-| `drawings` | for each part, every state that its seen pieces have been in since the page was drawn, in order: a state is added each time what is drawn differs from what was drawn before, however short it lasted |
+| `drawings` | for each part, every state that its seen pieces have been in since the page was drawn, in order: a state is added each time what is drawn differs from what was drawn before, however short it lasted. Drawings that look the same in a row are one |
 | `heading` | for each part, the heading that assistive technology gets from it, as `level` and `words`; `null`: it has none |
 | `warnings` | each warning that the developer has been given about a part, in order, since the start, one entry each: the `part`, and the `setting` it is about (`reason` or `label`) |
 | `tone` | for each part, in page order, the tone that is drawn: `neutral`, `warning`, or the tone's word |
@@ -701,9 +702,6 @@ The case names are short for `empty-state/part/<name>`.
 | draws its words before the script | `with-the-script-the-words-inside-are-gone` | `readings` |
 | draws its words before the script | `elements-inside-stay` | `readings` |
 | draws its words before the script | `reading-before-the-script-says-only-the-words-inside` | `readings` `drawings` |
-| says that there is nothing before the reason | `a-label-set-in-the-same-turn-is-not-missed` | `drawings` |
-| says that there is nothing before the reason | `a-reason-set-in-the-same-turn` | `drawings` |
-| says that there is nothing before the reason | `a-bad-reason-set-right-in-the-same-turn` | `drawings` |
 | says that there is nothing before the reason | `reading-takes-no-words-for-nothing` | `drawings` |
 | says that there is nothing before the reason | `reading-then-none` | `drawings` |
 | says that there is nothing before the reason | `reading-never-says-that-there-is-nothing` | `drawings` |

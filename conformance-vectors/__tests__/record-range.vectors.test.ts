@@ -30,7 +30,7 @@ describe('record range on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordRangeSuite)).not.toThrow();
     expect(cases).toHaveLength(96);
-    expect(samples).toHaveLength(134);
+    expect(samples).toHaveLength(135);
   });
 
   it('every text that must be nowhere stands in the inputs of its case', () => {

@@ -187,16 +187,18 @@ const meterSay: Say = {
 };
 
 const lost = lostWords(meterSay).map(({ id, page, dialog, then = [], readings, end }) => {
-  const of = ['metersHeard', 'reach'];
-  const state = ([speaks, reach]: State) => ({ metersHeard: speaks ? 1 : 0, reach });
+  // Wherever the meter must speak, it is heard with its name; where it is silent, no name is asked.
+  const state = ([speaks, reach]: State) => ({ metersHeard: speaks ? 1 : 0, ...(speaks ? { name: 'Free disk' } : {}), reach });
   const expect = { ...(readings ? { readings: readings.map(state) } : {}), ...state(end) };
+  const asked = (readings ?? []).map((one) => Object.keys(state(one)));
+  let next = 0;
   return {
     id: `meter/limit/said-beside-${id}`,
     contract,
     steps: [
       page,
       { do: 'render', attributes: pointing, barWidth: 300, ...(dialog ? { dialog } : {}) },
-      ...then.map((step) => (step.do === 'read' ? { do: 'read', of } : step)),
+      ...then.map((step) => (step.do === 'read' ? { do: 'read', of: asked[next++] } : step)),
     ],
     expect: { ...expect, matchers: Object.fromEntries(readings ? [['readings', 'deep-equal' as const]] : []) },
     observeVia: Object.keys(expect),
@@ -356,7 +358,8 @@ export const meterSuite: ConformanceVectorSuite = {
     kept('said-beside-words-hidden-around-later', {
       page: { ...beside, within: {} }, after: { do: 'change', id: 'words', within: { 'aria-hidden': 'true' } },
     }),
-    limited('said-beside-line-goes-with-the-words', without(pointing, 'limit-text'), { limitAt: null, metersHeard: 1 },
+    limited('said-beside-line-goes-with-the-words', without(pointing, 'limit-text'),
+      { limitAt: null, metersHeard: 1, name: 'Free disk' },
       { page: beside, after: { do: 'change', id: 'words', remove: true } }),
     limited('said-beside-keeps-the-note', { ...pointing, limit: 'full' }, { exposedToAt: ['limit-note'], metersHeard: 0 },
       { page: beside }),

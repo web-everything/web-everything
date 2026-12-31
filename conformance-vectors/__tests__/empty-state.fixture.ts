@@ -291,7 +291,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (name.endsWith('-label') && typeof given === 'string') p.firstWords.set(name, given);
       }
       if (is('says that there is nothing before the reason')) {
-        p.drawings.push([...(labelOf(p) === undefined ? [] : [{ page: labelOf(p)! }]), { own: 'none' }]);
+        const first: Piece[] = [...(labelOf(p) === undefined ? [] : [{ page: labelOf(p)! }]), { own: 'none' }];
+        p.drawings.push(first);
+        // Drawings that look the same in a row are one, so the next one is set against this one.
+        p.last = JSON.stringify(first);
       }
       p.drawn = true;
       p.firstTone = toneOf(p);

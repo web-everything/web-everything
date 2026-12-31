@@ -410,6 +410,19 @@ export const colorKeySuite: ConformanceVectorSuite = {
       stops: [],
       nowhere: ['https://other.example'],
     }),
+    one('a-hidden-label-that-was-given', [render({
+      labels: ['Night orders', 'Held orders'],
+      labelAbsences: [{ reason: 'hidden' }, { hidden: true }],
+      links: ['https://other.example/secret', '/held'],
+    })], {
+      words: [null, null],
+      labelWhy: ['hidden', 'hidden'],
+      links: [null, null],
+      origins: [null, null],
+      notAllowed: [false, false],
+      stops: [],
+      nowhere: ['Night orders', 'Held orders', 'https://other.example', 'https://page.example/held'],
+    }),
 
     one('room-for-all', [render({ labels: three }, { room: 'all' })], {
       lines: [[0, 1, 2]],
