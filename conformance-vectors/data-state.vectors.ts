@@ -9,7 +9,7 @@ const contract = '@webeverything/data-state';
 type Attributes = Record<string, string | boolean | null>;
 type Line = { id: string; attributes: Attributes; inside?: string };
 type Thing = { id: string; kind: 'table' | 'panel' | 'group' | 'text'; description?: string };
-type Page = { lang?: string; things?: Thing[]; room?: 'narrow'; script?: 'not run'; redrawAtLate?: number };
+type Page = { lang?: string; zone?: string; things?: Thing[]; room?: 'narrow'; script?: 'not run'; redrawAtLate?: number };
 
 /** The page's clock at the start of every case. */
 const start = Date.parse('2026-12-30T12:00:00Z');
@@ -55,6 +55,8 @@ const late = own('late');
 const unread = own('unread');
 const part = own('part');
 const unknown = own('age-unknown');
+/** The exact time of a moment: the time alone, with the day, or with the day and the year. */
+const exact = (at: string, shown: 'time' | 'day' | 'year' = 'time') => ({ own: 'exact', at, shown });
 const by = (words: unknown[], id = 'one') => ({ line: id, words });
 const described = (...things: [string, ...unknown[]][]) => things.map(([id, ...parts]) => ({ id, by: parts }));
 const event = (id = 'one') => ({ line: id, detail: null, bubbles: true });
@@ -913,6 +915,142 @@ export const dataStateSuite: ConformanceVectorSuite = {
         { seen: [[count(18, 36), asOf(3, 'minute'), page(why)]] },
       ],
       seen: [[count(18, 36)]], mark: [1],
+    }),
+
+    // DS-1: a part without counts that the page's sentence explains.
+    one('part-without-counts-with-why', [counts({ why })], { seen: [[part, page(why)]], warned: false }),
+    one('part-with-an-empty-why', [counts({ why: '' })], { seen: [[part]], warned: true }),
+    one('part-with-a-why-of-blanks', [counts({ why: '   ' })], { seen: [[part]], warned: true }),
+    one('part-with-used-alone-and-why', [counts({ used: '18', why })], { seen: [[part, page(why)]], warned: true }),
+    one('part-with-of-alone-and-why', [counts({ of: '36', why })], { seen: [[part, page(why)]], warned: true }),
+    one('part-with-a-count-that-cannot-be-read-and-why', [counts({ used: 'many', of: '36', why })], {
+      seen: [[part, page(why)]], warned: true,
+    }),
+    one('part-with-more-used-than-there-are-and-why', [counts({ used: '40', of: '36', why })], {
+      seen: [[part, page(why)]], warned: true,
+    }),
+    one('why-taken-away-from-a-part-without-counts', [
+      counts({ why }), read('seen', 'warned'), change({ why: null }),
+    ], { readings: [{ seen: [[part, page(why)]], warned: false }], seen: [[part]], warned: true }),
+    one('part-without-counts-with-why-in-the-short-form', [counts({ why, short: true })], {
+      seen: [[brief('part')]], mark: [1], told: [[part, page(why)]], warned: false,
+    }),
+
+    // DS-2: the exact time beside the age.
+    one('full-today-says-the-time', [solo({ 'as-of': before(7200), full: true })], {
+      seen: [[asOf(2, 'hour'), exact(before(7200))]], warned: false,
+    }),
+    one('full-on-another-day-says-the-day', [solo({ 'as-of': before(90000), full: true })], {
+      seen: [[asOf(1, 'day'), exact(before(90000), 'day')]],
+    }),
+    one('full-judges-today-in-the-readers-zone', [
+      solo({ 'as-of': before(7200), full: true }, { zone: 'Pacific/Auckland' }),
+    ], { seen: [[asOf(2, 'hour'), exact(before(7200), 'day')]] }),
+    one('full-says-the-year-counted-from-from', [
+      solo({ 'as-of': '2025-12-31T23:30:00Z', from: '2026-01-01T00:30:00Z', full: true }),
+    ], { seen: [[asOf(1, 'hour'), exact('2025-12-31T23:30:00Z', 'year')]], warned: false }),
+    one('full-with-from-judges-today-by-from', [
+      solo({ 'as-of': before(90240), from: before(90000), full: true }),
+    ], { seen: [[asOf(4, 'minute'), exact(before(90240))]] }),
+    one('full-beside-late', [old({ full: true })], {
+      seen: [[late, asOf(7, 'minute'), exact(before(420))]], events: [event()],
+    }),
+    one('full-stands-before-why', [counts({ used: '18', of: '36', 'as-of': before(242), full: true, why })], {
+      seen: [[count(18, 36), asOf(4, 'minute'), exact(before(242)), page(why)]],
+    }),
+    one('full-moves-with-a-new-as-of', [
+      solo({ 'as-of': before(242), full: true }), read('seen'), change({ 'as-of': before(7200) }),
+    ], {
+      readings: [{ seen: [[asOf(4, 'minute'), exact(before(242))]] }], seen: [[asOf(2, 'hour'), exact(before(7200))]],
+    }),
+    one('full-gets-the-day-when-midnight-passes', [
+      solo({ 'as-of': before(240), full: true }, { zone: 'Pacific/Guadalcanal' }), read('seen'), pass(3600000),
+    ], {
+      readings: [{ seen: [[asOf(4, 'minute'), exact(before(240))]] }],
+      seen: [[asOf(1, 'hour'), exact(before(240), 'day')]],
+    }),
+    one('full-taken-away', [solo({ 'as-of': before(242), full: true }), read('seen'), change({ full: null })], {
+      readings: [{ seen: [[asOf(4, 'minute'), exact(before(242))]] }], seen: [[asOf(4, 'minute')]],
+    }),
+    one('full-without-as-of-adds-nothing', [counts({ used: '18', of: '36', full: true })], {
+      seen: [[count(18, 36)]], warned: false,
+    }),
+    one('full-with-heard-at-alone-adds-nothing', [
+      solo({ 'heard-at': before(750), 'late-after': '600', full: true }),
+    ], { seen: [[late, heard(12, 'minute')]] }),
+    one('full-leaves-the-time-of-heard-at-relative', [
+      solo({ 'as-of': before(10900), 'heard-at': before(750), 'late-after': '600', full: true }),
+    ], { seen: [[late, heard(12, 'minute'), asOf(3, 'hour'), exact(before(10900))]] }),
+    one('full-with-an-empty-as-of-adds-nothing', [solo({ 'as-of': '', full: true })], {
+      seen: [[unknown]], warned: true,
+    }),
+    one('full-with-an-as-of-ahead-adds-nothing', [solo({ 'as-of': after(61), full: true })], {
+      seen: [[unknown]], warned: true,
+    }),
+    one('full-in-the-short-form', [onTable({ 'as-of': before(420), 'late-after': '300', full: true, short: true })], {
+      seen: [[brief('late')]], mark: [1], told: [[late, asOf(7, 'minute'), exact(before(420))]],
+      described: describes(late, asOf(7, 'minute'), exact(before(420))),
+    }),
+    one('full-in-the-short-form-at-an-unreadable-limit', [
+      counts({ used: '18', of: '36', 'as-of': before(259260), 'late-after': '10m', full: true, short: true }),
+    ], {
+      seen: [[count(18, 36), asOf(3, 'day')]], told: [[count(18, 36), asOf(3, 'day'), exact(before(259260), 'day')]],
+    }),
+    one('full-in-german', [onTable({ 'as-of': before(242), full: true }, { lang: 'de' })], {
+      seen: [[asOf(4, 'minute'), exact(before(242))]], described: describes(asOf(4, 'minute'), exact(before(242))),
+    }),
+    one('full-set-by-script', [
+      solo({ 'as-of': before(242) }), read('seen'), property('full', true), read('seen'), property('full', false),
+    ], {
+      readings: [{ seen: [[asOf(4, 'minute')]] }, { seen: [[asOf(4, 'minute'), exact(before(242))]] }],
+      seen: [[asOf(4, 'minute')]],
+    }),
+    one('the-property-full-is-the-attribute', [solo({ 'as-of': before(242), full: true })], {
+      properties: [{ asOf: before(242), full: true }],
+    }),
+
+    // DS-2: the source gives no time.
+    one('unknown-says-that-the-age-is-not-known', [solo({ 'as-of': 'unknown' })], {
+      seen: [[unknown]], tone: ['warning'], toneWithoutColour: ['warning'], takesRoom: [true], warned: false,
+    }),
+    one('unknown-beside-part-empty-and-unsettled', [render([
+      line({ state: 'part', used: '18', of: '36', 'as-of': 'unknown' }), line({ state: 'empty', 'as-of': 'unknown' }, 'two'),
+      line({ state: 'unsettled', 'as-of': 'unknown' }, 'three'),
+    ])], {
+      seen: [[count(18, 36), unknown], [own('empty'), unknown], [unsettled, unknown]],
+      tone: ['warning', 'warning', 'warning'], warned: false,
+    }),
+    one('unknown-adds-nothing-to-unread', [solo({ state: 'unread', 'as-of': 'unknown' })], {
+      seen: [[unread]], warned: false,
+    }),
+    one('unknown-adds-nothing-to-reading-or-withheld', [render([
+      line({ state: 'reading', 'as-of': 'unknown' }), line({ state: 'withheld', 'as-of': 'unknown' }, 'two'),
+    ])], { seen: [[own('reading')], [own('withheld')]], tone: ['neutral', 'neutral'], warned: false }),
+    one('unknown-is-judged-by-heard-at', [
+      solo({ 'as-of': 'unknown', 'heard-at': before(598), 'late-after': '600' }), read('seen', 'events'), pass(3000),
+    ], {
+      readings: [{ seen: [[unknown]], events: [] }], seen: [[late, heard(10, 'minute'), unknown]], events: [event()],
+      warned: false,
+    }),
+    one('unknown-at-a-limit-without-heard-at-is-said-once', [solo({ 'as-of': 'unknown', 'late-after': '300' })], {
+      seen: [[unknown]], tone: ['warning'], events: [], warned: false,
+    }),
+    one('unknown-with-full-adds-no-time', [solo({ 'as-of': 'unknown', full: true })], {
+      seen: [[unknown]], warned: false,
+    }),
+    one('unknown-with-a-capital-is-told', [solo({ 'as-of': 'Unknown' })], { seen: [[unknown]], warned: true }),
+    one('unknown-with-blanks-round-it-is-told', [solo({ 'as-of': ' unknown ' })], { seen: [[unknown]], warned: true }),
+    one('unknown-is-no-word-for-heard-at', [solo({ 'as-of': before(242), 'heard-at': 'unknown' })], {
+      seen: [[asOf(4, 'minute')]], warned: true,
+    }),
+    one('unknown-replaced-by-a-moment', [
+      solo({ 'as-of': 'unknown' }), read('seen', 'tone'), change({ 'as-of': before(242) }),
+    ], {
+      readings: [{ seen: [[unknown]], tone: ['warning'] }], seen: [[asOf(4, 'minute')]], tone: ['neutral'], warned: false,
+    }),
+    one('a-moment-replaced-by-unknown', [old(), read('seen', 'tone'), change({ 'as-of': 'unknown' })], {
+      readings: [{ seen: [[late, asOf(7, 'minute')]], tone: ['neutral'] }], seen: [[unknown]], tone: ['warning'],
+      warned: false,
     }),
   ],
 };

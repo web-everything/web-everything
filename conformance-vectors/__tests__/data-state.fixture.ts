@@ -113,6 +113,27 @@ export const samples = [
   'does not tell of a tone without why', 'tells of a tone although why is there', 'says a word of its own for the tone',
   'shows the tone of the page by colour alone', 'draws no sign on a line with nothing to say',
   'draws no tone in the short form', 'keeps the tone after it is taken away', 'leaves what and tone out of the properties',
+  // DS-1: part without counts
+  'tells of a part without counts although why says it', 'takes any why that is written for words',
+  'takes a why of blanks for words', 'lets why excuse one count alone', 'lets why excuse counts that cannot be used',
+  'looks only at used for a part without counts', 'remembers a why that is gone', 'tells of a part that why explains in the short form',
+  // DS-2: the exact time
+  'does not read full', 'always writes the day with the exact time', 'never writes the day with the exact time',
+  'leaves the year out of the exact time', 'judges today by UTC', 'writes the exact time in UTC',
+  'judges today by the clock although from is set', 'keeps full after it is taken away',
+  'keeps the exact time of the first as-of', 'judges today only when a setting changes',
+  'writes the exact time of a moment that is ahead', 'writes the exact time of heard-at where no age is said',
+  'writes the time of now where no age is said', 'writes the exact time of heard-at beside the age',
+  'writes the exact time before the age', 'writes the exact time behind why', 'drops the exact time when late',
+  'shows the exact time in the short form', 'tells no exact time in the short form',
+  'keeps full at a property set to false', 'leaves full out of the properties',
+  // DS-2: the source gives no time
+  'tells of the word unknown', 'takes any capitals of unknown', 'takes unknown with blanks around it',
+  'takes an empty as-of for unknown', 'takes unknown for no as-of', 'says nothing for unknown',
+  'does not warn at the word unknown', 'does not judge by heard-at at the word unknown',
+  'says age not known twice at a limit for unknown', 'tells of unknown at a limit without heard-at',
+  'adds age not known to unread at unknown', 'adds age not known to reading and withheld at unknown',
+  'takes unknown as a word of heard-at too', 'keeps the age that unknown replaced', 'keeps unknown after a good moment',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -123,11 +144,18 @@ type Step = {
   do: string; lines?: Spec[]; things?: Thing[]; thing?: Thing; lang?: string; room?: string; script?: string; on?: string;
   attributes?: Attributes; steps?: Step[]; ms?: number; to?: string | number | boolean; of?: string[]; property?: string;
   value?: string;
+  zone?: string;
   redrawAtLate?: number;
 };
 type Sent = { line: string; detail: unknown; bubbles: boolean };
 type Ago = { n: number; unit: string } | 'now';
-type Code = { own: string; word?: string; used?: number; of?: number; ago?: Ago };
+/** What an exact time is written with: the time alone, with the day, or with the day and the year. */
+type Shown = 'time' | 'day' | 'year';
+type Code = {
+  own: string; word?: string; used?: number; of?: number; ago?: Ago;
+  /** The moment of an exact time, what it shows, and the zone that the part wrote it in. */
+  at?: string; shown?: Shown; zone?: string;
+};
 /** One piece of what a line draws or tells: words of the part (with the language they are in), or words of the page. */
 type Piece = { code: Code; lang: string } | { page: string };
 type Line = {
@@ -154,6 +182,12 @@ type Line = {
   /** Whether `whole` stood beside fewer used at the last look, and whether the developer was ever told of it. */
   wasFewer?: boolean;
   toldFewer?: boolean;
+  /** For faulty parts: `full` once set, the first exact time and its day, and the age that `unknown` replaced. */
+  keptFull?: boolean;
+  firstExact?: Code;
+  settledShown?: Shown;
+  keptAsOf?: string;
+  wasDeclared?: boolean;
 };
 
 const start = Date.parse('2026-12-30T12:00:00Z');
@@ -168,8 +202,22 @@ const PROPERTIES = [
   ['asOf', 'as-of', 'text'],
   ['heardAt', 'heard-at', 'text'], ['lateAfter', 'late-after', 'number'], ['veryLateAfter', 'very-late-after', 'number'],
   ['from', 'from', 'text'], ['why', 'why', 'text'], ['tone', 'tone', 'text'], ['htmlFor', 'for', 'text'],
-  ['short', 'short', 'text'],
+  ['short', 'short', 'text'], ['full', 'full', 'text'],
 ] as const;
+
+/** The platform's formatters, kept: making one costs far more than using it, and a case may look thousands of times. */
+const formatters = new Map<string, unknown>();
+function kept<T>(kind: string, lang: string, options: object, make: () => T): T {
+  const key = `${kind} ${lang} ${JSON.stringify(options)}`;
+  let found = formatters.get(key) as T | undefined;
+  if (found === undefined) formatters.set(key, found = make());
+  return found;
+}
+const dates = (lang: string, options: Intl.DateTimeFormatOptions) =>
+  kept('date', lang, options, () => new Intl.DateTimeFormat(lang, options));
+const relatives = (lang: string, options: Intl.RelativeTimeFormatOptions) =>
+  kept('relative', lang, options, () => new Intl.RelativeTimeFormat(lang, options));
+const numbers = (lang: string) => kept('number', lang, {}, () => new Intl.NumberFormat(lang));
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
@@ -177,6 +225,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const page = steps[0]!;
   const scripted = page.script !== 'not run';
   let lang = page.lang ?? 'en';
+  /** The reader's zone. */
+  const readerZone = page.zone ?? 'UTC';
   let now = start;
   let away = false;
   let wasAway = false;
@@ -202,10 +252,24 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const short = (l: Line) => (is('keeps the short form') ? l.keptShort === true : set(l, 'short'));
   const warn = () => { warned = true; };
 
+  /** Whether `as-of` says that the source gives no time. */
+  const declares = (l: Line): boolean => {
+    const given = value(l, 'as-of');
+    if (given === undefined) return false;
+    return given === 'unknown' || (is('takes any capitals of unknown') && given.toLowerCase() === 'unknown')
+      || (is('takes unknown with blanks around it') && given.trim() === 'unknown')
+      || (is('takes an empty as-of for unknown') && given === '');
+  };
+
   /** A moment, or nothing. */
   const moment = (l: Line, name: string): number | undefined => {
     const asGiven = value(l, name);
     if (asGiven === undefined) return undefined;
+    if (name === 'as-of' && declares(l)) {
+      if (is('tells of the word unknown')) warn();
+      return undefined;
+    }
+    if (name === 'heard-at' && asGiven === 'unknown' && is('takes unknown as a word of heard-at too')) return undefined;
     let given = is('takes small letters') ? asGiven.toUpperCase() : asGiven;
     if (!is('takes only a T between the date and the time')) given = given.replace(/^(\d{4}-\d\d-\d\d) /, '$1T');
     if (given.includes('T') && !is('takes only an offset with a colon')) given = given.replace(/([+-]\d\d)(\d\d)$/, '$1:$2');
@@ -329,16 +393,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const judge = (l: Line) => {
     const asOfRead = usable(l, 'as-of');
     const heardRead = usable(l, 'heard-at');
-    const asOf = asOfRead.at;
+    const declared = declares(l);
+    let asOf = asOfRead.at;
+    if (declared && is('keeps the age that unknown replaced') && l.keptAsOf !== undefined) asOf = Date.parse(l.keptAsOf);
     const heardAt = heardRead.at;
     const { late, very } = limits(l);
-    const given = set(l, 'as-of');
+    const given = set(l, 'as-of') && !(declared && is('takes unknown for no as-of'));
     /* The last sign of life: the later of the two. */
     const signs = [asOf, heardAt].filter((at): at is number => at !== undefined);
     let counted = signs.length > 0 ? Math.max(...signs) : undefined;
     if (is('counts late from as-of although heard-at is set')) counted = asOf ?? heardAt;
     if (is('counts late from heard-at although as-of is later')) counted = heardAt ?? asOf;
     if (given && asOf === undefined && is('does not judge by heard-at when as-of is unknown')) counted = undefined;
+    if (declared && is('does not judge by heard-at at the word unknown')) counted = undefined;
     const reached = (seconds: number | undefined) => {
       if (seconds === undefined || counted === undefined || is('is never late')) return false;
       const bound = is('is late ten seconds early') ? seconds - 10
@@ -366,8 +433,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       && !(heardAt !== undefined && is('lets heard-at stand for the age at a limit it cannot read'));
     const unjudged = !given && asks && ((heardAt === undefined && limited) || noLimit)
       && !is('asks for no age at a limit without a moment');
-    const unknown = !is('says nothing where the age is not known') && ((given && asOf === undefined) || unjudged
-      || (broken && asOf !== undefined && is('says age not known at a limit it cannot read although the age is known')));
+    /* The source gives no time: where nothing is there to be old, nothing is added. */
+    const silenced = declared && (is('says nothing for unknown')
+      || (state === 'unread' && !is('adds age not known to unread at unknown'))
+      || ((state === 'reading' || state === 'withheld') && !is('adds age not known to reading and withheld at unknown')));
+    const unknown = !is('says nothing where the age is not known') && !silenced
+      && ((given && asOf === undefined) || unjudged
+        || (broken && asOf !== undefined && is('says age not known at a limit it cannot read although the age is known'))
+        || (l.wasDeclared === true && set(l, 'as-of') && is('keeps unknown after a good moment')));
+    if (declared && limited && heardAt === undefined && is('tells of unknown at a limit without heard-at')) warn();
     if ((asOfRead.ahead || unjudged) && !is('does not tell where the age is not known')) warn();
     if (heardRead.ahead && (isLate || !is('tells of a heard-at ahead only when late'))) warn();
     /* The age that the short form says, since nobody can tell whether it is late. */
@@ -377,10 +451,51 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         || (is('keeps the age in the short form when the limit is gone') && names.length === 0));
     const aged = known && (broken || kept) && !is('says nothing of the age at a limit it cannot read');
     const doubted = broken && known && is('warns at a limit it cannot read although the age is known');
-    return { asOf, heardAt, isLate, warning: warning || doubted, unknown, broken, aged };
+    return {
+      asOf, heardAt, isLate, warning: warning || doubted, unknown, broken, aged,
+      declared, limited, ahead: asOfRead.ahead,
+    };
   };
 
   const piece = (l: Line, code: Code): Piece => ({ code, lang: is('says its words in English on every page') ? 'en' : l.lang });
+
+  /** A `part` with neither count whose `why` has words: the sentence says what there is, so nobody is told. */
+  const explained = (l: Line): boolean => {
+    let none = !set(l, 'used') && !set(l, 'of');
+    if (is('lets why excuse one count alone')) none = !(set(l, 'used') && set(l, 'of'));
+    if (is('looks only at used for a part without counts')) none = !set(l, 'used');
+    if (is('lets why excuse counts that cannot be used')) none = true;
+    const sentence = is('remembers a why that is gone') ? value(l, 'why') ?? l.keptWhy : whyOf(l);
+    if (!none || sentence === undefined) return false;
+    let worded = sentence.trim() !== '';
+    if (is('takes a why of blanks for words')) worded = sentence !== '';
+    if (is('takes any why that is written for words')) worded = true;
+    return worded && !is('tells of a part without counts although why says it')
+      && !(short(l) && is('tells of a part that why explains in the short form'));
+  };
+
+  /** The day of a moment in a zone. */
+  const dayIn = (at: number, zone: string) => {
+    const parts = dates('en-US', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(at);
+    const of = (type: string) => parts.find((p) => p.type === type)!.value;
+    return { year: of('year'), day: `${of('year')}-${of('month')}-${of('day')}` };
+  };
+  const fullOn = (l: Line) => !is('does not read full')
+    && (set(l, 'full') || (is('keeps full after it is taken away') && l.keptFull === true));
+  /** The exact time of a moment, with the day and the year as far as they are needed. */
+  const exactCode = (l: Line, at: string): Code => {
+    const todayZone = is('judges today by UTC') ? 'UTC' : readerZone;
+    const counted = is('judges today by the clock although from is set') ? l.clock : fromOf(l) ?? l.clock;
+    const then = dayIn(Date.parse(at), todayZone);
+    const today = dayIn(counted, todayZone);
+    let shown: Shown = then.day === today.day ? 'time' : 'day';
+    if (then.year !== today.year && !is('leaves the year out of the exact time')) shown = 'year';
+    if (shown === 'time' && is('always writes the day with the exact time')) shown = 'day';
+    if (is('never writes the day with the exact time')) shown = 'time';
+    if (is('judges today only when a setting changes')) shown = l.settledShown ??= shown;
+    const code: Code = { own: 'exact', at, shown, zone: is('writes the exact time in UTC') ? 'UTC' : readerZone };
+    return is('keeps the exact time of the first as-of') ? (l.firstExact ??= code) : code;
+  };
 
   /** What is there, as pieces. */
   const statePieces = (l: Line): Piece[] => {
@@ -393,7 +508,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const whole = (n: number) => Number.isInteger(n) && n >= 0;
       const usable = is('takes any total') ? set(l, 'of') && whole(used) && !(used > of)
         : whole(used) && whole(of) && used <= of;
-      if (!usable && state === 'part' && !is('does not tell of counts that it cannot use')) warn();
+      if (!usable && state === 'part' && !is('does not tell of counts that it cannot use') && !explained(l)) warn();
       if (is('never says how many') || (is('takes a count of 0 for none') && used === 0)) return undefined;
       const anyGiven = is('shows any counts it is given') && set(l, 'used') && set(l, 'of');
       return usable || anyGiven ? piece(l, { own: 'count', used, of }) : undefined;
@@ -456,7 +571,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const whyOf = (l: Line): string | undefined => value(l, 'why') ?? (is('keeps why after it is taken away') ? l.keptWhy : undefined);
   /** The whole line: what is there, late, last heard, the age, why. */
   const full = (l: Line): Piece[] => {
-    const { asOf, heardAt, isLate, unknown, broken } = judge(l);
+    const { asOf, heardAt, isLate, unknown, broken, declared, limited, ahead } = judge(l);
     let there = withWhat(l, statePieces(l));
     const out: Piece[] = [];
     if (isLate && is('says late in place of what is there')) there = [];
@@ -468,12 +583,37 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       && (isLate || is('says when it was heard although it is not late'))
       && !(asOf === undefined && is('says nothing of heard-at without as-of'))) {
       out.push(piece(l, { own: 'heard', ago: agoOf(since(l, heardAt)) }));
+      if (fullOn(l) && is('writes the exact time of heard-at beside the age')) {
+        out.push(piece(l, exactCode(l, value(l, 'heard-at')!)));
+      }
     }
     const shown = is('shows the age of heard-at') && heardAt !== undefined ? heardAt : asOf;
     const drop = stateOf(l) === 'unread' && is('drops the age of unread data');
     if (unknown && !(isLate && is('says late in place of age not known'))) out.push(piece(l, { own: 'age-unknown' }));
-    else if (shown !== undefined && !is('says no age') && !drop) out.push(piece(l, { own: 'as-of', ago: agoOf(since(l, shown)) }));
-    else if (asOf === undefined && is('says an age of now without as-of')) out.push(piece(l, { own: 'as-of', ago: 'now' }));
+    else if (shown !== undefined && !is('says no age') && !drop) {
+      out.push(piece(l, { own: 'as-of', ago: agoOf(since(l, shown)) }));
+      const given = value(l, 'as-of');
+      if (fullOn(l) && asOf !== undefined && given !== undefined && !(isLate && is('drops the exact time when late'))) {
+        const exact = piece(l, exactCode(l, declared ? l.keptAsOf! : given));
+        if (is('writes the exact time before the age')) out.splice(out.length - 1, 0, exact);
+        else out.push(exact);
+      }
+    } else if (asOf === undefined && is('says an age of now without as-of')) out.push(piece(l, { own: 'as-of', ago: 'now' }));
+    if (unknown && declared && limited && heardAt === undefined && is('says age not known twice at a limit for unknown')) {
+      out.push(piece(l, { own: 'age-unknown' }));
+    }
+    /* Faulty parts that write an exact time where no age is said. */
+    if (fullOn(l)) {
+      if (ahead && is('writes the exact time of a moment that is ahead')) {
+        out.push(piece(l, exactCode(l, value(l, 'as-of')!)));
+      }
+      if (asOf === undefined && heardAt !== undefined && is('writes the exact time of heard-at where no age is said')) {
+        out.push(piece(l, exactCode(l, value(l, 'heard-at')!)));
+      }
+      if (!set(l, 'as-of') && is('writes the time of now where no age is said')) {
+        out.push(piece(l, exactCode(l, new Date(l.clock).toISOString().replace('.000Z', 'Z'))));
+      }
+    }
     if (broken && asOf !== undefined && is('says the age twice at a limit it cannot read')) {
       out.push(piece(l, { own: 'as-of', ago: agoOf(since(l, asOf)) }));
     }
@@ -481,9 +621,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       out.push({ page: value(l, 'tone')! });
     }
     const why = whyOf(l);
-    if (why !== undefined && !is('does not show why') && !(out.length === 0 && is('shows why only beside other words'))) {
+    if (why !== undefined && why.trim() !== '' && !is('does not show why')
+      && !(out.length === 0 && is('shows why only beside other words'))) {
       const drawn: Piece = { page: is('reads why as markup') ? readAsMarkup(why) : why };
+      const exactAt = out.findIndex((p) => 'code' in p && p.code.own === 'exact');
       if (is('shows why before the words')) out.unshift(drawn);
+      else if (exactAt >= 0 && is('writes the exact time behind why')) out.splice(exactAt, 0, drawn);
       else out.push(drawn);
     }
     return out;
@@ -519,6 +662,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('puts the age before what is there in the short form')) out.unshift(age);
       else out.push(age);
     }
+    if (fullOn(l) && asOf !== undefined && !unknown && is('shows the exact time in the short form')) {
+      out.push(piece(l, exactCode(l, value(l, 'as-of')!)));
+    }
     const why = whyOf(l);
     if (why !== undefined && state !== 'whole' && is('shows why in the short form')) out.push({ page: why });
     return out;
@@ -536,7 +682,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   const toldNow = (l: Line): Piece[] => {
     if (!scripted || !short(l)) return drawnOf(l);
-    return is('tells only the short form') ? brief(l) : full(l);
+    if (is('tells only the short form')) return brief(l);
+    return is('tells no exact time in the short form')
+      ? full(l).filter((p) => !('code' in p && p.code.own === 'exact')) : full(l);
   };
   const toldOf = (l: Line): Piece[] => {
     let told = toldNow(l);
@@ -552,11 +700,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if ('page' in p) return p.page;
     const de = p.lang === 'de';
     const { own, ago, used, of, word } = p.code;
-    const format = new Intl.RelativeTimeFormat(p.lang, { style: 'short', numeric: 'always' });
+    const format = relatives(p.lang, { style: 'short', numeric: 'always' });
     const age = ago === undefined ? '' : ago === 'now'
-      ? new Intl.RelativeTimeFormat(p.lang, { numeric: 'auto' }).format(0, 'second')
+      ? relatives(p.lang, { numeric: 'auto' }).format(0, 'second')
       : format.format(-ago.n, ago.unit as Intl.RelativeTimeFormatUnit);
-    const number = new Intl.NumberFormat(p.lang);
+    const number = numbers(p.lang);
     const table: Record<string, string> = de
       ? { whole: 'vollständig', part: 'ein Teil davon', unsettled: 'kann sich noch ändern', empty: 'nichts vorhanden', unread: 'nicht lesbar', withheld: 'hier nicht mitgeschickt', reading: 'wird gelesen', late: 'verspätet', 'age-unknown': 'Alter nicht bekannt' }
       : { whole: 'complete', part: 'part of it', unsettled: 'can still change', empty: 'nothing there', unread: "couldn't be read", withheld: 'not sent here', reading: 'being read', late: 'late', 'age-unknown': 'age not known' };
@@ -567,12 +715,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (own === 'heard') return `${de ? 'zuletzt gehört' : 'last heard'} ${age}`;
     if (own === 'as-of') return `${de ? 'Stand' : 'as of'} ${age}`;
     if (own === 'short') return briefs[word!]!;
+    if (own === 'exact') {
+      const { at, shown, zone } = p.code;
+      return dates(p.lang, {
+        hour: 'numeric', minute: '2-digit', ...(shown === 'time' ? {} : { day: 'numeric' as const, month: 'short' as const }),
+        ...(shown === 'year' ? { year: 'numeric' as const } : {}), timeZone: zone!,
+      }).format(Date.parse(at!));
+    }
     return table[own]!;
   };
   /** The words of the part in the page's language come back as codes; anything else comes back as it stands. */
   const code = (p: Piece) => {
     if ('page' in p) return { page: p.page };
-    return text(p) === text({ code: p.code, lang }) ? p.code : { page: text(p) };
+    if (p.code.own !== 'exact') return text(p) === text({ code: p.code, lang }) ? p.code : { page: text(p) };
+    const { own, at, shown } = p.code;
+    const right = text({ code: { ...p.code, zone: readerZone }, lang });
+    return text(p) === right ? { own, at, shown } : { page: text(p) };
   };
 
   const idsOf = (l: Line): string[] => {
@@ -744,6 +902,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     l.keptTone = value(l, 'tone') ?? l.keptTone;
     l.keptFrom = value(l, 'from') ?? l.keptFrom;
     l.keptShort = set(l, 'short') || l.keptShort;
+    l.keptFull = set(l, 'full') || l.keptFull;
+    l.settledShown = undefined;
+    const given = value(l, 'as-of');
+    if (given === 'unknown') l.wasDeclared = true;
+    else if (given !== undefined && !Number.isNaN(Date.parse(given))) l.keptAsOf = given;
     if (silently && judge(l).isLate && !l.wasLate) l.wasLate = true;
   };
 
@@ -778,6 +941,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (s.to !== undefined) {
         if (is('does not write the attribute at a property set')) return;
         const name = PROPERTIES.find(([property]) => property === s.property)![1];
+        if (name === 'full' && s.to === false && is('keeps full at a property set to false')) return;
         l.attributes[name] = s.to === true ? true : s.to === false ? null : String(s.to);
         settle(l, false);
         link(l, true);
@@ -827,8 +991,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const unreadWarns = state === 'unread' && !is('does not warn for unread')
       && !(is('lets late hold over unread') && judge(l).isLate);
     const calm = state !== 'whole' && state !== 'unread' && is('lets what is there hold over very late');
-    const { warning, unknown } = judge(l);
-    const unknownWarns = unknown && !is('does not warn where the age is not known');
+    const { warning, unknown, declared } = judge(l);
+    const unknownWarns = unknown && !is('does not warn where the age is not known')
+      && !(declared && is('does not warn at the word unknown'));
     return forced || unreadWarns || unknownWarns || (warning && !calm) ? 'warning' : 'neutral';
   };
   /** The tone that the page gives, where the part takes one. */
@@ -888,7 +1053,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         || (is('reads what as markup') && (value(l, 'what') ?? '').includes(`<${tag}>`)))),
     properties: () => lines.map((l) => (is('has no properties for its attributes') ? {} : Object.fromEntries(
       PROPERTIES.filter(([, name]) => set(l, name)
-        && !(['what', 'tone'].includes(name) && is('leaves what and tone out of the properties'))).map(([property, name, kind]) => [
+        && !(['what', 'tone'].includes(name) && is('leaves what and tone out of the properties'))
+        && !(name === 'full' && is('leaves full out of the properties'))).map(([property, name, kind]) => [
         property, kind === 'number' ? Number(value(l, name)) : l.attributes[name],
       ]),
     ))),

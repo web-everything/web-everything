@@ -2614,7 +2614,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known."
+              "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known. The word unknown, in small letters, says that the source gives no time; nobody is told of it."
             },
             {
               "name": "heard-at",
@@ -2671,6 +2671,13 @@
                 "text": "boolean"
               },
               "description": "One mark and one word, for a single figure. Assistive technology still gets the whole line."
+            },
+            {
+              "name": "full",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The exact time of as-of is said beside its age, with the day where it is not today, in the reader's zone. It adds nothing where no age is said, and nothing that is seen in the short form."
             }
           ],
           "members": [
@@ -2790,6 +2797,15 @@
                 "text": "boolean"
               },
               "description": "The attribute short."
+            },
+            {
+              "kind": "field",
+              "name": "full",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute full."
             }
           ],
           "slots": [
