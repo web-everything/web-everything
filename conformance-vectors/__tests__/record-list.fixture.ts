@@ -113,7 +113,8 @@ export const samples = [
   'does not tell of two current rows', 'tells of every current row', 'tells of two rows while the current one moves',
   'does not see a second current row that comes later', 'moves the focus to the current row',
   'scrolls to the current row', 'says that a row is current', 'sends an event when current changes',
-  'draws a row anew when current changes', 'marks the first row while none is current',
+  'draws a row anew when current changes', 'draws the title link of a changed row anew where it has not the focus',
+  'marks the first row while none is current',
   "takes the page's title element out of the current row",
   'takes a current of false for current', 'takes only an empty current for current',
   'takes only an empty current or true for current', 'counts a current of false among the current rows',
@@ -881,6 +882,8 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
         nodesKept = false;
         if (JSON.stringify(focus) === JSON.stringify(['link', n])) focus = 'page';
       }
+      if (started && is('draws the title link of a changed row anew where it has not the focus')
+        && JSON.stringify(focus) !== JSON.stringify(['link', n])) nodesKept = false;
     }
   };
 

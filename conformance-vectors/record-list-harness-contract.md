@@ -189,7 +189,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `said` | each text written into a live region, from the start of the case, in order |
 | `events` | the name of each event that the list or anything in it sends of its own, from the start of the case, in order; what the platform sends by itself for drawing, focus and input does not count |
 | `scrolled` | whether the place that the list stands in, or the page, is no longer at its start; the driver scrolls nothing |
-| `nodesKept` | whether each row is the very one that stood there before the last `set-rows`, and, where the keyboard focus was then on a link that the part drew, whether that link is the very one too |
+| `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows`; a link that the change itself adds or takes away does not count |
 | `textBefore` | `text` as read before the last `set`: the expected texts that the visible text of the tile contained then |
 
 **Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`, `currentAttribute`. A case with a key that a driver on another
@@ -934,6 +934,8 @@ a button that leads nowhere.
 | draws a row anew when current changes | `current/current-given-later` | `nodesKept` |
 | draws a row anew when current changes | `current/current-taken-away-later` | `focusOn` `nodesKept` |
 | draws a row anew when current changes | `current/current-moved-to-another-row` | `nodesKept` |
+| draws the title link of a changed row anew where it has not the focus | `current/current-given-later` | `nodesKept` |
+| draws the title link of a changed row anew where it has not the focus | `current/current-moved-to-another-row` | `nodesKept` |
 | marks the first row while none is current | `current/current-given-later` | `currentAtBefore` |
 | marks the first row while none is current | `current/current-taken-away-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | takes the page's title element out of the current row | `current/a-title-element-is-left-as-it-is` | `elementsShown` `elementsKept` |
