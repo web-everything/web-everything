@@ -79,6 +79,7 @@ export const samples = [
   // a size in the words, and a page that sends on input after an earlier choice
   'says a size in MB that is ten above the limit', 'says a size in kB that is a whole unit below the limit',
   'tells a page that sends on input of the choice before',
+  'says a size under one MB as 0 MB', 'writes a minus before a size in MB or in bytes',
   // a check by the page, given text, and what is taken away, emptied or comes again
   'takes a check by the page for a try to send', 'says an error only the first time it comes',
   'reads the label as markup', 'reads the help as markup', 'reads the error as markup',
@@ -115,14 +116,20 @@ const units: Record<string, number> = { B: 1, byte: 1, bytes: 1, kB: 1000, MB: 1
 
 /**
  * Whether the words hold an entry. An entry that is a size stands for a limit, not for its letters: the words hold it
- * when a size in them is that limit rounded down at its last digit. It is worked out in whole numbers.
+ * when a size in them is that limit rounded down at its last digit. It is worked out in whole numbers. A limit above
+ * zero is not held by zero or by a number with a minus, unless `anySize` asks only what is written, by its digits.
  */
-export function holds(words: string, entry: string): boolean {
+export function holds(words: string, entry: string, anySize = false): boolean {
   const asked = /^(\d+) (B|kB|MB)$/.exec(entry);
   if (!asked) return words.includes(entry);
   const limit = BigInt(asked[1]!) * BigInt(units[asked[2]!]!);
   const sizes = words.matchAll(/(?<![\p{L}\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))? ?(bytes|byte|B|kB|MB)\b/gu);
+  /* A hyphen or a minus sign right before the number, with no letter or digit before it. */
+  const minus = /(?<![\p{L}\d])[-\u2010\u2011\u2212\uFE63\uFF0D]$/u;
   return [...sizes].some((written) => {
+    if (!anySize && limit > BigInt(0)) {
+      if (minus.test(words.slice(0, written.index)) || !/[1-9]/.test(written[1]! + (written[2] ?? ''))) return false;
+    }
     const decimals = written[2] ?? '';
     const digits = BigInt(written[1]!.split(',').join('') + decimals);
     const unit = BigInt(units[written[3]!]!);
@@ -227,7 +234,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     let number = round((bytes / per) * 10) / 10;
     if (unit === 'MB' && has('says a size in MB that is ten above the limit')) number += 10;
     if (unit === 'kB' && has('says a size in kB that is a whole unit below the limit')) number = Math.floor(number) - 1;
-    return `${right.oneDecimal && unit !== 'B' ? number.toFixed(1) : number} ${unit}`;
+    if (bytes < 1e6 && has('says a size under one MB as 0 MB')) return '0 MB';
+    const sign = unit !== 'kB' && has('writes a minus before a size in MB or in bytes') ? '-' : '';
+    return `${sign}${right.oneDecimal && unit !== 'B' ? number.toFixed(1) : number} ${unit}`;
   };
   /** A name as the field shows it, in the list of names or in the words about what is wrong. */
   const shownName = (name: string, where: 'list' | 'words'): string => {
@@ -373,11 +382,11 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       case 'buttonWords': return buttonWords();
       case 'warned': return warned;
       case 'text': return entries.filter((entry) => holds(seen(), entry));
-      case 'noText': return entries.filter((entry) => !holds(seen(), entry));
+      case 'noText': return entries.filter((entry) => !holds(seen(), entry, true));
       case 'seenBelow': return has('does not show the help under the field') ? [] : entries.filter((entry) => holds(seen(), entry));
       case 'descriptionHas': return entries.filter((entry) => holds(description(), entry));
       case 'toldHas': return entries.filter((entry) => holds(told(), entry));
-      case 'notSaid': return entries.filter((entry) => !holds(`${seen()}\n${told()}`, entry));
+      case 'notSaid': return entries.filter((entry) => !holds(`${seen()}\n${told()}`, entry, true));
       case 'invalid': return invalid();
       case 'valid': return has('says a field with a bad file is valid') ? true : valid();
       case 'checkPasses': return has('says that the check passes') || has('says a field with a bad file is valid') ? true : valid();
@@ -385,8 +394,10 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       case 'saidAllowed': return entries.filter((entry) => wrongSeen().toLowerCase().includes(entry));
       case 'wrongShown': return wrongSeen() !== '';
       case 'announced': return [...announced];
-      case 'politely': return entries.filter((entry) => announced.filter(
-        (one) => one.politeness === 'polite' && holds(one.words, entry)).length === 1);
+      case 'politely': return entries.filter((entry) => {
+        const written = announced.filter((one) => one.politeness === 'polite' && holds(one.words, entry, true));
+        return written.length === 1 && holds(written[0]!.words, entry);
+      });
       case 'requiredTold': return required() && !has('does not tell that it is required');
       case 'requiredSeen': return required() && !has('shows no sign of required');
       case 'focused': return focused;

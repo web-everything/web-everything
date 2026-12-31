@@ -9,7 +9,7 @@
   ],
   "properties": [
     { "name": "size", "type": "number", "description": "The least width and height of the area, in CSS pixels." },
-    { "name": "row", "type": "string | null", "description": "As the attribute: nothing for no row, an empty text for touch only, `always` for every pointer." }
+    { "name": "row", "type": "string | null", "description": "As the attribute: nothing for no row, an empty text for a row only where the device's main pointer is coarse (touch), `always` for every pointer." }
   ],
   "slots": [
     { "name": "", "description": "The page's own link or button, one of them. The part makes none and changes neither." }

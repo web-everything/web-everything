@@ -70,6 +70,14 @@ commas between thousands, with no letter, digit, point or comma right before it,
 `MB`, with or without a blank between. So for `5 MB` the words `5 MB` and `5.0 MB` hold it,
 and `4 MB`, `4.9 MB` and `15 MB` do not. In `noText` such an entry is returned when the words do not hold it.
 
+A limit above zero is held only by a number above zero that has no minus before it: a part may round down, but not to
+nothing, so `0 MB` holds no limit, and neither does `-5 MB`. A minus is a minus sign or a hyphen written right before
+the number, with no letter or digit right before it: in `PDF-5 MB`, `1-5 MB`, `up to - 5 MB` and `up to – 5 MB` the
+sign is a dash, not a minus, and so is a longer dash (`–`, `—`) wherever it stands. Where a key asks that a size is not
+there (`noText`, `notSaid`), a size of zero or with a minus still counts as written, read by its digits. `politely`
+counts an announcement the same way, by its digits, and returns the entry when exactly one announcement has the size and
+that one holds it.
+
 | Key | The driver returns |
 |---|---|
 | `native` | whether the files are taken by, and sent from, the platform's own file input |
@@ -752,6 +760,17 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | does not check the size | `one-byte-above-a-limit-that-is-not-round` | `invalid` `valid` |
 | drops the bad file | `one-byte-above-a-limit-that-is-not-round` | `invalid` `valid` |
 | says a field with a bad file is valid | `one-byte-above-a-limit-that-is-not-round` | `valid` |
+| says a size under one MB as 0 MB | `size-in-thousands` | `wrongWords` |
+| says a size under one MB as 0 MB | `max-size-of-one` | `wrongWords` |
+| writes a minus before a size in MB or in bytes | `one-byte-too-large` | `wrongWords` `descriptionHas` |
+| writes a minus before a size in MB or in bytes | `one-of-two-too-large` | `wrongWords` |
+| writes a minus before a size in MB or in bytes | `size-is-rounded-down` | `wrongWords` |
+| writes a minus before a size in MB or in bytes | `max-size-lowered-after-the-choice` | `wrongWords` |
+| writes a minus before a size in MB or in bytes | `fault-said-once-while-in-field` | `politely` |
+| writes a minus before a size in MB or in bytes | `button-error-seen-and-told` | `wrongWords` `descriptionHas` |
+| writes a minus before a size in MB or in bytes | `a-wrong-kind-and-a-file-too-large` | `wrongWords` |
+| writes a minus before a size in MB or in bytes | `every-kind-still-has-a-largest-size` | `wrongWords` |
+| writes a minus before a size in MB or in bytes | `max-size-of-one` | `wrongWords` |
 
 ## Running them against an implementation
 
