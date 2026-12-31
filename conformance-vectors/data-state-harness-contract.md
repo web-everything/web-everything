@@ -30,9 +30,14 @@ returned as a code; words of the page, and any other words, as `{ page: words }`
 | `{ own: 'age-unknown' }` | the age isn't known, in the short form too | age not known |
 | `{ own: 'as-of', ago }` in a short form | the age, where a limit can't be read | as of 3 days ago |
 | `{ own: 'short', word }` | the one word of the short form for `part`, `unsettled`, `empty`, `unread`, `withheld`, `reading` or `late` | not read |
+| `{ own: 'exact', at, shown }` | the exact time of the moment `at`, behind the age | 10:00 AM |
 
 The page's words of `what` and `why` are each a piece of their own, `{ page: words }`. So a count with `what` is two
-pieces: the count, then the words.
+pieces: the count, then the words. A `why` that is empty or only blanks is no piece.
+
+The exact time is the platform's date and time (`Intl.DateTimeFormat` on the web) of `at`, in the page's language and in
+the reader's zone, with `hour` numeric and `minute` 2-digit. `shown: 'day'` adds `day` numeric and `month` short;
+`shown: 'year'` adds those and `year` numeric; `shown: 'time'` adds nothing. It is a piece of its own.
 
 `ago` is `{ n, unit }` or `now`. The driver turns it into words with the platform's formatter for relative times
 (`Intl.RelativeTimeFormat` on the web), in the page's language, short and always with a number; `now` is the formatter's
@@ -50,7 +55,8 @@ ahead of the clock.
   `attributes` (a setting with no value of its own is `true`), set before it is connected, and may have `inside`, words
   written inside its tag. `things` are elements of the page, each with its `id`; `kind` says what it is (`table`, `panel`,
   `group`, or `text`, a plain text without a role), and `description` is a description that the page gives it. Without
-  `things` the page has none. `lang` is the page's language.
+  `things` the page has none. `lang` is the page's language. `zone` is the reader's zone (an IANA name); without it
+  the reader's zone is `UTC`.
   - `room: "narrow"`: the lines stand in a place, in a window of the same width, that is much narrower than the longest
     word of the case needs (320 CSS pixels, or the platform's small screen; a driver makes sure that the long word does
     not fit in one line of it).
@@ -101,7 +107,7 @@ are equal; nothing is collapsed. Prove the driver first: for each key, one sampl
 | `warned` | whether the developer has been given a warning about a line |
 | `contradictions` | how many warnings the developer has been given, since the start, that a line's `whole` or `unsettled` stands beside fewer `used` than `of` |
 | `noElement` | the expected element names of which no line has an element made from a text |
-| `properties` | for each line, in page order, the values of the properties `state`, `used`, `of`, `what`, `asOf`, `heardAt`, `lateAfter`, `veryLateAfter`, `from`, `why`, `tone`, `htmlFor` and `short`, in this order; a property whose attribute is absent is left out |
+| `properties` | for each line, in page order, the values of the properties `state`, `used`, `of`, `what`, `asOf`, `heardAt`, `lateAfter`, `veryLateAfter`, `from`, `why`, `tone`, `htmlFor`, `short` and `full`, in this order; a property whose attribute is absent is left out |
 | `sideways` | whether the page can be scrolled sideways |
 | `inPlace` | whether everything that the lines draw is within the left and right edges of the place that the page gives them |
 | `cutOff` | the seen pieces of lines that are not seen whole; empty: none |
@@ -1819,6 +1825,346 @@ The case names are short for `data-state/line/<name>`.
 | does not tell of whole with counts that do not fit | `whole-with-a-count-that-cannot-be-read-stays-whole` | `warned` |
 | does not tell of unsettled with counts that do not fit | `unsettled-with-more-used-than-there-are` | `warned` |
 | does not tell of unsettled with counts that do not fit | `unsettled-with-a-count-that-cannot-be-read` | `warned` |
+| does not say what is there | `part-without-counts-with-why` | `seen` |
+| does not say what is there | `part-with-an-empty-why` | `seen` `warned` |
+| does not say what is there | `part-with-a-why-of-blanks` | `seen` `warned` |
+| does not say what is there | `part-with-used-alone-and-why` | `seen` `warned` |
+| does not say what is there | `part-with-of-alone-and-why` | `seen` `warned` |
+| does not say what is there | `part-with-a-count-that-cannot-be-read-and-why` | `seen` `warned` |
+| does not say what is there | `part-with-more-used-than-there-are-and-why` | `seen` `warned` |
+| does not say what is there | `why-taken-away-from-a-part-without-counts` | `readings` `seen` `warned` |
+| does not say what is there | `part-without-counts-with-why-in-the-short-form` | `seen` `mark` `told` |
+| does not say what is there | `full-stands-before-why` | `seen` |
+| does not say what is there | `full-without-as-of-adds-nothing` | `seen` |
+| does not say what is there | `full-in-the-short-form-at-an-unreadable-limit` | `seen` `told` |
+| does not say what is there | `unknown-beside-part-empty-and-unsettled` | `seen` |
+| does not say what is there | `unknown-adds-nothing-to-unread` | `seen` |
+| does not say what is there | `unknown-adds-nothing-to-reading-or-withheld` | `seen` |
+| says something of its own for whole | `full-today-says-the-time` | `seen` |
+| says something of its own for whole | `full-on-another-day-says-the-day` | `seen` |
+| says something of its own for whole | `full-judges-today-in-the-readers-zone` | `seen` |
+| says something of its own for whole | `full-says-the-year-counted-from-from` | `seen` |
+| says something of its own for whole | `full-with-from-judges-today-by-from` | `seen` |
+| says something of its own for whole | `full-beside-late` | `seen` |
+| says something of its own for whole | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| says something of its own for whole | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
+| says something of its own for whole | `full-taken-away` | `readings` `seen` |
+| says something of its own for whole | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| says something of its own for whole | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| says something of its own for whole | `full-with-an-empty-as-of-adds-nothing` | `seen` |
+| says something of its own for whole | `full-with-an-as-of-ahead-adds-nothing` | `seen` |
+| says something of its own for whole | `full-in-the-short-form` | `seen` `told` `described` |
+| says something of its own for whole | `full-in-german` | `seen` `described` |
+| says something of its own for whole | `full-set-by-script` | `readings` `seen` |
+| says something of its own for whole | `unknown-says-that-the-age-is-not-known` | `seen` |
+| says something of its own for whole | `unknown-is-judged-by-heard-at` | `readings` `seen` |
+| says something of its own for whole | `unknown-at-a-limit-without-heard-at-is-said-once` | `seen` |
+| says something of its own for whole | `unknown-with-full-adds-no-time` | `seen` |
+| says something of its own for whole | `unknown-with-a-capital-is-told` | `seen` |
+| says something of its own for whole | `unknown-with-blanks-round-it-is-told` | `seen` |
+| says something of its own for whole | `unknown-is-no-word-for-heard-at` | `seen` |
+| says something of its own for whole | `unknown-replaced-by-a-moment` | `readings` `seen` |
+| says something of its own for whole | `a-moment-replaced-by-unknown` | `readings` `seen` |
+| says the same for empty and unread | `unknown-adds-nothing-to-unread` | `seen` |
+| says the same for withheld and empty | `unknown-adds-nothing-to-reading-or-withheld` | `seen` |
+| says the same for reading and unread | `unknown-adds-nothing-to-reading-or-withheld` | `seen` |
+| writes a zero for empty | `unknown-beside-part-empty-and-unsettled` | `seen` |
+| never says how many | `full-stands-before-why` | `seen` |
+| never says how many | `full-without-as-of-adds-nothing` | `seen` |
+| never says how many | `full-in-the-short-form-at-an-unreadable-limit` | `seen` `told` |
+| never says how many | `unknown-beside-part-empty-and-unsettled` | `seen` |
+| shows any counts it is given | `part-with-a-count-that-cannot-be-read-and-why` | `seen` |
+| shows any counts it is given | `part-with-more-used-than-there-are-and-why` | `seen` |
+| does not tell of counts that it cannot use | `part-with-an-empty-why` | `warned` |
+| does not tell of counts that it cannot use | `part-with-a-why-of-blanks` | `warned` |
+| does not tell of counts that it cannot use | `part-with-used-alone-and-why` | `warned` |
+| does not tell of counts that it cannot use | `part-with-of-alone-and-why` | `warned` |
+| does not tell of counts that it cannot use | `part-with-a-count-that-cannot-be-read-and-why` | `warned` |
+| does not tell of counts that it cannot use | `part-with-more-used-than-there-are-and-why` | `warned` |
+| does not tell of counts that it cannot use | `why-taken-away-from-a-part-without-counts` | `warned` |
+| says its words in English on every page | `full-in-german` | `seen` `described` |
+| warns about every line | `part-without-counts-with-why` | `warned` |
+| warns about every line | `why-taken-away-from-a-part-without-counts` | `readings` |
+| warns about every line | `part-without-counts-with-why-in-the-short-form` | `warned` |
+| warns about every line | `full-today-says-the-time` | `warned` |
+| warns about every line | `full-says-the-year-counted-from-from` | `warned` |
+| warns about every line | `full-without-as-of-adds-nothing` | `warned` |
+| warns about every line | `unknown-says-that-the-age-is-not-known` | `warned` |
+| warns about every line | `unknown-beside-part-empty-and-unsettled` | `warned` |
+| warns about every line | `unknown-adds-nothing-to-unread` | `warned` |
+| warns about every line | `unknown-adds-nothing-to-reading-or-withheld` | `warned` |
+| warns about every line | `unknown-is-judged-by-heard-at` | `warned` |
+| warns about every line | `unknown-at-a-limit-without-heard-at-is-said-once` | `warned` |
+| warns about every line | `unknown-with-full-adds-no-time` | `warned` |
+| warns about every line | `unknown-replaced-by-a-moment` | `warned` |
+| warns about every line | `a-moment-replaced-by-unknown` | `warned` |
+| says no age | `full-today-says-the-time` | `seen` |
+| says no age | `full-on-another-day-says-the-day` | `seen` |
+| says no age | `full-judges-today-in-the-readers-zone` | `seen` |
+| says no age | `full-says-the-year-counted-from-from` | `seen` |
+| says no age | `full-with-from-judges-today-by-from` | `seen` |
+| says no age | `full-beside-late` | `seen` |
+| says no age | `full-stands-before-why` | `seen` |
+| says no age | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| says no age | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
+| says no age | `full-taken-away` | `readings` `seen` |
+| says no age | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| says no age | `full-in-the-short-form` | `told` `described` |
+| says no age | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
+| says no age | `full-in-german` | `seen` `described` |
+| says no age | `full-set-by-script` | `readings` `seen` |
+| says no age | `unknown-is-no-word-for-heard-at` | `seen` |
+| says no age | `unknown-replaced-by-a-moment` | `seen` |
+| says no age | `a-moment-replaced-by-unknown` | `readings` |
+| says an age of now without as-of | `part-without-counts-with-why` | `seen` |
+| says an age of now without as-of | `part-with-an-empty-why` | `seen` |
+| says an age of now without as-of | `part-with-a-why-of-blanks` | `seen` |
+| says an age of now without as-of | `part-with-used-alone-and-why` | `seen` |
+| says an age of now without as-of | `part-with-of-alone-and-why` | `seen` |
+| says an age of now without as-of | `part-with-a-count-that-cannot-be-read-and-why` | `seen` |
+| says an age of now without as-of | `part-with-more-used-than-there-are-and-why` | `seen` |
+| says an age of now without as-of | `why-taken-away-from-a-part-without-counts` | `readings` `seen` |
+| says an age of now without as-of | `part-without-counts-with-why-in-the-short-form` | `told` |
+| says an age of now without as-of | `full-without-as-of-adds-nothing` | `seen` |
+| says an age of now without as-of | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| says an age of now without as-of | `unknown-adds-nothing-to-unread` | `seen` |
+| says an age of now without as-of | `unknown-adds-nothing-to-reading-or-withheld` | `seen` |
+| rounds the age | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| rounds the age | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| does not count the age on | `full-gets-the-day-when-midnight-passes` | `seen` |
+| does not count the age on | `unknown-is-judged-by-heard-at` | `seen` |
+| does not tell of a time that is no moment | `full-with-an-empty-as-of-adds-nothing` | `warned` |
+| does not tell of a time that is no moment | `unknown-with-a-capital-is-told` | `warned` |
+| does not tell of a time that is no moment | `unknown-with-blanks-round-it-is-told` | `warned` |
+| does not tell of a time that is no moment | `unknown-is-no-word-for-heard-at` | `warned` |
+| is never late | `full-beside-late` | `seen` `events` |
+| is never late | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| is never late | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| is never late | `full-in-the-short-form` | `seen` `mark` `told` `described` |
+| is never late | `unknown-is-judged-by-heard-at` | `seen` `events` |
+| is never late | `a-moment-replaced-by-unknown` | `readings` |
+| is late ten seconds early | `unknown-is-judged-by-heard-at` | `readings` |
+| is late ten seconds after the limit | `unknown-is-judged-by-heard-at` | `seen` `events` |
+| does not become late by itself | `unknown-is-judged-by-heard-at` | `seen` `events` |
+| stays late at a new as-of | `a-moment-replaced-by-unknown` | `seen` |
+| warns as soon as it is late | `a-moment-replaced-by-unknown` | `readings` |
+| shows the age of heard-at | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| shows the age of heard-at | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| does not say when it was last heard | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| does not say when it was last heard | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| does not say when it was last heard | `unknown-is-judged-by-heard-at` | `seen` |
+| says when it was heard although it is not late | `unknown-is-judged-by-heard-at` | `readings` |
+| says nothing of heard-at without as-of | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| says nothing of heard-at without as-of | `unknown-is-judged-by-heard-at` | `seen` |
+| does not read from | `full-says-the-year-counted-from-from` | `seen` |
+| does not read from | `full-with-from-judges-today-by-from` | `seen` |
+| takes a limit that is no number for 0 | `full-in-the-short-form-at-an-unreadable-limit` | `seen` `told` |
+| does not tell of a heard-at that is no moment | `unknown-is-no-word-for-heard-at` | `warned` |
+| does not show why | `part-without-counts-with-why` | `seen` |
+| does not show why | `part-with-used-alone-and-why` | `seen` |
+| does not show why | `part-with-of-alone-and-why` | `seen` |
+| does not show why | `part-with-a-count-that-cannot-be-read-and-why` | `seen` |
+| does not show why | `part-with-more-used-than-there-are-and-why` | `seen` |
+| does not show why | `why-taken-away-from-a-part-without-counts` | `readings` |
+| does not show why | `part-without-counts-with-why-in-the-short-form` | `told` |
+| does not show why | `full-stands-before-why` | `seen` |
+| shows why before the words | `part-without-counts-with-why` | `seen` |
+| shows why before the words | `part-with-used-alone-and-why` | `seen` |
+| shows why before the words | `part-with-of-alone-and-why` | `seen` |
+| shows why before the words | `part-with-a-count-that-cannot-be-read-and-why` | `seen` |
+| shows why before the words | `part-with-more-used-than-there-are-and-why` | `seen` |
+| shows why before the words | `why-taken-away-from-a-part-without-counts` | `readings` |
+| shows why before the words | `part-without-counts-with-why-in-the-short-form` | `told` |
+| shows why before the words | `full-stands-before-why` | `seen` |
+| keeps why after it is taken away | `why-taken-away-from-a-part-without-counts` | `seen` `warned` |
+| describes nothing | `full-in-the-short-form` | `described` |
+| describes nothing | `full-in-german` | `described` |
+| shows the whole line in the short form | `part-without-counts-with-why-in-the-short-form` | `seen` |
+| shows the whole line in the short form | `full-in-the-short-form` | `seen` |
+| shows the whole line in the short form | `full-in-the-short-form-at-an-unreadable-limit` | `seen` |
+| shows why in the short form | `part-without-counts-with-why-in-the-short-form` | `seen` |
+| draws no mark in the short form | `part-without-counts-with-why-in-the-short-form` | `mark` |
+| draws no mark in the short form | `full-in-the-short-form` | `mark` |
+| tells only the short form | `part-without-counts-with-why-in-the-short-form` | `told` |
+| tells only the short form | `full-in-the-short-form` | `told` `described` |
+| tells only the short form | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
+| describes with the short form | `full-in-the-short-form` | `described` |
+| sends no data-late | `full-beside-late` | `events` |
+| sends no data-late | `unknown-is-judged-by-heard-at` | `events` |
+| sends data-late each time the page draws | `unknown-is-judged-by-heard-at` | `events` |
+| sends nothing when a setting makes it late | `full-beside-late` | `events` |
+| sends nothing when it becomes late by itself | `unknown-is-judged-by-heard-at` | `events` |
+| sends an event that does not bubble | `full-beside-late` | `events` |
+| sends an event that does not bubble | `unknown-is-judged-by-heard-at` | `events` |
+| puts the words into the event | `full-beside-late` | `events` |
+| puts the words into the event | `unknown-is-judged-by-heard-at` | `events` |
+| warns for withheld | `unknown-adds-nothing-to-reading-or-withheld` | `tone` |
+| warns for reading | `unknown-adds-nothing-to-reading-or-withheld` | `tone` |
+| takes no room for its words | `unknown-says-that-the-age-is-not-known` | `takesRoom` |
+| says nothing where the age is not known | `full-with-an-empty-as-of-adds-nothing` | `seen` |
+| says nothing where the age is not known | `full-with-an-as-of-ahead-adds-nothing` | `seen` |
+| says nothing where the age is not known | `unknown-says-that-the-age-is-not-known` | `seen` `tone` `toneWithoutColour` `takesRoom` |
+| says nothing where the age is not known | `unknown-beside-part-empty-and-unsettled` | `seen` `tone` |
+| says nothing where the age is not known | `unknown-is-judged-by-heard-at` | `readings` `seen` |
+| says nothing where the age is not known | `unknown-at-a-limit-without-heard-at-is-said-once` | `seen` `tone` |
+| says nothing where the age is not known | `unknown-with-full-adds-no-time` | `seen` |
+| says nothing where the age is not known | `unknown-with-a-capital-is-told` | `seen` |
+| says nothing where the age is not known | `unknown-with-blanks-round-it-is-told` | `seen` |
+| says nothing where the age is not known | `unknown-replaced-by-a-moment` | `readings` |
+| says nothing where the age is not known | `a-moment-replaced-by-unknown` | `seen` `tone` |
+| takes an as-of ahead for now | `full-with-an-as-of-ahead-adds-nothing` | `seen` `warned` |
+| allows two minutes ahead | `full-with-an-as-of-ahead-adds-nothing` | `seen` `warned` |
+| does not warn where the age is not known | `unknown-says-that-the-age-is-not-known` | `tone` `toneWithoutColour` |
+| does not warn where the age is not known | `unknown-beside-part-empty-and-unsettled` | `tone` |
+| does not warn where the age is not known | `unknown-at-a-limit-without-heard-at-is-said-once` | `tone` |
+| does not warn where the age is not known | `unknown-replaced-by-a-moment` | `readings` |
+| does not warn where the age is not known | `a-moment-replaced-by-unknown` | `tone` |
+| does not tell where the age is not known | `full-with-an-as-of-ahead-adds-nothing` | `warned` |
+| says nothing of the age at a limit it cannot read | `full-in-the-short-form-at-an-unreadable-limit` | `seen` |
+| says the age twice at a limit it cannot read | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
+| says age not known at a limit it cannot read although the age is known | `full-in-the-short-form-at-an-unreadable-limit` | `seen` `told` |
+| drops what is there for the age in the short form | `full-in-the-short-form-at-an-unreadable-limit` | `seen` |
+| puts the age before what is there in the short form | `full-in-the-short-form-at-an-unreadable-limit` | `seen` |
+| does not judge by heard-at when as-of is unknown | `unknown-is-judged-by-heard-at` | `seen` `events` |
+| says late in place of age not known | `unknown-is-judged-by-heard-at` | `seen` |
+| has no properties for its attributes | `the-property-full-is-the-attribute` | `properties` |
+| does not write the attribute at a property set | `full-set-by-script` | `readings` |
+| takes unsettled for an unknown word | `unknown-beside-part-empty-and-unsettled` | `seen` `warned` |
+| takes unsettled for whole | `unknown-beside-part-empty-and-unsettled` | `seen` |
+| says being read for unsettled | `unknown-beside-part-empty-and-unsettled` | `seen` |
+| says part of it for unsettled | `unknown-beside-part-empty-and-unsettled` | `seen` |
+| tells of a part without counts although why says it | `part-without-counts-with-why` | `warned` |
+| tells of a part without counts although why says it | `why-taken-away-from-a-part-without-counts` | `readings` |
+| tells of a part without counts although why says it | `part-without-counts-with-why-in-the-short-form` | `warned` |
+| takes any why that is written for words | `part-with-an-empty-why` | `warned` |
+| takes any why that is written for words | `part-with-a-why-of-blanks` | `warned` |
+| takes a why of blanks for words | `part-with-a-why-of-blanks` | `warned` |
+| lets why excuse one count alone | `part-with-used-alone-and-why` | `warned` |
+| lets why excuse one count alone | `part-with-of-alone-and-why` | `warned` |
+| lets why excuse counts that cannot be used | `part-with-used-alone-and-why` | `warned` |
+| lets why excuse counts that cannot be used | `part-with-of-alone-and-why` | `warned` |
+| lets why excuse counts that cannot be used | `part-with-a-count-that-cannot-be-read-and-why` | `warned` |
+| lets why excuse counts that cannot be used | `part-with-more-used-than-there-are-and-why` | `warned` |
+| looks only at used for a part without counts | `part-with-of-alone-and-why` | `warned` |
+| remembers a why that is gone | `why-taken-away-from-a-part-without-counts` | `warned` |
+| tells of a part that why explains in the short form | `part-without-counts-with-why-in-the-short-form` | `warned` |
+| does not read full | `full-today-says-the-time` | `seen` |
+| does not read full | `full-on-another-day-says-the-day` | `seen` |
+| does not read full | `full-judges-today-in-the-readers-zone` | `seen` |
+| does not read full | `full-says-the-year-counted-from-from` | `seen` |
+| does not read full | `full-with-from-judges-today-by-from` | `seen` |
+| does not read full | `full-beside-late` | `seen` |
+| does not read full | `full-stands-before-why` | `seen` |
+| does not read full | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| does not read full | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
+| does not read full | `full-taken-away` | `readings` |
+| does not read full | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| does not read full | `full-in-the-short-form` | `told` `described` |
+| does not read full | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
+| does not read full | `full-in-german` | `seen` `described` |
+| does not read full | `full-set-by-script` | `readings` |
+| always writes the day with the exact time | `full-today-says-the-time` | `seen` |
+| always writes the day with the exact time | `full-with-from-judges-today-by-from` | `seen` |
+| always writes the day with the exact time | `full-beside-late` | `seen` |
+| always writes the day with the exact time | `full-stands-before-why` | `seen` |
+| always writes the day with the exact time | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| always writes the day with the exact time | `full-gets-the-day-when-midnight-passes` | `readings` |
+| always writes the day with the exact time | `full-taken-away` | `readings` |
+| always writes the day with the exact time | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| always writes the day with the exact time | `full-in-the-short-form` | `told` `described` |
+| always writes the day with the exact time | `full-in-german` | `seen` `described` |
+| always writes the day with the exact time | `full-set-by-script` | `readings` |
+| never writes the day with the exact time | `full-on-another-day-says-the-day` | `seen` |
+| never writes the day with the exact time | `full-judges-today-in-the-readers-zone` | `seen` |
+| never writes the day with the exact time | `full-says-the-year-counted-from-from` | `seen` |
+| never writes the day with the exact time | `full-gets-the-day-when-midnight-passes` | `seen` |
+| never writes the day with the exact time | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
+| leaves the year out of the exact time | `full-says-the-year-counted-from-from` | `seen` |
+| judges today by UTC | `full-judges-today-in-the-readers-zone` | `seen` |
+| judges today by UTC | `full-gets-the-day-when-midnight-passes` | `seen` |
+| writes the exact time in UTC | `full-judges-today-in-the-readers-zone` | `seen` |
+| writes the exact time in UTC | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
+| judges today by the clock although from is set | `full-with-from-judges-today-by-from` | `seen` |
+| keeps full after it is taken away | `full-taken-away` | `seen` |
+| keeps full after it is taken away | `full-set-by-script` | `seen` |
+| keeps the exact time of the first as-of | `full-moves-with-a-new-as-of` | `seen` |
+| keeps the exact time of the first as-of | `full-gets-the-day-when-midnight-passes` | `seen` |
+| judges today only when a setting changes | `full-gets-the-day-when-midnight-passes` | `seen` |
+| writes the exact time of a moment that is ahead | `full-with-an-as-of-ahead-adds-nothing` | `seen` |
+| writes the exact time of heard-at where no age is said | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| writes the time of now where no age is said | `full-without-as-of-adds-nothing` | `seen` |
+| writes the time of now where no age is said | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| writes the exact time of heard-at beside the age | `full-with-heard-at-alone-adds-nothing` | `seen` |
+| writes the exact time of heard-at beside the age | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| writes the exact time before the age | `full-today-says-the-time` | `seen` |
+| writes the exact time before the age | `full-on-another-day-says-the-day` | `seen` |
+| writes the exact time before the age | `full-judges-today-in-the-readers-zone` | `seen` |
+| writes the exact time before the age | `full-says-the-year-counted-from-from` | `seen` |
+| writes the exact time before the age | `full-with-from-judges-today-by-from` | `seen` |
+| writes the exact time before the age | `full-beside-late` | `seen` |
+| writes the exact time before the age | `full-stands-before-why` | `seen` |
+| writes the exact time before the age | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| writes the exact time before the age | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
+| writes the exact time before the age | `full-taken-away` | `readings` |
+| writes the exact time before the age | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| writes the exact time before the age | `full-in-the-short-form` | `told` `described` |
+| writes the exact time before the age | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
+| writes the exact time before the age | `full-in-german` | `seen` `described` |
+| writes the exact time before the age | `full-set-by-script` | `readings` |
+| writes the exact time behind why | `full-stands-before-why` | `seen` |
+| drops the exact time when late | `full-beside-late` | `seen` |
+| drops the exact time when late | `full-leaves-the-time-of-heard-at-relative` | `seen` |
+| drops the exact time when late | `full-in-the-short-form` | `told` `described` |
+| shows the exact time in the short form | `full-in-the-short-form` | `seen` |
+| shows the exact time in the short form | `full-in-the-short-form-at-an-unreadable-limit` | `seen` |
+| tells no exact time in the short form | `full-in-the-short-form` | `told` `described` |
+| tells no exact time in the short form | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
+| keeps full at a property set to false | `full-set-by-script` | `seen` |
+| leaves full out of the properties | `the-property-full-is-the-attribute` | `properties` |
+| tells of the word unknown | `unknown-says-that-the-age-is-not-known` | `warned` |
+| tells of the word unknown | `unknown-beside-part-empty-and-unsettled` | `warned` |
+| tells of the word unknown | `unknown-adds-nothing-to-unread` | `warned` |
+| tells of the word unknown | `unknown-adds-nothing-to-reading-or-withheld` | `warned` |
+| tells of the word unknown | `unknown-is-judged-by-heard-at` | `warned` |
+| tells of the word unknown | `unknown-at-a-limit-without-heard-at-is-said-once` | `warned` |
+| tells of the word unknown | `unknown-with-full-adds-no-time` | `warned` |
+| tells of the word unknown | `unknown-replaced-by-a-moment` | `warned` |
+| tells of the word unknown | `a-moment-replaced-by-unknown` | `warned` |
+| takes any capitals of unknown | `unknown-with-a-capital-is-told` | `warned` |
+| takes unknown with blanks around it | `unknown-with-blanks-round-it-is-told` | `warned` |
+| takes an empty as-of for unknown | `an-empty-as-of` | `warned` |
+| takes an empty as-of for unknown | `an-unknown-as-of-is-judged-by-heard-at` | `warned` |
+| takes an empty as-of for unknown | `the-short-form-of-unread-late-and-unknown` | `seen` `told` |
+| takes an empty as-of for unknown | `full-with-an-empty-as-of-adds-nothing` | `warned` |
+| takes unknown for no as-of | `unknown-says-that-the-age-is-not-known` | `seen` `tone` `toneWithoutColour` `takesRoom` |
+| takes unknown for no as-of | `unknown-beside-part-empty-and-unsettled` | `seen` `tone` |
+| takes unknown for no as-of | `unknown-is-judged-by-heard-at` | `readings` `seen` |
+| takes unknown for no as-of | `unknown-at-a-limit-without-heard-at-is-said-once` | `warned` |
+| takes unknown for no as-of | `unknown-with-full-adds-no-time` | `seen` |
+| takes unknown for no as-of | `unknown-replaced-by-a-moment` | `readings` |
+| takes unknown for no as-of | `a-moment-replaced-by-unknown` | `warned` |
+| says nothing for unknown | `unknown-says-that-the-age-is-not-known` | `seen` `tone` `toneWithoutColour` `takesRoom` |
+| says nothing for unknown | `unknown-beside-part-empty-and-unsettled` | `seen` `tone` |
+| says nothing for unknown | `unknown-is-judged-by-heard-at` | `readings` `seen` |
+| says nothing for unknown | `unknown-at-a-limit-without-heard-at-is-said-once` | `seen` `tone` |
+| says nothing for unknown | `unknown-with-full-adds-no-time` | `seen` |
+| says nothing for unknown | `unknown-replaced-by-a-moment` | `readings` |
+| says nothing for unknown | `a-moment-replaced-by-unknown` | `seen` `tone` |
+| does not warn at the word unknown | `unknown-says-that-the-age-is-not-known` | `tone` `toneWithoutColour` |
+| does not warn at the word unknown | `unknown-beside-part-empty-and-unsettled` | `tone` |
+| does not warn at the word unknown | `unknown-at-a-limit-without-heard-at-is-said-once` | `tone` |
+| does not warn at the word unknown | `unknown-replaced-by-a-moment` | `readings` |
+| does not warn at the word unknown | `a-moment-replaced-by-unknown` | `tone` |
+| does not judge by heard-at at the word unknown | `unknown-is-judged-by-heard-at` | `seen` `events` |
+| says age not known twice at a limit for unknown | `unknown-at-a-limit-without-heard-at-is-said-once` | `seen` |
+| says age not known twice at a limit for unknown | `a-moment-replaced-by-unknown` | `seen` |
+| tells of unknown at a limit without heard-at | `unknown-at-a-limit-without-heard-at-is-said-once` | `warned` |
+| tells of unknown at a limit without heard-at | `a-moment-replaced-by-unknown` | `warned` |
+| adds age not known to unread at unknown | `unknown-adds-nothing-to-unread` | `seen` |
+| adds age not known to reading and withheld at unknown | `unknown-adds-nothing-to-reading-or-withheld` | `seen` `tone` |
+| takes unknown as a word of heard-at too | `unknown-is-no-word-for-heard-at` | `warned` |
+| keeps the age that unknown replaced | `a-moment-replaced-by-unknown` | `seen` `tone` |
+| keeps unknown after a good moment | `unknown-replaced-by-a-moment` | `seen` `tone` |
 
 ## Running them against an implementation
 
@@ -1830,12 +2176,12 @@ imports `dataStateSuite` from `@webeverything/conformance-vectors`.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| DS-1 | `what-stands-behind-the-counts` `what-comes-before-late-the-age-and-why` `what-without-counts-is-not-shown` `what-with-used-alone-is-not-shown` `what-says-nothing-in-other-states` `what-is-text` `what-in-the-short-form` `what-with-whole-and-fewer-used` `what-taken-away` `what-in-german` `unsettled-says-that-it-can-still-change` `unsettled-is-never-alike` `unsettled-with-why` `unsettled-with-equal-counts` `unsettled-with-more-used-than-there-are` `unsettled-with-a-count-that-cannot-be-read` `unsettled-with-fewer-used-is-part` `unsettled-again-when-the-counts-agree` `unsettled-and-late` `unsettled-asks-for-an-age-at-a-limit` `unsettled-in-the-short-form` `unsettled-and-late-in-the-short-form` `unsettled-in-german` `whole-says-nothing` `no-state-is-whole` `part-says-how-many` `empty-says-that-there-is-nothing` `unread-says-that-it-could-not-be-read` `withheld-says-that-it-is-not-given` `reading-says-that-it-is-being-read` `an-unknown-word-is-unread` `four-words-that-are-never-alike` `part-without-counts` `part-with-used-alone` `part-with-of-alone` `part-with-a-count-that-is-no-number` `part-with-a-count-that-is-not-whole` `part-with-a-count-below-nothing` `part-with-more-used-than-there-are` `part-with-all-of-them` `part-with-none-used` `counts-belong-to-part-alone` `counts-that-change` `a-state-that-changes` `a-state-taken-away-is-whole` `the-words-in-german` `the-language-changes` `an-empty-state-is-unread` `an-empty-state-with-counts-is-unread` `the-property-set-to-null-is-unread` `the-property-set-to-undefined-is-unread` `used-without-a-state-is-part` `of-without-a-state-is-part` `counts-without-a-state-are-part` `whole-with-fewer-used-is-part` `whole-again-when-the-counts-agree` `whole-with-all-of-them-used-tells-nothing` `whole-with-more-used-than-there-are-stays-whole` `whole-with-one-count-alone-tells-nothing` `whole-with-a-count-that-cannot-be-read-stays-whole` `whole-taken-away-from-counts-is-part` `part-with-a-total-that-is-no-count` `counts-do-not-change-withheld-or-reading` `the-short-form-has-a-word-for-each-state` | the language that the part puts on its own words where it has none for the page's (RV-13): no key reads it |
-| DS-2 | `the-age-is-said` `the-age-is-cut-not-rounded` `under-a-minute-is-now` `the-age-counts-on` `without-as-of-nothing-of-the-age` `as-of-taken-away` `as-of-taken-away-without-a-limit` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `a-time-without-a-zone-is-no-moment` `a-day-alone-is-no-moment` `an-empty-as-of` `an-as-of-a-minute-ahead-is-now` `an-as-of-more-than-a-minute-ahead` `an-as-of-a-minute-after-from-is-now` `an-as-of-more-than-a-minute-after-from` `an-as-of-ahead-gets-known-by-itself` `a-good-as-of-ends-the-unknown-age` `a-late-limit-without-a-moment` `a-very-late-limit-without-a-moment` `a-limit-without-a-moment-beside-part` `a-limit-without-a-moment-beside-empty` `no-age-is-asked-of-unread-reading-or-withheld` `an-unreadable-limit-without-a-moment-says-age-not-known` `an-unreadable-very-late-limit-without-a-moment` `an-unreadable-limit-without-a-moment-beside-part` `an-unreadable-limit-without-a-moment-beside-empty` `a-source-heard-of-cannot-be-judged-by-an-unreadable-limit` `an-unreadable-limit-asks-no-age-of-unread-reading-or-withheld` `an-unreadable-limit-leaves-the-whole-line-as-it-is` `the-short-form-says-the-age-at-an-unreadable-limit` `the-short-form-says-the-age-alone-with-whole` `the-short-form-says-the-age-behind-unread` `a-readable-very-late-limit-counts-alone` `a-readable-late-limit-counts-alone` `a-readable-limit-of-two-is-met-by-heard-at` `a-limit-that-can-be-read-again-ends-the-age-in-the-short-form` `a-limit-taken-away-ends-the-age-in-the-short-form` `the-age-in-the-short-form-counts-on` `a-heard-at-a-minute-ahead-counts` `a-heard-at-more-than-a-minute-ahead` `a-heard-at-ahead-is-told-while-fresh` `a-heard-at-a-minute-after-from-counts` `a-heard-at-more-than-a-minute-after-from` `a-heard-at-ahead-counts-by-itself-later` `a-heard-at-ahead-is-no-moment-to-judge-by` `a-new-as-of-with-an-old-heard-at-is-not-late` `late-with-a-later-as-of-says-no-last-heard` `two-moments-that-are-the-same` `an-unknown-as-of-is-judged-by-heard-at` `an-unknown-as-of-with-a-fresh-heard-at` `an-unknown-as-of-gets-late-by-heard-at` `just-before-the-limit-it-is-fresh` `at-the-limit-it-is-late-by-itself` `very-late-warns` `a-new-as-of-ends-it` `a-source-heard-of-late-is-not-late` `a-source-not-heard-of-says-both` `a-quiet-source-gets-late-by-itself` `a-sign-of-life-ends-it` `heard-of-with-no-as-of` `from-makes-age-and-lateness-stand-still` `late-as-seen-from-another-time` `from-taken-away` `very-late-after-alone` `very-late-after-smaller-than-late-after` `a-heard-at-that-is-no-moment` `a-from-that-is-no-moment` `a-limit-that-is-no-number` `a-very-late-limit-that-is-no-number` `with-a-from-that-is-no-moment-the-age-counts-on` | ages of 30 days and more, and ages that change while the computer sleeps: the rules RE grade them |
+| DS-1 | `what-stands-behind-the-counts` `what-comes-before-late-the-age-and-why` `what-without-counts-is-not-shown` `what-with-used-alone-is-not-shown` `what-says-nothing-in-other-states` `what-is-text` `what-in-the-short-form` `what-with-whole-and-fewer-used` `what-taken-away` `what-in-german` `unsettled-says-that-it-can-still-change` `unsettled-is-never-alike` `unsettled-with-why` `unsettled-with-equal-counts` `unsettled-with-more-used-than-there-are` `unsettled-with-a-count-that-cannot-be-read` `unsettled-with-fewer-used-is-part` `unsettled-again-when-the-counts-agree` `unsettled-and-late` `unsettled-asks-for-an-age-at-a-limit` `unsettled-in-the-short-form` `unsettled-and-late-in-the-short-form` `unsettled-in-german` `whole-says-nothing` `no-state-is-whole` `part-says-how-many` `empty-says-that-there-is-nothing` `unread-says-that-it-could-not-be-read` `withheld-says-that-it-is-not-given` `reading-says-that-it-is-being-read` `an-unknown-word-is-unread` `four-words-that-are-never-alike` `part-without-counts` `part-with-used-alone` `part-with-of-alone` `part-with-a-count-that-is-no-number` `part-with-a-count-that-is-not-whole` `part-with-a-count-below-nothing` `part-with-more-used-than-there-are` `part-with-all-of-them` `part-with-none-used` `counts-belong-to-part-alone` `counts-that-change` `a-state-that-changes` `a-state-taken-away-is-whole` `the-words-in-german` `the-language-changes` `an-empty-state-is-unread` `an-empty-state-with-counts-is-unread` `the-property-set-to-null-is-unread` `the-property-set-to-undefined-is-unread` `used-without-a-state-is-part` `of-without-a-state-is-part` `counts-without-a-state-are-part` `whole-with-fewer-used-is-part` `whole-again-when-the-counts-agree` `whole-with-all-of-them-used-tells-nothing` `whole-with-more-used-than-there-are-stays-whole` `whole-with-one-count-alone-tells-nothing` `whole-with-a-count-that-cannot-be-read-stays-whole` `whole-taken-away-from-counts-is-part` `part-with-a-total-that-is-no-count` `counts-do-not-change-withheld-or-reading` `the-short-form-has-a-word-for-each-state` `part-without-counts-with-why` `part-with-an-empty-why` `part-with-a-why-of-blanks` `part-with-used-alone-and-why` `part-with-of-alone-and-why` `part-with-a-count-that-cannot-be-read-and-why` `part-with-more-used-than-there-are-and-why` `why-taken-away-from-a-part-without-counts` `part-without-counts-with-why-in-the-short-form` | the language that the part puts on its own words where it has none for the page's (RV-13): no key reads it |
+| DS-2 | `the-age-is-said` `the-age-is-cut-not-rounded` `under-a-minute-is-now` `the-age-counts-on` `without-as-of-nothing-of-the-age` `as-of-taken-away` `as-of-taken-away-without-a-limit` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `a-time-without-a-zone-is-no-moment` `a-day-alone-is-no-moment` `an-empty-as-of` `an-as-of-a-minute-ahead-is-now` `an-as-of-more-than-a-minute-ahead` `an-as-of-a-minute-after-from-is-now` `an-as-of-more-than-a-minute-after-from` `an-as-of-ahead-gets-known-by-itself` `a-good-as-of-ends-the-unknown-age` `a-late-limit-without-a-moment` `a-very-late-limit-without-a-moment` `a-limit-without-a-moment-beside-part` `a-limit-without-a-moment-beside-empty` `no-age-is-asked-of-unread-reading-or-withheld` `an-unreadable-limit-without-a-moment-says-age-not-known` `an-unreadable-very-late-limit-without-a-moment` `an-unreadable-limit-without-a-moment-beside-part` `an-unreadable-limit-without-a-moment-beside-empty` `a-source-heard-of-cannot-be-judged-by-an-unreadable-limit` `an-unreadable-limit-asks-no-age-of-unread-reading-or-withheld` `an-unreadable-limit-leaves-the-whole-line-as-it-is` `the-short-form-says-the-age-at-an-unreadable-limit` `the-short-form-says-the-age-alone-with-whole` `the-short-form-says-the-age-behind-unread` `a-readable-very-late-limit-counts-alone` `a-readable-late-limit-counts-alone` `a-readable-limit-of-two-is-met-by-heard-at` `a-limit-that-can-be-read-again-ends-the-age-in-the-short-form` `a-limit-taken-away-ends-the-age-in-the-short-form` `the-age-in-the-short-form-counts-on` `a-heard-at-a-minute-ahead-counts` `a-heard-at-more-than-a-minute-ahead` `a-heard-at-ahead-is-told-while-fresh` `a-heard-at-a-minute-after-from-counts` `a-heard-at-more-than-a-minute-after-from` `a-heard-at-ahead-counts-by-itself-later` `a-heard-at-ahead-is-no-moment-to-judge-by` `a-new-as-of-with-an-old-heard-at-is-not-late` `late-with-a-later-as-of-says-no-last-heard` `two-moments-that-are-the-same` `an-unknown-as-of-is-judged-by-heard-at` `an-unknown-as-of-with-a-fresh-heard-at` `an-unknown-as-of-gets-late-by-heard-at` `just-before-the-limit-it-is-fresh` `at-the-limit-it-is-late-by-itself` `very-late-warns` `a-new-as-of-ends-it` `a-source-heard-of-late-is-not-late` `a-source-not-heard-of-says-both` `a-quiet-source-gets-late-by-itself` `a-sign-of-life-ends-it` `heard-of-with-no-as-of` `from-makes-age-and-lateness-stand-still` `late-as-seen-from-another-time` `from-taken-away` `very-late-after-alone` `very-late-after-smaller-than-late-after` `a-heard-at-that-is-no-moment` `a-from-that-is-no-moment` `a-limit-that-is-no-number` `a-very-late-limit-that-is-no-number` `with-a-from-that-is-no-moment-the-age-counts-on` `full-today-says-the-time` `full-on-another-day-says-the-day` `full-judges-today-in-the-readers-zone` `full-says-the-year-counted-from-from` `full-with-from-judges-today-by-from` `full-beside-late` `full-stands-before-why` `full-moves-with-a-new-as-of` `full-gets-the-day-when-midnight-passes` `full-taken-away` `full-without-as-of-adds-nothing` `full-with-heard-at-alone-adds-nothing` `full-leaves-the-time-of-heard-at-relative` `full-with-an-empty-as-of-adds-nothing` `full-with-an-as-of-ahead-adds-nothing` `full-in-the-short-form` `full-in-the-short-form-at-an-unreadable-limit` `full-in-german` `full-set-by-script` `unknown-says-that-the-age-is-not-known` `unknown-beside-part-empty-and-unsettled` `unknown-adds-nothing-to-unread` `unknown-adds-nothing-to-reading-or-withheld` `unknown-is-judged-by-heard-at` `unknown-at-a-limit-without-heard-at-is-said-once` `unknown-with-full-adds-no-time` `unknown-with-a-capital-is-told` `unknown-with-blanks-round-it-is-told` `unknown-is-no-word-for-heard-at` `unknown-replaced-by-a-moment` `a-moment-replaced-by-unknown` | ages of 30 days and more (also with `full`, where the day is then written once), and ages that change while the computer sleeps: the rules RE grade them |
 | DS-3 | `late-and-part` `late-and-unread` `late-and-empty` `unread-with-older-data` | none |
 | DS-4 | `why-stands-after-the-words` `why-is-text` `why-alone-with-whole` `why-taken-away` | none |
 | DS-5 | `for-describes-the-thing` `for-describes-each-of-two-things` `a-description-of-the-page-stays-before` `for-taken-away-leaves-the-description-of-the-page` `the-description-follows-the-line` `two-lines-for-one-thing` `the-first-line-keeps-its-place` `the-thing-drawn-anew` `the-thing-that-comes-later` `for-names-nothing` `for-names-plain-text` `the-short-form-of-a-count` `the-short-form-of-a-late-figure` `the-short-form-of-a-late-count` `the-short-form-of-late-and-unread` `the-short-form-of-an-unknown-age` `the-short-form-of-a-count-with-an-unknown-age` `the-short-form-of-unread-late-and-unknown` `the-short-form-of-unread` `the-short-form-taken-away` `what-is-told-follows-the-line` `why-is-text-where-it-is-only-told` `for-describes-a-group` `for-that-names-another-thing` | an id inside another part's shadow tree, which the rule says isn't reached; where the page puts the line |
 | DS-6 | `unread-shows-no-figure` | that the page draws no figure of its own: a person looks |
 | DS-7 | `a-change-is-not-said` `one-event-at-the-limit-and-no-more` `one-event-when-late-from-the-start` `a-setting-that-makes-it-late` `a-smaller-limit-makes-it-late` `very-late-sends-no-second-event` `a-second-event-after-it-was-fresh` `late-while-in-the-background` `twenty-lines-in-one-turn` `no-event-with-from` `the-event-comes-after-the-change` `a-line-drawn-anew-sends-again` `a-listener-that-draws-anew-ends` `a-sign-of-life-lets-it-be-late-again` `late-and-fresh-again-in-one-turn` | that a screen reader stays silent; one and the same line that is taken out and put back; that the page's one status line keeps its words when a line drawn anew sends again |
 | DS-8, RV-5, PP-3 to PP-5 | `tone-warning-on-every-state` `tone-error-on-every-state` `a-weaker-tone-on-unread` `a-weaker-tone-on-a-very-late-line` `the-words-of-a-weaker-tone-change-nothing` `a-warning-tone-on-a-late-line` `an-error-tone-on-a-very-late-line` `an-unknown-tone-word` `an-empty-tone` `a-tone-without-why-gives-the-sign-alone` `a-tone-on-a-line-with-nothing-to-say` `tone-in-the-short-form` `tone-in-the-short-form-without-why` `tone-taken-away` `unread-warns` `part-is-neutral` `late-and-part-is-neutral` `very-late-warns-also-with-withheld` `words-that-never-warn` `long-words` `long-words-in-the-short-form` `without-script-the-words-inside-are-seen` `late-and-unread-warns` `with-script-the-words-inside-are-not-seen` | contrast and colours on light and dark pages, asked of the page that styles the part; what the sign of a tone looks like, beyond that it tells the tones apart |
-| Properties | `the-properties-what-and-tone-are-set` `the-properties-are-the-attributes` `a-property-that-is-set-counts` | what a property gives where its attribute is absent, and a property other than `state` set to no value: the page says no value for them |
+| Properties | `the-properties-what-and-tone-are-set` `the-properties-are-the-attributes` `a-property-that-is-set-counts` `the-property-full-is-the-attribute` | what a property gives where its attribute is absent, and a property other than `state` set to no value: the page says no value for them |
