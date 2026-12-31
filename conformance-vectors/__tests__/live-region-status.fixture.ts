@@ -70,6 +70,10 @@ export const samples = [
   'does not cancel an event that replaces a waiting one', 'cancels only the first event it takes',
   'takes only an event that can be cancelled',
   'gives a newer text the language of the one it replaces', 'cancels only the events of counts',
+  'says an error assertively', 'moves the focus to the region', 'gives each source a region of its own',
+  'makes a region of its own beside the one the page gives', 'counts errors toward the turn of a lost text',
+  'says a count before a loading message', 'takes the messages of one source only',
+  'says nothing where the page gives a region',
   'reads a message as markup',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -78,9 +82,11 @@ export type Sample = (typeof samples)[number];
 const withoutTags = (text: string): string =>
   text.split('<').map((part, i) => (i === 0 ? part : part.slice(part.indexOf('>') + 1))).join('');
 
-interface Message { kind: string; message: string; tag?: string; atMs: number; lang?: string; cancelable?: false }
+interface Message {
+  kind: string; message: string; tag?: string; atMs: number; lang?: string; cancelable?: false; from?: string;
+}
 /** `lang` is the mark that the region carries for the text; absent: none. */
-export interface Said { atMs: number; message: string; lang?: string }
+export interface Said { atMs: number; message: string; lang?: string; kind?: string; from?: string }
 
 /** Messages that come this close together are weighed against each other. */
 const SETTLE_MS = 150;
@@ -249,6 +255,7 @@ export function announce(
       if (m.kind === 'move' && passedOnce && fault !== 'lets any number of counts pass a move') return 0.6;
       if (late.has(m)) return rank('move') + 0.5;
       if (!ORDER.includes(m.kind) && fault === 'says another kind before a waiting move') return 0.3;
+      if (m.kind === 'count' && fault === 'says a count before a loading message') return rank('loading') - 0.5;
       return rank(m.kind);
     };
     const first = Math.min(...waiting.map(order));
@@ -272,13 +279,17 @@ export function announce(
       : fault === 'leaves the mark on the next message' ? next.lang ?? mark
         : fault === 'gives a waiting message the language of the latest one' ? latest : next.lang;
     const asSaid = fault === 'reads a message as markup' ? withoutTags(next.message) : next.message;
-    said.push({ atMs: now, message: asSaid, ...(mark === undefined ? {} : { lang: mark }) });
+    said.push({
+      atMs: now, message: asSaid, kind: next.kind, ...(next.from === undefined ? {} : { from: next.from }),
+      ...(mark === undefined ? {} : { lang: mark }),
+    });
     if (next.tag !== undefined) written.set(next.tag, next.message);
     const textsStay = fault !== 'drops a count or loading message that is passed';
     const errorsStay = fault !== 'keeps only the latest error';
     waiting = waiting.filter((m) => m !== next && (kept(m) || (isText(m) && textsStay) || (m.kind === 'error' && errorsStay)));
     waiting.filter(isText).forEach((m) => late.add(m));
     const counted = next.kind === 'commit'
+      || (next.kind === 'error' && fault === 'counts errors toward the turn of a lost text')
       || (next.kind === 'move' && fault !== 'counts only commits toward the turn of a lost text');
     if (!waiting.some(isText) || (isText(next) && fault !== 'keeps counting after a lost text has had its turn')) turns = 0;
     else if (counted) turns += 1;
@@ -335,7 +346,7 @@ export function announce(
  */
 export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Record<string, unknown> {
   const [mount, ...sends] = v.steps as unknown as [
-    { pauseMs: number; lostAfter?: number; untilMs: number; maxWrites: number;
+    { pauseMs: number; lostAfter?: number; untilMs: number; maxWrites: number; pageRegion?: true;
       notAfter?: Record<string, number>; notBefore?: Record<string, number> },
     ...Message[],
   ];
@@ -345,12 +356,22 @@ export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Re
   const counting = fault === 'counts only commits toward the turn of a lost text when no number is set' && mount.lostAfter === undefined
     ? 'counts only commits toward the turn of a lost text' : fault;
   const cancelled: boolean[] = [];
-  const said = announce(sends, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs, cancelled);
+  const heard = fault === 'takes the messages of one source only'
+    ? sends.filter((one) => one.from === sends[0]?.from) : sends;
+  const said = mount.pageRegion && fault === 'says nothing where the page gives a region'
+    ? [] : announce(heard, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs, cancelled);
   if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
   const commits = new Set(sends.filter((one) => one.kind === 'commit' && one.message).map((one) => one.message));
+  const own2 = mount.pageRegion && fault === 'makes a region of its own beside the one the page gives';
+  const sources = fault === 'gives each source a region of its own'
+    ? new Set(said.map((one) => one.from)).size : 1;
   return {
     said: said.map((one) => one.message),
+    regions: own2 ? 2 : sources,
+    intoPageRegion: !!mount.pageRegion && !own2,
+    toldAs: said.map((one) => (one.kind === 'error' && fault === 'says an error assertively' ? 'assertive' : 'polite')),
+    focusMoved: said.length > 0 && fault === 'moves the focus to the region',
     cancelled,
     saidIn: said.map((one) => one.lang ?? null),
     commitsSaid: said.map((one) => one.message).filter((message) => commits.has(message)),

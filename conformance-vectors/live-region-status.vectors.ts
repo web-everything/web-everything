@@ -6,7 +6,10 @@ import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/live-region-status';
 
-type Send = { do: 'send'; atMs: number; kind: string; message: string; tag?: string; lang?: string; cancelable?: false };
+type Send = {
+  do: 'send'; atMs: number; kind: string; message: string; tag?: string; lang?: string; cancelable?: false;
+  from?: string;
+};
 
 const send = (atMs: number, kind: string, message: string, tag?: string): Send =>
   ({ do: 'send', atMs, kind, message, ...(tag ? { tag } : {}) });
@@ -14,6 +17,7 @@ const send = (atMs: number, kind: string, message: string, tag?: string): Send =
 const inLanguage = (lang: string, one: Send): Send => ({ ...one, lang });
 const count = (atMs: number, message = '3 results') => send(atMs, 'count', message);
 const notCancelable = (one: Send): Send => ({ ...one, cancelable: false });
+const fromSource = (from: string, one: Send): Send => ({ ...one, from });
 const move = (atMs: number, message: string) => send(atMs, 'move', message, 'grab');
 const commit = (atMs: number, message: string, tag: string) => send(atMs, 'commit', message, tag);
 
@@ -25,7 +29,11 @@ const spoken = (
   id: string,
   sends: Send[],
   said: string[] | undefined,
-  { notAfter, notBefore, pauseMs = 1000, lostAfter, commitsSaid, saidIn, cancelled }: {
+  { notAfter, notBefore, pauseMs = 1000, lostAfter, commitsSaid, saidIn, cancelled, pageRegion, region }: {
+    /** The page has an empty region of its own, which it names to the announcer. */
+    pageRegion?: true;
+    /** What is read of the regions, besides what is written. */
+    region?: { regions?: number; intoPageRegion?: boolean; toldAs?: string[]; focusMoved?: boolean };
     /** For each send, whether its event is cancelled. */
     cancelled?: boolean[];
     notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number;
@@ -38,12 +46,13 @@ const spoken = (
   const expect = {
     ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}),
     ...(commitsSaid ? { commitsSaid } : {}), ...(saidIn ? { saidIn } : {}), ...(cancelled ? { cancelled } : {}),
+    ...region,
   };
   return {
     id: `live-region-status/${id}`,
     contract,
     steps: [{
-      do: 'mount', pauseMs, ...(lostAfter ? { lostAfter } : {}),
+      do: 'mount', pauseMs, ...(lostAfter ? { lostAfter } : {}), ...(pageRegion ? { pageRegion } : {}),
       untilMs: Math.max(...sends.map((one) => one.atMs)) + 20000, maxWrites: sends.length,
       ...(notAfter ? { notAfter } : {}), ...(notBefore ? { notBefore } : {}),
     }, ...sends],
@@ -217,5 +226,19 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       send(0, 'error', 'Not saved', 'save'), send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
       commit(0, 'A dropped', 'a'), move(0, 'B at 2'),
     ], undefined, { cancelled: [true, true, true, true, true] }),
+    // Errors take their place by precedence, not by interrupting; the region never takes the focus.
+    spoken('region/errors-stay-polite-and-focus-stays', [send(0, 'error', 'Not saved', 'save'), count(0)],
+      undefined, { region: { toldAs: ['polite', 'polite'], focusMoved: false } }),
+    spoken('region/two-sources-share-one', [
+      fromSource('first', send(0, 'count', '3 results', 'files')), fromSource('second', send(1500, 'count', '9 items', 'cart')),
+    ], ['3 results', '9 items'], { region: { regions: 1 } }),
+    spoken('region/the-page-gives-the-region', [count(0)], ['3 results'],
+      { pageRegion: true, region: { regions: 1, intoPageRegion: true } }),
+    spoken('commit/errors-do-not-count-toward-a-lost-text', [
+      send(0, 'error', 'Not saved', 'save'), send(0, 'count', '9 items', 'cart'),
+      commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'), commit(0, 'C dropped', 'c'),
+    ], ['Not saved', 'A dropped', 'B dropped', '9 items', 'C dropped'], { lostAfter: 2 }),
+    spoken('text/loading-goes-before-a-count-sent-first',
+      [send(0, 'count', '9 items', 'cart'), send(0, 'loading', 'Loading', 'search')], ['Loading', '9 items']),
   ],
 };
