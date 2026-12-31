@@ -163,8 +163,9 @@ export function parseSitemap(xml: string, url: string): string[] {
     } catch {
       // The template writes whole addresses, so anything else stays empty and is refused below.
     }
-    // Two slashes at the start name a host, not a page of this site.
-    if (!/^\/(?![/\\])/.test(path)) throw fail(`has an entry without a usable address (${place()})`);
+    // Two slashes at the start name a host, not a page of this site, and further on they are a page without its name.
+    // Left out in silence, such an entry would be a page that nobody checks.
+    if (!/^\/(?![/\\])/.test(path) || path.includes('//')) throw fail(`has an entry without a usable address (${place()})`);
     paths.push(path);
     position = SITEMAP_ENTRY.lastIndex;
   }

@@ -482,8 +482,12 @@ require('node:http').createServer((req, res) => {
   if (kind === 'bare') {
     const groups = ${JSON.stringify(ALWAYS_GROUPED)}.filter((g) => !['/adapters/', '/backlog/', '/capabilities/', '/plugs/'].includes(g));
     const listed = ${JSON.stringify(ALWAYS_LISTED)}.map((p) => (p === '/backlog/resolved/' ? '/backlog/resolved' : p))
-      .concat('/adapters//', '/plugs/parity', groups.map((g) => g + 'z/'));
+      .concat('/plugs/parity', groups.map((g) => g + 'z/'));
     return res.end(wrap(listed.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('')));
+  }
+  if (kind === 'nameless') {
+    const pages = ${JSON.stringify(ALWAYS_GROUPED)}.map((g) => (g === '/capabilities/adapters/' ? g + '/' : g + 'z/'));
+    return res.end(wrap(${JSON.stringify(ALWAYS_LISTED)}.concat(pages).map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('')));
   }
   if (kind === 'one') return res.end(wrap(entry(1)));
   if (kind === 'most') return res.end(many(50000));
@@ -564,10 +568,16 @@ describe('reading the live sitemap', () => {
     expect(() => gatedRoutes(`${site}/hollow`)).toThrow('has no detail page under /backlog/, /plugs/, /research/, /rules/.');
   });
 
-  // Here /backlog/resolved and /plugs/parity stand without the slash at the end, and /adapters// has no name after it.
+  // Here /backlog/resolved and /plugs/parity stand without the slash at the end, and /adapters/ has no page below it.
   // /capabilities/adapters/z/ is there, and does not stand for a page right under /capabilities/.
   it('does not take an archive, a page with its own template or a bare slash for a detail page', () => {
     expect(() => gatedRoutes(`${site}/bare`)).toThrow('has no detail page under /adapters/, /backlog/, /capabilities/, /plugs/.');
+  });
+
+  // Otherwise /capabilities/adapters// would stand for its group, and no page of that group would be checked.
+  it('fails on an address with an empty part, and does not leave it out', () => {
+    const entry = ALWAYS_LISTED.length + ALWAYS_GROUPED.indexOf('/capabilities/adapters/') + 1;
+    expect(() => gatedRoutes(`${site}/nameless`)).toThrow(`has an entry without a usable address (entry ${entry},`);
   });
 
   it('fails when a well-formed sitemap lacks an index surface that is always there', () => {
