@@ -772,7 +772,9 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     return;
   }
 
-  const originUrl = existsSync(primary) ? tryGit(['remote', 'get-url', 'origin'], primary) : null;
+  const rawOrigin = existsSync(primary) ? tryGit(['remote', 'get-url', 'origin'], primary) : null;
+  // A relative path of the primary's is read from the primary checkout, not from the caller's folder.
+  const originUrl = rawOrigin && !/^[^/]*:/.test(rawOrigin) ? resolve(primary, rawOrigin) : rawOrigin;
   if (!existing) {
     if (!originUrl) {
       log(
@@ -5527,19 +5529,8 @@ function cmdRemove(repo) {
   const why = whyBorrowed(repo, present);
   const free = present.filter((n) => {
     if (unreadableLeases.has(n)) { keep(n, unreadableLeases.get(n)); return false; }
-    // No switch of `remove` deletes a lane with a nested repository, or one whose index cannot tell what it holds.
-    const state = nestedRepositoryState(laneDir(repo, n), LANE_GIT_ENV);
-    const gone = existsSync(join(laneDir(repo, n), '.git', 'HEAD')) && !existsSync(join(laneDir(repo, n), '.git', 'index'));
-    let nested = nestedRepositoryReason(state) ?? (state === 'broken' || gone ? 'its index is damaged or missing' : null);
-    // Nor one with a repository that its index does not hold. A worktree of this lane's own has its commits in the
-    // lane's own git folder, and a reserved lane is only here when its whole contents were given up by name.
-    if (!nested && !isReservedLease(leases.get(n))) {
-      try {
-        const root = realpathSync(laneDir(repo, n));
-        const own = findRepositories(root).find((folder) => !leadsToOwnRecord(root, folder));
-        if (own) nested = `it holds another repository (${relative(root, own)})`;
-      } catch (error) { nested = `it cannot be searched for repositories (${error.message})`; }
-    }
+    // No switch of `remove` deletes a lane with another repository in it.
+    let nested = heldRepositoryReason(laneDir(repo, n), leases.get(n));
     // Nor one whose own settings put its work tree elsewhere, or cannot be read.
     if (!nested && existsSync(join(laneDir(repo, n), '.git'))) {
       try { laneEnvWithoutOwnFilters(laneDir(repo, n), LANE_GIT_ENV); } catch { nested = 'its work tree is another folder, or its settings cannot be read'; }
@@ -5594,6 +5585,22 @@ function whyBorrowed(repo, laneNums) {
   }, { failed: found.ok ? null : found.reason });
 }
 
+/** Why removing the lane at `dir` would take another repository with it, or null. The one check of every removal:
+ *  `remove` and `trim` ask it when they judge a lane and again, under the lane's lock, before it is moved. A worktree
+ *  of the lane's own has its commits in the lane's git folder. A reserved `lease` is only removed when the lane's whole
+ *  contents were given up by name, so its folders are not searched. */
+function heldRepositoryReason(dir, lease) {
+  const state = nestedRepositoryState(dir, LANE_GIT_ENV);
+  const gone = existsSync(join(dir, '.git', 'HEAD')) && !existsSync(join(dir, '.git', 'index'));
+  const listed = nestedRepositoryReason(state) ?? (state === 'broken' || gone ? 'its index is damaged or missing' : null);
+  if (listed || isReservedLease(lease)) return listed;
+  try {
+    const root = realpathSync(dir);
+    const other = findRepositories(root).find((folder) => !leadsToOwnRecord(root, folder));
+    return other ? `it holds another repository (${relative(root, other)})` : null;
+  } catch (error) { return `it cannot be searched for repositories (${error.message})`; }
+}
+
 /** Lock the lanes, look again, and move those that nobody borrows from. A lane is locked by our own claim, which may
  *  replace the `expired` lease it was judged with, or by the live `lease` it already has (`remove` only). Our claims
  *  come off again from every lane that stays, also when something throws.
@@ -5613,7 +5620,9 @@ function moveUnborrowedToTrash(repo, picks, remoteShasBox = null) {
     trimTestBarrier('looked');
     for (const hold of held) {
       const { lane } = hold;
-      const stays = why(lane) || (remoteShasBox && newWorkIn(repo, lane, remoteShasBox))
+      const pick = picks.find((p) => p.lane === lane);
+      const holds = heldRepositoryReason(laneDir(repo, lane), pick.lease ?? pick.expired);
+      const stays = why(lane) || (holds && { kind: 'work', reason: holds }) || (remoteShasBox && newWorkIn(repo, lane, remoteShasBox))
         || (stillHeld(laneDir(repo, lane), hold) ? null : TRIM_REACQUIRED);
       const moved = stays ? { keep: stays } : moveClaimedLaneToTrash(repo, lane, hold);
       if (moved.keep) kept.set(lane, moved.keep);
@@ -5895,6 +5904,8 @@ function laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReas
   // A removal takes everything, not only what HEAD and the work tree show.
   const other = holdsOtherWork(repo, n, getRemoteShas);
   if (other) return { eligible: false, kind: 'work', reason: other };
+  const holds = heldRepositoryReason(dir, lease);
+  if (holds) return { eligible: false, kind: 'work', reason: holds };
   return {
     eligible: true,
     kind: 'ok',

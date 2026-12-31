@@ -535,7 +535,7 @@ const FETCH_STEERING_KEY_RE = /^((filter|hook)\..+|core\.gitproxy|gc\.recentobje
 
 /** What a lane's own settings may hold: what git writes when it clones and what the pool tools write, with a commit
  *  identity, branch tracking, submodule addresses and the lane's other remotes. */
-const LANE_OWN_KEY_RE = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath|commitgraph|sparsecheckout|sparsecheckoutcone)|index\.sparse|extensions\.(objectformat|worktreeconfig|refstorage)|gc\.auto|(fetch|transfer)\.unpacklimit|(user|branch)\..+|submodule\..+\.(url|active)|remote\.(?!origin\.).+\.[^.]+|remote\.origin\.(url|fetch|tagopt|prune|promisor|partialclonefilter|followremotehead|gh-resolved))$/is;
+const LANE_OWN_KEY_RE = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath|commitgraph|sparsecheckout|sparsecheckoutcone)|index\.sparse|extensions\.(objectformat|worktreeconfig|refstorage)|gc\.auto|(fetch|transfer)\.unpacklimit|user\..+|branch\..+\.(remote|merge|rebase|description)|submodule\..+\.(url|active)|remote\.(?!origin\.).+\.[^.]+|remote\.origin\.(url|fetch|tagopt|prune|promisor|partialclonefilter|followremotehead|gh-resolved))$/is;
 /** Settings that {@link hidingLaneSettings} judges. They stay in place, so that the lane keeps being refused. */
 const LANE_HIDING_KEY_RE = /^(core\.(worktree|excludesfile)|diff\.ignoresubmodules|submodule\..+\.ignore)$/is;
 
@@ -551,21 +551,30 @@ function ownSettings(listOutput) {
   return found;
 }
 
-/** Settings with which git refuses more than it does by itself, switched on. A lane keeps them. */
-const STRICTER_SWITCH_RE = /^((fetch|transfer|receive)\.fsckobjects|core\.protect(hfs|ntfs)|receive\.deny(nonfastforwards|deletes)|core\.safecrlf|merge\.verifysignatures)$/i;
-/** The same for settings that take a word: the word with which git refuses. */
+/** Settings with which git refuses, warns or keeps more than it does by itself, switched on. A lane keeps them. */
+const STRICTER_SWITCH_RE = /^((fetch|transfer|receive)\.fsckobjects|core\.(protect(hfs|ntfs)|safecrlf|fsyncobjectfiles|warnambiguousrefs)|receive\.deny(nonfastforwards|deletes)|merge\.verifysignatures|extensions\.preciousobjects|gc\.cruftpacks|clean\.requireforce|push\.useforceifincludes)$/i;
+/** The same for settings that take a word: the word with which git does so. */
 const STRICTER_WORDS = [[/^push\.default$/i, /^nothing$/], [/^(pull|merge)\.ff$/i, /^only$/], [/^((fetch|receive)\.)?fsck\.(?!skiplist$)[^.]+$/i, /^error$/i],
-  [/^receive\.deny(currentbranch|deletecurrent)$/i, /^(refuse|true|yes|on|1)$/i], [/^apply\.whitespace$/i, /^error(-all)?$/],
-  [/^receive\.maxinputsize$/i, /^[1-9]\d*[kmg]?$/i], [/^transfer\.credentialsinurl$/i, /^die$/], [/^core\.checkroundtripencoding$/i, /(^|[\s,])shift-jis($|[\s,])/i]];
+  [/^receive\.deny(currentbranch|deletecurrent)$/i, /^(refuse|true|yes|on|1)$/i], [/^apply\.whitespace$/i, /^(warn|error(-all)?)$/],
+  [/^receive\.maxinputsize$/i, /^[1-9]\d*[kmg]?$/i], [/^transfer\.credentialsinurl$/i, /^(warn|die)$/], [/^core\.checkroundtripencoding$/i, /\S/],
+  [/^core\.safecrlf$/i, /^warn$/i], [/^push\.recursesubmodules$/i, /^check$/], [/^rebase\.missingcommitscheck$/i, /^(warn|error)$/i],
+  // Never expire: nothing that git's clean-up could still give back is dropped.
+  [/^gc\.((.+\.)?reflogexpire(unreachable)?|pruneexpire|worktreepruneexpire|rerere(un)?resolved)$/is, /^(never|false)$/],
+  [/^(maintenance\.auto|fetch\.prune(tags)?)$/i, /^(false|no|off|0)$/i],
+  // Only a list that adds to what is flushed to disk; `none` and a `-` entry take away.
+  [/^core\.fsync$/i, /^(?![\s\S]*(^|[\s,])(-|none($|[\s,])))[\s\S]*\S/i], [/^core\.fsyncmethod$/i, /^fsync$/]];
 const isStricter = ({ key, value, bare }) => (STRICTER_SWITCH_RE.test(key) && (bare || /^(true|yes|on|[1-9]\d*)$/i.test(value)))
   || STRICTER_WORDS.some(([name, word]) => name.test(key) && word.test(value));
 
+/** A branch may track the pool's origin or the lane itself; another remote would be where a plain push goes. */
+const isForeignBranchRemote = ({ key, value }) => /^branch\..+\.remote$/is.test(key) && value !== 'origin' && value !== '.';
+
 /** The keys of a listing that do not belong in a lane's own settings. Git takes the last value of a key, so that one
- *  tells whether a key makes it stricter. */
+ *  tells whether a key makes it stricter, or which remote a branch names. */
 function foreignKeys(listOutput) {
   const last = new Map(ownSettings(listOutput).map((setting) => [setting.key, setting]));
-  return new Set([...last.values()].filter((setting) => !LANE_OWN_KEY_RE.test(setting.key) && !LANE_HIDING_KEY_RE.test(setting.key)
-    && !isStricter(setting)).map(({ key }) => key));
+  return new Set([...last.values()].filter((setting) => isForeignBranchRemote(setting)
+    || (!LANE_OWN_KEY_RE.test(setting.key) && !LANE_HIDING_KEY_RE.test(setting.key) && !isStricter(setting))).map(({ key }) => key));
 }
 
 /** A format of the refs that names a place, or that git does not write itself, can put them in another repository. */

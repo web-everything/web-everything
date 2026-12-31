@@ -3,7 +3,7 @@
  * for nested repositories goes; which settings do not belong in a lane. Real git in made-up repositories.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -51,9 +51,15 @@ describe('settings that do not belong in a lane', () => {
     'diff.external', 'checkout.defaultremote', 'remote.origin.pushurl'])('%s counts', (key) => {
     expect(namesLanePrograms(listed(key))).toBe(true);
   });
-  it.each(['remote.upstream.url', 'remote.upstream.fetch', 'remote.my.fork.url', 'branch.main.remote', 'user.email',
-    'remote.origin.url'])('%s does not', (key) => {
+  it.each(['remote.upstream.url', 'remote.upstream.fetch', 'remote.my.fork.url', 'branch.main.merge', 'branch.main.rebase',
+    'branch.main.description', 'branch.lane/x.y.merge', 'user.email', 'remote.origin.url'])('%s does not', (key) => {
     expect(namesLanePrograms(listed(key))).toBe(false);
+  });
+  it.each([['origin', false], ['.', false], ['upstream', true], ['https://example.invalid/x.git', true]])('a branch whose remote is %s counts: %s', (value, counts) => {
+    expect(namesLanePrograms(`local\0branch.main.remote\n${value}\0`)).toBe(counts);
+  });
+  it.each(['branch.main.pushremote', 'branch.main.mergeoptions'])('%s counts', (key) => {
+    expect(namesLanePrograms(listed(key))).toBe(true);
   });
 });
 
@@ -63,7 +69,20 @@ describe('settings with which git refuses more', () => {
     ['core.safecrlf', 'true'], ['merge.verifySignatures', 'true'], ['pull.ff', 'only'], ['merge.ff', 'only'], ['fsck.badDate', 'error'],
     ['fetch.fsck.badDate', 'error'], ['receive.fsck.badDate', 'error'], ['receive.denyCurrentBranch', 'refuse'],
     ['receive.denyDeleteCurrent', 'refuse'], ['apply.whitespace', 'error'],
-    ['receive.maxInputSize', '20m'], ['transfer.credentialsInUrl', 'die'], ['core.checkRoundtripEncoding', 'SHIFT-JIS, EUC-JP']];
+    ['receive.maxInputSize', '20m'], ['transfer.credentialsInUrl', 'die'], ['core.checkRoundtripEncoding', 'SHIFT-JIS, EUC-JP'],
+    ['core.checkRoundtripEncoding', 'EUC-JP'], ['core.safecrlf', 'warn'], ['apply.whitespace', 'warn'], ['transfer.credentialsInUrl', 'warn'],
+    ['extensions.preciousObjects', 'true'], ['gc.pruneExpire', 'never'], ['gc.worktreePruneExpire', 'never'], ['gc.reflogExpire', 'never'],
+    ['gc.reflogExpireUnreachable', 'false'], ['gc.refs/stash.reflogExpire', 'never'], ['gc.refs/remotes/*.reflogExpireUnreachable', 'never'],
+    ['gc.rerereResolved', 'never'], ['gc.rerereUnresolved', 'never'], ['gc.cruftPacks', 'true'], ['maintenance.auto', 'false'],
+    ['fetch.prune', 'false'], ['fetch.pruneTags', 'false'], ['core.fsync', 'all'], ['core.fsyncObjectFiles', 'true'], ['core.fsyncMethod', 'fsync'],
+    ['core.warnAmbiguousRefs', 'true'], ['clean.requireForce', 'true'], ['push.useForceIfIncludes', 'true'], ['push.recurseSubmodules', 'check'],
+    ['rebase.missingCommitsCheck', 'error']];
+  // A value of the same key with which git keeps less or says less; `false` where none is named.
+  const weaker = { 'push.default': 'current', 'apply.whitespace': 'nowarn', 'receive.maxInputSize': '0', 'transfer.credentialsInUrl': 'allow',
+    'core.checkRoundtripEncoding': '', 'gc.pruneExpire': 'now', 'gc.worktreePruneExpire': 'now', 'gc.reflogExpire': 'now', 'gc.reflogExpireUnreachable': '30.days',
+    'gc.refs/stash.reflogExpire': 'now', 'gc.refs/remotes/*.reflogExpireUnreachable': 'now', 'gc.rerereResolved': '0', 'gc.rerereUnresolved': '0',
+    'maintenance.auto': 'true', 'fetch.prune': 'true', 'fetch.pruneTags': 'true', 'core.fsync': 'none', 'core.fsyncMethod': 'writeout-only',
+    'push.recurseSubmodules': 'no', 'rebase.missingCommitsCheck': 'ignore' };
   const lane = () => {
     const dir = join(base, 'lane');
     git(['init', '--quiet', '--initial-branch=main', dir], base);
@@ -78,9 +97,8 @@ describe('settings with which git refuses more', () => {
     scrubRiskyLaneConfig(dir, { strict: true });
     expect(valuesOf(dir, key)).toBe(value);
   });
-  it.each([...kept.map(([key]) => [key, { 'push.default': 'current', 'apply.whitespace': 'nowarn', 'receive.maxInputSize': '0', 'transfer.credentialsInUrl': 'allow',
-    'core.checkRoundtripEncoding': 'EUC-JP' }[key] ?? (/fsck\./.test(key) ? 'ignore' : 'false')]),
-    ['fetch.fsck.skipList', 'error'], ['core.safecrlf', 'warn']])('%s = %s goes', (key, value) => {
+  it.each([...[...new Set(kept.map(([key]) => key))].map((key) => [key, weaker[key] ?? (/fsck\./.test(key) ? 'ignore' : 'false')]),
+    ['fetch.fsck.skipList', 'error'], ['core.fsync', 'all,-reference'], ['gc.packRefs', 'never']])('%s = %s goes', (key, value) => {
     const dir = lane();
     git(['config', key, value], dir);
     expect(namesLanePrograms(listing(dir))).toBe(true);
@@ -177,6 +195,83 @@ describe('a lane that cannot be read', () => {
     expect(report.preserved).toBe(false);
     expect(report.verdict).toBe('finished-needs-review');
     expect(report.reason).toContain('cannot be read');
+  });
+
+  /** Each way another repository can sit in lane 2, with a commit of its own; the lane reads clean except `loose`. */
+  const inner = (dir) => {
+    git(['init', '--quiet', '--initial-branch=main', dir], base);
+    commit(dir, 'only-here.txt');
+    return join(dir, 'only-here.txt');
+  };
+  const ignored = () => { writeFileSync(join(two, '.git', 'info', 'exclude'), 'tmp/\n'); mkdirSync(join(two, 'tmp'), { recursive: true }); };
+  const held = {
+    'in the index as a nested repository': () => {
+      const file = inner(join(two, 'sub'));
+      git(['add', 'sub'], two);
+      git([...who, 'commit', '--quiet', '-m', 'holds a repository'], two);
+      git(['push', '--quiet', 'origin', 'HEAD:main'], two);
+      git(['fetch', '--quiet', 'origin'], two);
+      return file;
+    },
+    loose: () => inner(join(two, 'loose')),
+    'under an ignored path': () => { ignored(); return inner(join(two, 'tmp', 'loose')); },
+    bare: () => {
+      ignored();
+      const bare = join(two, 'tmp', 'bare.git');
+      git(['clone', '--quiet', '--bare', originDir, bare], base);
+      return join(bare, 'HEAD');
+    },
+    'a worktree of another repository': () => {
+      ignored();
+      const other = join(base, 'other');
+      inner(other);
+      git(['worktree', 'add', '--quiet', '-b', 'side', join(two, 'tmp', 'tree')], other);
+      return join(two, 'tmp', 'tree', 'only-here.txt');
+    },
+  };
+
+  it.each([['remove', ['remove', '--lane=2']], ['trim', ['trim', '--max=1']]].flatMap(([command, args]) =>
+    Object.keys(held).map((kind) => [command, kind, args])))('%s keeps a lane that holds another repository: %s', (_command, kind, args) => {
+    const file = held[kind]();
+    const r = run(args);
+    expect(existsSync(file), r.text).toBe(true);
+    expect(existsSync(join(two, '.git')), r.text).toBe(true);
+  });
+
+  it('trim still removes a lane whose only other work tree is one of its own', () => {
+    git(['worktree', 'add', '--quiet', '--detach', join(two, '.claude', 'worktrees', 'mine')], two);
+    writeFileSync(join(two, '.git', 'info', 'exclude'), '.claude/\n');
+    const r = run(['trim', '--max=1']);
+    expect(existsSync(two), r.text).toBe(false);
+  });
+
+  it.each([['remove', ['remove', '--lane=2']], ['trim', ['trim', '--max=1']]])('%s keeps a lane that got a repository after it was judged', async (_name, args) => {
+    ignored();
+    const barrier = join(base, 'barrier');
+    const child = spawn('node', [POOL_SCRIPT, ...args, `--origin=${originDir}`, `--reference=${referenceDir}`, '--name=readpool', '--branch=main', '--no-install'],
+      { cwd: referenceDir, env: { ...env, LANE_POOL_TRIM_TEST_BARRIER: barrier }, stdio: 'ignore' });
+    const done = new Promise((settle) => child.on('close', settle));
+    await vi.waitFor(() => expect(existsSync(`${barrier}.ready`)).toBe(true), { timeout: 25_000, interval: 50 });
+    const file = inner(join(two, 'tmp', 'late'));
+    writeFileSync(`${barrier}.go`, '');
+    await done;
+    expect(existsSync(file)).toBe(true);
+  }, 60_000);
+
+  // A reset writes the branch's remote itself; a hand-out without one does not.
+  it.each([
+    ['branch.main.pushRemote', 'evil', []],
+    ['branch.main.remote', 'evil', ['--no-reset']],
+    ['remote.pushDefault', 'evil', []],
+    ['remote.origin.pushurl', 'https://evil.invalid/x.git', []],
+  ])('after acquire a plain push goes to the pool, with %s left in the lane', (key, value, extra) => {
+    git(['config', 'remote.evil.url', 'https://evil.invalid/x.git'], two);
+    git(['config', key, value], two);
+    const r = run(['acquire', '--lane=2', '--session=second', ...extra]);
+    expect(r.code, r.text).toBe(0);
+    commit(two, 'pushed-by-the-holder.txt');
+    git(['-c', 'push.default=current', 'push', '--quiet'], two);
+    expect(git(['--git-dir', originDir, 'rev-parse', 'main'], base)).toBe(git(['rev-parse', 'HEAD'], two));
   });
 
   it('stays out of the automatic passes when it was kept and can no longer be read', () => {

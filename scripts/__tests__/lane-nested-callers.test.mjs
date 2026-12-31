@@ -94,7 +94,8 @@ describe('a changed file inside a nested repository', () => {
     expect(read()).toEqual({ head: git(['rev-parse', 'HEAD'], tool), paths: '', dirty: true });
   });
 
-  it.each([['its own mode', false], ['an unusual mode beside an ordinary one', true]])('keeps the nested path in what a lease is seen to work on: %s', (_, unusual) => {
+  /** A pool of one acquired lane: its folder, and what the collector prints for the pool. */
+  const leasedLane = () => {
     const origin = join(base, 'origin.git');
     const reference = join(base, 'reference');
     git(['init', '--quiet', '--bare', '--initial-branch=main', origin]);
@@ -111,11 +112,23 @@ describe('a changed file inside a nested repository', () => {
     run('scripts/lane-pool.mjs', ['provision', '--count=1', ...pool]);
     run('scripts/lane-pool.mjs', ['acquire', '--lane=1', ...pool]);
     const lane = join(base, 'pool', 'nested-callers', 'lane-1');
+    return { lane, collect: () => run('scripts/readiness/scope-lease-collect.mjs', ['--json']) };
+  };
+
+  it('keeps an unreadable index in what a lease is seen to work on', () => {
+    const { lane, collect } = leasedLane();
+    expect(collect()).not.toContain('.git/index');
+    writeFileSync(join(lane, '.git', 'index'), 'not an index');
+    expect(collect()).toContain('.git/index');
+  });
+
+  it.each([['its own mode', false], ['an unusual mode beside an ordinary one', true]])('keeps the nested path in what a lease is seen to work on: %s', (_, unusual) => {
+    const { lane, collect } = leasedLane();
     // The nested repository is on main already: only what changed inside it is this lane's own.
     if (unusual) nestThenEdit(lane, 'aside');
     nestThenEdit(lane, 'inner', () => git(['push', '--quiet', 'origin', 'HEAD:main'], lane));
     git(['fetch', '--quiet', 'origin'], lane);
     if (unusual) unusualMode(lane, 'inner');
-    expect(run('scripts/readiness/scope-lease-collect.mjs', ['--json'])).toContain('inner');
+    expect(collect()).toContain('inner');
   });
 });

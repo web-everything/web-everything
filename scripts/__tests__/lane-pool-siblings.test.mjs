@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import foreignGitDirBreak from '../conveyor/soak/breaks/pool-clone-foreign-git-dir.mjs';
@@ -190,6 +190,30 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(existsSync(join(poolRoot, 'web-everything', 'lane-1', '.git'))).toBe(true);
     // No partial/broken clone left behind.
     expect(existsSync(join(poolRoot, 'web-everything', 'frontierui'))).toBe(false);
+  });
+
+  it('reads a relative sibling origin from its primary checkout, whatever folder calls', () => {
+    const fui = makeSiblingPrimary('frontierui', { withBuildTools: false });
+    makeSiblingPrimary('plateau-app', { withBuildTools: false });
+    git(['remote', 'set-url', 'origin', '../frontierui-origin.git'], fui.checkout);
+    const elsewhere = join(base, 'a', 'b');
+    mkdirSync(elsewhere, { recursive: true });
+    const from = (command, ...args) => spawnSync('node', [SCRIPT, command, ...args, `--reference=${referenceDir}`, '--name=web-everything',
+      '--branch=main', '--no-install', `--origin=${originDir}`], { encoding: 'utf8', cwd: elsewhere, env: { ...process.env, LANE_POOL_ROOT: poolRoot } });
+    const sibling = join(poolRoot, 'web-everything', 'frontierui');
+
+    const first = from('provision', '--count=1');
+    expect(first.status, first.stderr).toBe(0);
+    expect(existsSync(join(sibling, '.git')), first.stderr).toBe(true);
+
+    writeFileSync(join(fui.checkout, 'file.txt'), 'v2\n');
+    git(['add', 'file.txt'], fui.checkout);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'v2'], fui.checkout);
+    git(['push', '--quiet', 'origin', 'main'], fui.checkout);
+    const second = from('refresh', '--lane=1');
+    expect(second.status, second.stderr).toBe(0);
+    expect(git(['rev-parse', 'HEAD'], sibling), second.stderr).toBe(git(['rev-parse', 'HEAD'], fui.checkout));
+    expect(realpathSync(resolve(sibling, git(['config', 'remote.origin.url'], sibling)))).toBe(realpathSync(fui.originBare));
   });
 
   it('deletes nothing in a folder a sibling is pointed at once its reset has run', () => {

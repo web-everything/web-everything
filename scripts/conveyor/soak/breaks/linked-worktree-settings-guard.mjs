@@ -66,6 +66,8 @@ export default {
             readRemovalLease: () => null, isReservedLease: () => false, laneHoldRefuses: () => null,
             damagedRefs: () => null, effectiveDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
             unseenContent: () => null, stoppedOperation: () => null, HIDING_SETTING: 'unsafe lane settings',
+            // The fixture holds no other repository; that search is proven with real Git elsewhere.
+            heldRepositoryReason: () => null,
           };
           context.laneConfigListing = runInNewContext(`(${listingSource})`, context);
           for (const name of ['laneMayHideWork', 'worktreeHoldsWork', 'holdsOtherWork', entry]) {

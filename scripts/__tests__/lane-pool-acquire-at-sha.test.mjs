@@ -436,4 +436,22 @@ describe('acquire at an exact pushed branch tip', () => {
     expect(git(['rev-parse', 'HEAD'], lane)).toBe(moved ? before : main);
     if (!moved) expect(git(['symbolic-ref', '--short', 'HEAD'], lane)).toBe('main');
   });
+  it('writes the pool address back before it reaps a dead pinned lease', () => {
+    mkdirSync(join(reference, 'backlog'));
+    writeFileSync(join(reference, 'backlog', '123-item.md'), '---\nstatus: resolved\n---\n');
+    git(['add', 'backlog']); git(['commit', '-m', 'resolved item']);
+    git(['push', '--quiet', 'origin', 'HEAD:main']);
+    expect(acquire(tip, ['--session=conveyor-123']).status).toBe(0);
+    const expired = { ...JSON.parse(readFileSync(lease(), 'utf8')), acquiredAt: '2000-01-01T00:00:00Z', ttlMinutes: 1 };
+    writeFileSync(lease(), JSON.stringify(expired));
+    const other = join(root, 'other.git');
+    git(['clone', '--quiet', '--bare', origin, other], root);
+    git(['config', 'remote.origin.url', other], lane);
+    const env = gitShim('');
+    writeFileSync(join(root, 'shim-bin', 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const r = run('list', ['--acquirable', '--json'], { ...env, TEST_REAP: '1' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(lease()), r.stderr).toBe(false);
+    expect(git(['config', 'remote.origin.url'], lane)).toBe(origin);
+  });
 });
