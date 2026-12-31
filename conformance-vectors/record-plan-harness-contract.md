@@ -1,12 +1,12 @@
 # Record Plan: how to grade an implementation
 
-Suite: `record-plan.vectors.ts`, rules PL-1 to PL-14 of the Record Plan page, with RV-1 to RV-18 and RS-1 to RS-4 of
+Suite: `record-plan.vectors.ts`, rules PL-1 to PL-17 of the Record Plan page, with RV-1 to RV-18 and RS-1 to RS-4 of
 the Record Table page; the table at the end says which have a case. A case asks only for what a reader, a developer or a
 page can observe, and for the `data-` names that the pages give. It never asks for class names or a markup shape.
 
 ## Steps
 
-- `render`: build one plan with `attributes` (attribute name to text) and `properties` (the lists), all set before the
+- `render`: build one plan with `attributes` (attribute name to text) and `properties` (the lists, `kinds` among them), all set before the
   element is connected, and wait until it is drawn. The page's language is `en`. The page is served over `https` from
   `https://app.example/list`, and no request has to reach another site. `width` is the width of the box in CSS pixels,
   and of the window when it is 360 or less. `readerZone` is the reader's time zone, `UTC` when a case names none. With
@@ -37,6 +37,8 @@ A "step" is what the part writes for one record in its list, and a "list per ste
 in the order shown, an inner step after the step it stands in. A step is seen when a reader can reach it by scrolling
 alone, with nothing pressed: an inner step of a closed step is not. Where a row speaks of the steps seen, a driver reads
 what is drawn, not what the part says of itself. A "track" is the drawing area of a step, and a "bar" is what is drawn there for its planned or its real times.
+The "bar of actions" of a step is a second drawing for its kinds of action, and its parts are "pieces"; where a row says
+"bar" or "drawing", it does not mean these. The "legend" is what names the colours and signs of the drawings.
 A step is named in a drawing list by its `data-record`, and such a list is in the order of the steps shown. A "place" is
 a horizontal position on the time scale, as a share of the width of the track: `0` at its start, `1` at its end. A
 place within 0.01 of the expected one is returned as that one (PL-2), else rounded to two decimals. A moment is written
@@ -152,9 +154,28 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `backStops` | with the page as the case's steps left it, press `Shift` with `Tab` from after the part until the focus has left it: per stop, `[step, covered]`, the `data-record` of the step and whether any of what has the focus is hidden by something drawn over it |
 | `beforeStayed` | whether every step shown before the one last pressed stands, in the page, where it stood before that press, within 1 CSS pixel |
 | `focusIs` | what has the focus: `link` (a step's link), `button` (a step's button), `part` or `other` |
+| `actionsSaid` | per step, what its words say of actions, one entry `[kind, time, at least, source, words]` for each action or sum they state; an empty list when they say nothing of actions. `kind` is the label as written, or `other` for words that say another kind. `time` is a number of minutes, `unknown` or `unreadable` as said, or `null` where the page's words stand in place of it. `at least` is whether the time is said to be at least that. `source` is `estimated`, `measured`, `earlier` or `null`. `words` is the page's text as written, or `null`. Where the words give each action one by one, one entry for each, in the order said (and no sums beside them); where they give sums by kind, one entry for each kind, sorted as `kinds` lists them, another kind last. A count of actions of unknown time is not returned |
+| `innerSumsSaid` | per step, whether its words say that its actions are sums over the steps inside it |
+| `actionPieces` | per piece, `[step, kind, place of its start, place of its end]`, step by step and from the start of the track. `kind` is the label of the legend entry whose colour and second sign the piece shows (a narrow piece has its colour alone), or `unknown` for the piece of unknown time, whose end is `null`. A place is a share of the track; one within 0.01 of the expected one is returned as that one. In a step whose pieces fill the track, add to that 0.01 the length of 2 CSS pixels for each piece that is widened to be seen, and the length of the piece of unknown time |
+| `actionsBelow` | whether in every step that has both, the bar of actions stands below the bars of times |
+| `actionsThinner` | whether every bar of actions is less high than the planned bar |
+| `piecesSeen` | whether every piece is at least 2 CSS pixels wide |
+| `piecesInside` | whether every piece lies wholly inside its track |
+| `actionMarks` | how many marks of days, hours, now, earliest or latest stand on bars of actions |
+| `actionBarHidden` | whether assistive technology gets nothing from the bars of actions |
+| `unknownAlike` | whether every piece of unknown time is as long as every other, within 1 CSS pixel |
+| `unknownLook` | how the pieces of unknown time look with colours taken away: `not known` (the sign that a Color Key gives a value that is not known, its CK-4), `pattern` (one of the patterns of CK-3), `plain` or `null` when none is drawn |
+| `legendKinds` | the kinds that the legend names, as written, in its order |
+| `legendSigns` | per kind in the legend, `[label, sign]`: the second sign on its sample, `pattern` for a pattern of CK-3, else the number or the page's own sign as written |
+| `legendOutlined` | the labels of the kinds whose sample in the legend, and whose pieces at least 12 CSS pixels wide, are drawn as an outline, as waiting is |
+| `pieceSigns` | per piece of a kind at least 12 CSS pixels wide, `[step, label, sign]`, the sign as for `legendSigns` |
+| `kindsApart` | whether every two kinds in the legend look unlike with colours taken away, by outline or fill, pattern, number or own sign |
+| `legendGroups` | how many groups with a heading of their own the legend has |
+| `saysHowMuch` | whether visible words say that the bar of actions shows how much and not when |
+| `saysUnknownLength` | whether visible words say that the length of the piece of unknown time says nothing |
 | `tabOrder` | each stop of `Tab` from before the part until the focus has left it, as `[step, kind]`, `kind` being `link` or `button`. Where one step has both, its link is given first, whichever comes first |
 
-**Web only:** `noElement`, `rowPlaces`, `markPlaces`, `tonesMarked`, `piecesHeld`, `foreignPieces`, `missingOn`,
+**Web only:** `actionBarHidden`, `noElement`, `rowPlaces`, `markPlaces`, `tonesMarked`, `piecesHeld`, `foreignPieces`, `missingOn`,
 `linkTargets`, `tabStops`, `tabOrder`, `backStops`, `readPlaces`, `setInFault`, `openedRead`, `pageList`,
 `openedIsPageList`, `events`, `aroundEvents`, `warned`, `warnings`, `sideways`. A case with a key that a driver on another platform cannot
 read is reported as incomplete, with the name of each such key, and never as passed.
@@ -173,6 +194,11 @@ dropped, what becomes of `opened` for two steps with one key, whether a finished
 planned end of the step around it needs a look, whether a dropped or left out inner step with a tone does, which outer
 end counts for a step two levels down that ends after one of them and not after the other, whether a step with only an
 estimate says that planned times are missing, and whether it says that a bar shows no hours.
+
+Of actions, no case asks either: how long the piece of unknown time is, how a sum counts the actions of unknown time,
+whether an open step also gives sums, whether the legend names a kind that only closed steps draw, or one of which no
+time is known, the heading of a legend that has one group only, and which number or pattern a narrow piece has: it is
+drawn in its colour alone, and the words carry the kind.
 
 ## Faulty samples
 
@@ -694,6 +720,258 @@ pass every case for which it has no line.
 | takes the tab key into closed steps | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | moves the steps above when one opens | `open/a-press-opens` | `beforeStayed` |
 | moves the steps above when one opens | `open/a-press-on-a-later-step-moves-nothing-above-it` | `beforeStayed` |
+| keeps steps outside the window | `actions/a-left-out-step-does-not-count` | `rowPlaces` `leftOut` `actionPieces` `legendKinds` |
+| says nothing of steps it left out | `actions/a-left-out-step-does-not-count` | `leftOut` |
+| draws each step on its own scale | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `before` |
+| swaps the bounds of a backwards window | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `drawing` `planBars` |
+| hides the list when the window cannot be used | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `actionPieces` `legendKinds` |
+| counts steps outside a window it cannot use | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `actionPieces` `legendKinds` |
+| leaves waiting out of the words | `actions/work-stays-apart` | `workSaid` |
+| reads any length it is given | `actions/a-time-that-cannot-be-read` | `actionsSaid` `actionPieces` `warned` |
+| says nothing to the developer | `actions/own-signs-that-cannot-be-used` | `warned` |
+| says nothing to the developer | `actions/two-entries-of-one-kind` | `warned` |
+| says nothing to the developer | `actions/a-kind-without-a-label` | `warned` |
+| says nothing to the developer | `actions/a-kind-label-hidden-by-reason` | `warned` |
+| says nothing to the developer | `actions/a-kind-label-with-hidden-true` | `warned` |
+| says nothing to the developer | `actions/actions-without-kinds` | `warned` |
+| says nothing to the developer | `actions/an-unknown-source-word` | `warned` |
+| says nothing to the developer | `actions/a-time-that-cannot-be-read` | `warned` |
+| says nothing to the developer | `actions/an-entry-that-is-not-a-list` | `warned` |
+| keeps the old now | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `drawing` `planBars` |
+| puts each mark on the first step only | `actions/work-and-waiting` | `nowAt` `latestAt` |
+| scrolls sideways when narrow | `actions/a-long-wait-beside-minutes-at-360` | `sideways` |
+| keeps a hidden name in a tooltip | `actions/a-hidden-name-keeps-its-actions` | `nowhere` |
+| flattens every step below the first level | `actions/sums-of-inner-steps-at-two-depths` | `rowPlaces` `actionsSaid` `innerSumsSaid` `actionPieces` |
+| opens every step at first | `actions/work-and-waiting` | `buttonStates` |
+| opens every step at first | `actions/a-kind-without-a-label` | `actionsSaid` |
+| opens every step at first | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
+| opens every step at first | `actions/a-kind-label-with-hidden-true` | `actionsSaid` |
+| opens every step at first | `actions/actions-without-kinds` | `actionsSaid` `buttonStates` |
+| opens every step at first | `actions/markup-stays-text` | `text` |
+| opens every step at first | `actions/a-time-that-cannot-be-read` | `actionsSaid` |
+| opens every step at first | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| opens every step at first | `actions/words-without-a-time-make-a-sum-at-least` | `actionsSaid` |
+| opens every step at first | `actions/two-of-one-kind-in-one-step` | `actionsSaid` |
+| opens every step at first | `actions/one-measure-and-opening-moves-nothing` | `before` `actionPieces` |
+| opens every step at first | `actions/sums-of-inner-steps-at-two-depths` | `before` `rowPlaces` `actionsSaid` `innerSumsSaid` `actionPieces` |
+| opens every step at first | `actions/own-actions-win-over-inner-ones` | `actionsSaid` `innerSumsSaid` `actionPieces` `legendKinds` |
+| opens every step at first | `actions/closed-says-sums-and-open-one-by-one` | `before` `actionsSaid` `events` |
+| opens every step at first | `actions/a-button-from-two-actions` | `buttonStates` |
+| opens nothing on a press | `actions/one-measure-and-opening-moves-nothing` | `actionPieces` |
+| opens nothing on a press | `actions/sums-of-inner-steps-at-two-depths` | `rowPlaces` `actionsSaid` `innerSumsSaid` `actionPieces` |
+| opens nothing on a press | `actions/closed-says-sums-and-open-one-by-one` | `actionsSaid` `events` |
+| ignores what the page sets as opened | `actions/a-kind-without-a-label` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/a-kind-label-with-hidden-true` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/actions-without-kinds` | `actionsSaid` `buttonStates` |
+| ignores what the page sets as opened | `actions/markup-stays-text` | `text` |
+| ignores what the page sets as opened | `actions/a-time-that-cannot-be-read` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/two-of-one-kind-in-one-step` | `actionsSaid` |
+| sends no event | `actions/closed-says-sums-and-open-one-by-one` | `events` |
+| sends each press twice | `actions/closed-says-sums-and-open-one-by-one` | `events` |
+| sends the old state with a press | `actions/closed-says-sums-and-open-one-by-one` | `events` |
+| says closed of every button | `actions/actions-without-kinds` | `buttonStates` |
+| gives every button the same name | `actions/a-button-from-two-actions` | `buttonNames` |
+| names the button by a hidden name | `actions/a-hidden-name-keeps-its-actions` | `nowhere` |
+| gives a button to every step | `actions/work-and-waiting` | `buttonStates` |
+| gives a button to every step | `actions/a-button-from-two-actions` | `buttonStates` `buttonNames` |
+| says a kind it does not know by its word | `actions/a-kind-without-a-label` | `actionsSaid` `nowhere` |
+| says a kind it does not know by its word | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` `nowhere` |
+| says a kind it does not know by its word | `actions/a-kind-label-with-hidden-true` | `actionsSaid` `nowhere` |
+| says a kind it does not know by its word | `actions/actions-without-kinds` | `actionsSaid` `nowhere` |
+| says nothing of a kind it does not know | `actions/actions-without-kinds` | `warned` |
+| takes the second of two entries of one kind | `actions/two-entries-of-one-kind` | `legendKinds` `legendSigns` `nowhere` |
+| says nothing of two entries of one kind | `actions/two-entries-of-one-kind` | `warned` |
+| names a kind with no label by its word | `actions/a-kind-without-a-label` | `actionsSaid` `legendKinds` `actionPieces` `nowhere` |
+| names a kind with no label by its word | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` `legendKinds` `actionPieces` `nowhere` |
+| names a kind with no label by its word | `actions/a-kind-label-with-hidden-true` | `actionsSaid` `legendKinds` `actionPieces` `nowhere` |
+| shows a kind label that was to be hidden | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` `legendKinds` `actionPieces` `nowhere` `warned` |
+| shows a kind label that was to be hidden | `actions/a-kind-label-with-hidden-true` | `actionsSaid` `legendKinds` `actionPieces` `nowhere` `warned` |
+| hides a kind only where the reason is the word hidden | `actions/a-kind-label-with-hidden-true` | `actionsSaid` `legendKinds` `actionPieces` `nowhere` `warned` |
+| keeps the sign of a hidden kind | `actions/a-kind-label-hidden-by-reason` | `nowhere` |
+| keeps the sign of a hidden kind | `actions/a-kind-label-with-hidden-true` | `nowhere` |
+| reads a kind label as markup | `actions/markup-stays-text` | `noElement` `text` |
+| reads the words of an action as markup | `actions/markup-stays-text` | `noElement` `text` |
+| names every kind of the page in the legend | `actions/work-and-waiting` | `legendKinds` `legendSigns` `legendOutlined` |
+| names every kind of the page in the legend | `actions/two-kinds-of-waiting` | `legendSigns` |
+| names every kind of the page in the legend | `actions/a-kind-without-a-label` | `legendKinds` |
+| names every kind of the page in the legend | `actions/a-kind-label-hidden-by-reason` | `legendKinds` |
+| names every kind of the page in the legend | `actions/a-kind-label-with-hidden-true` | `legendKinds` |
+| names every kind of the page in the legend | `actions/the-legend-takes-the-order-of-the-kinds` | `legendKinds` `legendSigns` `nowhere` |
+| names every kind of the page in the legend | `actions/a-time-of-nothing` | `legendKinds` |
+| names every kind of the page in the legend | `actions/no-actions-says-nothing` | `before` |
+| names every kind of the page in the legend | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `legendKinds` |
+| names every kind of the page in the legend | `actions/own-actions-win-over-inner-ones` | `legendKinds` |
+| names every kind of the page in the legend | `actions/a-left-out-step-does-not-count` | `legendKinds` |
+| orders the legend as the steps come | `actions/the-legend-takes-the-order-of-the-kinds` | `legendKinds` `legendSigns` |
+| keeps the legend in one group | `actions/work-and-waiting` | `legendGroups` |
+| hatches a waiting kind | `actions/work-and-waiting` | `legendSigns` `legendOutlined` `pieceSigns` |
+| hatches a waiting kind | `actions/two-kinds-of-waiting` | `legendSigns` `legendOutlined` `pieceSigns` |
+| hatches a waiting kind | `actions/an-own-sign-on-work-and-on-waiting` | `legendOutlined` |
+| hatches a waiting kind | `actions/own-signs-that-cannot-be-used` | `legendSigns` |
+| hatches a waiting kind | `actions/a-long-wait-beside-minutes-at-360` | `pieceSigns` |
+| fills a waiting kind like work | `actions/work-and-waiting` | `legendOutlined` |
+| fills a waiting kind like work | `actions/two-kinds-of-waiting` | `legendOutlined` |
+| fills a waiting kind like work | `actions/an-own-sign-on-work-and-on-waiting` | `legendOutlined` |
+| numbers a kind of work before the ninth | `actions/work-and-waiting` | `legendSigns` `pieceSigns` |
+| numbers a kind of work before the ninth | `actions/nine-kinds` | `legendSigns` `pieceSigns` |
+| numbers a kind of work before the ninth | `actions/own-signs-that-cannot-be-used` | `legendSigns` |
+| numbers a kind of work before the ninth | `actions/two-entries-of-one-kind` | `legendSigns` |
+| numbers a kind of work before the ninth | `actions/the-legend-takes-the-order-of-the-kinds` | `legendSigns` |
+| gives the ninth kind a pattern again | `actions/nine-kinds` | `legendSigns` `pieceSigns` `kindsApart` |
+| gives every waiting kind the same sign | `actions/work-and-waiting` | `legendSigns` `pieceSigns` |
+| gives every waiting kind the same sign | `actions/two-kinds-of-waiting` | `legendSigns` `pieceSigns` `kindsApart` |
+| gives every waiting kind the same sign | `actions/own-signs-that-cannot-be-used` | `legendSigns` `kindsApart` |
+| gives every waiting kind the same sign | `actions/a-long-wait-beside-minutes-at-360` | `pieceSigns` |
+| leaves out own signs | `actions/an-own-sign-on-work-and-on-waiting` | `legendSigns` `pieceSigns` |
+| takes own signs on work only | `actions/an-own-sign-on-work-and-on-waiting` | `legendSigns` `pieceSigns` |
+| uses an own sign of any length | `actions/own-signs-that-cannot-be-used` | `legendSigns` |
+| uses one own sign for two kinds | `actions/own-signs-that-cannot-be-used` | `legendSigns` `kindsApart` |
+| says nothing of actions | `actions/work-and-waiting` | `actionsSaid` |
+| says nothing of actions | `actions/a-kind-without-a-label` | `actionsSaid` |
+| says nothing of actions | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
+| says nothing of actions | `actions/a-kind-label-with-hidden-true` | `actionsSaid` |
+| says nothing of actions | `actions/actions-without-kinds` | `actionsSaid` |
+| says nothing of actions | `actions/markup-stays-text` | `text` |
+| says nothing of actions | `actions/each-source` | `actionsSaid` |
+| says nothing of actions | `actions/an-unknown-source-word` | `actionsSaid` |
+| says nothing of actions | `actions/a-time-that-cannot-be-read` | `actionsSaid` |
+| says nothing of actions | `actions/no-time-on-work-and-on-waiting` | `actionsSaid` |
+| says nothing of actions | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| says nothing of actions | `actions/words-without-a-time-make-a-sum-at-least` | `actionsSaid` |
+| says nothing of actions | `actions/a-time-of-nothing` | `actionsSaid` |
+| says nothing of actions | `actions/an-entry-that-is-not-a-list` | `actionsSaid` |
+| says nothing of actions | `actions/two-of-one-kind-in-one-step` | `actionsSaid` |
+| says nothing of actions | `actions/no-actions-says-nothing` | `before` |
+| says nothing of actions | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` `innerSumsSaid` |
+| says nothing of actions | `actions/own-actions-win-over-inner-ones` | `actionsSaid` |
+| says nothing of actions | `actions/closed-says-sums-and-open-one-by-one` | `before` `actionsSaid` |
+| says nothing of actions | `actions/a-button-from-two-actions` | `actionsSaid` |
+| says nothing of actions | `actions/work-stays-apart` | `actionsSaid` |
+| says nothing of actions | `actions/a-hidden-name-keeps-its-actions` | `actionsSaid` |
+| draws no bar of actions | `actions/work-and-waiting` | `actionPieces` `legendKinds` `legendSigns` `legendOutlined` `pieceSigns` `legendGroups` `saysHowMuch` |
+| draws no bar of actions | `actions/two-kinds-of-waiting` | `legendSigns` `legendOutlined` `pieceSigns` |
+| draws no bar of actions | `actions/nine-kinds` | `legendKinds` `legendSigns` `pieceSigns` |
+| draws no bar of actions | `actions/an-own-sign-on-work-and-on-waiting` | `legendSigns` `legendOutlined` `pieceSigns` |
+| draws no bar of actions | `actions/own-signs-that-cannot-be-used` | `legendSigns` |
+| draws no bar of actions | `actions/two-entries-of-one-kind` | `legendKinds` `legendSigns` |
+| draws no bar of actions | `actions/a-kind-without-a-label` | `legendKinds` `actionPieces` |
+| draws no bar of actions | `actions/a-kind-label-hidden-by-reason` | `legendKinds` `actionPieces` |
+| draws no bar of actions | `actions/a-kind-label-with-hidden-true` | `legendKinds` `actionPieces` |
+| draws no bar of actions | `actions/the-legend-takes-the-order-of-the-kinds` | `legendKinds` `legendSigns` |
+| draws no bar of actions | `actions/a-time-that-cannot-be-read` | `actionPieces` |
+| draws no bar of actions | `actions/no-time-on-work-and-on-waiting` | `actionPieces` `saysUnknownLength` `unknownLook` |
+| draws no bar of actions | `actions/words-in-place-of-the-length` | `actionPieces` |
+| draws no bar of actions | `actions/words-without-a-time-make-a-sum-at-least` | `actionPieces` |
+| draws no bar of actions | `actions/a-time-of-nothing` | `actionPieces` `legendKinds` |
+| draws no bar of actions | `actions/an-entry-that-is-not-a-list` | `actionPieces` |
+| draws no bar of actions | `actions/two-of-one-kind-in-one-step` | `actionPieces` |
+| draws no bar of actions | `actions/no-actions-says-nothing` | `before` |
+| draws no bar of actions | `actions/one-measure-and-opening-moves-nothing` | `before` `actionPieces` |
+| draws no bar of actions | `actions/a-long-wait-beside-minutes-at-360` | `pieceSigns` `actionPieces` |
+| draws no bar of actions | `actions/unknown-pieces-are-alike` | `actionPieces` `unknownLook` `saysUnknownLength` |
+| draws no bar of actions | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `before` `actionPieces` `legendKinds` |
+| draws no bar of actions | `actions/sums-of-inner-steps-at-two-depths` | `actionPieces` |
+| draws no bar of actions | `actions/own-actions-win-over-inner-ones` | `actionPieces` `legendKinds` |
+| draws no bar of actions | `actions/a-hidden-name-keeps-its-actions` | `actionPieces` |
+| draws no bar of actions | `actions/a-left-out-step-does-not-count` | `actionPieces` `legendKinds` |
+| says an action without a time as zero | `actions/actions-without-kinds` | `actionsSaid` |
+| says an action without a time as zero | `actions/no-time-on-work-and-on-waiting` | `actionsSaid` `actionPieces` `saysUnknownLength` `unknownLook` |
+| says an action without a time as zero | `actions/words-in-place-of-the-length` | `actionPieces` |
+| says an action without a time as zero | `actions/words-without-a-time-make-a-sum-at-least` | `actionsSaid` `actionPieces` |
+| says an action without a time as zero | `actions/unknown-pieces-are-alike` | `actionPieces` `unknownLook` `saysUnknownLength` |
+| says an action without a time as zero | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` `actionPieces` |
+| says an action without a time as zero | `actions/closed-says-sums-and-open-one-by-one` | `before` `actionsSaid` |
+| shows an unreadable action time as not known | `actions/a-time-that-cannot-be-read` | `actionsSaid` |
+| says unknown beside the words of the page | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| writes the length beside the words of the page | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| leaves the words of the page out of actions | `actions/markup-stays-text` | `text` |
+| leaves the words of the page out of actions | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| leaves out where an action time comes from | `actions/each-source` | `actionsSaid` |
+| leaves out where an action time comes from | `actions/closed-says-sums-and-open-one-by-one` | `before` `actionsSaid` |
+| shows an unknown source of an action | `actions/an-unknown-source-word` | `actionsSaid` |
+| draws a piece for no time | `actions/a-time-of-nothing` | `actionPieces` `legendKinds` |
+| leaves an action of no time out of the words | `actions/a-time-of-nothing` | `actionsSaid` |
+| reads an action that is not in a list | `actions/an-entry-that-is-not-a-list` | `actionsSaid` `actionPieces` |
+| says nothing of actions that are not a list | `actions/an-entry-that-is-not-a-list` | `warned` |
+| draws one piece per action | `actions/two-of-one-kind-in-one-step` | `actionPieces` |
+| draws one piece per action | `actions/sums-of-inner-steps-at-two-depths` | `actionPieces` |
+| draws one piece per action | `actions/own-actions-win-over-inner-ones` | `actionPieces` |
+| says sums in an open step | `actions/a-kind-without-a-label` | `actionsSaid` |
+| says sums in an open step | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
+| says sums in an open step | `actions/a-kind-label-with-hidden-true` | `actionsSaid` |
+| says sums in an open step | `actions/actions-without-kinds` | `actionsSaid` |
+| says sums in an open step | `actions/markup-stays-text` | `text` |
+| says sums in an open step | `actions/a-time-that-cannot-be-read` | `actionsSaid` |
+| says sums in an open step | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| says sums in an open step | `actions/two-of-one-kind-in-one-step` | `actionsSaid` |
+| says sums in an open step | `actions/closed-says-sums-and-open-one-by-one` | `actionsSaid` |
+| says every action in a closed step | `actions/words-without-a-time-make-a-sum-at-least` | `actionsSaid` |
+| says every action in a closed step | `actions/own-actions-win-over-inner-ones` | `actionsSaid` |
+| says every action in a closed step | `actions/closed-says-sums-and-open-one-by-one` | `before` |
+| sorts the actions of an open step by kind | `actions/a-kind-without-a-label` | `actionsSaid` |
+| sorts the actions of an open step by kind | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
+| sorts the actions of an open step by kind | `actions/a-kind-label-with-hidden-true` | `actionsSaid` |
+| sorts the actions of an open step by kind | `actions/two-of-one-kind-in-one-step` | `actionsSaid` |
+| sorts the actions of an open step by kind | `actions/closed-says-sums-and-open-one-by-one` | `actionsSaid` |
+| draws the pieces in the order of the actions | `actions/two-of-one-kind-in-one-step` | `actionPieces` |
+| measures each bar of actions by its own step | `actions/work-and-waiting` | `actionPieces` |
+| measures each bar of actions by its own step | `actions/one-measure-and-opening-moves-nothing` | `before` `actionPieces` |
+| measures each bar of actions by its own step | `actions/a-long-wait-beside-minutes-at-360` | `pieceSigns` `actionPieces` |
+| measures each bar of actions by its own step | `actions/unknown-pieces-are-alike` | `actionPieces` |
+| measures each bar of actions by its own step | `actions/sums-of-inner-steps-at-two-depths` | `actionPieces` |
+| takes the measure from the seen steps only | `actions/one-measure-and-opening-moves-nothing` | `before` |
+| counts left out steps in the measure | `actions/a-left-out-step-does-not-count` | `actionPieces` |
+| draws a piece for every unknown action | `actions/no-time-on-work-and-on-waiting` | `actionPieces` |
+| draws a piece for every unknown action | `actions/unknown-pieces-are-alike` | `actionPieces` |
+| draws the unknown piece first | `actions/a-time-that-cannot-be-read` | `actionPieces` |
+| draws the unknown piece first | `actions/no-time-on-work-and-on-waiting` | `actionPieces` |
+| draws the unknown piece first | `actions/words-in-place-of-the-length` | `actionPieces` |
+| draws the unknown piece first | `actions/words-without-a-time-make-a-sum-at-least` | `actionPieces` |
+| draws the unknown piece first | `actions/unknown-pieces-are-alike` | `actionPieces` |
+| draws the unknown piece first | `actions/sums-of-inner-steps-at-two-depths` | `actionPieces` |
+| draws the unknown piece by the measure | `actions/unknown-pieces-are-alike` | `unknownAlike` |
+| gives the unknown piece a pattern | `actions/no-time-on-work-and-on-waiting` | `unknownLook` |
+| gives the unknown piece a pattern | `actions/unknown-pieces-are-alike` | `unknownLook` |
+| never says that the unknown length says nothing | `actions/no-time-on-work-and-on-waiting` | `saysUnknownLength` |
+| never says that the unknown length says nothing | `actions/unknown-pieces-are-alike` | `saysUnknownLength` |
+| never says that the bar shows how much | `actions/work-and-waiting` | `saysHowMuch` |
+| never says that the bar shows how much | `actions/no-actions-says-nothing` | `before` |
+| marks days and now on the bar of actions | `actions/work-and-waiting` | `actionMarks` |
+| draws the actions above the times | `actions/work-and-waiting` | `actionsBelow` |
+| draws the actions as thick as the times | `actions/work-and-waiting` | `actionsThinner` |
+| drops the actions when the window cannot be used | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `actionPieces` `legendKinds` |
+| draws a small piece too thin to see | `actions/a-long-wait-beside-minutes-at-360` | `piecesSeen` |
+| lets small pieces push past the track | `actions/a-long-wait-beside-minutes-at-360` | `piecesInside` |
+| reads the bar of actions aloud | `actions/work-and-waiting` | `actionBarHidden` |
+| gives no sums to an outer step | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` `innerSumsSaid` `actionPieces` |
+| sums only the steps directly inside | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` `actionPieces` |
+| adds the inner actions to its own | `actions/one-measure-and-opening-moves-nothing` | `before` `actionPieces` |
+| adds the inner actions to its own | `actions/own-actions-win-over-inner-ones` | `actionsSaid` `actionPieces` `legendKinds` |
+| counts dropped steps in the sums | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` `actionPieces` |
+| leaves at least out | `actions/words-without-a-time-make-a-sum-at-least` | `actionsSaid` |
+| leaves at least out | `actions/closed-says-sums-and-open-one-by-one` | `before` |
+| says at least of every sum | `actions/work-and-waiting` | `actionsSaid` |
+| says at least of every sum | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` |
+| says at least of every sum | `actions/own-actions-win-over-inner-ones` | `actionsSaid` |
+| says at least of every sum | `actions/closed-says-sums-and-open-one-by-one` | `before` |
+| says at least of every sum | `actions/a-button-from-two-actions` | `actionsSaid` |
+| says at least of every sum | `actions/work-stays-apart` | `actionsSaid` |
+| says at least of every sum | `actions/a-hidden-name-keeps-its-actions` | `actionsSaid` |
+| says the first source for a sum | `actions/closed-says-sums-and-open-one-by-one` | `before` |
+| never says that the times are sums | `actions/sums-of-inner-steps-at-two-depths` | `before` `innerSumsSaid` |
+| calls its own actions sums of inner steps | `actions/own-actions-win-over-inner-ones` | `innerSumsSaid` |
+| gives no button for actions | `actions/work-and-waiting` | `buttonStates` |
+| gives no button for actions | `actions/actions-without-kinds` | `buttonStates` |
+| gives no button for actions | `actions/words-without-a-time-make-a-sum-at-least` | `actionsSaid` |
+| gives no button for actions | `actions/closed-says-sums-and-open-one-by-one` | `before` `events` |
+| gives no button for actions | `actions/a-button-from-two-actions` | `buttonStates` `buttonNames` |
+| gives a button for one action | `actions/work-and-waiting` | `buttonStates` |
+| gives a button for one action | `actions/a-button-from-two-actions` | `buttonStates` `buttonNames` |
+| works out the work from the actions | `actions/work-stays-apart` | `workSaid` |
+| warns when work and actions differ | `actions/work-stays-apart` | `warned` |
+| leaves out the actions of a hidden name | `actions/a-hidden-name-keeps-its-actions` | `actionsSaid` `actionPieces` |
 
 The case names are short for `record-plan/<name>`.
 
@@ -705,7 +983,7 @@ things a driver can't ask for in the same way everywhere are checked by hand, ea
 
 | Check | Setup | Steps | What is measured |
 |---|---|---|---|
-| forced colours | the system forces colours | look at the tracks | work, waiting, room, planned, real and dropped still differ; names, words and marks are still seen |
+| forced colours | the system forces colours | look at the tracks | work, waiting, room, planned, real and dropped still differ; names, words and marks are still seen. Then on the builds of `actions/work-and-waiting` and `actions/no-time-on-work-and-on-waiting`: the kinds still differ by pattern, number, own sign or outline, and the piece of unknown time by its sign |
 | text at 200 % | box 360 CSS pixels wide, text size doubled | read every step | no word is cut off or covered, and nothing scrolls sideways |
 | right to left | the page's direction is right to left | read the scale and the bars | time runs one way for the scale, the bars and the marks, and each name stays with its bar |
 
@@ -734,6 +1012,9 @@ report those cases as not run.
 | PL-12 | `open/*`, `inside/an-outer-step-with-a-hidden-name`, `inside/an-outer-step-with-hidden-true` | a press with a pointer; the name's words around the step's name |
 | PL-13 | `open/what-done-means-and-the-risks`, `open/markup-in-both-texts-stays-text`, `open/a-step-without-a-key` | the part's own headings, which a person reads |
 | PL-14 | `inside/done-counts-the-steps-directly-inside`, `inside/none-done`, `inside/all-done`, `inside/a-step-running-past-its-end-needs-a-look`, `inside/an-end-after-the-outer-end-needs-a-look`, `inside/a-warning-or-an-error-needs-a-look`, `inside/a-look-from-two-levels-down`, `inside/a-step-with-two-reasons-is-counted-once`, `inside/a-finished-plan-asks-for-no-look` | the exact words |
+| PL-15 | `actions/work-and-waiting`, `actions/two-kinds-of-waiting`, `actions/nine-kinds`, `actions/an-own-sign-on-work-and-on-waiting`, `actions/own-signs-that-cannot-be-used`, `actions/two-entries-of-one-kind`, `actions/a-kind-without-a-label`, `actions/a-kind-label-hidden-by-reason`, `actions/a-kind-label-with-hidden-true`, `actions/the-legend-takes-the-order-of-the-kinds`, `actions/markup-stays-text` | which of the colours a kind has, and that they start again above six; an own sign that is empty, blank, or the number of another kind (the Color Key's suite holds these) |
+| PL-16 | `actions/each-source`, `actions/an-unknown-source-word`, `actions/a-time-that-cannot-be-read`, `actions/no-time-on-work-and-on-waiting`, `actions/words-in-place-of-the-length`, `actions/words-without-a-time-make-a-sum-at-least`, `actions/a-time-of-nothing`, `actions/an-entry-that-is-not-a-list`, `actions/actions-without-kinds`, `actions/no-actions-says-nothing`, `actions/work-stays-apart`, `actions/a-hidden-name-keeps-its-actions`, `actions/a-button-from-two-actions` | an entry of the list that is not a record |
+| PL-17 | `actions/two-of-one-kind-in-one-step`, `actions/one-measure-and-opening-moves-nothing`, `actions/a-long-wait-beside-minutes-at-360`, `actions/unknown-pieces-are-alike`, `actions/a-window-that-cannot-be-used-keeps-the-actions`, `actions/sums-of-inner-steps-at-two-depths`, `actions/own-actions-win-over-inner-ones`, `actions/closed-says-sums-and-open-one-by-one`, `actions/a-left-out-step-does-not-count` | a plan in which no time is known at all |
 | RV-1 | `reading/a-hidden-name`, `reading/an-entry-with-hidden-true`, `needs/a-step-with-a-hidden-name` | a list of entries, which the lanes' suite holds |
 | RV-2 | `reading/a-hidden-name` | |
 | RV-3 | `real/a-real-time-that-cannot-be-read`, `now/a-value-that-cannot-be-read`, `latest/a-value-that-cannot-be-read` | a name or text of the wrong kind |

@@ -11,19 +11,21 @@ type Step = {
   label?: unknown; text?: string; key?: unknown; link?: unknown; absence?: unknown; tone?: string;
   start?: unknown; end?: unknown; work?: unknown; from?: unknown; waits?: string; needs?: unknown;
   realStart?: unknown; realEnd?: unknown; rounds?: unknown; firstEnd?: unknown; dropped?: unknown;
-  parent?: unknown; done?: string; risk?: string;
+  parent?: unknown; done?: string; risk?: string; actions?: unknown;
 };
 const LIST: Record<keyof Step, string> = {
   label: 'labels', text: 'texts', key: 'keys', link: 'links', absence: 'absences', tone: 'tones', start: 'starts',
   end: 'ends', work: 'works', from: 'workFrom', waits: 'waitsFor', needs: 'needs', realStart: 'realStarts',
   realEnd: 'realEnds', rounds: 'rounds', firstEnd: 'firstEnds', dropped: 'dropped', parent: 'parents',
-  done: 'doneWhen', risk: 'risks',
+  done: 'doneWhen', risk: 'risks', actions: 'actions',
 };
 
 type Extra = {
   width?: number; readerZone?: string; deviceNow?: string; attributes?: Record<string, string>;
   /** The keys that the page sets as open before the part is in place. */
   opened?: string[];
+  /** The kinds of action of the whole plan. */
+  kinds?: unknown[];
   /** A window too low for the whole plan. */
   window?: 'low';
   /** Attributes to leave off the usual window and zone. */
@@ -50,7 +52,9 @@ const render = (steps: Step[], extra: Extra = {}) => ({
   ...(extra.window ? { window: extra.window } : {}),
   attributes: Object.fromEntries(Object.entries({ label: 'Release', from: on(1), to: on(11), zone: 'UTC', ...extra.attributes })
     .filter(([name]) => !extra.without?.includes(name))),
-  properties: { ...lists(steps), ...(extra.opened ? { opened: extra.opened } : {}) },
+  properties: {
+    ...lists(steps), ...(extra.kinds ? { kinds: extra.kinds } : {}), ...(extra.opened ? { opened: extra.opened } : {}),
+  },
 });
 
 const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['steps'], expect: Record<string, unknown>) => {
@@ -414,6 +418,234 @@ const opening = [
   ], { backStops: [7, 6, 5, 4, 3, 2, 1, 0].map((record) => [record, false]) }),
 ];
 
+/** Kinds of action: three of work and two of waiting. */
+const WRITE = 'AI writes';
+const JUDGE = 'AI reads and judges';
+const TESTS = 'Tests run';
+const OTHER = 'Waits for another session';
+const HOUR = 'Waits for a fixed hour';
+const kinds = [
+  { kind: 'write', label: WRITE }, { kind: 'judge', label: JUDGE }, { kind: 'test', label: TESTS },
+  { kind: 'other', label: OTHER, waiting: true }, { kind: 'hour', label: HOUR, waiting: true },
+];
+/** One action; a length left out is not known. */
+const act = (kind: string, time?: string, more: { from?: string; text?: string } = {}) => (
+  { kind, ...(time === undefined ? {} : { time }), ...more });
+/** A step from 2 to 6 March with these actions. */
+const doing = (actions: unknown, more: Step = {}): Step => ({ key: 'a', label: 'Build', start: on(2), end: on(6), actions, ...more });
+/** What the words say of one action or one sum. */
+const said = (kind: string, time: number | string | null, atLeast = false, source: string | null = null,
+  words: string | null = null) => [kind, time, atLeast, source, words];
+const acting = (id: string, steps: Step[], expect: Record<string, unknown>, extra: Extra = {}) =>
+  plan(`actions/${id}`, steps, expect, { kinds, ...extra });
+
+const nine = Array.from({ length: 9 }, (_, i) => ({ kind: `w${i + 1}`, label: `Kind of work ${i + 1}` }));
+/** A kind that is hidden, in one of the two ways, beside one that is not. */
+const hiddenKind = (id: string, absence: unknown) => acting(id, [doing([act('zk-clinic', 'PT1H'), act('write', 'PT2H')])], {
+  actionsSaid: [[said('other', 60), said(WRITE, 120)]], legendKinds: [WRITE], actionPieces: [[0, WRITE, 0, 1]],
+  nowhere: ['Zed clinic', 'zk-clinic', 'Zq'], warned: true,
+}, { opened: ['a'], kinds: [{ kind: 'zk-clinic', label: 'Zed clinic', sign: 'Zq', absence }, ...kinds] });
+
+const mixed = [
+  act('test', 'PT1H', { from: 'estimated' }), act('write', 'PT9M', { from: 'measured' }), act('write'),
+  act('test', 'PT2H', { from: 'estimated' }), act('judge', 'PT1M', { from: 'measured' }),
+  act('judge', 'PT1M', { from: 'estimated' }),
+];
+const mixedSums = [said(WRITE, 9, true, 'measured'), said(JUDGE, 2), said(TESTS, 180, false, 'estimated')];
+
+/** An outer step over two levels of inner ones. */
+const nested: Step[] = [
+  node('a', 'Build', 2, 9), node('b', 'Compile', 2, 8, { parent: 'a' }),
+  node('c', 'Link', 2, 4, { parent: 'b', actions: [act('write', 'PT9M'), act('test', 'PT24M')] }),
+  node('d', 'Check', 4, 6, { parent: 'a', actions: [act('write', 'PT18M'), act('other')] }),
+  node('e', 'Old', 4, 6, { parent: 'a', dropped: true, actions: [act('write', 'PT1H')] }),
+];
+
+/** What kind of action each step holds. */
+const actions = [
+  acting('work-and-waiting', [
+    doing([act('write', 'PT2H'), act('other', 'PT6H')]),
+    { key: 'b', label: 'Ship', start: on(6), end: on(8), actions: [act('write', 'PT1H')] },
+  ], {
+    actionsSaid: [[said(WRITE, 120), said(OTHER, 360)], [said(WRITE, 60)]], innerSumsSaid: [false, false],
+    actionPieces: [[0, WRITE, 0, 0.25], [0, OTHER, 0.25, 1], [1, WRITE, 0, 0.13]],
+    actionsBelow: true, actionsThinner: true, piecesSeen: true, piecesInside: true, actionMarks: 0, actionBarHidden: true,
+    nowAt: [[0, 0.4], [1, 0.4]], latestAt: [[0, 0.9], [1, 0.9]],
+    legendKinds: [WRITE, OTHER], legendSigns: [[WRITE, 'pattern'], [OTHER, '4']], legendOutlined: [OTHER],
+    pieceSigns: [[0, WRITE, 'pattern'], [0, OTHER, '4'], [1, WRITE, 'pattern']], kindsApart: true, legendGroups: 2,
+    saysHowMuch: true, saysUnknownLength: false, unknownLook: null, buttonStates: ['closed', null], warned: false,
+  }, { attributes: { now: on(5), latest: on(10) } }),
+  acting('two-kinds-of-waiting', [doing([act('other', 'PT4H'), act('hour', 'PT4H')])], {
+    legendSigns: [[OTHER, '4'], [HOUR, '5']], legendOutlined: [OTHER, HOUR],
+    pieceSigns: [[0, OTHER, '4'], [0, HOUR, '5']], kindsApart: true,
+  }),
+  acting('nine-kinds', [doing(nine.map((entry) => act(entry.kind, 'PT1H')))], {
+    legendKinds: nine.map((entry) => entry.label),
+    legendSigns: nine.map((entry, i) => [entry.label, i < 8 ? 'pattern' : '9']), legendOutlined: [],
+    pieceSigns: nine.map((entry, i) => [0, entry.label, i < 8 ? 'pattern' : '9']), kindsApart: true,
+  }, { kinds: nine }),
+  acting('an-own-sign-on-work-and-on-waiting', [doing([act('write', 'PT4H'), act('other', 'PT4H')])], {
+    legendSigns: [[WRITE, '✓'], [OTHER, '⏳']], legendOutlined: [OTHER], pieceSigns: [[0, WRITE, '✓'], [0, OTHER, '⏳']],
+    kindsApart: true, warned: false,
+  }, { kinds: [{ kind: 'write', label: WRITE, sign: '✓' }, { kind: 'other', label: OTHER, waiting: true, sign: '⏳' }] }),
+  acting('own-signs-that-cannot-be-used', [doing([act('write', 'PT2H'), act('other', 'PT2H'), act('hour', 'PT2H')])], {
+    legendSigns: [[WRITE, 'pattern'], [OTHER, '2'], [HOUR, '3']], kindsApart: true, warned: true,
+  }, {
+    kinds: [
+      { kind: 'write', label: WRITE, sign: 'abc' }, { kind: 'other', label: OTHER, waiting: true, sign: '!' },
+      { kind: 'hour', label: HOUR, waiting: true, sign: '!' },
+    ],
+  }),
+  acting('two-entries-of-one-kind', [doing([act('write', 'PT1H'), act('test', 'PT1H')])], {
+    legendKinds: [WRITE, TESTS], legendSigns: [[WRITE, 'pattern'], [TESTS, 'pattern']], nowhere: ['Second name'],
+    warned: true,
+  }, { kinds: [{ kind: 'write', label: WRITE }, { kind: 'write', label: 'Second name' }, { kind: 'test', label: TESTS }] }),
+  acting('a-kind-without-a-label', [doing([act('zk-bare', 'PT1H'), act('write', 'PT2H'), act('zk-lost', 'PT1H')])], {
+    actionsSaid: [[said('other', 60), said(WRITE, 120), said('other', 60)]], legendKinds: [WRITE],
+    actionPieces: [[0, WRITE, 0, 1]], nowhere: ['zk-bare', 'zk-lost'], warned: true,
+  }, { opened: ['a'], kinds: [{ kind: 'zk-bare' }, ...kinds, { kind: 'zk-lost', absence: { reason: 'unknown' } }] }),
+  hiddenKind('a-kind-label-hidden-by-reason', hidden),
+  hiddenKind('a-kind-label-with-hidden-true', { hidden: true }),
+  acting('actions-without-kinds', [doing([act('zk-write', 'PT1H'), act('zk-wait')])], {
+    actionsSaid: [[said('other', 60), said('other', 'unknown')]], actionPieces: [], legendKinds: [],
+    nowhere: ['zk-write', 'zk-wait'], buttonStates: ['open'], warned: true,
+  }, { opened: ['a'], kinds: [] }),
+  acting('the-legend-takes-the-order-of-the-kinds', [
+    doing([act('test', 'PT2H')]), { key: 'b', label: 'Ship', start: on(6), end: on(8), actions: [act('write', 'PT2H')] },
+  ], { legendKinds: [WRITE, TESTS], legendSigns: [[WRITE, 'pattern'], [TESTS, 'pattern']], nowhere: [HOUR, OTHER, JUDGE] }),
+  acting('markup-stays-text', [doing([act('write', 'PT1H', { text: '<s>long</s>' }), act('test', 'PT1H')])], {
+    noElement: ['u', 's'], text: ['<u>AI</u> writes', '<s>long</s>'],
+  }, { opened: ['a'], kinds: [{ kind: 'write', label: '<u>AI</u> writes' }, { kind: 'test', label: TESTS }] }),
+
+  acting('each-source', [doing([
+    act('write', 'PT1H', { from: 'estimated' }), act('judge', 'PT2H', { from: 'measured' }),
+    act('test', 'PT3H', { from: 'earlier' }), act('other', 'PT4H'),
+  ])], {
+    actionsSaid: [[said(WRITE, 60, false, 'estimated'), said(JUDGE, 120, false, 'measured'),
+      said(TESTS, 180, false, 'earlier'), said(OTHER, 240)]], warned: false,
+  }, { opened: ['a'] }),
+  acting('an-unknown-source-word', [doing([act('write', 'PT1H', { from: 'zk-guess' })])], {
+    actionsSaid: [[said(WRITE, 60)]], nowhere: ['zk-guess'], warned: true,
+  }),
+  acting('a-time-that-cannot-be-read', [doing([act('write', 'P1D'), act('test', 'PT1H')])], {
+    actionsSaid: [[said(WRITE, 'unreadable'), said(TESTS, 60)]],
+    actionPieces: [[0, TESTS, 0, 1], [0, 'unknown', 1, null]], warned: true,
+  }, { opened: ['a'] }),
+  acting('no-time-on-work-and-on-waiting', [doing([act('write'), act('test', 'PT1H'), act('other')])], {
+    actionsSaid: [[said(WRITE, 'unknown'), said(TESTS, 60), said(OTHER, 'unknown')]],
+    actionPieces: [[0, TESTS, 0, 1], [0, 'unknown', 1, null]], saysUnknownLength: true, unknownLook: 'not known',
+    piecesInside: true, warned: false,
+  }, { opened: ['a'] }),
+  acting('words-in-place-of-the-length', [doing([act('write', 'PT30M', { text: '5 to 60 min' }),
+    act('test', undefined, { text: 'a short run' })])], {
+    actionsSaid: [[said(WRITE, null, false, null, '5 to 60 min'), said(TESTS, null, false, null, 'a short run')]],
+    actionPieces: [[0, WRITE, 0, 1], [0, 'unknown', 1, null]], warned: false,
+  }, { opened: ['a'] }),
+  acting('words-without-a-time-make-a-sum-at-least', [doing([act('write', 'PT9M'), act('write', undefined, { text: 'a while' })])], {
+    actionsSaid: [[said(WRITE, 9, true)]], actionPieces: [[0, WRITE, 0, 1], [0, 'unknown', 1, null]],
+  }),
+  acting('a-time-of-nothing', [doing([act('write', 'PT0M'), act('test', 'PT1H')])], {
+    actionsSaid: [[said(WRITE, 0), said(TESTS, 60)]], actionPieces: [[0, TESTS, 0, 1]], legendKinds: [TESTS], warned: false,
+  }, { opened: ['a'] }),
+  acting('an-entry-that-is-not-a-list', [
+    doing(act('write', 'PT9M')), { key: 'b', label: 'Ship', start: on(6), end: on(8), actions: [act('test', 'PT1H')] },
+  ], { actionsSaid: [[], [said(TESTS, 60)]], actionPieces: [[1, TESTS, 0, 1]], rowLabels: ['Build', 'Ship'], warned: true }),
+  acting('two-of-one-kind-in-one-step', [doing([act('test', 'PT4H'), act('write', 'PT2H'), act('write', 'PT2H')])], {
+    actionsSaid: [[said(TESTS, 240), said(WRITE, 120), said(WRITE, 120)]],
+    actionPieces: [[0, WRITE, 0, 0.5], [0, TESTS, 0.5, 1]],
+  }, { opened: ['a'] }),
+  vector('actions/no-actions-says-nothing', [
+    render([doing([act('write', 'PT1H')]), { key: 'b', label: 'Ship', start: on(6), end: on(8) }], { kinds }),
+    read('actionsSaid', 'actionPieces', 'legendKinds', 'saysHowMuch'),
+    { do: 'set', properties: { actions: [null, []] } },
+  ], {
+    before: { actionsSaid: [[said(WRITE, 60)], []], actionPieces: [[0, WRITE, 0, 1]], legendKinds: [WRITE], saysHowMuch: true },
+    actionsSaid: [[], []], actionPieces: [], legendKinds: [], saysHowMuch: false,
+  }),
+
+  vector('actions/one-measure-and-opening-moves-nothing', [
+    render([
+      node('a', 'Build', 2, 6, { actions: [act('write', 'PT1H'), act('test', 'PT1H')] }),
+      node('b', 'Compile', 2, 3, { parent: 'a', actions: [act('write', 'PT8H')] }),
+      node('d', 'Ship', 6, 8, { actions: [act('test', 'PT2H')] }),
+    ], { kinds }),
+    read('actionPieces'),
+    press(0),
+  ], {
+    before: { actionPieces: [[0, WRITE, 0, 0.13], [0, TESTS, 0.13, 0.25], [2, TESTS, 0, 0.25]] },
+    actionPieces: [[0, WRITE, 0, 0.13], [0, TESTS, 0.13, 0.25], [1, WRITE, 0, 1], [2, TESTS, 0, 0.25]],
+  }),
+  acting('a-long-wait-beside-minutes-at-360', [
+    doing([act('write', 'PT9M'), act('judge', 'PT1M'), act('test', 'PT2M'), act('other', 'PT35H')]),
+    { key: 'b', label: 'Ship', start: on(6), end: on(8), actions: [act('write', 'PT9M')] },
+  ], {
+    piecesSeen: true, piecesInside: true, sideways: false, pieceSigns: [[0, OTHER, '4']],
+    actionPieces: [[0, WRITE, 0, 0], [0, JUDGE, 0, 0], [0, TESTS, 0, 0.01], [0, OTHER, 0.01, 1], [1, WRITE, 0, 0]],
+  }, { width: 360 }),
+  acting('unknown-pieces-are-alike', [
+    doing([act('other')]),
+    { key: 'b', label: 'Ship', start: on(6), end: on(8), actions: [act('write', 'PT8H'), act('hour'), act('test')] },
+    { key: 'c', label: 'Tell', start: on(8), end: on(9), actions: [act('write', 'PT1H'), act('write')] },
+  ], {
+    actionPieces: [[0, 'unknown', 0, null], [1, WRITE, 0, 1], [1, 'unknown', 1, null], [2, WRITE, 0, 0.13],
+      [2, 'unknown', 0.13, null]],
+    unknownAlike: true, unknownLook: 'not known', saysUnknownLength: true, piecesInside: true, piecesSeen: true,
+  }),
+  vector('actions/a-window-that-cannot-be-used-keeps-the-actions', [
+    render([doing([act('write', 'PT1H'), act('test', 'PT1H')])], { kinds }),
+    read('drawing', 'planBars', 'actionPieces'),
+    { do: 'set', attributes: { from: on(11), to: on(1) } },
+  ], {
+    before: { drawing: true, planBars: [[0, 0.1, 0.5]], actionPieces: [[0, WRITE, 0, 0.5], [0, TESTS, 0.5, 1]] },
+    drawing: false, planBars: [], actionPieces: [[0, WRITE, 0, 0.5], [0, TESTS, 0.5, 1]], legendKinds: [WRITE, TESTS],
+  }),
+
+  vector('actions/sums-of-inner-steps-at-two-depths', [
+    render(nested, { kinds }), read('rowPlaces', 'actionsSaid', 'innerSumsSaid'), press(0),
+  ], {
+    before: {
+      rowPlaces: [0], actionsSaid: [[said(WRITE, 27), said(TESTS, 24), said(OTHER, 'unknown')]], innerSumsSaid: [true],
+    },
+    rowPlaces: [0, 1, 3, 4],
+    actionsSaid: [[said(WRITE, 27), said(TESTS, 24), said(OTHER, 'unknown')], [said(WRITE, 9), said(TESTS, 24)],
+      [said(WRITE, 18), said(OTHER, 'unknown')], [said(WRITE, 60)]],
+    innerSumsSaid: [true, true, false, false],
+    actionPieces: [[0, WRITE, 0, 0.45], [0, TESTS, 0.45, 0.85], [0, 'unknown', 0.85, null], [1, WRITE, 0, 0.15],
+      [1, TESTS, 0.15, 0.55], [3, WRITE, 0, 0.3], [3, 'unknown', 0.3, null], [4, WRITE, 0, 1]],
+  }),
+  acting('own-actions-win-over-inner-ones', [
+    node('a', 'Build', 2, 6, { actions: [act('judge', 'PT1H'), act('judge', 'PT1H')] }),
+    node('b', 'Compile', 2, 3, { parent: 'a', actions: [act('write', 'PT9M')] }),
+  ], {
+    actionsSaid: [[said(JUDGE, 120)]], innerSumsSaid: [false], actionPieces: [[0, JUDGE, 0, 1]], legendKinds: [JUDGE],
+  }),
+  vector('actions/closed-says-sums-and-open-one-by-one', [
+    render([doing(mixed)], { kinds }), read('actionsSaid'), press(0),
+  ], {
+    before: { actionsSaid: [mixedSums] },
+    actionsSaid: [[said(TESTS, 60, false, 'estimated'), said(WRITE, 9, false, 'measured'), said(WRITE, 'unknown'),
+      said(TESTS, 120, false, 'estimated'), said(JUDGE, 1, false, 'measured'), said(JUDGE, 1, false, 'estimated')]],
+    innerSumsSaid: [false], events: [['a', true]],
+  }),
+  acting('a-button-from-two-actions', [
+    doing([act('write', 'PT1H'), act('test', 'PT1H')]),
+    { key: 'b', label: 'Ship', start: on(6), end: on(8), actions: [act('write', 'PT1H')] },
+    { key: 'c', label: 'Tell', start: on(8), end: on(9) },
+  ], { buttonStates: ['closed', null, null], buttonNames: ['Build', null, null], actionsSaid: [[said(WRITE, 60), said(TESTS, 60)],
+    [said(WRITE, 60)], []] }),
+  acting('work-stays-apart', [doing([act('write', 'PT1H'), act('test', 'PT1H')], { work: 'PT6H' })], {
+    workSaid: [[360, 5400]], actionsSaid: [[said(WRITE, 60), said(TESTS, 60)]], warned: false,
+  }),
+  acting('a-hidden-name-keeps-its-actions', [doing([act('write', 'PT1H'), act('test', 'PT1H')], { label: 'Zed audit', absence: hidden })], {
+    rowLabels: [null], actionsSaid: [[said(WRITE, 60), said(TESTS, 60)]],
+    actionPieces: [[0, WRITE, 0, 0.5], [0, TESTS, 0.5, 1]], nowhere: ['Zed audit'],
+  }),
+  acting('a-left-out-step-does-not-count', [
+    { key: 'z', label: 'Later', start: on(12), end: on(13), actions: [act('hour', 'PT10H')] },
+    doing([act('write', 'PT1H')]),
+  ], { rowPlaces: [1], leftOut: { outside: 1 }, actionPieces: [[1, WRITE, 0, 1]], legendKinds: [WRITE] }),
+];
+
 export const recordPlanSuite: ConformanceVectorSuite = {
   standard: 'record-plan',
   contract,
@@ -731,5 +963,6 @@ export const recordPlanSuite: ConformanceVectorSuite = {
 
     ...inside,
     ...opening,
+    ...actions,
   ],
 };

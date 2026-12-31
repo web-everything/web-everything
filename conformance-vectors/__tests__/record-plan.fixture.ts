@@ -75,6 +75,33 @@ export const samples = [
   'keeps the scale in sight past the plan', 'covers the focus with the scale', 'says no time is known of a step with an estimate',
   'says no time is known of every inner step without one', 'sets inner steps in without a limit',
   'takes the tab key to links only', 'takes the tab key into closed steps', 'moves the steps above when one opens',
+  'says a kind it does not know by its word', 'says nothing of a kind it does not know',
+  'takes the second of two entries of one kind', 'says nothing of two entries of one kind',
+  'names a kind with no label by its word', 'shows a kind label that was to be hidden',
+  'hides a kind only where the reason is the word hidden', 'keeps the sign of a hidden kind', 'reads a kind label as markup',
+  'reads the words of an action as markup', 'names every kind of the page in the legend',
+  'orders the legend as the steps come', 'keeps the legend in one group', 'hatches a waiting kind',
+  'fills a waiting kind like work', 'numbers a kind of work before the ninth', 'gives the ninth kind a pattern again',
+  'gives every waiting kind the same sign', 'leaves out own signs', 'takes own signs on work only',
+  'uses an own sign of any length', 'uses one own sign for two kinds', 'says nothing of actions', 'draws no bar of actions',
+  'says an action without a time as zero', 'shows an unreadable action time as not known',
+  'says unknown beside the words of the page', 'writes the length beside the words of the page',
+  'leaves the words of the page out of actions', 'leaves out where an action time comes from',
+  'shows an unknown source of an action', 'draws a piece for no time', 'leaves an action of no time out of the words',
+  'reads an action that is not in a list', 'says nothing of actions that are not a list', 'draws one piece per action',
+  'says sums in an open step', 'says every action in a closed step', 'sorts the actions of an open step by kind',
+  'draws the pieces in the order of the actions', 'measures each bar of actions by its own step',
+  'takes the measure from the seen steps only', 'counts left out steps in the measure',
+  'draws a piece for every unknown action', 'draws the unknown piece first', 'draws the unknown piece by the measure',
+  'gives the unknown piece a pattern', 'never says that the unknown length says nothing',
+  'never says that the bar shows how much', 'marks days and now on the bar of actions', 'draws the actions above the times',
+  'draws the actions as thick as the times', 'drops the actions when the window cannot be used',
+  'draws a small piece too thin to see', 'lets small pieces push past the track', 'reads the bar of actions aloud',
+  'gives no sums to an outer step', 'sums only the steps directly inside', 'adds the inner actions to its own',
+  'counts dropped steps in the sums', 'leaves at least out', 'says at least of every sum',
+  'says the first source for a sum', 'never says that the times are sums', 'calls its own actions sums of inner steps',
+  'gives no button for actions', 'gives a button for one action', 'works out the work from the actions',
+  'warns when work and actions differ', 'leaves out the actions of a hidden name',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -96,6 +123,15 @@ type State = {
   events: [unknown, boolean][];
   scrolled: string | null;
 };
+
+/** An entry of `kinds`, and one of an entry of `actions`. */
+type Kind = { kind?: unknown; label?: unknown; waiting?: boolean; sign?: unknown; absence?: Absence };
+type Action = { kind?: unknown; time?: unknown; from?: string; text?: unknown };
+/** An entry of `kinds` that names its kind, and where in the list it stands. */
+type Known = { place: number; label: string; waiting: boolean; sign: string | null };
+type Item = { kind: Known | null; word: unknown; time: number | 'unknown' | 'unreadable'; source: string | null; words: string | null };
+/** What the words say of one action or of one sum: kind, time, "at least", source and the page's words. */
+type Said = [string, number | string | null, boolean, string | null, string | null];
 
 const PAGE = new URL('https://app.example/list');
 const TONES = ['neutral', 'info', 'success', 'warning', 'error'];
@@ -238,11 +274,83 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     const firstEnd = parse(of('firstEnds'));
     if (of('firstEnds') !== null && firstEnd === null) warn();
     const rawWork = of('works');
-    const work = length(rawWork, fault);
+    let work = length(rawWork, fault);
     if (rawWork !== null && work === null) warn();
+    const actions = p.actions?.[place];
+    if (Array.isArray(actions) && work !== null) {
+      const acted = (actions as { time?: unknown }[]).reduce((sum, action) => sum + (length(action.time) ?? 0), 0);
+      if (is('works out the work from the actions')) work = acted;
+      if (acted !== work && is('warns when work and actions differ')) warn();
+    }
     return { place, of, start, end, realStart, realEnd, times, realSaid, state, dropped, rounds, firstEnd, work };
   });
   type Row = (typeof read)[number];
+
+  // Kinds of action.
+  const kindList = (p.kinds ?? []) as Kind[];
+  const known = new Map<unknown, Known>();
+  const signsHidden: unknown[] = [];
+  const signCounts = new Map<unknown, number>();
+  for (const entry of kindList) signCounts.set(entry.sign, (signCounts.get(entry.sign) ?? 0) + 1);
+  const seenWords = new Set<unknown>();
+  kindList.forEach((entry, place) => {
+    const word = entry.kind;
+    if (seenWords.has(word)) {
+      if (!is('says nothing of two entries of one kind')) warn();
+      if (!is('takes the second of two entries of one kind')) return;
+    }
+    seenWords.add(word);
+    const hidden = hides(entry.absence, is('hides a kind only where the reason is the word hidden'));
+    let label = typeof entry.label === 'string' && entry.label !== '' && !entry.absence ? entry.label : null;
+    if (hidden && is('shows a kind label that was to be hidden')) label = entry.label as string;
+    // The faulty part takes `hidden: true` for no reason at all.
+    if (is('hides a kind only where the reason is the word hidden') && !hidden
+      && (entry.absence as { hidden?: boolean } | undefined)?.hidden) label = entry.label as string;
+    if (label === null) {
+      warn();
+      if (hidden && is('keeps the sign of a hidden kind')) signsHidden.push(entry.sign);
+      if (!is('names a kind with no label by its word')) return;
+      label = String(word);
+    }
+    let sign: string | null = null;
+    if (typeof entry.sign === 'string') {
+      const length = [...entry.sign].length;
+      const usable = entry.sign.trim() !== '' && (length <= 2 || is('uses an own sign of any length'));
+      const twice = signCounts.get(entry.sign)! > 1;
+      if (!usable || twice) warn();
+      if (usable && (!twice || is('uses one own sign for two kinds'))) sign = entry.sign;
+      if (is('leaves out own signs') || (entry.waiting && is('takes own signs on work only'))) sign = null;
+    }
+    known.set(word, { place, label, waiting: entry.waiting === true, sign });
+  });
+
+  // The actions of each step, as the page gives them.
+  const ownItems: Item[][] = Array.from({ length: count }, (_, place) => {
+    let raw: unknown = p.actions?.[place] ?? null;
+    if (raw === null) return [];
+    if (!Array.isArray(raw)) {
+      if (!is('says nothing of actions that are not a list')) warn();
+      if (!is('reads an action that is not in a list')) return [];
+      raw = [raw];
+    }
+    return (raw as Action[]).map((action): Item => {
+      const kind = known.get(action.kind) ?? null;
+      if (!kind && !is('says nothing of a kind it does not know')) warn();
+      const minutes = length(action.time, fault);
+      let time: Item['time'] = 'unknown';
+      if (given(action.time)) time = minutes ?? 'unreadable';
+      else if (is('says an action without a time as zero')) time = 0;
+      if (time === 'unreadable') warn();
+      let source = action.from ?? null;
+      if (source !== null && !SOURCES.includes(source)) {
+        warn();
+        if (!is('shows an unknown source of an action')) source = null;
+      }
+      if (is('leaves out where an action time comes from')) source = null;
+      const words = typeof action.text === 'string' && !is('leaves the words of the page out of actions') ? action.text : null;
+      return { kind, word: action.kind, time, source, words };
+    });
+  });
 
   // The window.
   const givenFrom = attributes.from === undefined ? undefined : parse(attributes.from);
@@ -252,7 +360,9 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
   const inner = (place: number) => read.filter((r) => outer[r.place] === place);
   const all = (place: number): Row[] => inner(place).flatMap((r) => [r, ...all(r.place)]);
   const texted = (r: Row) => given(r.of('doneWhen')) || given(r.of('risks'));
-  const hasButton = (r: Row) => is('gives a button to every step') || inner(r.place).length > 0
+  const fromActions = (r: Row) => ownItems[r.place]!.length >= (is('gives a button for one action') ? 1 : 2)
+    && !is('gives no button for actions');
+  const hasButton = (r: Row) => is('gives a button to every step') || inner(r.place).length > 0 || fromActions(r)
     || (texted(r) && !is('gives no button for the texts alone'));
   const ownKey = (place: number): unknown => {
     const key = keys?.[place];
@@ -587,6 +697,116 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     if (missing === 'hidden' && is('names the button by a hidden name')) return r.of('labels') as string;
     return name ?? missing;
   });
+  /** The actions that count for a step: its own, else those of the steps inside it, dropped ones left out. */
+  const gathered = (r: Row): Item[] => {
+    const own = ownItems[r.place]!;
+    if (own.length && !is('adds the inner actions to its own')) return own;
+    if (is('gives no sums to an outer step')) return own;
+    const inside = inner(r.place).filter((c) => !c.dropped || is('counts dropped steps in the sums'));
+    return [...own, ...inside.flatMap((c) => (is('sums only the steps directly inside') ? ownItems[c.place]! : gathered(c)))];
+  };
+  const kindSaid = (item: Item) => item.kind?.label
+    ?? (is('says a kind it does not know by its word') ? String(item.word) : 'other');
+  const placeOf = (item: Item) => item.kind?.place ?? kindList.length;
+  const byKind = (items: Item[]) => [...new Set(items.map(kindSaid))]
+    .map((label) => items.filter((item) => kindSaid(item) === label))
+    .sort((a, b) => placeOf(a[0]!) - placeOf(b[0]!));
+  const numbers = (items: Item[]) => items.flatMap((item) => (typeof item.time === 'number' ? [item.time] : []));
+  const total = (items: Item[]) => numbers(items).reduce((a, b) => a + b, 0);
+  const sumSaid = (items: Item[]): Said => {
+    const timed = items.filter((item) => typeof item.time === 'number');
+    const unsure = timed.length > 0 && timed.length < items.length;
+    const atLeast = is('says at least of every sum') || (unsure && !is('leaves at least out'));
+    const first = timed[0]?.source ?? null;
+    const source = timed.every((item) => item.source === first) || is('says the first source for a sum') ? first : null;
+    return [kindSaid(items[0]!), timed.length ? total(timed) : 'unknown', atLeast, source, null];
+  };
+  const oneSaid = (item: Item): Said => {
+    let time: number | string | null = item.time;
+    if (time === 'unreadable' && is('shows an unreadable action time as not known')) time = 'unknown';
+    if (item.words !== null) {
+      const length = typeof item.time === 'number' && is('writes the length beside the words of the page');
+      const unsaid = item.time === 'unknown' && is('says unknown beside the words of the page');
+      time = length || unsaid ? item.time : null;
+    }
+    return [kindSaid(item), time, false, item.source, item.words];
+  };
+  const hiddenName = (r: Row) => named[r.place]!.missing === 'hidden' && is('leaves out the actions of a hidden name');
+  const spoken = shown.map((r) => {
+    const items = gathered(r);
+    const quiet = { said: [] as Said[], sums: false };
+    if (!items.length || is('says nothing of actions') || hiddenName(r)) return quiet;
+    if (!ownItems[r.place]!.length) {
+      return { said: byKind(items).map(sumSaid), sums: !is('never says that the times are sums') };
+    }
+    let single = !hasButton(r) || isOpen(r) || is('says every action in a closed step');
+    if (is('says sums in an open step') && hasButton(r)) single = false;
+    if (!single) {
+      return { said: byKind(items).map(sumSaid), sums: is('calls its own actions sums of inner steps') && inner(r.place).length > 0 };
+    }
+    const listed = is('sorts the actions of an open step by kind') ? byKind(items).flat() : items;
+    const all = listed.filter((item) => !(item.time === 0 && is('leaves an action of no time out of the words')));
+    return { said: all.map(oneSaid), sums: false };
+  });
+
+  // The bar of actions. It does not depend on the window.
+  const noBar = is('draws no bar of actions') || (is('drops the actions when the window cannot be used') && !drawing);
+  const ofKinds = (r: Row) => gathered(r).filter((item) => item.kind);
+  let measured = everyKept;
+  if (is('takes the measure from the seen steps only')) measured = shown;
+  if (is('counts left out steps in the measure')) measured = ordered;
+  const measure = Math.max(0, ...measured.map((r) => total(ofKinds(r))));
+  type Piece = { step: number; kind: Known | null; from: number; to: number | null; full: boolean };
+  const pieces2: Piece[] = noBar ? [] : shown.flatMap((r) => {
+    if (hiddenName(r)) return [];
+    const items = ofKinds(r);
+    const own = is('measures each bar of actions by its own step') ? total(items) : measure;
+    const share = (minutes: number) => (own ? Math.min(minutes / own, 1) : 0);
+    let groups = byKind(items);
+    if (is('draws one piece per action')) groups = groups.flatMap((group) => group.map((item) => [item]));
+    if (is('draws the pieces in the order of the actions')) {
+      groups = [...groups].sort((a, b) => items.indexOf(a[0]!) - items.indexOf(b[0]!));
+    }
+    let sum = 0;
+    const found: Piece[] = [];
+    for (const group of groups) {
+      const minutes = total(group);
+      const none = group.every((item) => item.time === 0);
+      if (!minutes && !(none && is('draws a piece for no time'))) continue;
+      found.push({ step: r.place, kind: group[0]!.kind, from: share(sum), to: share(sum + minutes), full: total(items) === measure });
+      sum += minutes;
+    }
+    let unknowns = items.filter((item) => typeof item.time !== 'number');
+    if (!is('draws a piece for every unknown action')) unknowns = unknowns.slice(0, 1);
+    for (const _ of unknowns) {
+      const from = is('draws the unknown piece first') ? 0 : share(sum);
+      found.push({ step: r.place, kind: null, from, to: null, full: total(items) === measure });
+    }
+    return found;
+  });
+  const wide = (piece: Piece) => piece.to !== null && (piece.to - piece.from) * step.width >= 12;
+  const signOf = (kind: Known): string => {
+    if (kind.sign !== null) return kind.sign;
+    const number = String(kind.place + 1);
+    if (kind.waiting) {
+      if (is('hatches a waiting kind')) return 'pattern';
+      return is('gives every waiting kind the same sign') ? 'none' : number;
+    }
+    if (is('numbers a kind of work before the ninth')) return number;
+    return kind.place < 8 || is('gives the ninth kind a pattern again') ? 'pattern' : number;
+  };
+  const outline = (kind: Known) => kind.waiting && !is('hatches a waiting kind') && !is('fills a waiting kind like work');
+  const drawnKinds = [...new Set(pieces2.flatMap((piece) => (piece.kind ? [piece.kind] : [])))];
+  let legend = [...drawnKinds].sort((a, b) => a.place - b.place);
+  if (is('names every kind of the page in the legend') && drawnKinds.length) legend = [...known.values()];
+  if (is('orders the legend as the steps come')) legend = drawnKinds;
+  const looks = legend.map((kind) => {
+    const sign = signOf(kind);
+    return `${outline(kind) ? 'outline' : 'filled'} ${sign === 'pattern' ? `pattern ${kind.place % 8}` : sign}`;
+  });
+  const unknownPieces = pieces2.filter((piece) => piece.kind === null);
+  const thin = (piece: Piece) => piece.to !== null && (piece.to - piece.from) * step.width < 2;
+
   const tabOrder = (is('takes the tab key into closed steps') ? everyKept : shown).flatMap((r) => {
     const address = r.of('links');
     const link = shown.includes(r) ? linked[shown.indexOf(r)]!.target : given(address) ? address : null;
@@ -609,6 +829,10 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
   if (!count && is('drops the counts when there is no step')) delete leftOut.hidden;
 
   // Words.
+  const actionWords = [
+    ...spoken.flatMap((entry) => entry.said.flatMap((said) => [said[0], said[4]])),
+    ...legend.flatMap((kind) => [kind.label, kind.sign]),
+  ];
   const captionShown = attributes['caption-hidden'] === undefined || is('shows a name that was to be hidden');
   const emptyWords = count || is('says nothing when empty') ? '' : attributes.empty ?? 'Nothing to show';
   const rowTexts = shown.map((r) => (is('leaves the second text out') ? null : (r.of('texts') as string | null)));
@@ -618,11 +842,12 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     ...shown.flatMap((r, i) => [rowLabels[i] ?? named[r.place]!.missing, rowTexts[i], waitsForSaid[i], ...needsSaid[i]!,
       doneSaid[i], risksSaid[i],
       sourceSaid[i], toneOf(r) && !TONES.includes(toneOf(r)!) ? toneOf(r) : '', linked[i]!.origin]),
+    ...actionWords,
   ].join(' ');
   const extras: unknown[] = shown.flatMap((r, i) => [linked[i]!.target, toneOf(r)]);
   if (is('keeps a hidden name in a tooltip')) shown.forEach((r) => { if (named[r.place]!.missing === 'hidden') extras.push(r.of('labels')); });
   if (is('writes the key on the step')) extras.push(...(keys ?? []));
-  extras.push(...buttonNames);
+  extras.push(...buttonNames, ...signsHidden);
   const everything = [seen, attributes.label, ...extras].join(' ');
 
   const tones = shown.map(toneOf);
@@ -641,6 +866,11 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
   if (Object.keys(leftOut).length) pieces.push('left-out');
 
   const narrow = step.width <= 360;
+  /** The host's texts about actions that a faulty part reads as markup. */
+  const asMarkup = [
+    ...(is('reads a kind label as markup') ? legend.map((kind) => kind.label) : []),
+    ...(is('reads the words of an action as markup') ? spoken.flatMap((entry) => entry.said.map((said) => said[4] ?? '')) : []),
+  ];
   const works = shown.some((r) => r.work !== null);
   const got = {
     figures: is('draws the figure without a role') ? 0 : 1,
@@ -713,11 +943,11 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     nameCounts: rowLabels.map(() => (is('writes the steps as two lists') ? 2 : 1)),
     drawingHidden: !is('reads the drawing to assistive technology'),
     textRead: (expected: string[]) => expected.filter((part) => everything.includes(part) && !is('hides the words from assistive technology')),
-    text: (expected: string[]) => expected.filter((part) => seen.includes(part) && !(is('reads a label as markup') && part.startsWith('<i>'))
+    text: (expected: string[]) => expected.filter((part) => seen.includes(part) && !asMarkup.includes(part) && !(is('reads a label as markup') && part.startsWith('<i>'))
       && !(is('reads the two texts as markup') && (part === '<i>signed</i>' || part === '<em>rain</em>'))),
     noText: (expected: string[]) => expected.filter((part) => !seen.includes(part)),
     nowhere: (expected: string[]) => expected.filter((part) => !everything.includes(part)),
-    noElement: (expected: string[]) => expected.filter((name) => !(name === 'i' && is('reads a label as markup'))
+    noElement: (expected: string[]) => expected.filter((name) => !asMarkup.some((host) => host.includes(`<${name}>`)) && !(name === 'i' && is('reads a label as markup'))
       && !((name === 'i' || name === 'em') && is('reads the two texts as markup'))),
     tabStops: tabOrder.map((stop) => stop[0]),
     tabOrder,
@@ -760,6 +990,26 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
       return missing ? [[missing, is('marks the missing reason on the words only') ? null : missing]] : [];
     }),
     announced: [],
+    actionsSaid: spoken.map((entry) => entry.said),
+    innerSumsSaid: spoken.map((entry) => entry.sums),
+    actionPieces: pieces2.map((piece) => [piece.step, piece.kind?.label ?? 'unknown', clip(piece.from),
+      piece.to === null ? null : clip(piece.to)]),
+    actionsBelow: !is('draws the actions above the times'),
+    actionsThinner: !is('draws the actions as thick as the times'),
+    piecesSeen: !(is('draws a small piece too thin to see') && pieces2.some(thin)),
+    piecesInside: !(is('lets small pieces push past the track') && pieces2.some((piece) => piece.full && thin(piece))),
+    actionMarks: is('marks days and now on the bar of actions') && pieces2.length ? nowAt.length + latestAt.length : 0,
+    actionBarHidden: !is('reads the bar of actions aloud'),
+    unknownAlike: !(is('draws the unknown piece by the measure') && unknownPieces.length > 1),
+    unknownLook: !unknownPieces.length ? null : is('gives the unknown piece a pattern') ? 'pattern' : 'not known',
+    legendKinds: legend.map((kind) => kind.label),
+    legendSigns: legend.map((kind) => [kind.label, signOf(kind)]),
+    legendOutlined: legend.filter(outline).map((kind) => kind.label),
+    pieceSigns: pieces2.filter(wide).map((piece) => [piece.step, piece.kind!.label, signOf(piece.kind!)]),
+    kindsApart: new Set(looks).size === looks.length,
+    legendGroups: !pieces2.length || !drawing ? 0 : is('keeps the legend in one group') ? 1 : 2,
+    saysHowMuch: pieces2.length > 0 && !is('never says that the bar shows how much'),
+    saysUnknownLength: unknownPieces.length > 0 && !is('never says that the unknown length says nothing'),
     keys: shown.map((r) => r.of('keys')),
     places: shown.map((r) => r.place),
   };

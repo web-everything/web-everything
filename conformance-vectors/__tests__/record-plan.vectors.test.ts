@@ -29,8 +29,8 @@ const lines = section('## Faulty samples', '## Not graded')
 describe('record plan on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordPlanSuite)).not.toThrow();
-    expect(cases).toHaveLength(144);
-    expect(samples).toHaveLength(206);
+    expect(cases).toHaveLength(177);
+    expect(samples).toHaveLength(276);
   });
 
   it('every text that must be nowhere and names something hidden stands in the inputs of its case', () => {
@@ -78,7 +78,7 @@ describe('record plan on the model', () => {
     const covers = (name: string, id: string) => (name.endsWith('/*') ? id.startsWith(name.slice(0, -1)) : id === name);
     expect(named.filter((name) => !cases.some((v) => covers(name, short(v.id))))).toEqual([]);
     expect(cases.map((v) => short(v.id)).filter((id) => !named.some((name) => covers(name, id)))).toEqual([]);
-    for (let rule = 1; rule <= 14; rule += 1) expect(table).toContain(`| PL-${rule} |`);
+    for (let rule = 1; rule <= 17; rule += 1) expect(table).toContain(`| PL-${rule} |`);
   });
 
   it('every key of every case has a row that defines it', () => {

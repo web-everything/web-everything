@@ -3,7 +3,7 @@
   "name": "Record Plan",
   "status": "draft",
   "type": "Component",
-  "summary": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
+  "summary": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, the kinds of action in each step, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
   "tagName": "we-record-plan",
   "relatedProject": "webblocks",
   "dependsOn": [],
@@ -41,6 +41,8 @@
     { "name": "dropped", "type": "readonly (boolean | null)[]", "description": "true when a step was dropped." },
     { "name": "parents", "type": "readonly unknown[]", "description": "Per step, the key of the step that it stands in. Needs keys." },
     { "name": "opened", "type": "readonly unknown[]", "description": "The keys of the steps that are open. The page can set it; a new list after the reader opens or closes a step." },
+    { "name": "kinds", "type": "readonly ({ kind: string; label: string | null; waiting?: boolean; sign?: string; absence?: unknown } | null)[]", "description": "The kinds of action of the whole plan; the place in the list gives the colour and the second sign." },
+    { "name": "actions", "type": "readonly (readonly { kind: string; time?: string; from?: 'estimated' | 'measured' | 'earlier'; text?: string }[] | null)[]", "description": "Per step, what is done in it, in the page's order." },
     { "name": "doneWhen", "type": "readonly (string | null)[]", "description": "What done means for the step, in the page's words; shown when the step is open." },
     { "name": "risks", "type": "readonly (string | null)[]", "description": "What could make the step longer, in the page's words; shown when the step is open." }
   ],
