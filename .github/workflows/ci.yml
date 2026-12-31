@@ -158,10 +158,17 @@ jobs:
           fi
           # The answer counts only in one of its known forms, and a tier only where this step allowed it.
           DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG")
-          case "$DECIDED/$SPEC_TIER_ARG/$STANDARDS_TIER_ARG" in
-            light=false/*|light=true/*|$'light=true\ntier=spec/1/'*|$'light=true\ntier=standards/'?/1) ;;
-            *) echo "ci-card-only: answer not allowed here; full suite" >&2; DECIDED=light=false ;;
+          ANSWER_ALLOWED=0
+          case "$DECIDED" in
+            light=false) ANSWER_ALLOWED=1 ;;
+            light=true) ANSWER_ALLOWED="$DECIDERS_SAME" ;;
+            $'light=true\ntier=spec') ANSWER_ALLOWED="$SPEC_TIER_ARG" ;;
+            $'light=true\ntier=standards') ANSWER_ALLOWED="$STANDARDS_TIER_ARG" ;;
           esac
+          if [ "$ANSWER_ALLOWED" != "1" ]; then
+            echo "ci-card-only: answer not allowed here; full suite" >&2
+            DECIDED=light=false
+          fi
           printf '%s\n' "$DECIDED" >> "$GITHUB_OUTPUT"
       - name: Reuse the merge-queue result for this exact sha (main push only)
         id: reuse

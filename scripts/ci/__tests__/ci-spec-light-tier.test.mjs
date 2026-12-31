@@ -130,6 +130,34 @@ describe('the answer of the deciding script', () => {
   ])('%s means the full suite', (_name, said, options) => {
     expect(written(said, options)).toBe('light=false\n');
   });
+
+  describe.each(['pull_request', 'merge_group'])('on %s', event => {
+    it('plain light=true with changed deciding files means the full suite', () => {
+      expect(written('light=true', { untouched: false, event })).toBe('light=false\n');
+    });
+
+    it.each([true, false])('delimiter-bearing answers mean the full suite (untouched=%s)', untouched => {
+      for (const said of [
+        'light=true/extra',
+        'light=false/extra',
+        'light=false/\nlight=true\ntier=standards',
+        'light=true\ntier=spec/1/\ntier=standards',
+        'light=true\ntier=standards/0/1',
+        'light=true/\nlight=true\ntier=spec',
+      ]) {
+        expect(written(said, { untouched, event }), JSON.stringify(said)).toBe('light=false\n');
+      }
+    });
+
+    it.each([
+      'light=true\r\ntier=standards', 'light=true\u2028tier=standards',
+      'light=true\ntier=standards\nlight=true', 'light=true\ntier=spec\ntier=standards',
+      'light=true`extra`', '"light=true"', '--light=true', 'light=true/..',
+      'ｌight=true', 'light=true\u200b', 'light=truelight=true',
+    ])('altered answer %j means the full suite', said => {
+      expect(written(said, { event })).toBe('light=false\n');
+    });
+  });
 });
 
 describe('standards tier detect interlock', () => {
