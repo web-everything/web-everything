@@ -7847,11 +7847,40 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         run: async (candidate) => {
         for (const c of [candidate]) { // preserve the existing serial path's continue semantics
         if (mergeOwnerRefused.has(ownerKey(c)) || heldThisIteration.has(candKey(c))) continue;
+        // fix-couple-split residual — the carrier did not land AFTER its impl half(s) did. Two repos cannot merge
+        // atomically, so this is reported loudly (JSON `coupleSplit` + stderr), never silently.
+        let carrierImplsLanded = null;
+        const noteSplit = (why) => {
+          // Review of #4619 — an impl half refused at its OWN turn after a sibling impl half of the same carrier already
+          // merged (a main move between the preflight below and this turn, past the pin) is a split too: report it loudly.
+          if (isImplHalf(c)) {
+            const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
+            const landedSibs = merged.filter((m) => candKey(m) !== candKey(c) && coupleStep.ordered.some((x) => candKey(x) === candKey(m) && isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === ck));
+            if (landedSibs.length) {
+              coupleSplit.push({ carrier: { num: c.coupleCarrier.num, repo: c.coupleCarrier.repo ?? null }, landedImpls: landedSibs.map((x) => ({ num: x.num, repo: x.repo ?? null })), unlandedImpl: { num: c.num, repo: c.repo ?? null }, reason: why });
+              if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: impl half ${repoTag(c.repo)}${c.num} did not land after its sibling impl half ${landedSibs.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
+            }
+            return;
+          }
+          if (!carrierImplsLanded || !carrierImplsLanded.length) return;
+          coupleSplit.push({ carrier: { num: c.num, repo: c.repo ?? null }, landedImpls: carrierImplsLanded.map((x) => ({ num: x.num, repo: x.repo ?? null })), reason: why });
+          if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: ${repoTag(c.repo)}${c.num} (WE carrier) did not land after its impl half ${carrierImplsLanded.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
+        };
         // fix-couple-split — impl half: its carrier must still pass a FRESH pre-merge read right now, else hold both.
         if (isImplHalf(c)) {
           const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
           const carrierMerged = merged.some((m) => candKey(m) === ck);
           const carrier = coupleStep.ordered.find((x) => candKey(x) === ck) || null;
+          // The carrier lands after this half, maybe in another repository: ask the merge owner command for that
+          // repository now, before the half goes, so a refusal holds both instead of splitting the couple.
+          if (carrier && !carrierMerged && !askMergeOwner({ env, repo: carrier.repo ?? localSlug }).allowed) {
+            mergeOwnerRefused.add(ownerKey(carrier));
+            const why = 'the service that may merge now is not confirmed for its WE carrier\'s repository';
+            noteSplit(why);
+            holdCouple(c, 'impl', why);
+            holdCouple(carrier, 'carrier', `its impl half ${repoTag(c.repo)}${c.num} was held with it (${why})`);
+            continue;
+          }
           const fresh = carrierMerged || !carrier ? null : await revalidateFresh(carrier.repo, carrier.num, {
             queueRequiredChecks: queueRequiredChecksOf(carrier.repo),
             requiredCheck: REQUIRED, allowPendingReview: (escalationRelief.prs || []).includes(Number(carrier.num)) || (!!escalationRelief.passWide && !!label),
@@ -7900,7 +7929,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           }
         }
         // fix-couple-split — carrier: every impl half ordered ahead of it in this group must have merged.
-        let carrierImplsLanded = null;
         if (isCoupleCarrier(c)) {
           const myImpls = coupleStep.ordered.filter((x) => isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === candKey(c));
           const missing = myImpls.filter((x) => !merged.some((m) => candKey(m) === candKey(x)));
@@ -7910,24 +7938,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           }
           carrierImplsLanded = myImpls;
         }
-        // fix-couple-split residual — the carrier did not land AFTER its impl half(s) did. Two repos cannot merge
-        // atomically, so this is reported loudly (JSON `coupleSplit` + stderr), never silently.
-        const noteSplit = (why) => {
-          // Review of #4619 — an impl half refused at its OWN turn after a sibling impl half of the same carrier already
-          // merged (a main move between the preflight above and this turn, past the pin) is a split too: report it loudly.
-          if (isImplHalf(c)) {
-            const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
-            const landedSibs = merged.filter((m) => candKey(m) !== candKey(c) && coupleStep.ordered.some((x) => candKey(x) === candKey(m) && isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === ck));
-            if (landedSibs.length) {
-              coupleSplit.push({ carrier: { num: c.coupleCarrier.num, repo: c.coupleCarrier.repo ?? null }, landedImpls: landedSibs.map((x) => ({ num: x.num, repo: x.repo ?? null })), unlandedImpl: { num: c.num, repo: c.repo ?? null }, reason: why });
-              if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: impl half ${repoTag(c.repo)}${c.num} did not land after its sibling impl half ${landedSibs.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
-            }
-            return;
-          }
-          if (!carrierImplsLanded || !carrierImplsLanded.length) return;
-          coupleSplit.push({ carrier: { num: c.num, repo: c.repo ?? null }, landedImpls: carrierImplsLanded.map((x) => ({ num: x.num, repo: x.repo ?? null })), reason: why });
-          if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: ${repoTag(c.repo)}${c.num} (WE carrier) did not land after its impl half ${carrierImplsLanded.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
-        };
         // xvzc4v4 advisory fix — declared OUTSIDE the `try` because the `catch` below calls it too: as a `const`
         // inside the `try` it was out of scope there, so the contended-write recovery path threw a ReferenceError
         // that killed the whole pass. Only ever CALLED on a confirmed merge (#xngv3vn), so it starts as a real

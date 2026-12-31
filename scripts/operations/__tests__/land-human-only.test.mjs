@@ -258,6 +258,22 @@ describe('land-human-only — the sink', () => {
     expect(JSON.parse(finishLandOutcome({ run, code: 0, lines: ['{}'], json: true }).lines[0]).landing).toEqual(out);
   });
 
+  it('passes the repository to the merge owner check: one it does not speak for is not asked', async () => {
+    const written = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    // A missing program: asking it would print the operator's line.
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/no/such/merge-owner"]');
+    const said = () => written.mock.calls.map(([line]) => String(line)).join('').includes('another service may merge now');
+    const land = () => createLandHumanOnlySinks({ exec: scriptedExec().exec, credential: cred, interactive: () => true })[LAND_HUMAN_ONLY_EFFECT]({ verdict: verdict() });
+    try {
+      vi.stubEnv('WE_MERGE_OWNER_REPOS', '["someone/else"]');
+      await land();
+      expect(said()).toBe(false);
+      vi.stubEnv('WE_MERGE_OWNER_REPOS', JSON.stringify([repo]));
+      await land();
+      expect(said()).toBe(true);
+    } finally { vi.unstubAllEnvs(); written.mockRestore(); }
+  });
+
   it('enqueues with expectedHeadOid on the real gh with the operator token, verifies, then comments', async () => {
     const { exec, calls } = scriptedExec();
     const sinks = createLandHumanOnlySinks({ exec, credential: cred, interactive: () => true });

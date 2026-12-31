@@ -25,7 +25,8 @@ its merge steps and the next pass asks again.
 | `WE_MERGE_OWNER_REPOS` | `repos` | JSON list of owner/name the command speaks for (case ignored). Not set: all. |
 | `WE_MERGE_OWNER_SETTINGS_FILE` | (names the file) | JSON file on the host. A variable wins over its key. |
 
-A setting that is there but cannot be read holds, unless the mode can be told to be `report`. To switch it off,
+A setting that is there but cannot be used holds, unless the mode can be told to be `report`. That includes a named
+file with no command, a `required` that is not true or false, and a blank command or file variable. To switch it off,
 remove the variables (and the file variable) and restart the service.
 
 ## Files

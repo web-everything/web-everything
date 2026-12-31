@@ -194,6 +194,28 @@ describe('real drain pre-stage path', () => {
       expect(sent(await run(green))).toBe(true);
     } finally { delete prestagePorts['merge-owner']; vi.unstubAllEnvs(); }
   }));
+  // The answer changes between the question before the pre-landing writes and the one at the call itself.
+  it.each(['github-merge-queue', 'drain-direct'])('the merge owner command refuses at the call: nothing is recorded against the request (%s)', strategy => world(async ({pr,run,dir}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    let asked = 0;
+    prestagePorts['merge-owner'] = () => ({ status: 0, stdout: asked++ ? 'other\n' : 'drain\n', stderr: '' });
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["merge-owner"]');
+    try {
+      const next = await run();
+      expect(asked, next.stderr).toBe(2);
+      expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')) || (a.includes('pr') && a.includes('merge')))).toBe(false);
+      expect(next.report.failed ?? []).toEqual([]);
+      expect(JSON.stringify(next.report.enqueueOutcomes ?? [])).not.toContain('not-enqueued');
+      expect(next.stderr).toContain('merge held');
+    } finally { delete prestagePorts['merge-owner']; vi.unstubAllEnvs(); }
+  }));
+  it('a pass that merges nothing still reports a required and missing merge owner command', () => world(async ({run}) => {
+    vi.stubEnv('WE_MERGE_OWNER_REQUIRED', '1');
+    try { expect((await run()).stderr).toContain('MERGE OWNER CHECK IS NOT SET'); }
+    finally { vi.unstubAllEnvs(); }
+  }));
   it('the merge owner command is not run for a repository it does not speak for', () => world(async ({pr,run}) => {
     pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
     let asked = 0;

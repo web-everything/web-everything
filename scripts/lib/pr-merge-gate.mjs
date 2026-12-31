@@ -357,10 +357,11 @@ export function assertMayMerge({ caller, pr = null, repo = null, env = process.e
  *          exec?:Function, env?:object, log?:{write:Function}}} o
  */
 export function mergePr({ pr, repo = null, method = 'merge', matchHeadCommit = null, deleteBranch = true, caller, exec = execFileSync, env = process.env, log = process.stderr, ownerRepo } = {}) {
-  assertMayMerge({ caller, pr, repo, env, log });
+  const { breakGlass } = assertMayMerge({ caller, pr, repo, env, log });
   // Directly before the call, on every request: only the service the merge owner command names may merge.
   // `ownerRepo` is the full slug when `repo` is null (the local checkout); it changes nothing in the gh call.
-  const owner = askMergeOwner({ env, log, repo: ownerRepo ?? repo });
+  // A call admitted above as the operator's break-glass is not bound; the drain's own calls never are admitted that way.
+  const owner = askMergeOwner({ env, log, repo: ownerRepo ?? repo, operator: breakGlass });
   if (!owner.allowed) throw mergeOwnerHeldError(owner);
   return exec('gh', buildGateMergeArgs({ pr, repo, method, matchHeadCommit, deleteBranch }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }

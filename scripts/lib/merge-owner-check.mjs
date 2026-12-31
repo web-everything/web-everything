@@ -17,7 +17,8 @@
  *                a call for another repository is not asked. Not set = all. A call with no known repository is asked.
  *   THE OPERATOR'S OWN commands (`operator: true`) are not bound: another answer is printed and the call goes on.
  *   THE COMMAND gets PATH, HOME and TMPDIR from the environment and nothing else.
- *   A setting that is there but cannot be used holds, unless the mode can be told to be `report`.
+ *   A setting that is there but cannot be used holds, unless the mode can be told to be `report`. That includes a
+ *   named file with no command, a `required` that is not true or false, and a blank command or file variable.
  *
  *   PRINTED LINES carry fixed text only: never the command, its arguments, its output or the file's content.
  */
@@ -46,7 +47,8 @@ const envText = (env, key) => (typeof env?.[key] === 'string' && env[key].trim()
 export function resolveMergeOwnerSettings({ env = process.env, readFile = readFileSync } = {}) {
   let file = {};
   let broken = null;
-  const path = envText(env, 'WE_MERGE_OWNER_SETTINGS_FILE');
+  // These two variables are broken, not unset, when they are there but blank.
+  const path = env?.WE_MERGE_OWNER_SETTINGS_FILE;
   if (path !== undefined) {
     try {
       const data = JSON.parse(readFile(path, 'utf8'));
@@ -54,10 +56,12 @@ export function resolveMergeOwnerSettings({ env = process.env, readFile = readFi
       else broken = 'the setting file cannot be read';
     } catch { broken = 'the setting file cannot be read'; }
   }
-  const required = ['1', 'true'].includes(envText(env, 'WE_MERGE_OWNER_REQUIRED')?.trim()) || file.required === true;
+  const flag = envText(env, 'WE_MERGE_OWNER_REQUIRED')?.trim();
+  const required = ['1', 'true'].includes(flag) || (!['0', 'false'].includes(flag) && file.required === true);
+  if (!broken && file.required !== undefined && typeof file.required !== 'boolean') broken = 'the required key in the setting is not true or false';
 
   let command = file.command;
-  const rawCommand = envText(env, 'WE_MERGE_OWNER_COMMAND');
+  const rawCommand = env?.WE_MERGE_OWNER_COMMAND;
   if (rawCommand !== undefined) {
     try { command = JSON.parse(rawCommand); } catch { command = null; }
   }
@@ -71,8 +75,8 @@ export function resolveMergeOwnerSettings({ env = process.env, readFile = readFi
   }
   const usableRepos = Array.isArray(repos) && repos.length > 0 && repos.every(isSlug) ? repos.map(r => r.toLowerCase()) : null;
 
-  const configured = broken !== null || command !== undefined || name !== undefined || mode !== undefined || repos !== undefined
-    || Object.keys(file).some(key => key !== 'required' && key !== '$comment');
+  // A named settings file counts as set whatever it holds.
+  const configured = path !== undefined || command !== undefined || name !== undefined || mode !== undefined || repos !== undefined;
   if (!configured) return { configured: false, required };
 
   if (!broken && !isCommand(command)) broken = 'the setting has no usable command';
@@ -123,7 +127,8 @@ export function reportMissingMergeOwner({ env = process.env, log = process.stder
   const setting = resolveMergeOwnerSettings({ env, readFile });
   if (setting.configured || !setting.required || missingReported) return false;
   missingReported = true;
-  log.write('‼ MERGE OWNER CHECK IS NOT SET, and this host requires it: merging without asking. Set the merge owner command.\n');
+  try { log.write('‼ MERGE OWNER CHECK IS NOT SET, and this host requires it: merging without asking. Set the merge owner command.\n'); }
+  catch { /* A broken log never changes the answer. */ }
   return true;
 }
 

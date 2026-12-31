@@ -1,7 +1,8 @@
 // @vitest-environment node
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   askMergeOwner, reportMissingMergeOwner, resolveMergeOwnerSettings, startMergeOwnerPass,
@@ -145,6 +146,14 @@ describe('the setting', () => {
     ['an empty list', () => ({ WE_MERGE_OWNER_COMMAND: '[]' })],
     ['a mode without a command', () => ({ WE_MERGE_OWNER_MODE: 'hold' })],
     ['an unknown mode', () => ({ WE_MERGE_OWNER_COMMAND: '["tool"]', WE_MERGE_OWNER_MODE: 'off' })],
+    ['an empty object file', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{}') })],
+    ['a file with a comment only', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{"$comment":"later"}') })],
+    ['a file with required only', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{"required":true}') })],
+    ['required written as a string', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{"command":["tool"],"required":"true"}') })],
+    ['a blank command variable', () => ({ WE_MERGE_OWNER_COMMAND: ' ' })],
+    ['an empty command variable over a file command', () => ({ WE_MERGE_OWNER_COMMAND: '', WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{"command":["tool"]}') })],
+    ['a blank settings-file variable', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: '' })],
+    ['a blank settings-file variable beside a command', () => ({ WE_MERGE_OWNER_SETTINGS_FILE: '  ', WE_MERGE_OWNER_COMMAND: '["tool"]' })],
   ])('%s holds', (_name, env) => {
     const run = vi.fn(() => 'drain');
     expect(askMergeOwner({ env: env(), run, log: logs().log }).allowed).toBe(false);
@@ -154,6 +163,45 @@ describe('the setting', () => {
   it('an unreadable setting does not hold when the mode can be told to be report', () => {
     const env = { WE_MERGE_OWNER_SETTINGS_FILE: join(dir, 'absent.json'), WE_MERGE_OWNER_MODE: 'report' };
     expect(askMergeOwner({ env, log: logs().log }).allowed).toBe(true);
+  });
+
+  // One row per key: the variable wins over the file, an explicit false too.
+  it.each([
+    ['command', ['file'], 'WE_MERGE_OWNER_COMMAND', '["env"]', { command: ['env'] }],
+    ['ownName', 'file', 'WE_MERGE_OWNER_NAME', 'env', { ownName: 'env' }],
+    ['mode', 'report', 'WE_MERGE_OWNER_MODE', 'hold', { mode: 'hold' }],
+    ['repos', ['a/file'], 'WE_MERGE_OWNER_REPOS', '["a/env"]', { repos: ['a/env'] }],
+    ['required', true, 'WE_MERGE_OWNER_REQUIRED', 'false', { required: false }],
+    ['required', true, 'WE_MERGE_OWNER_REQUIRED', '0', { required: false }],
+    ['required', false, 'WE_MERGE_OWNER_REQUIRED', 'true', { required: true }],
+  ])('the variable for %s wins over the file\'s %j', (key, inFile, variable, value, expected) => {
+    const path = hostFile(JSON.stringify({ command: ['tool'], [key]: inFile }));
+    expect(resolveMergeOwnerSettings({ env: { WE_MERGE_OWNER_SETTINGS_FILE: path, [variable]: value } })).toMatchObject(expected);
+  });
+
+  it('a failure nobody foresaw holds', () => {
+    const env = { WE_MERGE_OWNER_COMMAND: '["tool"]' };
+    Object.defineProperty(env, 'WE_MERGE_OWNER_NAME', { get() { throw new Error('made up'); } });
+    expect(askMergeOwner({ env, run: vi.fn(() => 'drain'), log: logs().log })).toMatchObject({ allowed: false, reason: 'the merge owner check failed' });
+  });
+
+  describe('a log that cannot be written never changes the answer', () => {
+    const log = { write: () => { throw new Error('made up'); } };
+
+    it('held stays held, report and operator stay allowed', () => {
+      const env = { WE_MERGE_OWNER_COMMAND: '["tool"]' }, run = () => 'other';
+      expect(askMergeOwner({ env, run, log }).allowed).toBe(false);
+      startMergeOwnerPass();
+      expect(askMergeOwner({ env: { ...env, WE_MERGE_OWNER_MODE: 'report' }, run, log }).allowed).toBe(true);
+      startMergeOwnerPass();
+      expect(askMergeOwner({ env, run, log, operator: true }).allowed).toBe(true);
+    });
+
+    it('required and not set stays allowed', async () => {
+      vi.resetModules(); // the missing-setting line is said once per process: take a fresh one
+      const fresh = await import('../merge-owner-check.mjs');
+      expect(fresh.askMergeOwner({ env: { WE_MERGE_OWNER_REQUIRED: '1' }, log })).toEqual({ allowed: true, asked: false });
+    });
   });
 
   it('required on this host and not set: reported loudly once, not held', () => {
@@ -297,6 +345,18 @@ describe('every merge call asks first', () => {
     expect([exec.mock.calls.length, o.runs(), lines]).toEqual([1, 1, [GOES_ON]]);
   });
 
+  it('an operator direct merge goes on when another owner is named', () => {
+    const o = owner(['other'], { WE_MERGE_BREAK_GLASS: '1' }), exec = vi.fn(), { lines, log } = logs();
+    mergePr({ pr: 1, repo: 'o/r', caller: 'by-hand', exec, env: o.env, log });
+    expect([exec.mock.calls.length, o.runs(), lines.at(-1)]).toEqual([1, 1, GOES_ON]);
+  });
+
+  it('the drain\'s own direct merge is held with the override variable set too', () => {
+    const o = owner(['other'], { WE_MERGE_BREAK_GLASS: '1' }), exec = vi.fn();
+    expect(() => mergePr({ pr: 1, repo: 'o/r', caller: 'drain', exec, env: o.env, log: logs().log })).toThrow(/merge held/);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
   it('the shared enqueue path goes on for the operator, on both tries', () => {
     const o = owner(['other']), f = forge({ refuseJump: true }), { lines, log } = logs();
     expect(f.enqueue({ env: o.env, operator: true, jump: true, sameHeadAdmission: () => ({ hold: false }), log })).toMatchObject({ ok: true });
@@ -336,23 +396,54 @@ describe('the merge pass ends its merge steps cleanly', () => {
 // A new place that merges or enqueues must go through a function that asks. This finds the ways to say it.
 describe('no merge or enqueue is sent without asking', () => {
   const root = new URL('../../../', import.meta.url);
-  const sources = [];
-  const walk = (url) => {
-    for (const e of readdirSync(url, { withFileTypes: true })) {
-      if (['node_modules', '__tests__', '.git'].includes(e.name)) continue;
-      const next = new URL(e.name + (e.isDirectory() ? '/' : ''), url);
-      if (e.isDirectory()) walk(next);
-      else if (/\.(?:mjs|js|cjs|ts)$/.test(e.name) && !/\.test\./.test(e.name)) {
-        sources.push([next.pathname.slice(root.pathname.length), readFileSync(next, 'utf8').replace(/\/\*[\s\S]*?\*\/|(?<![:'"`\\])\/\/[^\n]*/g, '')]);
+  // Scripts and workflow files under the given folders, comments taken out.
+  const read = (base, folders) => {
+    const found = [];
+    const walk = (url) => {
+      for (const e of readdirSync(url, { withFileTypes: true })) {
+        if (['node_modules', '__tests__', '.git'].includes(e.name)) continue;
+        const next = new URL(e.name + (e.isDirectory() ? '/' : ''), url);
+        if (e.isDirectory()) walk(next);
+        else if (/\.(?:mjs|js|cjs|ts|mts|sh|py|yml|yaml)$/.test(e.name) && !/\.test\./.test(e.name)) {
+          const comments = /\.(?:sh|py|yml|yaml)$/.test(e.name) ? /^\s*#.*$/gm : /\/\*[\s\S]*?\*\/|(?<![:'"`\\])\/\/[^\n]*/g;
+          found.push([next.pathname.slice(base.pathname.length), readFileSync(next, 'utf8').replace(comments, '')]);
+        }
       }
-    }
+    };
+    for (const folder of folders) walk(new URL(folder, base));
+    return found;
   };
-  walk(new URL('scripts/', root));
-  walk(new URL('skills-src/', root));
-  const files = re => sources.filter(([, text]) => re.test(text)).map(([path]) => path).sort();
+  const sources = read(root, ['scripts/', 'skills-src/', '.github/workflows/']);
+  const files = (re, list = sources) => list.filter(([, text]) => re.test(text)).map(([path]) => path).sort();
 
   // The fake forge of the simulations answers these calls; it sends nothing.
   const real = list => list.filter(path => !path.startsWith('scripts/conveyor/soak/'));
+
+  // The command line as one string: exec, execSync, a spawned shell, a script or a workflow step.
+  const SHELL_MERGE = /\bgh(?:\s+(?:-R|--repo)(?:\s+|=)[^\s'"`]+)?\s+pr\s+merge\b/;
+  // Plain text that only names the command. Exact phrases, so a real call in the same file is still found.
+  const MESSAGE_TEXT = ['Bash(gh pr merge:*)'];
+  const withoutMessages = list => list.map(([path, text]) => [path, MESSAGE_TEXT.reduce((left, phrase) => left.split(phrase).join(''), text)]);
+
+  it('the command is not written out as a shell line anywhere', () => {
+    expect(real(files(SHELL_MERGE, withoutMessages(sources)))).toEqual([]);
+  });
+
+  it('the scan sees a shell line in every kind of file', () => {
+    const planted = {
+      'exec.mjs': 'exec(\'gh pr merge 1 --merge\');',
+      'exec-sync.mjs': 'execSync(`gh pr merge ${n} --merge`);',
+      'shell.js': 'spawnSync("sh", ["-c", "gh -R o/r pr merge 1"]);',
+      'typed.mts': 'execSync(`gh --repo ${repo} pr merge 1`);',
+      'run.sh': 'gh pr merge "$1" --merge\n',
+      'run.py': 'subprocess.run("gh pr merge 1", shell=True)\n',
+      'flow.yml': 'steps:\n  - run: gh pr merge 1\n',
+    };
+    const at = join(dir, 'planted');
+    mkdirSync(at);
+    for (const [name, body] of Object.entries(planted)) writeFileSync(join(at, name), body);
+    expect(files(SHELL_MERGE, read(pathToFileURL(`${dir}/`), ['planted/'])).map(p => p.slice('planted/'.length))).toEqual(Object.keys(planted).sort());
+  });
 
   it('the enqueue mutation and the merge argv have one home each', () => {
     expect(real(files(/enqueuePullRequest\s*\(|ENQUEUE_MUTATION|buildEnqueueArgs/))).toEqual(['scripts/lib/merge-queue-enqueue.mjs']);
@@ -373,6 +464,6 @@ describe('no merge or enqueue is sent without asking', () => {
     expect(queue.match(/buildEnqueueArgs\(\{/g)).toHaveLength(3); // the declaration and the two senders
     expect(queue).toMatch(/askMergeOwner\(\{ repo, operator: true, env: ownerEnv, log \}\);\s*return JSON\.parse\(String\(exec\(bin, buildEnqueueArgs/);
     expect(queue).toMatch(/const send = jump => \{\s*const owner = askMergeOwner\(\{ repo, operator, env, log \}\);\s*if \(!owner\.allowed\) return [^\n]*\s*try \{\s*const out = JSON\.parse\(exec\('gh', buildEnqueueArgs/);
-    expect(text('scripts/lib/pr-merge-gate.mjs')).toMatch(/askMergeOwner\(\{ env, log, repo: ownerRepo \?\? repo \}\);\s*if \(!owner\.allowed\) throw [^\n]*\s*return exec\('gh', buildGateMergeArgs/);
+    expect(text('scripts/lib/pr-merge-gate.mjs')).toMatch(/askMergeOwner\(\{ env, log, repo: ownerRepo \?\? repo, operator: breakGlass \}\);\s*if \(!owner\.allowed\) throw [^\n]*\s*return exec\('gh', buildGateMergeArgs/);
   });
 });
