@@ -34,6 +34,7 @@ export { timeTrackSuite } from './time-track.vectors.js';
 export { badgeSuite } from './badge.vectors.js';
 export { buttonSuite } from './button.vectors.js';
 export { cardSuite } from './card.vectors.js';
+export { dataStateSuite } from './data-state.vectors.js';
 export { paginationSuite } from './pagination.vectors.js';
 export { progressSuite } from './progress.vectors.js';
 export { meterSuite } from './meter.vectors.js';
@@ -106,6 +107,7 @@ import { timeTrackSuite } from './time-track.vectors.js';
 import { badgeSuite } from './badge.vectors.js';
 import { buttonSuite } from './button.vectors.js';
 import { cardSuite } from './card.vectors.js';
+import { dataStateSuite } from './data-state.vectors.js';
 import { paginationSuite } from './pagination.vectors.js';
 import { progressSuite } from './progress.vectors.js';
 import { meterSuite } from './meter.vectors.js';
@@ -162,6 +164,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   badgeSuite,
   buttonSuite,
   cardSuite,
+  dataStateSuite,
   paginationSuite,
   progressSuite,
   meterSuite,

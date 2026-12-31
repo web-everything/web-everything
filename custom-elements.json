@@ -2322,7 +2322,7 @@
         {
           "kind": "class",
           "name": "DataStateElement",
-          "description": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is (not built yet). The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
+          "description": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is. The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
           "customElement": true,
           "tagName": "we-data-state",
           "attributes": [
@@ -2331,7 +2331,7 @@
               "type": {
                 "text": "'whole' | 'part' | 'empty' | 'unread' | 'withheld' | 'reading'"
               },
-              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread."
+              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread. Whole with used below of counts as part."
             },
             {
               "name": "used",
@@ -2538,9 +2538,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "StateoftheData",
+          "name": "DataStateElement",
           "declaration": {
-            "name": "StateoftheData",
+            "name": "DataStateElement",
+            "module": "@frontierui/blocks/data-state/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDataState",
+          "declaration": {
+            "name": "registerDataState",
             "module": "@frontierui/blocks/data-state/index.ts"
           }
         }

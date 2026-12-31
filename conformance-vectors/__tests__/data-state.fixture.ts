@@ -1,0 +1,796 @@
+/**
+ * A logic model of the state of the data. It draws nothing: it works out, from the steps of a case, what a driver would
+ * read from a part that keeps the rules, or from one with a single fault. Every case takes the one path below, and every
+ * fault is at work in every case.
+ */
+import type { ConformanceVector } from '../schema.js';
+
+export const samples = [
+  // DS-1: what is there
+  'does not say what is there', 'says something of its own for whole', 'takes an unknown word for whole',
+  'shows an unknown word as it is given', 'does not tell of an unknown word', 'says the same for empty and unread',
+  'says the same for withheld and empty', 'says the same for reading and unread', 'writes a zero for empty',
+  'never says how many', 'shows any counts it is given', 'does not tell of counts that it cannot use',
+  'takes a count of 0 for none', 'shows the counts of any state', 'keeps the first state',
+  'says its words in English on every page', 'keeps the words of the old language', 'warns about every line',
+  // DS-2: how old
+  'says no age', 'says an age of now without as-of', 'rounds the age', 'does not count the age on',
+  'takes only a T between the date and the time', 'takes only an offset with a colon', 'takes small letters',
+  'takes a time without a zone', 'does not tell of a time that is no moment', 'is never late',
+  'is late ten seconds early', 'is late ten seconds after the limit', 'does not become late by itself',
+  'does not look again after the background', 'stays late at a new as-of', 'warns as soon as it is late', 'never warns',
+  'counts late from as-of although heard-at is set', 'shows the age of heard-at', 'does not say when it was last heard',
+  'says when it was heard although it is not late', 'says nothing of heard-at without as-of', 'does not read from',
+  'keeps from after it is taken away', 'ignores very-late-after without late-after',
+  'takes late-after although very-late-after is smaller', 'does not tell of limits that do not fit',
+  'takes a limit that is no number for 0', 'does not tell of a limit that is no number',
+  'does not tell of a heard-at that is no moment', 'takes a heard-at that is no moment for a sign of life',
+  'does not tell of a from that is no moment', 'sends nothing when from is no moment',
+  // DS-3: both at once
+  'says late in place of what is there', 'does not say late beside what is there', 'drops the age of unread data',
+  // DS-4: why
+  'does not show why', 'shows why before the words', 'reads why as markup', 'keeps why after it is taken away',
+  'shows why only beside other words',
+  // DS-5: what it is about
+  'describes nothing', 'describes only the first of the ids', 'replaces the description of the page',
+  'puts its words before the description of the page', 'takes the whole description away with for',
+  'keeps the description after for is taken away', 'keeps the first words in the description',
+  'lets the last line replace the others', 'puts the line that changed last', 'does not find a thing drawn anew',
+  'does not find a thing that comes later', 'does not tell of a for that names nothing',
+  'does not tell of a for that names plain text', 'describes plain text', 'shows the whole line in the short form',
+  'shows why in the short form', 'draws no mark in the short form', 'tells only the short form',
+  'describes with the short form', 'keeps the short form', 'drops late in the short form when something is missing',
+  'drops what is there in the short form when late', 'draws a mark for each word of the short form',
+  // DS-6: in place of a figure
+  'shows the counts with unread data', 'writes a zero where the figure would stand',
+  // DS-7: quiet, and the event
+  'says each change', 'says that it has become late', 'makes the line a live region', 'sends no data-late',
+  'sends data-late each time the page draws', 'sends data-late once in its life', 'sends nothing when a setting makes it late',
+  'sends nothing when it becomes late by itself', 'sends an event that does not bubble',
+  'sends data-late with from', 'sends one data-late for many lines', 'puts the words into the event',
+  'sends data-late again when very late',
+  // DS-8: tone, long words, without script
+  'tells a warning by colour alone', 'warns for withheld', 'warns for reading', 'warns for empty', 'warns for part',
+  'does not warn for unread', 'lets what is there hold over very late',
+  'lets a long word push the page sideways', 'lets a long word leave its place', 'cuts a long word off',
+  'keeps room when it has nothing to say', 'takes no room for its words', 'hides the words inside without script',
+  'draws its own words without script',
+  // DS-1: an empty state, and counts without a state
+  'takes an empty state for whole', 'does not tell of an empty state', 'takes the attribute away at a property set to null',
+  'takes the attribute away at a property set to undefined', 'does not take used alone for part',
+  'does not take of alone for part', 'keeps whole although fewer were used',
+  // DS-2: the age that is not known
+  'says nothing where the age is not known', 'takes an as-of ahead for now', 'takes a minute ahead for unknown',
+  'allows two minutes ahead', 'does not look at from for a moment ahead', 'keeps a moment ahead for unknown',
+  'does not warn where the age is not known', 'does not tell where the age is not known',
+  'asks for no age at a limit without a moment', 'asks for an age only at late-after',
+  'asks for an age only with whole', 'adds age not known to every state',
+  // DS-1: whole beside counts
+  'does not tell of whole with counts below', 'tells of whole with all of them used', 'tells of whole at any count',
+  'tells of whole with fewer used at every drawing', 'tells of whole with fewer used only once in its life',
+  'stays part when the counts agree again', 'takes whole for part with all of them used',
+  'takes whole for part with more used than there are', 'takes whole for part with one count alone',
+  'takes whole for part with counts it cannot read', 'takes every state for part with fewer used',
+  // DS-2 and DS-5: a limit that cannot be read
+  'says nothing of the age at a limit it cannot read', 'says the age twice at a limit it cannot read',
+  'warns at a limit it cannot read although the age is known',
+  'says age not known at a limit it cannot read although the age is known',
+  'does not ask for an age at a limit it cannot read', 'lets heard-at stand for the age at a limit it cannot read',
+  'asks for an age at a limit it cannot read only for late-after', 'takes one limit of two that cannot be read for both',
+  'keeps the age in the short form when the limit can be read', 'keeps the age in the short form when the limit is gone',
+  'keeps the first age in the short form', 'drops what is there for the age in the short form',
+  'puts the age before what is there in the short form',
+  'takes a heard-at ahead for a sign of life', 'takes a heard-at a minute ahead for none',
+  'tells of a heard-at ahead only when late', 'counts late from heard-at although as-of is later',
+  'says last heard although as-of is later', 'says last heard at the same moment',
+  'does not judge by heard-at when as-of is unknown', 'says late in place of age not known',
+  'drops age not known in the short form', 'puts age not known before what is there in the short form',
+  // DS-7: the task of its own, and a line drawn anew
+  'sends data-late while the setting is made', 'sends data-late again in the same task',
+  'does not send again for a line drawn anew',
+  // Further branches of DS-1, DS-2, DS-5, DS-7 and DS-8, and the properties
+  'takes any total', 'takes withheld and reading for part with fewer used',
+  'says the full words for empty, withheld and reading in the short form',
+  'draws a mark where the short form has nothing to say', 'stands still at a from that is no moment',
+  'tells what it first drew', 'reads why as markup where it is only told', 'does not take a group for a thing with a role',
+  'stays on the thing named before although for names another', 'does not send again after a sign of life',
+  'lets late hold over unread', 'draws the words inside beside its own', 'has no properties for its attributes',
+  'does not write the attribute at a property set',
+] as const;
+export type Sample = (typeof samples)[number];
+
+type Attributes = Record<string, string | boolean | null>;
+type Spec = { id: string; attributes: Attributes; inside?: string };
+type Thing = { id: string; kind: string; description?: string };
+type Step = {
+  do: string; lines?: Spec[]; things?: Thing[]; thing?: Thing; lang?: string; room?: string; script?: string; on?: string;
+  attributes?: Attributes; steps?: Step[]; ms?: number; to?: string | number | boolean; of?: string[]; property?: string;
+  value?: string;
+  redrawAtLate?: number;
+};
+type Sent = { line: string; detail: unknown; bubbles: boolean };
+type Ago = { n: number; unit: string } | 'now';
+type Code = { own: string; word?: string; used?: number; of?: number; ago?: Ago };
+/** One piece of what a line draws or tells: words of the part (with the language they are in), or words of the page. */
+type Piece = { code: Code; lang: string } | { page: string };
+type Line = {
+  id: string; attributes: Attributes; inside?: string;
+  /** The time that the part takes it to be, for the age and for lateness. */
+  clock: number;
+  lateClock: number;
+  wasLate: boolean; sentEver: boolean; wasWarning: boolean;
+  firstState?: string | null; lang: string; keptWhy?: string; keptFrom?: string; keptShort?: boolean; stuck?: boolean;
+  /** The things that `for` was found to name. */
+  found: Map<string, Thing>;
+  missed: Set<string>;
+  firstWords?: Piece[];
+  firstTold?: Piece[];
+  /** The `as-of` for which an event was last sent, for a faulty part that sends once for each. */
+  sentFor?: string;
+  changed: number;
+  lastPieces?: string;
+  /** The texts that were once too far ahead, for a faulty part that keeps them so. */
+  wasAhead: Set<string>;
+  /** Whether a limit could not be read once, and the first age it then showed, for faulty parts. */
+  wasBroken?: boolean;
+  firstAge?: Ago;
+  /** Whether `whole` stood beside fewer used at the last look, and whether the developer was ever told of it. */
+  wasFewer?: boolean;
+  toldFewer?: boolean;
+};
+
+const start = Date.parse('2026-12-30T12:00:00Z');
+const words = ['whole', 'part', 'empty', 'unread', 'withheld', 'reading'];
+/** Each property, its attribute and its kind. */
+const PROPERTIES = [
+  ['state', 'state', 'text'], ['used', 'used', 'number'], ['of', 'of', 'number'], ['asOf', 'as-of', 'text'],
+  ['heardAt', 'heard-at', 'text'], ['lateAfter', 'late-after', 'number'], ['veryLateAfter', 'very-late-after', 'number'],
+  ['from', 'from', 'text'], ['why', 'why', 'text'], ['htmlFor', 'for', 'text'], ['short', 'short', 'text'],
+] as const;
+
+export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  const steps = vector.steps as unknown as Step[];
+  const page = steps[0]!;
+  const scripted = page.script !== 'not run';
+  let lang = page.lang ?? 'en';
+  let now = start;
+  let away = false;
+  let wasAway = false;
+  let warned = false;
+  let contradictions = 0;
+  let order = 0;
+  const lines: Line[] = [];
+  const things: Thing[] = (page.things ?? []).map((thing) => ({ ...thing }));
+  /** Descriptions that stay on a thing after the part should have taken its own away. */
+  const left = new Map<string, { line: string; words: unknown[] }>();
+  /** The events that the page has got, and those that wait for a task of their own. */
+  const events: Sent[] = [];
+  let pending: Sent[] = [];
+  let redraws = 0;
+  const said: unknown[] = [];
+  const readings: Record<string, unknown>[] = [];
+
+  const value = (l: Line, name: string): string | undefined => {
+    const given = l.attributes[name];
+    return typeof given === 'string' ? given : undefined;
+  };
+  const set = (l: Line, name: string) => l.attributes[name] !== undefined && l.attributes[name] !== null;
+  const short = (l: Line) => (is('keeps the short form') ? l.keptShort === true : set(l, 'short'));
+  const warn = () => { warned = true; };
+
+  /** A moment, or nothing. */
+  const moment = (l: Line, name: string): number | undefined => {
+    const asGiven = value(l, name);
+    if (asGiven === undefined) return undefined;
+    let given = is('takes small letters') ? asGiven.toUpperCase() : asGiven;
+    if (!is('takes only a T between the date and the time')) given = given.replace(/^(\d{4}-\d\d-\d\d) /, '$1T');
+    if (given.includes('T') && !is('takes only an offset with a colon')) given = given.replace(/([+-]\d\d)(\d\d)$/, '$1:$2');
+    const zoned = /T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(given);
+    if (zoned) return Date.parse(given);
+    const zoneless = Date.parse(given.includes('T') ? `${given}Z` : `${given}T00:00:00Z`);
+    if (is('takes a time without a zone') && !Number.isNaN(zoneless)) return zoneless;
+    const silent = is('does not tell of a time that is no moment')
+      || (name === 'heard-at' && is('does not tell of a heard-at that is no moment'))
+      || (name === 'from' && is('does not tell of a from that is no moment'));
+    if (!silent) warn();
+    return name === 'heard-at' && is('takes a heard-at that is no moment for a sign of life') ? l.clock : undefined;
+  };
+
+  const limit = (l: Line, name: string): number | undefined => {
+    const given = value(l, name);
+    if (given === undefined) return undefined;
+    const n = Number(given);
+    if (Number.isFinite(n) && n >= 0) return n;
+    if (!is('does not tell of a limit that is no number')) warn();
+    return is('takes a limit that is no number for 0') ? 0 : undefined;
+  };
+
+  /** The limits from which the data is late, and from which the line warns. */
+  const limits = (l: Line) => {
+    const lateAfter = limit(l, 'late-after');
+    const veryAfter = limit(l, 'very-late-after');
+    let from = lateAfter;
+    if (veryAfter !== undefined && (lateAfter === undefined || veryAfter < lateAfter)) {
+      if (!is('does not tell of limits that do not fit')) warn();
+      if (lateAfter === undefined) from = is('ignores very-late-after without late-after') ? undefined : veryAfter;
+      else from = is('takes late-after although very-late-after is smaller') ? lateAfter : veryAfter;
+    }
+    return { late: from, very: from === undefined ? undefined : veryAfter };
+  };
+
+  const stateOf = (l: Line): string => {
+    const given = is('keeps the first state') ? l.firstState ?? undefined : value(l, 'state');
+    const counted = (set(l, 'used') && !is('does not take used alone for part'))
+      || (set(l, 'of') && !is('does not take of alone for part'));
+    if (given === undefined) return counted ? 'part' : 'whole';
+    if (given === '') {
+      if (is('takes an empty state for whole')) return 'whole';
+      if (!is('does not tell of an empty state')) warn();
+      return 'unread';
+    }
+    const used = Number(value(l, 'used') ?? NaN);
+    const of = Number(value(l, 'of') ?? NaN);
+    const count = (n: number) => Number.isInteger(n) && n >= 0;
+    const read = count(used) && count(of);
+    const fewer = read && used < of;
+    if (fewer && given !== 'whole' && is('takes every state for part with fewer used')) return 'part';
+    if (fewer && (given === 'withheld' || given === 'reading')
+      && is('takes withheld and reading for part with fewer used')) return 'part';
+    if (given === 'whole') {
+      if ((fewer && !is('does not tell of whole with counts below'))
+        || (read && used === of && is('tells of whole with all of them used'))
+        || (counted && is('tells of whole at any count'))) warn();
+      if (fewer && !is('keeps whole although fewer were used')) return 'part';
+      if ((read && used === of && is('takes whole for part with all of them used'))
+        || (read && used > of && is('takes whole for part with more used than there are'))
+        || (set(l, 'used') !== set(l, 'of') && is('takes whole for part with one count alone'))
+        || (set(l, 'used') && set(l, 'of') && !read && is('takes whole for part with counts it cannot read'))
+        || (l.toldFewer === true && is('stays part when the counts agree again'))) return 'part';
+    }
+    if (words.includes(given)) return given;
+    if (!is('does not tell of an unknown word')) warn();
+    return is('takes an unknown word for whole') ? 'whole' : 'unread';
+  };
+
+  const fromOf = (l: Line): number | undefined => {
+    if (is('does not read from')) return undefined;
+    const given = moment(l, 'from');
+    if (given !== undefined) return given;
+    return is('keeps from after it is taken away') && l.keptFrom ? Date.parse(l.keptFrom) : undefined;
+  };
+
+  /** Seconds from a moment to the one that is counted to. */
+  const since = (l: Line, at: number, clock = l.clock) => Math.max(0, ((fromOf(l) ?? clock) - at) / 1000);
+  const agoOf = (seconds: number): Ago => {
+    const cut = is('rounds the age') ? Math.round : Math.floor;
+    if (seconds < 60) return 'now';
+    if (seconds < 3600) return { n: cut(seconds / 60), unit: 'minute' };
+    if (seconds < 86400) return { n: cut(seconds / 3600), unit: 'hour' };
+    return { n: cut(seconds / 86400), unit: 'day' };
+  };
+
+  /** A moment that can be used: one, and not more than a minute ahead of what is counted to. */
+  const usable = (l: Line, name: 'as-of' | 'heard-at'): { at: number | undefined; ahead: boolean } => {
+    const at = moment(l, name);
+    if (at === undefined) return { at, ahead: false };
+    const to = is('does not look at from for a moment ahead') ? l.clock : fromOf(l) ?? l.clock;
+    let most = 60;
+    if (is('allows two minutes ahead')) most = 120;
+    if (name === 'as-of' && is('takes a minute ahead for unknown')) most = 59;
+    if (name === 'heard-at' && is('takes a heard-at a minute ahead for none')) most = 59;
+    if ((name === 'as-of' && is('takes an as-of ahead for now'))
+      || (name === 'heard-at' && is('takes a heard-at ahead for a sign of life'))) most = Infinity;
+    const text = `${name} ${value(l, name)}`;
+    const ahead = (at - to) / 1000 > most || (is('keeps a moment ahead for unknown') && l.wasAhead.has(text));
+    if (ahead) l.wasAhead.add(text);
+    return { at: ahead ? undefined : at, ahead };
+  };
+
+  const judge = (l: Line) => {
+    const asOfRead = usable(l, 'as-of');
+    const heardRead = usable(l, 'heard-at');
+    const asOf = asOfRead.at;
+    const heardAt = heardRead.at;
+    const { late, very } = limits(l);
+    const given = set(l, 'as-of');
+    /* The last sign of life: the later of the two. */
+    const signs = [asOf, heardAt].filter((at): at is number => at !== undefined);
+    let counted = signs.length > 0 ? Math.max(...signs) : undefined;
+    if (is('counts late from as-of although heard-at is set')) counted = asOf ?? heardAt;
+    if (is('counts late from heard-at although as-of is later')) counted = heardAt ?? asOf;
+    if (given && asOf === undefined && is('does not judge by heard-at when as-of is unknown')) counted = undefined;
+    const reached = (seconds: number | undefined) => {
+      if (seconds === undefined || counted === undefined || is('is never late')) return false;
+      const bound = is('is late ten seconds early') ? seconds - 10
+        : is('is late ten seconds after the limit') ? seconds + 10 : seconds;
+      return since(l, counted, l.lateClock) >= bound;
+    };
+    const isLate = reached(late) || (is('stays late at a new as-of') && l.stuck === true);
+    const warning = !is('never warns') && (reached(very) || (is('warns as soon as it is late') && isLate));
+
+    let limited = late !== undefined;
+    if (is('asks for an age only at late-after')) limited = limit(l, 'late-after') !== undefined;
+    /* A limit is given, and none of those given can be read. */
+    const names = ['late-after', 'very-late-after'].filter((name) => set(l, name));
+    const unreadable = names.filter((name) => limit(l, name) === undefined);
+    let broken = unreadable.length > 0 && unreadable.length === names.length;
+    if (is('takes one limit of two that cannot be read for both')) broken = unreadable.length > 0;
+    if (is('asks for an age at a limit it cannot read only for late-after')) broken = broken && set(l, 'late-after');
+    if (broken) l.wasBroken = true;
+    const state = stateOf(l);
+    let asks = state === 'whole' || state === 'part' || state === 'empty';
+    if (is('asks for an age only with whole')) asks = state === 'whole';
+    if (is('adds age not known to every state')) asks = true;
+    const noLimit = broken && !is('does not ask for an age at a limit it cannot read')
+      && !(heardAt !== undefined && is('lets heard-at stand for the age at a limit it cannot read'));
+    const unjudged = !given && asks && ((heardAt === undefined && limited) || noLimit)
+      && !is('asks for no age at a limit without a moment');
+    const unknown = !is('says nothing where the age is not known') && ((given && asOf === undefined) || unjudged
+      || (broken && asOf !== undefined && is('says age not known at a limit it cannot read although the age is known')));
+    if ((asOfRead.ahead || unjudged) && !is('does not tell where the age is not known')) warn();
+    if (heardRead.ahead && (isLate || !is('tells of a heard-at ahead only when late'))) warn();
+    /* The age that the short form says, since nobody can tell whether it is late. */
+    const known = asOf !== undefined && !unknown;
+    const kept = l.wasBroken === true
+      && ((is('keeps the age in the short form when the limit can be read') && names.length > 0 && !broken)
+        || (is('keeps the age in the short form when the limit is gone') && names.length === 0));
+    const aged = known && (broken || kept) && !is('says nothing of the age at a limit it cannot read');
+    const doubted = broken && known && is('warns at a limit it cannot read although the age is known');
+    return { asOf, heardAt, isLate, warning: warning || doubted, unknown, broken, aged };
+  };
+
+  const piece = (l: Line, code: Code): Piece => ({ code, lang: is('says its words in English on every page') ? 'en' : l.lang });
+
+  /** What is there, as pieces. */
+  const statePieces = (l: Line): Piece[] => {
+    const state = stateOf(l);
+    const given = value(l, 'state');
+    if (is('shows an unknown word as it is given') && given && !words.includes(given)) return [{ page: given }];
+    const counts = () => {
+      const used = Number(value(l, 'used') ?? NaN);
+      const of = Number(value(l, 'of') ?? NaN);
+      const whole = (n: number) => Number.isInteger(n) && n >= 0;
+      const usable = is('takes any total') ? set(l, 'of') && whole(used) && !(used > of)
+        : whole(used) && whole(of) && used <= of;
+      if (!usable && state === 'part' && !is('does not tell of counts that it cannot use')) warn();
+      if (is('never says how many') || (is('takes a count of 0 for none') && used === 0)) return undefined;
+      const anyGiven = is('shows any counts it is given') && set(l, 'used') && set(l, 'of');
+      return usable || anyGiven ? piece(l, { own: 'count', used, of }) : undefined;
+    };
+    if (is('shows the counts of any state') && state !== 'part' && set(l, 'used')) {
+      const found = counts();
+      if (found) return [found];
+    }
+    if (state === 'whole') return is('says something of its own for whole') ? [piece(l, { own: 'whole' })] : [];
+    if (is('does not say what is there')) return [];
+    if (state === 'part') return [counts() ?? piece(l, { own: 'part' })];
+    if (state === 'unread') {
+      if (is('says the same for empty and unread')) return [piece(l, { own: 'empty' })];
+      if (is('shows the counts with unread data') && set(l, 'used')) {
+        return [piece(l, { own: 'unread' }), piece(l, { own: 'count', used: Number(value(l, 'used')), of: Number(value(l, 'of')) })];
+      }
+      if (is('writes a zero where the figure would stand') && !set(l, 'as-of')) {
+        return [{ page: '0' }, piece(l, { own: 'unread' })];
+      }
+    }
+    if (state === 'withheld' && is('says the same for withheld and empty')) return [piece(l, { own: 'empty' })];
+    if (state === 'reading' && is('says the same for reading and unread')) return [piece(l, { own: 'unread' })];
+    if (state === 'empty' && is('writes a zero for empty')) return [{ page: '0' }, piece(l, { own: 'empty' })];
+    return [piece(l, { own: state })];
+  };
+
+  const whyOf = (l: Line): string | undefined => value(l, 'why') ?? (is('keeps why after it is taken away') ? l.keptWhy : undefined);
+  const readAsMarkup = (text: string) => text.split('<')
+    .map((part, i) => (i === 0 ? part : part.slice(part.indexOf('>') + 1))).join('');
+
+  /** The whole line: what is there, late, last heard, the age, why. */
+  const full = (l: Line): Piece[] => {
+    const { asOf, heardAt, isLate, unknown, broken } = judge(l);
+    let there = statePieces(l);
+    const out: Piece[] = [];
+    if (isLate && is('says late in place of what is there')) there = [];
+    out.push(...there);
+    if (isLate && !(there.length > 0 && is('does not say late beside what is there'))) out.push(piece(l, { own: 'late' }));
+    const later = heardAt !== undefined && (asOf === undefined || heardAt > asOf
+      || is('says last heard although as-of is later') || (heardAt === asOf && is('says last heard at the same moment')));
+    if (heardAt !== undefined && later && !is('does not say when it was last heard')
+      && (isLate || is('says when it was heard although it is not late'))
+      && !(asOf === undefined && is('says nothing of heard-at without as-of'))) {
+      out.push(piece(l, { own: 'heard', ago: agoOf(since(l, heardAt)) }));
+    }
+    const shown = is('shows the age of heard-at') && heardAt !== undefined ? heardAt : asOf;
+    const drop = stateOf(l) === 'unread' && is('drops the age of unread data');
+    if (unknown && !(isLate && is('says late in place of age not known'))) out.push(piece(l, { own: 'age-unknown' }));
+    else if (shown !== undefined && !is('says no age') && !drop) out.push(piece(l, { own: 'as-of', ago: agoOf(since(l, shown)) }));
+    else if (asOf === undefined && is('says an age of now without as-of')) out.push(piece(l, { own: 'as-of', ago: 'now' }));
+    if (broken && asOf !== undefined && is('says the age twice at a limit it cannot read')) {
+      out.push(piece(l, { own: 'as-of', ago: agoOf(since(l, asOf)) }));
+    }
+    const why = whyOf(l);
+    if (why !== undefined && !is('does not show why') && !(out.length === 0 && is('shows why only beside other words'))) {
+      const drawn: Piece = { page: is('reads why as markup') ? readAsMarkup(why) : why };
+      if (is('shows why before the words')) out.unshift(drawn);
+      else out.push(drawn);
+    }
+    return out;
+  };
+
+  /** The short form: one word for what is there, then one for late. */
+  const brief = (l: Line): Piece[] => {
+    const state = stateOf(l);
+    const [there] = statePieces(l);
+    const { asOf, isLate, unknown, aged } = judge(l);
+    const out: Piece[] = [];
+    if (there && 'code' in there && !(isLate && is('drops what is there in the short form when late'))) {
+      const long = ['empty', 'withheld', 'reading'].includes(there.code.own)
+        && is('says the full words for empty, withheld and reading in the short form');
+      out.push(there.code.own === 'count' || long ? there : piece(l, { own: 'short', word: there.code.own }));
+    }
+    if (isLate && !(out.length > 0 && is('drops late in the short form when something is missing'))) {
+      out.push(piece(l, { own: 'short', word: 'late' }));
+    }
+    if (unknown && !is('drops age not known in the short form')
+      && !(isLate && is('says late in place of age not known'))) {
+      const word = piece(l, { own: 'age-unknown' });
+      if (is('puts age not known before what is there in the short form')) out.unshift(word);
+      else out.push(word);
+    }
+    if (aged && asOf !== undefined) {
+      const ago = agoOf(since(l, asOf));
+      l.firstAge ??= ago;
+      const age = piece(l, { own: 'as-of', ago: is('keeps the first age in the short form') ? l.firstAge : ago });
+      if (is('drops what is there for the age in the short form')) out.length = 0;
+      if (is('puts the age before what is there in the short form')) out.unshift(age);
+      else out.push(age);
+    }
+    const why = whyOf(l);
+    if (why !== undefined && state !== 'whole' && is('shows why in the short form')) out.push({ page: why });
+    return out;
+  };
+
+  const drawnOf = (l: Line): Piece[] => {
+    if (!scripted) {
+      if (is('hides the words inside without script')) return [];
+      if (is('draws its own words without script')) return full(l);
+      return l.inside === undefined ? [] : [{ page: l.inside }];
+    }
+    const drawn = short(l) && !is('shows the whole line in the short form') ? brief(l) : full(l);
+    if (l.inside !== undefined && is('draws the words inside beside its own')) return [...drawn, { page: l.inside }];
+    return drawn;
+  };
+  const toldNow = (l: Line): Piece[] => {
+    if (!scripted || !short(l)) return drawnOf(l);
+    return is('tells only the short form') ? brief(l) : full(l);
+  };
+  const toldOf = (l: Line): Piece[] => {
+    let told = toldNow(l);
+    if (is('tells what it first drew')) told = l.firstTold ?? told;
+    if (short(l) && is('reads why as markup where it is only told')) {
+      told = told.map((p) => ('page' in p ? { page: readAsMarkup(p.page) } : p));
+    }
+    return told;
+  };
+
+  /* The words of the part, as a driver is told them; what it reads is turned back into codes. */
+  const text = (p: Piece): string => {
+    if ('page' in p) return p.page;
+    const de = p.lang === 'de';
+    const { own, ago, used, of, word } = p.code;
+    const format = new Intl.RelativeTimeFormat(p.lang, { style: 'short', numeric: 'always' });
+    const age = ago === undefined ? '' : ago === 'now'
+      ? new Intl.RelativeTimeFormat(p.lang, { numeric: 'auto' }).format(0, 'second')
+      : format.format(-ago.n, ago.unit as Intl.RelativeTimeFormatUnit);
+    const number = new Intl.NumberFormat(p.lang);
+    const table: Record<string, string> = de
+      ? { whole: 'vollständig', part: 'ein Teil davon', empty: 'nichts vorhanden', unread: 'nicht lesbar', withheld: 'hier nicht mitgeschickt', reading: 'wird gelesen', late: 'verspätet', 'age-unknown': 'Alter nicht bekannt' }
+      : { whole: 'complete', part: 'part of it', empty: 'nothing there', unread: "couldn't be read", withheld: 'not sent here', reading: 'being read', late: 'late', 'age-unknown': 'age not known' };
+    const briefs: Record<string, string> = de
+      ? { part: 'teilweise', empty: 'nichts', unread: 'nicht gelesen', withheld: 'nicht mitgeschickt', reading: 'liest', late: 'verspätet' }
+      : { part: 'part', empty: 'none', unread: 'not read', withheld: 'not sent', reading: 'reading', late: 'late' };
+    if (own === 'count') return `${number.format(used!)} ${de ? 'von' : 'of'} ${number.format(of!)}`;
+    if (own === 'heard') return `${de ? 'zuletzt gehört' : 'last heard'} ${age}`;
+    if (own === 'as-of') return `${de ? 'Stand' : 'as of'} ${age}`;
+    if (own === 'short') return briefs[word!]!;
+    return table[own]!;
+  };
+  /** The words of the part in the page's language come back as codes; anything else comes back as it stands. */
+  const code = (p: Piece) => {
+    if ('page' in p) return { page: p.page };
+    return text(p) === text({ code: p.code, lang }) ? p.code : { page: text(p) };
+  };
+
+  const idsOf = (l: Line): string[] => {
+    const ids = (value(l, 'for') ?? '').split(/\s+/).filter(Boolean);
+    return is('describes only the first of the ids') ? ids.slice(0, 1) : ids;
+  };
+  /** A thing has a role, unless it is plain text. */
+  const takes = (thing: Thing) => (thing.kind !== 'text' || is('describes plain text'))
+    && !(thing.kind === 'group' && is('does not take a group for a thing with a role'));
+
+  /** Looks up what `for` names. */
+  const link = (l: Line, first: boolean) => {
+    for (const id of idsOf(l)) {
+      const thing = things.find((t) => t.id === id);
+      if (thing) {
+        const missedBefore = l.missed.has(id) && is('does not find a thing that comes later');
+        const drawnAnew = l.found.has(id) && is('does not find a thing drawn anew');
+        if (!missedBefore && !drawnAnew) l.found.set(id, thing);
+        if (thing.kind === 'text' && !is('does not tell of a for that names plain text')) warn();
+        if (thing.kind === 'group' && is('does not take a group for a thing with a role')) warn();
+      } else if (first) {
+        l.missed.add(id);
+      }
+    }
+  };
+
+  /** What each thing is described by: the page's own description, then the lines, in page order. */
+  const described = () => things.map((thing) => {
+    const own: unknown[] = thing.description === undefined ? [] : [{ page: thing.description }];
+    let ours: { line: string; words: unknown[] }[] = lines
+      .filter((l) => scripted && !is('describes nothing') && idsOf(l).includes(thing.id) && l.found.get(thing.id) === thing
+        && takes(thing))
+      .sort((a, b) => (is('puts the line that changed last') ? a.changed - b.changed : 0))
+      .map((l) => {
+        const now_ = is('describes with the short form') && short(l) ? brief(l) : toldOf(l);
+        const pieces = is('keeps the first words in the description') ? l.firstWords ??= now_ : now_;
+        return { line: l.id, words: pieces.map(code) };
+      })
+      .filter((entry) => entry.words.length > 0);
+    if (is('lets the last line replace the others')) ours = ours.slice(-1);
+    const stays = left.get(thing.id);
+    if (stays && ours.length === 0) ours = [stays];
+    let parts: unknown[] = [...own, ...ours];
+    if (ours.length && is('replaces the description of the page')) parts = ours;
+    if (is('puts its words before the description of the page')) parts = [...ours, ...own];
+    if (is('takes the whole description away with for') && lines.some((l) => l.found.has(thing.id) && !set(l, 'for'))) parts = [];
+    return { id: thing.id, by: parts };
+  });
+
+  /** The end of a turn: each line looks at what is there and how old it is. */
+  const turn = () => {
+    if (!scripted) return;
+    let many = false;
+    for (const l of lines) {
+      const frozen = (is('does not look again after the background') && (away || wasAway))
+        || (is('stands still at a from that is no moment') && value(l, 'from') !== undefined && fromOf(l) === undefined);
+      if (!is('does not count the age on') && !frozen) l.clock = now;
+      if (!is('does not become late by itself') && !frozen) l.lateClock = now;
+      if (is('warns about every line')) warn();
+      link(l, false);
+      const used = Number(value(l, 'used') ?? NaN);
+      const of = Number(value(l, 'of') ?? NaN);
+      const fewer = value(l, 'state') === 'whole' && [used, of].every((n) => Number.isInteger(n) && n >= 0) && used < of;
+      const anew = is('tells of whole with fewer used at every drawing') ? fewer : fewer && !l.wasFewer
+        && !(l.toldFewer === true && is('tells of whole with fewer used only once in its life'));
+      if (anew && !is('does not tell of whole with counts below')) {
+        contradictions++;
+        l.toldFewer = true;
+      }
+      l.wasFewer = fewer;
+      const { isLate, warning } = judge(l);
+      if (isLate) l.stuck = true;
+      const held = fromOf(l) !== undefined
+        || (value(l, 'from') !== undefined && is('sends nothing when from is no moment'));
+      const counts = isLate && (!held || is('sends data-late with from'));
+      const again = is('sends data-late again when very late') && warning && !l.wasWarning;
+      if ((counts && !l.wasLate) || (counts && again)) {
+        const stop = is('sends no data-late') || (is('sends data-late once in its life') && l.sentEver)
+          || (is('does not send again after a sign of life') && l.sentEver && l.sentFor === value(l, 'as-of'))
+          || (many && is('sends one data-late for many lines'));
+        const bubbles = !is('sends an event that does not bubble');
+        if (!stop) {
+          pending.push({ line: l.id, detail: is('puts the words into the event') ? full(l).map(code) : null, bubbles });
+        }
+        l.sentEver = true;
+        l.sentFor = value(l, 'as-of');
+        many = true;
+        if (is('says that it has become late')) said.push({ line: l.id, words: full(l).map(code) });
+      } else if (counts && is('sends data-late each time the page draws')) {
+        pending.push({ line: l.id, detail: null, bubbles: true });
+      }
+      l.wasLate = counts;
+      l.wasWarning = warning;
+      const drawn = JSON.stringify(drawnOf(l).map(text));
+      if (is('says each change') && l.lastPieces !== undefined && l.lastPieces !== drawn) {
+        said.push({ line: l.id, words: drawnOf(l).map(code) });
+      }
+      l.lastPieces = drawn;
+      if (is('tells what it first drew')) l.firstTold ??= toldNow(l);
+    }
+  };
+
+  /**
+   * The tasks in which the page gets its events. Its listener may draw the line anew, as often as the case says; what
+   * the new line sends waits for a task of its own.
+   */
+  const deliver = () => {
+    while (pending.length > 0) {
+      const batch = pending;
+      pending = [];
+      let drawn = false;
+      for (const sent of batch) {
+        events.push(sent);
+        if (redraws < (page.redrawAtLate ?? 0)) {
+          redraws++;
+          drawn = true;
+          drawAnew(sent.line);
+        }
+      }
+      if (drawn) turn();
+    }
+  };
+
+  const make = (spec: Spec): Line => ({
+    id: spec.id, attributes: { ...spec.attributes }, inside: spec.inside, clock: now, lateClock: now, wasLate: false,
+    sentEver: false, wasWarning: false, lang, found: new Map(), missed: new Set(), changed: 0, wasAhead: new Set(),
+  });
+
+  const connect = (l: Line) => {
+    l.firstState = value(l, 'state') ?? null;
+    settle(l, is('sends nothing when a setting makes it late'));
+    link(l, true);
+  };
+
+  /** A new line with the same settings, in the place of the old one. */
+  function drawAnew(id: string) {
+    const at = lines.findIndex((l) => l.id === id);
+    if (at < 0) return;
+    const old = lines[at]!;
+    const l = make({ id, attributes: old.attributes, inside: old.inside });
+    lines[at] = l;
+    connect(l);
+    if (is('does not send again for a line drawn anew') && judge(l).isLate) l.wasLate = true;
+  }
+
+  /** A line is told of a new setting. */
+  const settle = (l: Line, silently: boolean) => {
+    l.clock = now;
+    l.lateClock = now;
+    l.changed = ++order;
+    l.keptWhy = value(l, 'why') ?? l.keptWhy;
+    l.keptFrom = value(l, 'from') ?? l.keptFrom;
+    l.keptShort = set(l, 'short') || l.keptShort;
+    if (silently && judge(l).isLate && !l.wasLate) l.wasLate = true;
+  };
+
+  const apply = (s: Step) => {
+    if (s.do === 'change') {
+      const l = lines.find((one) => one.id === s.on);
+      if (!l) return;
+      const before = [...idsOf(l)];
+      for (const [name, given] of Object.entries(s.attributes!)) l.attributes[name] = given;
+      for (const id of before.filter((one) => !idsOf(l).includes(one))) {
+        const thing = things.find((t) => t.id === id);
+        if (thing && is('keeps the description after for is taken away')) {
+          left.set(id, { line: l.id, words: full(l).map(code) });
+        }
+        if (thing && set(l, 'for') && is('stays on the thing named before although for names another')) {
+          left.set(id, { line: l.id, words: full(l).map(code) });
+        }
+      }
+      settle(l, is('sends nothing when a setting makes it late'));
+      link(l, true);
+      if (is('sends data-late while the setting is made')) {
+        turn();
+        deliver();
+      }
+    } else if (s.do === 'set') {
+      const l = lines.find((one) => one.id === s.on);
+      if (!l) return;
+      if (s.to !== undefined) {
+        if (is('does not write the attribute at a property set')) return;
+        const name = PROPERTIES.find(([property]) => property === s.property)![1];
+        l.attributes[name] = s.to === true ? true : s.to === false ? null : String(s.to);
+        settle(l, false);
+        link(l, true);
+        return;
+      }
+      const gone = is(s.value === 'null' ? 'takes the attribute away at a property set to null'
+        : 'takes the attribute away at a property set to undefined');
+      l.attributes[s.property!] = gone ? null : '';
+      settle(l, false);
+    } else if (s.do === 'together') {
+      for (const inner of s.steps!) apply(inner);
+    } else if (s.do === 'pass') {
+      for (let done = 0; done < s.ms!; done += 500) {
+        now += 500;
+        if (is('sends nothing when it becomes late by itself')) {
+          for (const l of lines) {
+            l.clock = now;
+            l.lateClock = now;
+            if (judge(l).isLate) l.wasLate = true;
+          }
+        }
+        turn();
+        deliver();
+      }
+    } else if (s.do === 'background') away = true;
+    else if (s.do === 'return') { away = false; wasAway = true; }
+    else if (s.do === 'language') {
+      lang = String(s.to);
+      for (const l of lines) if (!is('keeps the words of the old language')) l.lang = lang;
+    } else if (s.do === 'redraw') {
+      const at = things.findIndex((t) => t.id === s.on);
+      if (at >= 0) things[at] = { ...things[at]! };
+      else drawAnew(s.on!);
+    } else if (s.do === 'add') things.push({ ...s.thing! });
+    else if (s.do === 'read') {
+      const view = observe();
+      readings.push(Object.fromEntries(s.of!.map((k) => [k, view[k]!()])));
+    }
+  };
+
+  /** `unread` warns and very late warns; the strongest holds. */
+  const toneOf = (l: Line) => {
+    const state = stateOf(l);
+    const forced = (state === 'withheld' && is('warns for withheld')) || (state === 'reading' && is('warns for reading'))
+      || (state === 'empty' && is('warns for empty')) || (state === 'part' && is('warns for part'));
+    const unreadWarns = state === 'unread' && !is('does not warn for unread')
+      && !(is('lets late hold over unread') && judge(l).isLate);
+    const calm = state !== 'whole' && state !== 'unread' && is('lets what is there hold over very late');
+    const { warning, unknown } = judge(l);
+    const unknownWarns = unknown && !is('does not warn where the age is not known');
+    return forced || unreadWarns || unknownWarns || (warning && !calm) ? 'warning' : 'neutral';
+  };
+  const longWords = () => lines.some((l) => drawnOf(l).map(text).join(' ').split(' ').some((word) => word.length > 40));
+  const seen = () => lines.map((l) => drawnOf(l).map(code));
+  const observe = (): Record<string, () => unknown> => ({
+    seen,
+    told: () => lines.map((l) => toldOf(l).map(code)),
+    takesRoom: () => lines.map((l) => (drawnOf(l).length === 0
+      ? is('keeps room when it has nothing to say') : !is('takes no room for its words'))),
+    digits: () => lines.map((l) => drawnOf(l).map(text).join(' ').replace(/\D/g, '')),
+    alike: () => {
+      const drawn = lines.map((l) => drawnOf(l).map(text).join(' '));
+      return lines.flatMap((a, i) => lines.slice(i + 1)
+        .filter((_, j) => drawn[i] === drawn[i + j + 1]).map((b) => [a.id, b.id]));
+    },
+    mark: () => lines.map((l) => {
+      if (!short(l) || is('draws no mark in the short form')) return 0;
+      if (drawnOf(l).length === 0) return is('draws a mark where the short form has nothing to say') ? 1 : 0;
+      return is('draws a mark for each word of the short form') ? drawnOf(l).length : 1;
+    }),
+    tone: () => lines.map(toneOf),
+    // The words of unread and of an unknown age tell the warning; a very late line needs a sign of its own.
+    toneWithoutColour: () => lines.map((l) => (is('tells a warning by colour alone') && stateOf(l) !== 'unread'
+      && !judge(l).unknown ? 'neutral' : toneOf(l))),
+    apart: () => events.slice(1).map(() => !is('sends data-late again in the same task')),
+    described,
+    events: () => events.map((e) => ({ ...e })),
+    said: () => [...said],
+    lineLive: () => is('makes the line a live region'),
+    warned: () => warned,
+    contradictions: () => contradictions,
+    noElement: () => (((vector.expect as Record<string, unknown>).noElement ?? ['b', 'i']) as string[])
+      .filter((tag) => !lines.some((l) => (is('reads why as markup') || (short(l) && is('reads why as markup where it is only told')))
+        && ((value(l, 'why') ?? '').includes(`<${tag}>`) || (l.keptWhy ?? '').includes(`<${tag}>`)))),
+    properties: () => lines.map((l) => (is('has no properties for its attributes') ? {} : Object.fromEntries(
+      PROPERTIES.filter(([, name]) => set(l, name)).map(([property, name, kind]) => [
+        property, kind === 'number' ? Number(value(l, name)) : l.attributes[name],
+      ]),
+    ))),
+    sideways: () => longWords() && is('lets a long word push the page sideways'),
+    inPlace: () => !(longWords() && is('lets a long word leave its place')),
+    cutOff: () => (longWords() && is('cuts a long word off') ? seen() : []),
+  });
+
+  for (const spec of page.lines!) lines.push(make(spec));
+  if (scripted) {
+    for (const l of lines) {
+      connect(l);
+      for (const id of idsOf(l)) {
+        if (!things.some((t) => t.id === id) && !is('does not tell of a for that names nothing')) warn();
+      }
+    }
+  }
+  turn();
+  deliver();
+  for (const s of steps.slice(1)) {
+    apply(s);
+    turn();
+    deliver();
+  }
+
+  return { ...Object.fromEntries(Object.entries(observe()).map(([k, f]) => [k, f()])), readings };
+}
