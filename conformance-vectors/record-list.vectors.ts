@@ -1,7 +1,8 @@
 /**
  * Behavioral conformance vectors for the note lines and the action of a Record List row (RL-10 to RL-13), and for what
  * is set on a row after it is drawn (RV-16), and for the page's own elements in a row (RL-14, RV-18). And for what a list
- * with no record says (RL-5).
+ * with no record says (RL-5). And for a tile that opens and the page's element in its note (RL-15, RL-16). And for the
+ * row that is open (RL-17).
  * Steps and keys: `record-list-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
@@ -36,7 +37,7 @@ const row = (
 const el = (
   id: string,
   slot: 'title' | 'note' | 'state' | 'end',
-  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'image' | 'closed',
+  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'image' | 'closed' | 'boxless',
   more: { words?: string; name?: string; href?: string; decoration?: boolean } = {},
 ) => ({ id, slot, kind, ...more });
 
@@ -48,16 +49,26 @@ const withElements = (
   expect: Record<string, unknown>,
   after: { do: string; element?: string; words?: string; attributes?: Record<string, string>; properties?: Record<string, unknown> }[] = [],
   properties: Record<string, unknown> = {},
+  width = 800,
 ) => {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
   return {
     id: `record-list/row/${id}`,
     contract,
-    steps: [{ do: 'render', width: 800, attributes, properties, elements }, ...after],
+    steps: [{ do: 'render', width, attributes, properties, elements }, ...after],
     expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };
 };
+
+// RL-13: `end` beside the title. The note is long enough to take two lines in a narrow row.
+const waits = 'In checkout, a change that waits for one person to read it before it can be released';
+const counted = { title, note: waits, end: '12' };
+const beside = { endOnTitleLine: true, noteWraps: true, textInOrder: [title, waits, '12'] };
+const tooLong = 'Waiting for a second reviewer since Monday morning, and for the release notes after that';
+const fromTheRight = (vector: ReturnType<typeof row>) => ({
+  ...vector, steps: vector.steps.map((step) => ({ ...step, direction: 'rtl' })),
+});
 
 /** A list, tile set, group or list of texts, and how many records it holds after each step. */
 const holding = (id: string, list: 'list' | 'tiles' | 'group' | 'items', counts: number[], expect: Record<string, unknown>, words = true) => ({
@@ -85,6 +96,370 @@ const review = { action: 'Review', 'action-href': '/reviews/7' };
 const both = { ...review, href: '/items/7' };
 // One long word, as a branch name is.
 const long = 'price_rounding_for_checkout_totals_and_refunds_second_try';
+
+type Attributes = Record<string, string>;
+type Change = { attributes?: Record<string, string | null>; properties?: Record<string, unknown> };
+
+/**
+ * A tile in a tile set, and what the page does to it after it is drawn (RL-15, RL-16). `ahead` and `behind` are more
+ * tiles of the same set, before and after the tile of the case. `after` holds `focus` and `set` steps.
+ */
+const tile = (
+  id: string,
+  attributes: Attributes,
+  expect: Record<string, unknown>,
+  more: {
+    properties?: Record<string, unknown>; elements?: ReturnType<typeof el>[]; ahead?: Attributes[]; behind?: Attributes[];
+    after?: ({ do: 'focus' } | ({ do: 'set' } & Change) | { do: 'unslot'; element: string })[];
+    shadow?: boolean;
+  } = {},
+) => {
+  const { properties = {}, elements = [], ahead = [], behind = [], after = [], shadow } = more;
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `record-list/tile/${id}`,
+    contract,
+    steps: [
+      { do: 'render-tile', width: 800, attributes, properties, elements, ahead, behind, ...(shadow ? { shadow } : {}) },
+      ...after,
+    ],
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+const set = (change: Change) => ({ do: 'set' as const, attributes: change.attributes ?? {}, properties: change.properties ?? {} });
+const focus = { do: 'focus' as const };
+
+const open: Attributes = { label: 'Open', value: '12' };
+const opens: Attributes = { ...open, href: '/tasks/open' };
+const at = '/tasks/open';
+const zero: Attributes = { label: 'Open', value: '0' };
+const linked = { tabStops: ['Open: 12'], pressValue: at };
+const unlinked = { tabStops: [], pressValue: null };
+const refused = { ...unlinked, saysRefused: true, text: ['12'] };
+const record = { kind: 'record', state: 'resolved', href: at, standard: 'task', id: 'open' };
+const inNote = (id: string, kind: 'link' | 'badge' | 'drawing', more: { words?: string; href?: string } = {}) =>
+  el(id, 'note', kind, more);
+const how = inNote('h', 'link', { words: 'How it is counted', href: '/help/counting' });
+const share = inNote('n', 'badge', { words: '30 of 214 are here' });
+const again = el('b', 'note', 'button', { words: 'Count again' });
+const boxless = el('w', 'note', 'boxless', { words: 'Count again' });
+const neighbour = (n: number): Attributes => ({ label: 'Waiting', value: String(n), href: `/tasks/waiting/${n}` });
+
+const tileVectors = [
+  // Where the link comes from (RL-15, RL-2).
+  tile('a-tile-opens-by-href', opens, {
+    ...linked, linkBigEnough: true, tilePressIsLink: true, pressTileSafe: true, saysRefused: false,
+  }),
+  tile('a-link-object-opens', open, linked, { properties: { link: record } }),
+  tile('a-link-as-a-text-opens', open, linked, { properties: { link: at } }),
+  tile('link-comes-before-link-refused-and-href', { ...open, href: '/tasks/old', 'link-refused': '' }, {
+    ...linked, saysRefused: false,
+  }, { properties: { link: at } }),
+  tile('link-refused-comes-before-href', { ...opens, 'link-refused': '' }, refused),
+  tile('a-link-of-false-is-refused', opens, refused, { properties: { link: false } }),
+  tile('an-absent-link-is-no-link', opens, { ...unlinked, saysRefused: false, text: ['12'] }, {
+    properties: { link: { kind: 'address', state: 'absent' } },
+  }),
+  tile('a-script-address-is-refused', { ...open, href: 'JavaScript:void(0)' }, refused),
+  tile('a-mail-address-is-refused', open, refused, { properties: { link: 'mailto:review@example.invalid' } }),
+  tile('a-data-address-is-refused', { ...open, href: 'data:text/plain,review' }, refused),
+  tile('an-address-with-a-user-name-is-refused', { ...open, href: 'https://someone@other.example/tasks' }, refused),
+  tile('another-origin-is-seen-and-read', { ...open, href: '//other.example/tasks' }, {
+    tabStops: ['Open: 12'], pressValue: '//other.example/tasks', text: ['https://other.example'],
+    toldInOrder: ['12', 'https://other.example'],
+  }),
+  tile('a-flagged-link-says-so', open, { tabStops: ['Open: 12'], text: ['https://other.example'], saysWarning: true }, {
+    properties: {
+      link: {
+        kind: 'address', state: 'resolved', href: 'https://other.example/tasks', origin: 'https://other.example',
+        flag: 'text-names-another-address',
+      },
+    },
+  }),
+
+  // The name of the link.
+  tile('the-name-takes-the-whole-value', { ...opens, value: '3 of 12' }, { tabStops: ['Open: 3 of 12'] }),
+  tile('a-value-with-a-unit', { ...opens, value: '12 ms' }, { tabStops: ['Open: 12 ms'] }),
+  tile('the-tone-word-comes-last', { ...opens, tone: 'warning' }, { tabStops: ['Open: 12, warning'] }),
+  tile('a-missing-label-is-said-in-the-name', { value: '12', href: at }, {
+    nameLead: 'none', nameTail: ': 12', saysMissing: true,
+  }),
+  tile('partial-count-and-note-stand-outside-the-link', { ...opens, value: '7', note: 'Since Monday' }, {
+    tabStops: ['Open: 7'], textInOrder: ['Open', '7', '9 of 12', 'Since Monday'],
+    toldInOrder: ['Open', '7', '9 of 12', 'Since Monday'],
+  }, { properties: { coverage: { used: 9, of: 12, missing: 3 } } }),
+
+  // A value that is not there, and a zero.
+  tile('a-missing-value-has-no-link', { label: 'Open', href: at }, { ...unlinked, saysMissing: true }),
+  tile('an-unknown-value-has-no-link', { label: 'Open', href: at }, { ...unlinked, saysMissing: true }, {
+    properties: { absence: { reason: 'unknown' } },
+  }),
+  tile('a-hidden-value-has-no-link', { ...opens, value: '7731' }, {
+    ...unlinked, noText: ['7731'], notTold: ['7731'], saysHidden: true,
+  }, { properties: { absence: { reason: 'hidden' } } }),
+  tile('a-value-with-hidden-true-has-no-link', { ...opens, value: '7731' }, {
+    ...unlinked, noText: ['7731'], notTold: ['7731'], saysHidden: true,
+  }, { properties: { absence: { hidden: true } } }),
+  tile('a-zero-opens-when-the-page-gives-a-link', { ...zero, href: at }, { tabStops: ['Open: 0'], pressValue: at }),
+  tile('a-zero-without-a-link', zero, { ...unlinked, text: ['0'] }),
+
+  // Presses, size and keyboard.
+  tile('presses-on-a-tile-follow-its-link-or-nothing', { ...opens, value: '5', note: 'Since Monday' }, {
+    pressValue: at, pressTileSafe: true, tilePressIsLink: true, linkBigEnough: true,
+  }),
+  tile('a-link-in-the-note-is-pressed-as-itself', opens, {
+    tabStops: ['Open: 12', 'How it is counted'], nested: false, followed: '/help/counting', elementsClear: true,
+    pressTileSafe: true,
+  }, { elements: [how] }),
+  tile('a-button-in-an-element-without-a-box-gets-its-press', opens, {
+    tabStops: ['Open: 12', 'Count again'], elementsClear: true, buttonPressed: true, pressButtonFollows: false,
+  }, { elements: [boxless] }),
+
+  // Seen without colour and without pointing.
+  tile('a-tile-that-opens-is-told-apart', opens, {
+    looksOpen: [true, false], looksOpenUncoloured: [true, false], tabStops: ['Open: 12'],
+  }, { behind: [open] }),
+  tile('a-tile-without-a-link-looks-like-none', open, {
+    looksOpen: [false, true], looksOpenUncoloured: [false, true], tabStops: ['Open: 12'],
+  }, { behind: [opens] }),
+
+  // Set later, taken away, refused (RV-16).
+  tile('an-address-set-later', open, { tabStopsBefore: [], ...linked }, { after: [set({ attributes: { href: at } })] }),
+  tile('an-address-taken-away-later', opens, {
+    looksOpenBefore: [true, true], tabStopsBefore: ['Open: 12', 'Open: 12'], tabStops: ['Open: 12'], pressValue: null,
+    looksOpen: [false, true], looksOpenUncoloured: [false, true],
+  }, { behind: [opens], after: [set({ attributes: { href: null } })] }),
+  tile('a-refusal-set-later', opens, { tabStopsBefore: ['Open: 12'], ...unlinked, saysRefused: true }, {
+    after: [set({ attributes: { 'link-refused': '' } })],
+  }),
+  tile('a-link-of-false-set-later', open, { tabStopsBefore: ['Open: 12'], ...unlinked, saysRefused: true }, {
+    properties: { link: at }, after: [set({ properties: { link: false } })],
+  }),
+  tile('a-value-hidden-later', { ...opens, value: '7731' }, {
+    tabStopsBefore: ['Open: 7731'], ...unlinked, noText: ['7731'], notTold: ['7731'], saysHidden: true,
+  }, { after: [set({ properties: { absence: { reason: 'hidden' } } })] }),
+  tile('the-focus-stays-on-the-same-link-over-a-redraw', opens, {
+    focusBefore: ['link', 1], focusOn: ['link', 1], text: ['Released'],
+  }, { ahead: [neighbour(1)], behind: [neighbour(2)], after: [focus, set({ attributes: { note: 'Released' } })] }),
+  tile('the-focus-leaves-a-refused-link', opens, { focusBefore: ['link', 1], focusOn: 'part', tabStops: [
+    'Waiting: 1', 'Waiting: 2',
+  ] }, { ahead: [neighbour(1)], behind: [neighbour(2)], after: [focus, set({ attributes: { 'link-refused': '' } })] }),
+  tile('the-focus-leaves-a-link-taken-away', opens, { focusBefore: ['link', 1], focusOn: 'part', tabStops: [
+    'Waiting: 1', 'Waiting: 2',
+  ] }, { ahead: [neighbour(1)], behind: [neighbour(2)], after: [focus, set({ attributes: { href: null } })] }),
+  tile('the-focus-leaves-a-link-that-goes-and-not-for-the-note', opens, {
+    focusBefore: ['link', 1], focusOn: 'part', tabStops: ['Waiting: 1', 'How it is counted', 'Count again'],
+  }, { ahead: [neighbour(1)], elements: [how, again], after: [focus, set({ attributes: { href: null } })] }),
+  tile('the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page', opens, {
+    focusBefore: ['link', 0], focusOn: ['link', 0], tabStops: ['Open: 13'],
+  }, { shadow: true, after: [focus, set({ attributes: { value: '13' } })] }),
+
+  // The page's element in the note (RL-16, RV-18).
+  tile('an-element-that-leaves-the-note-stays-in-the-document', { ...open, note: 'Note text' }, {
+    elementsShownBefore: ['n'], elementsShown: [], elementsStay: ['n'], text: ['Note text'],
+  }, { elements: [share], after: [{ do: 'unslot', element: 'n' }] }),
+  tile('an-element-in-the-note', { ...open, note: 'Note text' }, {
+    elementsShown: ['n'], elementsKept: ['n'], noText: ['Note text'],
+    textInOrder: ['Open', '12', '30 of 214 are here'],
+  }, { elements: [share] }),
+  tile('two-elements-in-the-note-in-order', open, {
+    elementsShown: ['a', 'b'], textInOrder: ['One week', 'Two people'],
+  }, { elements: [inNote('a', 'badge', { words: 'One week' }), inNote('b', 'badge', { words: 'Two people' })] }),
+  tile('a-hidden-value-leaves-the-note-element', { ...opens, value: '7731' }, {
+    elementsShown: ['n'], elementsKept: ['n'], noText: ['7731'], saysHidden: true, warned: false,
+  }, { elements: [share], properties: { absence: { reason: 'hidden' } } }),
+  tile('a-refused-value-link-leaves-a-link-in-the-note', { ...opens, 'link-refused': '' }, {
+    elementsShown: ['h'], followed: '/help/counting', saysRefused: true, warned: false, tabStops: ['How it is counted'],
+  }, { elements: [how] }),
+  tile('a-link-in-the-note-where-the-value-opens-nothing', open, {
+    pressValue: null, followed: '/help/counting', tabStops: ['How it is counted'], nested: false,
+  }, { elements: [how] }),
+  tile('a-note-element-with-nothing-to-say-is-missing', open, { saysMissing: true, warned: true }, {
+    elements: [inNote('d', 'drawing')],
+  }),
+
+  // Text is text (RV-10).
+  tile('markup-in-label-and-value-stays-text', { label: '<b>Open</b>', value: '<img src=x>', href: at }, {
+    tabStops: ['<b>Open</b>: <img src=x>'], text: ['<b>Open</b>', '<img src=x>'], noElement: ['b', 'img'],
+  }),
+];
+
+type RowOf = { attributes: Attributes; properties?: Record<string, unknown>; elements?: ReturnType<typeof el>[] };
+type RowStep =
+  | { do: 'focus-row'; row: number }
+  | { do: 'set-rows'; changes: ({ row: number } & Change)[] }
+  | { do: 'lay-over'; what: 'menu' | 'heading'; row: number };
+
+/** A record list with these rows, and what the page does to them after it is drawn (RL-17). */
+const current = (
+  id: string, rows: RowOf[], expect: Record<string, unknown>, after: RowStep[] = [], room?: 'short',
+  list: { padding?: 'some' | 'none'; cuts?: boolean } = {},
+) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `record-list/current/${id}`,
+    contract,
+    steps: [{ do: 'render-rows', width: 800, ...(room ? { room } : {}), ...list, rows }, ...after],
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+const plainRow: RowOf = { attributes: { title, href: '/items/7' } };
+const bareRow: RowOf = { attributes: { title } };
+const otherRow: RowOf = { attributes: { title: 'Tax table', href: '/items/8' } };
+const thirdRow: RowOf = { attributes: { title: 'Freight note', href: '/items/9' } };
+const saying = (text: string, row: RowOf): RowOf => ({ ...row, attributes: { ...row.attributes, current: text } });
+const chosen = (row: RowOf): RowOf => saying('', row);
+/** Six rows, more than a short place shows at once. */
+const many = (at: number): RowOf[] => [
+  'Price rounding', 'Tax table', 'Freight note', 'Stock count', 'Delivery date', 'Return label',
+].map((name, n) => {
+  const row: RowOf = { attributes: { title: name, href: `/items/${n + 1}` } };
+  return n === at ? chosen(row) : row;
+});
+const marked = (places: string[][], looks: boolean[]) => ({
+  currentAt: places,
+  currentValues: places.flat().map(() => 'true'),
+  looksCurrent: looks,
+  looksCurrentUncoloured: looks,
+});
+const six = (at: number) => Array.from({ length: 6 }, (_, n) => n === at);
+const sixPlaces = (at: number) => six(at).map((here) => (here ? ['title'] : []));
+const quiet = { said: [], events: [] };
+const change = (row: number, attributes: Record<string, string | null>, properties: Record<string, unknown> = {}) => (
+  { row, attributes, properties });
+const setRows = (...changes: ({ row: number } & Change)[]) => ({ do: 'set-rows' as const, changes });
+const focusRow = (row: number) => ({ do: 'focus-row' as const, row });
+const layOver = (what: 'menu' | 'heading', row: number) => ({ do: 'lay-over' as const, what, row });
+
+// RL-17: no word moves. The second row is there to show that it stays where it is, too.
+const opened = (at: number) => [at === 0, at === 1];
+const openedOn = (at: number) => opened(at).map((here) => (here ? ['title'] : []));
+const inPlace = { wordsMoved: [false, false], warnedTimes: 0 };
+const openedInPlace = {
+  currentAtBefore: [[], []], ...marked(openedOn(0), opened(0)), signWhole: [true, null], ...inPlace,
+};
+const openFirst = [setRows(change(0, { current: '' }))];
+const openTheNext = setRows(change(1, { current: '' }), change(0, { current: null }));
+const uncovered = { overSeenWhole: true, overTakesPress: true };
+
+/** A row whose title's line has room only for what `line` names (RL-13). */
+const onLine = <Case extends { steps: { do: string; width?: number }[] }>(
+  vector: Case, line: 'title-state-end' | 'title-end',
+) => ({
+  ...vector, steps: vector.steps.map(({ width: _, ...step }, i) => (i === 0 ? { ...step, line } : step)),
+});
+const stateWords = 'Waiting since Monday';
+const stated = { title, state: stateWords, end: '12 days' };
+const inLine = [title, stateWords, '12 days'];
+const endBelow = {
+  endOnTitleLine: false, endShownWhole: true, titleStateShownWhole: true, sideScroll: false, textInOrder: inLine,
+};
+
+const currentVectors = [
+  current('a-current-row-is-marked-on-its-link', [chosen(plainRow), otherRow], {
+    ...marked([['title'], []], [true, false]), saysSelected: false, ...quiet, warned: false,
+  }),
+  current('the-action-link-is-not-marked', [
+    chosen({ attributes: { title, href: '/items/7', ...review } }), otherRow,
+  ], { ...marked([['title'], []], [true, false]), warned: false }),
+  current('a-current-row-without-a-link', [chosen(bareRow), otherRow], {
+    ...marked([['row'], []], [true, false]), warned: false,
+  }),
+  current('without-a-title-link-the-row-is-marked-and-not-the-action', [
+    chosen({ attributes: { title, ...review } }), otherRow,
+  ], { ...marked([['row'], []], [true, false]), warned: false }),
+  current('a-refused-title-link-marks-the-row', [
+    chosen({ attributes: { title, href: '/items/7', 'link-refused': '' } }), otherRow,
+  ], { ...marked([['row'], []], [true, false]), warned: false }),
+  current('a-title-element-is-left-as-it-is', [
+    chosen({ attributes: { title }, elements: [el('t', 'title', 'link', { words: title, href: '/own/7' })] }), otherRow,
+  ], {
+    ...marked([['row'], []], [true, false]), elementsShown: ['t'], elementsKept: ['t'], warned: false,
+  }),
+  current('a-current-row-with-a-hidden-title', [
+    chosen({ ...plainRow, properties: { absence: { reason: 'hidden' } } }), otherRow,
+  ], { ...marked([['row'], []], [true, false]), saysHidden: true, warned: false }),
+  current('current-given-later', many(-1), {
+    currentAtBefore: six(-1).map(() => []), ...marked(sixPlaces(4), six(4)), ...quiet,
+    focusOn: ['link', 0], scrolled: false, nodesKept: true, warned: false,
+  }, [focusRow(0), setRows(change(4, { current: '' }))], 'short'),
+  current('current-taken-away-later', [chosen(plainRow), otherRow], {
+    currentAtBefore: [['title'], []], ...marked([[], []], [false, false]), ...quiet,
+    focusOn: ['link', 0], nodesKept: true, warned: false,
+  }, [focusRow(0), setRows(change(0, { current: null }))]),
+  current('current-moved-to-another-row', many(0), {
+    currentAtBefore: sixPlaces(0), ...marked(sixPlaces(4), six(4)), ...quiet,
+    focusOn: ['link', 1], scrolled: false, nodesKept: true, warned: false,
+  }, [focusRow(1), setRows(change(4, { current: '' }), change(0, { current: null }))], 'short'),
+  current('a-link-that-comes-later-takes-the-mark', [chosen(bareRow), otherRow], {
+    currentAtBefore: [['row'], []], ...marked([['title'], []], [true, false]), ...quiet, warned: false,
+  }, [setRows(change(0, { href: '/items/7' }))]),
+  current('a-link-taken-away-leaves-the-mark-on-the-row', [chosen(plainRow), otherRow], {
+    currentAtBefore: [['title'], []], ...marked([['row'], []], [true, false]), ...quiet, warned: false,
+  }, [setRows(change(0, { href: null }))]),
+  current('a-link-refused-later-leaves-the-mark-on-the-row', [chosen(plainRow), otherRow], {
+    currentAtBefore: [['title'], []], ...marked([['row'], []], [true, false]), warned: false,
+  }, [setRows(change(0, { 'link-refused': '' }))]),
+  current('a-title-hidden-later-leaves-the-mark-on-the-row', [chosen(plainRow), otherRow], {
+    currentAtBefore: [['title'], []], ...marked([['row'], []], [true, false]), saysHidden: true, warned: false,
+  }, [setRows(change(0, {}, { absence: { reason: 'hidden' } }))]),
+  current('two-current-rows-are-both-shown', [chosen(plainRow), chosen(otherRow), thirdRow], {
+    ...marked([['title'], ['title'], []], [true, true, false]), warned: true,
+  }),
+  current('a-second-current-row-that-comes-later', [chosen(plainRow), otherRow], {
+    currentAtBefore: [['title'], []], ...marked([['title'], ['title']], [true, true]), warned: true,
+  }, [setRows(change(1, { current: '' }))]),
+  current('current-of-false-is-not-current', [saying('false', plainRow), otherRow], {
+    ...marked([[], []], [false, false]), currentProperty: [false, false],
+  }),
+  current('current-of-true-turned-into-false', [saying('true', plainRow), otherRow], {
+    currentAtBefore: [['title'], []], ...marked([[], []], [false, false]), currentProperty: [false, false], warned: false,
+  }, [setRows(change(0, { current: 'false' }))]),
+  current('current-with-any-other-text-is-current', [saying('yes', plainRow), otherRow], {
+    ...marked([['title'], []], [true, false]), currentProperty: [true, false], warned: false,
+  }),
+  current('the-property-set-to-true', [plainRow, otherRow], {
+    currentAtBefore: [[], []], ...marked([['title'], []], [true, false]),
+    currentAttribute: [true, false], currentProperty: [true, false], warned: false,
+  }, [setRows(change(0, {}, { current: true }))]),
+  current('the-property-set-to-true-over-false', [saying('false', plainRow), otherRow], {
+    currentAtBefore: [[], []], ...marked([['title'], []], [true, false]), currentProperty: [true, false], warned: false,
+  }, [setRows(change(0, {}, { current: true }))]),
+  current('the-property-set-to-false', [chosen(plainRow), otherRow], {
+    currentAtBefore: [['title'], []], ...marked([[], []], [false, false]),
+    currentAttribute: [false, false], currentProperty: [false, false], warned: false,
+  }, [setRows(change(0, {}, { current: false }))]),
+  current('several-rows-of-false-open-none', [
+    saying('false', plainRow), saying('false', otherRow), saying('false', thirdRow),
+  ], { ...marked([[], [], []], [false, false, false]), currentProperty: [false, false, false], warned: false }),
+  current('one-row-open-among-rows-of-false', [
+    saying('false', plainRow), chosen(otherRow), saying('false', thirdRow),
+  ], { ...marked([[], ['title'], []], [false, true, false]), currentProperty: [false, true, false], warned: false }),
+  current('no-word-moves-in-a-padded-list-that-cuts-off', [plainRow, otherRow], openedInPlace, openFirst, undefined,
+    { padding: 'some', cuts: true }),
+  current('no-word-moves-without-padding-where-nothing-is-cut-off', [plainRow, otherRow], openedInPlace, openFirst,
+    undefined, { padding: 'none' }),
+  current('current-taken-away-moves-no-word', [chosen(plainRow), otherRow], {
+    currentAtBefore: openedOn(0), ...marked([[], []], [false, false]), ...inPlace,
+  }, [setRows(change(0, { current: null }))], undefined, { padding: 'none' }),
+  current('current-moved-moves-no-word', [chosen(plainRow), otherRow], {
+    currentAtBefore: openedOn(0), ...marked(openedOn(1), opened(1)), signWhole: [null, true], ...inPlace,
+  }, [openTheNext], undefined, { padding: 'some' }),
+  current('without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way', [plainRow, otherRow], {
+    currentAtBefore: openedOn(0), ...marked(openedOn(1), opened(1)), signWhole: [null, true],
+    wordsMovedBefore: [true, false], wordsMoved: [false, true], warnedTimes: 1,
+  }, [...openFirst, openTheNext], undefined, { padding: 'none', cuts: true }),
+
+  // Not lifted: what the page lays over the open row stays on top.
+  current('a-menu-of-the-row-before-lies-over-the-open-row', [plainRow, chosen(otherRow)], {
+    currentAt: openedOn(1), ...uncovered,
+  }, [layOver('menu', 1)]),
+  current('a-heading-that-stays-lies-over-the-open-row', many(1), {
+    currentAt: sixPlaces(1), ...uncovered,
+  }, [layOver('heading', 1)], 'short'),
+];
 
 export const recordListSuite: ConformanceVectorSuite = {
   standard: 'record-list',
@@ -194,6 +569,23 @@ export const recordListSuite: ConformanceVectorSuite = {
       sideScroll: false, actionShown: true, actionBigEnough: true, tabStops: [long, `Review: ${long}`],
       pressRowSafe: true, actionClear: true, textInOrder: [long, 'Review'],
     }, 320),
+    row('end-stays-on-the-title-line-when-the-note-wraps', counted, {}, beside, 390),
+    withElements('the-pages-end-stays-on-the-title-line', { title, note: waits }, [
+      el('e', 'end', 'badge', { words: '12' }),
+    ], { ...beside, toldInOrder: [title, waits, '12'] }, [], {}, 390),
+    row('an-end-too-long-goes-below-whole', { title, note: waits, end: tooLong }, {}, {
+      endOnTitleLine: false, endShownWhole: true, sideScroll: false, textInOrder: [title, waits, tooLong],
+    }, 320),
+    row('end-beside-the-title-in-a-wide-row', counted, {}, { endOnTitleLine: true, textInOrder: [title, waits, '12'] }, 800),
+    fromTheRight(row('end-on-the-title-line-from-right-to-left', counted, {}, beside, 390)),
+    onLine(row('state-and-end-stay-on-the-title-line', stated, {}, {
+      endOnTitleLine: true, stateBetween: true, endShownWhole: true, titleStateShownWhole: true, sideScroll: false,
+      textInOrder: inLine,
+    }), 'title-state-end'),
+    onLine(row('an-end-that-does-not-fit-beside-the-state-goes-below', stated, {}, endBelow), 'title-end'),
+    onLine(withElements('an-end-that-does-not-fit-beside-the-pages-state-goes-below', { title, end: '12 days' }, [
+      el('s', 'state', 'badge', { words: stateWords }),
+    ], { ...endBelow, elementsShown: ['s'] }), 'title-end'),
     // The page gives them last place first, so that only the row's own order puts them right.
     withElements('elements-in-the-four-places', texts, [
       el('e', 'end', 'badge', { words: places[3] }), el('s', 'state', 'badge', { words: places[2] }),
@@ -306,5 +698,7 @@ export const recordListSuite: ConformanceVectorSuite = {
     holding('a-group-emptied-later', 'group', [2, 0], nothingThere),
     holding('texts-empty-from-the-start', 'items', [0], nothingThere),
     holding('texts-emptied-later', 'items', [2, 0], nothingThere),
+    ...tileVectors,
+    ...currentVectors,
   ],
 };

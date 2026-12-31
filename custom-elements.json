@@ -8142,14 +8142,14 @@
               "type": {
                 "text": "string"
               },
-              "description": "On we-record-row. A plain address for the title."
+              "description": "On row and tile: a plain address, for the title of a row or the value of a tile."
             },
             {
               "name": "link-refused",
               "type": {
                 "text": "boolean"
               },
-              "description": "On we-record-row. The host refused the link."
+              "description": "On row and tile: the host refused the link."
             },
             {
               "name": "action",
@@ -8178,6 +8178,13 @@
                 "text": "string"
               },
               "description": "On we-record-row. What the action acts on, for its name. Without it, the title."
+            },
+            {
+              "name": "current",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-row. The row whose detail stands beside the list (RL-17). The text false means not current; any other text, and none, means current."
             },
             {
               "name": "at",
@@ -8211,12 +8218,21 @@
           "members": [
             {
               "kind": "field",
+              "name": "current",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-row. Whether the row is the current one (RL-17), written back to the attribute, which is taken away when false."
+            },
+            {
+              "kind": "field",
               "name": "link",
               "privacy": "public",
               "type": {
                 "text": "object | string | false | null"
               },
-              "description": "On we-record-row. A view link object, an address, null or false."
+              "description": "On row and tile: a view link object, an address, null or false."
             },
             {
               "kind": "field",
@@ -8253,7 +8269,7 @@
             },
             {
               "name": "note",
-              "description": "On we-record-row. The page's own element, instead of the note text (RL-14)."
+              "description": "On row and tile: the page's own element, instead of the note text (RL-14, RL-16)."
             },
             {
               "name": "state",
@@ -8381,6 +8397,20 @@
               "description": "On row and tile: neutral, info, success, warning or error."
             },
             {
+              "name": "href",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: a plain address, for the title of a row or the value of a tile."
+            },
+            {
+              "name": "link-refused",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On row and tile: the host refused the link."
+            },
+            {
               "name": "value",
               "type": {
                 "text": "string"
@@ -8389,6 +8419,15 @@
             }
           ],
           "members": [
+            {
+              "kind": "field",
+              "name": "link",
+              "privacy": "public",
+              "type": {
+                "text": "object | string | false | null"
+              },
+              "description": "On row and tile: a view link object, an address, null or false."
+            },
             {
               "kind": "field",
               "name": "absence",
@@ -8406,6 +8445,12 @@
                 "text": "object"
               },
               "description": "On we-record-tile. The used, of and missing counts of a figure."
+            }
+          ],
+          "slots": [
+            {
+              "name": "note",
+              "description": "On row and tile: the page's own element, instead of the note text (RL-14, RL-16)."
             }
           ]
         },
