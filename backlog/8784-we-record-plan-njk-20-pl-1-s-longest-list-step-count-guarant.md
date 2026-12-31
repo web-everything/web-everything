@@ -1,4 +1,5 @@
 ---
+bornAs: xc0mobu
 kind: story
 size: 2
 status: open
