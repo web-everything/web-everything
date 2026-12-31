@@ -63,13 +63,19 @@ and `null` is no words.
 | `now` | the same formatter with numeric `auto`, of 0 seconds |
 | `day` with `at` and `year` | the platform's date (`Intl.DateTimeFormat`) of `at` with `day` numeric and `month` short, and `year` numeric where `year` is true |
 | `length` with `n` and `unit` | the platform's number with its unit (`Intl.NumberFormat`, style `unit`, unitDisplay `long`) |
-| `underMinute` | the part's own words: `under a minute`, in German `weniger als eine Minute` |
-| `notKnown` | the part's own words: `not known`, in German `nicht bekannt` |
+| `underMinute` | the part's own words for under a minute: in English `under a minute`, else as said below |
+| `notKnown` | the part's own words for not known: in English `not known`, else as said below |
 | `exact` with `at` and `shown` | the platform's date and time of `at` with `hour` numeric and `minute` 2-digit; `shown: day` adds `day` numeric and `month` short, `shown: year` adds those and `year` numeric |
 | `tip` | the platform's date and time of that moment with `year` numeric, `month` short, `day` numeric, `hour` numeric, `minute` 2-digit |
 
 A value that has `exact` beside others is those words, then a comma and a space, then the exact words. An exact value
 alone is its words alone.
+
+The rules give the English words of `underMinute` and `notKnown`. In another language the part has its own, and the
+implementation tells the driver both texts for each such language a case uses (here `de`). They may be any words, with
+these limits, which the driver checks: neither is empty, a dash alone or one of the English texts, the two differ, and
+neither holds a digit or `NaN`. Where a text is missing or breaks a limit, a case that needs it is reported as
+incomplete, naming the key, never as passed. The driver compares these texts with what is drawn.
 
 ## What a driver returns
 
@@ -83,7 +89,7 @@ that key MUST fail.
 |---|---|
 | `seen` | for each time, in page order, all the words that a reader sees of it; empty: none |
 | `tip` | for each time, the words that the platform's tip for it shows; where the text has a space and an opening bracket, the words before them; no tip: null |
-| `moment` | for each time, the moment that the platform's time element inside it carries, written as `2026-06-15T11:56:00Z` in UTC; no such element, or one that carries no date and time with a zone: null (where it carries any other text, that text) |
+| `moment` | for each time, the moment that the platform's time element inside it carries, written as `2026-06-15T11:56:00Z` in UTC (the element may carry that instant with `Z` or with any offset: the driver turns it into UTC first, so only another instant gives another value); no such element, or one that carries no date and time with a zone: null (where it carries any other text, that text) |
 | `zoneSaid` | for each time, two answers from what is seen of it and its tip: `unknown`, whether it says that it does not know the name of the zone; `readers`, whether it says that its times are in the reader's zone |
 | `warned` | whether the developer was given a warning about a time |
 | `warnedTimes` | how many warnings about a time the developer was given since the start of the case |
@@ -92,6 +98,7 @@ that key MUST fail.
 | `selected` | `elsewhere` while the page's own words are still selected as before; `time` while a selection still covers all the words that the time now shows; else null |
 | `pressed` | how often the button or the link round a time has been pressed (a link: followed) |
 | `properties` | for each time, the values of the properties `dateTime`, `full`, `length`, `past`, `from` and `zone`, in this order; a property whose attribute is absent is left out |
+| `attributes` | for each time, the settings `datetime`, `full`, `length`, `past`, `from` and `zone` that the page reads on the time itself, in this order: each as the text it has, one with no value of its own as `true`, one that is absent left out (web: the element's attributes) |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
 Inside `readings`, each key means what it means above.
@@ -101,7 +108,7 @@ cannot read is reported as incomplete, with the name of each such key, and never
 with a step that a driver cannot take. Nothing that a rule forbids is left out of grading for that reason. On a platform
 without a web page, a driver maps a time, its tip, the time element and a live region to what that platform has.
 
-**Web only:** `moment`.
+**Web only:** `moment`, `attributes`.
 
 ## Faulty samples
 
@@ -150,11 +157,11 @@ The case names are short for `relative-time/time/<name>`.
 | tells of every moment | `a-length-to-a-moment-ahead` | `warned` |
 | tells of every moment | `a-length-with-past-and-a-moment-ahead` | `warnedTimes` |
 | says not known in English only | `not-known-is-in-the-language` | `seen` |
-| gives the time element the text as it stands | `the-time-element-carries-the-moment` | `moment` |
-| gives the time element the text as it stands | `without-a-zone-the-words-inside-stay` | `moment` |
-| gives the time element the text as it stands | `a-day-alone-is-no-moment` | `moment` |
-| gives the time element the text as it stands | `no-date-at-all-is-no-moment` | `moment` |
-| gives the time element the text as it stands | `a-day-that-does-not-exist-is-no-moment` | `moment` |
+| gives the time element a text that is no moment | `the-time-element-carries-the-moment` | `moment` |
+| gives the time element a text that is no moment | `without-a-zone-the-words-inside-stay` | `moment` |
+| gives the time element a text that is no moment | `a-day-alone-is-no-moment` | `moment` |
+| gives the time element a text that is no moment | `no-date-at-all-is-no-moment` | `moment` |
+| gives the time element a text that is no moment | `a-day-that-does-not-exist-is-no-moment` | `moment` |
 | draws no time element | `the-time-element-carries-the-moment` | `moment` |
 | draws no time element | `a-datetime-set-later` | `moment` |
 | draws no time element | `a-datetime-taken-away` | `readings` |
@@ -312,7 +319,6 @@ The case names are short for `relative-time/time/<name>`.
 | counts on its own timer only | `right-within-thirty-seconds-after-sleep` | `seen` |
 | counts on its own timer only | `right-within-thirty-seconds-after-the-clock-went-on` | `seen` |
 | counts on its own timer only | `right-within-thirty-seconds-after-the-clock-went-back` | `seen` |
-| counts on its own timer only | `a-moment-ahead-that-past-has-reached` | `seen` |
 | never counts less than before | `right-within-thirty-seconds-after-the-clock-went-back` | `seen` |
 | waits for its next look after a new datetime | `a-datetime-set-later` | `seen` `moment` |
 | waits for its next look after a new datetime | `a-datetime-changed-from-wrong-to-right` | `seen` `moment` |
@@ -419,8 +425,7 @@ The case names are short for `relative-time/time/<name>`.
 | drops the words inside at no moment | `small-letters-are-no-moment` | `seen` |
 | does not tell of a text that is no moment | `small-letters-are-no-moment` | `warned` |
 | tells of every moment | `a-blank-for-the-t-and-an-offset-without-a-colon` | `warned` |
-| gives the time element the text as it stands | `a-blank-for-the-t-and-an-offset-without-a-colon` | `moment` |
-| gives the time element the text as it stands | `small-letters-are-no-moment` | `moment` |
+| gives the time element a text that is no moment | `small-letters-are-no-moment` | `moment` |
 | draws no time element | `a-blank-for-the-t-and-an-offset-without-a-colon` | `moment` |
 | uses the long words | `a-blank-for-the-t-and-an-offset-without-a-colon` | `seen` |
 | takes a day alone | `with-a-from-that-is-no-moment-the-words-move-on` | `readings` `seen` |
@@ -430,7 +435,7 @@ The case names are short for `relative-time/time/<name>`.
 | writes NaN for no date | `a-datetime-changed-from-right-to-wrong` | `seen` |
 | writes NaN for no date | `markup-inside-is-words` | `seen` |
 | does not tell of a text that is no moment | `a-datetime-changed-from-right-to-wrong` | `warned` |
-| gives the time element the text as it stands | `a-datetime-changed-from-right-to-wrong` | `moment` |
+| gives the time element a text that is no moment | `a-datetime-changed-from-right-to-wrong` | `moment` |
 | keeps the old words when datetime is taken away | `markup-inside-is-words` | `seen` |
 | goes to hours after ninety minutes | `full-of-a-time-in-another-year` | `seen` |
 | goes to hours after ninety minutes | `the-day-and-the-year-are-counted-from-from` | `seen` |
@@ -449,7 +454,6 @@ The case names are short for `relative-time/time/<name>`.
 | uses the long words | `a-property-that-is-set-counts` | `readings` |
 | never looks again | `with-a-from-that-is-no-moment-the-words-move-on` | `seen` |
 | never looks again | `from-taken-away-and-time-goes-on` | `seen` |
-| counts on its own timer only | `with-a-from-that-is-no-moment-the-words-move-on` | `seen` |
 | never counts less than before | `a-property-that-is-set-counts` | `readings` `seen` |
 | waits for its next look after a new datetime | `a-datetime-changed-from-right-to-wrong` | `seen` `moment` `tip` `warned` |
 | waits for its next look after a new datetime | `the-tip-and-the-full-time-follow-a-new-datetime` | `tip` `seen` |
@@ -491,7 +495,18 @@ The case names are short for `relative-time/time/<name>`.
 | stands still at a from that is no moment | `with-a-from-that-is-no-moment-the-words-move-on` | `seen` |
 | stands still for good once from was set | `from-taken-away-and-time-goes-on` | `seen` |
 | has no properties for its attributes | `the-properties-are-the-attributes` | `properties` |
-| does not write the attribute at a property set | `a-property-that-is-set-counts` | `readings` `seen` |
+| does not write the attribute at a property set | `a-property-that-is-set-counts` | `readings` `attributes` |
+| takes a time that does not exist | `a-time-that-does-not-exist-is-no-moment` | `seen` `moment` `warned` |
+| takes a time that does not exist | `a-from-at-a-time-that-does-not-exist` | `seen` `warned` |
+| drops the words inside at no moment | `a-time-that-does-not-exist-is-no-moment` | `seen` |
+| does not tell of a text that is no moment | `a-time-that-does-not-exist-is-no-moment` | `warned` |
+| gives the time element a text that is no moment | `a-time-that-does-not-exist-is-no-moment` | `moment` |
+| uses the long words | `a-from-at-a-time-that-does-not-exist` | `seen` |
+| does not read from | `a-from-at-a-time-that-does-not-exist` | `warned` |
+| says not known when from is no moment | `a-from-at-a-time-that-does-not-exist` | `seen` |
+| does not tell of a wrong from | `a-from-at-a-time-that-does-not-exist` | `warned` |
+| ignores a property that is set | `a-property-that-is-set-counts` | `readings` `seen` `attributes` |
+| keeps the attribute at a property set to false | `a-property-that-is-set-counts` | `readings` `attributes` |
 
 ## Running them against an implementation
 
@@ -503,12 +518,12 @@ imports `relativeTimeSuite` from `@webeverything/conformance-vectors`.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| RE-1 | `a-moment-with-z-and-one-with-an-offset` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `the-time-element-carries-the-moment` `without-a-zone-the-words-inside-stay` `a-day-alone-is-no-moment` `no-date-at-all-is-no-moment` `a-day-that-does-not-exist-is-no-moment` `with-nothing-inside-it-says-not-known` `not-known-is-in-the-language` `a-datetime-set-later` `a-datetime-taken-away` `a-datetime-taken-away-with-nothing-inside` `a-datetime-changed-from-wrong-to-right` `a-datetime-changed-from-right-to-wrong` `markup-inside-is-words` `no-datetime-and-nothing-inside-tells-nothing` | the part's own words in other languages than English and German |
+| RE-1 | `a-moment-with-z-and-one-with-an-offset` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `the-time-element-carries-the-moment` `without-a-zone-the-words-inside-stay` `a-day-alone-is-no-moment` `no-date-at-all-is-no-moment` `a-day-that-does-not-exist-is-no-moment` `a-time-that-does-not-exist-is-no-moment` `with-nothing-inside-it-says-not-known` `not-known-is-in-the-language` `a-datetime-set-later` `a-datetime-taken-away` `a-datetime-taken-away-with-nothing-inside` `a-datetime-changed-from-wrong-to-right` `a-datetime-changed-from-right-to-wrong` `markup-inside-is-words` `no-datetime-and-nothing-inside-tells-nothing` | the part's own words in other languages than English and German |
 | RE-2 | `under-a-minute-is-now` `minutes-to-sixty-then-hours` `hours-to-twenty-four-then-days` `days-to-thirty-then-the-day` `another-year-is-written` `the-day-is-the-day-of-the-zone` `ahead-under-a-minute-and-minutes` `ahead-hours-days-and-the-day` `the-words-of-the-language` `the-nearest-language-counts` `a-changed-language-of-a-place` `a-changed-language-of-the-page` `the-day-is-the-day-of-the-readers-zone` | none |
 | RE-3 | `the-words-change-at-the-limit` `words-ahead-change-at-the-limit` `each-of-many-at-its-own-limit` `the-day-gets-its-year-when-the-year-turns` `right-as-soon-as-the-page-is-seen-again` `right-when-the-page-comes-back-by-back` `right-within-thirty-seconds-after-sleep` `right-within-thirty-seconds-after-the-clock-went-on` `right-within-thirty-seconds-after-the-clock-went-back` `a-new-datetime-counts-at-once` | that 500 times on a page change without a wait that a reader notices: a person looks |
 | RE-4 | `a-change-of-the-words-says-nothing` `the-focus-on-a-link-round-it-stays` `a-selection-elsewhere-stays` `a-selection-that-covers-the-time-stays` `tab-passes-it` `tab-reaches-the-link-round-it-only` `a-press-on-it-presses-the-button-round-it` `a-press-on-it-follows-the-link-round-it` | that a screen reader stays silent; a selection that covers a part of the words only |
 | RE-5 | `the-tip-is-in-the-readers-zone` `the-tip-is-in-the-zone-of-zone` `zone-taken-away` `an-unknown-zone-is-said` `full-today-has-no-day` `full-on-another-day-has-the-day` `full-judges-today-by-the-zone` `full-past-thirty-days-gives-the-day-once` `full-taken-away` `midnight-passes-while-the-page-is-open` `full-is-in-the-readers-zone` `full-of-a-time-in-another-year` `the-tip-and-the-full-time-follow-a-new-datetime` | where a time with `full` says an unknown zone besides its tip |
-| RE-6 | `with-from-the-words-count-from-it` `with-from-the-words-stand-still` `from-taken-away` `past-with-a-moment-a-little-ahead` `past-with-a-moment-far-ahead` `past-counts-what-has-been` `a-moment-ahead-that-past-has-reached` `a-from-that-is-no-moment` `the-day-and-the-year-are-counted-from-from` `with-a-from-that-is-no-moment-the-words-move-on` `from-taken-away-and-time-goes-on` | none |
+| RE-6 | `with-from-the-words-count-from-it` `with-from-the-words-stand-still` `from-taken-away` `past-with-a-moment-a-little-ahead` `past-with-a-moment-far-ahead` `past-counts-what-has-been` `a-moment-ahead-that-past-has-reached` `a-from-that-is-no-moment` `a-from-at-a-time-that-does-not-exist` `the-day-and-the-year-are-counted-from-from` `with-a-from-that-is-no-moment-the-words-move-on` `from-taken-away-and-time-goes-on` | none |
 | RE-7 | `without-script-the-words-inside-are-seen` | a time with nothing inside and no script: the page has put nothing there |
 | RE-8 | `a-length-in-each-unit` `a-length-past-thirty-days-goes-on-in-days` `a-length-under-a-minute` `a-length-to-a-moment-ahead` `a-length-with-past-and-a-moment-ahead` `a-length-with-from-stands-still` `a-length-moves-on` `a-length-with-full` `length-taken-away` `a-length-in-german` | none |
 | Properties | `the-properties-are-the-attributes` `a-property-that-is-set-counts` | what a property gives where its attribute is absent: the page says no value for it |

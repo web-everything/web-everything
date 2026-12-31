@@ -13,7 +13,7 @@ type Source = {
 };
 type Page = {
   sources?: Source[]; clipboard?: 'refuses' | 'none' | 'waits'; lang?: string; inside?: 'dialog' | 'popover' | 'drawer';
-  room?: 'narrow'; script?: 'not run'; look?: 'dark' | 'other colours'; shadow?: true;
+  room?: 'narrow'; beside?: 'touching'; script?: 'not run'; look?: 'dark' | 'other colours'; shadow?: true;
 };
 
 const command = 'npm start';
@@ -405,7 +405,7 @@ export const copyButtonSuite: ConformanceVectorSuite = {
       render({ value: secret }, refused), focus, press(), away, read('fields'), change({ 'no-field': true }),
     ], { readings: [{ fields: 1 }], fields: 0, saidSeen: 'not-copied', focused: 'after' }),
     one('a-password-field-is-copied', [from({ id: 'cmd', kind: 'password', text: secret }), focus, press()], {
-      clipboard: secret, saidSeen: 'copied', warned: false, noText: [secret], notSaid: [secret],
+      clipboard: secret, saidSeen: 'copied', warned: false, noText: [secret], notSaid: [secret], events: [ok],
     }),
     one('a-refused-password-shows-no-field', [
       from({ id: 'cmd', kind: 'password', text: secret }, refused), focus, press(),
@@ -422,15 +422,15 @@ export const copyButtonSuite: ConformanceVectorSuite = {
     ], { readings: [{ field: secret }], fields: 0, saidSeen: 'not-copied', noText: [secret], notSaid: [secret] }),
 
     // CB-7: words
-    one('copied-label-set-by-script', [render(), setProperty('copiedLabel', 'Got it'), click], {
-      saidSeen: 'Got it',
+    one('copied-label-set-by-script', [render(), setProperty('copiedLabel', 'Row 7: got it'), click], {
+      saidSeen: 'Row 7: got it',
     }),
     one('failed-label-and-field-label-set-by-script', [
-      render({ value: command }, refused), setProperty('failedLabel', 'Take it from here'),
-      setProperty('fieldLabel', 'The command'), click,
-    ], { saidSeen: 'Take it from here', fieldName: 'The command' }),
-    one('empty-label-set-by-script', [render({ value: '' }), setProperty('emptyLabel', 'No address yet'), click], {
-      saidSeen: 'No address yet',
+      render({ value: command }, refused), setProperty('failedLabel', 'Row 7: take it from here'),
+      setProperty('fieldLabel', 'Row 7: the command'), click,
+    ], { saidSeen: 'Row 7: take it from here', fieldName: 'Row 7: the command' }),
+    one('empty-label-set-by-script', [render({ value: '' }), setProperty('emptyLabel', 'Row 7: no address yet'), click], {
+      saidSeen: 'Row 7: no address yet',
     }),
     one('the-words-told-follow-the-language', [render(), focus, press(), read('saidToAt'), language('de')], {
       readings: [{ saidToAt: 'copied' }], saidSeen: 'copied', saidToAt: 'copied',
@@ -451,20 +451,20 @@ export const copyButtonSuite: ConformanceVectorSuite = {
       render({ value: command, 'no-field': true }, { ...refused, lang: 'de' }), click,
     ], { saidSeen: 'not-copied' }),
     one('own-words-of-nothing-to-copy-in-german', [render({}, { lang: 'de' }), click], { saidSeen: 'empty' }),
-    one('copied-label-set', [render({ value: command, 'copied-label': 'Got it' }), click], {
-      saidSeen: 'Got it', saidToAt: 'Got it', announced: ['Got it'],
+    one('copied-label-set', [render({ value: command, 'copied-label': 'Row 7: got it' }), click], {
+      saidSeen: 'Row 7: got it', saidToAt: 'Row 7: got it', announced: ['Row 7: got it'],
     }),
-    one('failed-label-set', [render({ value: command, 'failed-label': 'Take it from here' }, refused), click], {
-      saidSeen: 'Take it from here', saidToAt: 'Take it from here', fieldName: 'own',
+    one('failed-label-set', [render({ value: command, 'failed-label': 'Row 7: take it from here' }, refused), click], {
+      saidSeen: 'Row 7: take it from here', saidToAt: 'Row 7: take it from here', fieldName: 'own',
     }),
     one('failed-label-set-without-a-field', [
-      render({ value: command, 'failed-label': 'No luck', 'no-field': true }, refused), click,
-    ], { saidSeen: 'No luck', saidToAt: 'No luck', fields: 0 }),
-    one('empty-label-set', [render({ value: '', 'empty-label': 'No address yet' }), click], {
-      saidSeen: 'No address yet', saidToAt: 'No address yet',
+      render({ value: command, 'failed-label': 'Row 7: no luck', 'no-field': true }, refused), click,
+    ], { saidSeen: 'Row 7: no luck', saidToAt: 'Row 7: no luck', fields: 0 }),
+    one('empty-label-set', [render({ value: '', 'empty-label': 'Row 7: no address yet' }), click], {
+      saidSeen: 'Row 7: no address yet', saidToAt: 'Row 7: no address yet',
     }),
-    one('field-label-set', [render({ value: command, 'field-label': 'The command' }, refused), click], {
-      fieldName: 'The command', saidSeen: 'failed',
+    one('field-label-set', [render({ value: command, 'field-label': 'Row 7: the command' }, refused), click], {
+      fieldName: 'Row 7: the command', saidSeen: 'failed',
     }),
     one('label-names-the-button', [render({ value: command, label: 'Copy the command for Tuesday' })], {
       name: 'Copy the command for Tuesday', buttonText: 'Copy the command for Tuesday',
@@ -482,8 +482,8 @@ export const copyButtonSuite: ConformanceVectorSuite = {
       render({ value: command }, refused), focus, press(), read('saidSeen', 'fieldName'), language('de'),
     ], { readings: [{ saidSeen: 'failed', fieldName: 'own' }], saidSeen: 'failed', fieldName: 'own', field: command }),
     one('set-words-stay-when-the-language-changes', [
-      render({ value: command, 'copied-label': 'Got it', label: 'Take it' }), focus, press(), language('de'),
-    ], { saidSeen: 'Got it', name: 'Take it' }),
+      render({ value: command, 'copied-label': 'Row 7: got it', label: 'Row 7: take it' }), focus, press(), language('de'),
+    ], { saidSeen: 'Row 7: got it', name: 'Row 7: take it' }),
     one('words-with-markup-on-the-button', [render({ value: command, label: '<b>Go</b>' })], {
       name: '<b>Go</b>', buttonText: '<b>Go</b>', noElement: ['b'],
     }),
@@ -509,7 +509,7 @@ export const copyButtonSuite: ConformanceVectorSuite = {
     one('a-long-word-in-the-field', [render({ value: longWord }, { ...refused, room: 'narrow' }), click], {
       field: longWord, sideways: false, cutOff: [],
     }),
-    one('large-enough-to-press', [render(), click], { smallTargets: [], saidSeen: 'copied' }),
+    one('large-enough-to-press', [render({ value: command }, { beside: 'touching' }), click], { smallTargets: [], saidSeen: 'copied' }),
     one('readable-on-a-light-page', [render({ value: command }, refused), click], { faint: [], fields: 1 }),
     one('readable-on-a-dark-page', [render({ value: command }, { ...refused, look: 'dark' }), click], {
       faint: [], fields: 1,

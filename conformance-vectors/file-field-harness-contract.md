@@ -62,6 +62,13 @@ look for (`text`, `noText`, `seenBelow`, `descriptionHas`, `notSaid`, `toldHas`,
 `politely`, `namesReadable`, `wordsInOrder`), the driver returns, in the expected order, the entries for which the key holds. A case with a key that a
 driver cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
+An entry that is a size, a number followed by a blank and `B`, `kB` or `MB`, is not looked for letter by letter. It
+stands for a limit of that many bytes (1 kB is 1,000 bytes, 1 MB is 1,000,000). The words hold it when at least one size
+written in them is that limit rounded down at the last digit written: not above the limit, and less than one unit of that
+digit below it. A written size is a number, with or without a decimal point and commas between thousands, then `B`,
+`byte`, `bytes`, `kB` or `MB`, with or without a blank between. So for `5 MB` the words `5 MB` and `5.0 MB` hold it,
+and `4 MB`, `4.9 MB` and `15 MB` do not. In `noText` such an entry is returned when the words do not hold it.
+
 | Key | The driver returns |
 |---|---|
 | `native` | whether the files are taken by, and sent from, the platform's own file input |
@@ -75,7 +82,7 @@ driver cannot read is reported as incomplete, with the name of each such key, an
 | `tabStops` | what gets the focus, in order, when the reader goes with Tab from before the field to after it: `field` or `take-away` for each stop. The driver reads this last and puts the focus back |
 | `buttons` | which buttons to take away are seen and can be pressed: `take-away` once for each |
 | `namedWithLabel` | which of the buttons to take away have the field's label in their accessible name |
-| `largeEnough` | which of `field` (the control) and `take-away` take a press anywhere in an area of 24 by 24 CSS pixels around their middle (or the platform's own unit) |
+| `largeEnough` | which of `field` (the control) and `take-away` meet WCAG 2.2 2.5.8, measured in CSS pixels (or the platform's own unit). One meets it when it takes a press anywhere in an area of 24 by 24 around its middle, or when an exception applies: a circle 24 across, centred on the box round it, touches nothing else that takes a press and no such circle of another one that is smaller than 24 by 24; or something else on the page that does the same, such as the words of the label for the control, takes a press in an area of 24 by 24; or it is the platform's own, in the size the platform draws it, which neither the part nor the page has changed |
 | `text` | the entries that the words of the field contain, as seen |
 | `noText` | the entries that the words of the field do not contain |
 | `seenBelow` | the entries that are seen under the control |
@@ -105,7 +112,7 @@ driver cannot read is reported as incomplete, with the name of each such key, an
 | `onInput` | the settings the field does not know, as they stand on the input |
 | `sideways` | whether the page can be scrolled sideways |
 | `inPlace` | whether the left and right edges of the field are within those of the place that the page gives it |
-| `readable` | whether every word seen in the field has at least 4.5 to 1 contrast against what is behind it, measured on what is drawn |
+| `readable` | whether every word seen in the field has the contrast that WCAG 2.2 AA asks against what is behind it, measured on what is drawn: at least 4.5 to 1, or at least 3 to 1 for large text, which is drawn at 24 CSS pixels or more, or bold at 18.66 or more |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
 `focusSeen`, `seenBelow`, `labelSeen`, `nameLines`, `largeEnough`, `sideways`, `inPlace`, `readable`, `namesReadable`, `wordsInOrder` and `menuPressed` need a real
@@ -379,7 +386,7 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | does not check the size | `one-of-two-too-large` | `invalid` `wrongWords` |
 | does not check the size | `size-is-rounded-down` | `wrongWords` |
 | does not check the size | `size-in-thousands` | `wrongWords` |
-| does not check the size | `max-size-of-one` | `invalid` |
+| does not check the size | `max-size-of-one` | `invalid` `wrongWords` |
 | does not check the size | `page-error-wins` | `submits` |
 | does not check the size | `max-size-lowered-after-the-choice` | `invalid` `wrongWords` |
 | does not check the size | `max-size-raised-after-the-choice` | `readings` |
@@ -412,7 +419,7 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | drops the bad file | `one-of-two-too-large` | `invalid` `wrongWords` |
 | drops the bad file | `size-is-rounded-down` | `wrongWords` |
 | drops the bad file | `size-in-thousands` | `wrongWords` |
-| drops the bad file | `max-size-of-one` | `invalid` |
+| drops the bad file | `max-size-of-one` | `invalid` `wrongWords` |
 | drops the bad file | `unknown-kind-with-endings-only` | `invalid` `wrongWords` |
 | drops the bad file | `page-error-wins` | `submits` |
 | drops the bad file | `not-sent-with-a-bad-file` | `submits` `invalid` |
@@ -449,14 +456,14 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | counts 1 MB as 1,048,576 bytes | `max-size-lowered-after-the-choice` | `wrongWords` |
 | counts 1 MB as 1,048,576 bytes | `fault-said-once-while-in-field` | `politely` |
 | counts 1 MB as 1,048,576 bytes | `button-error-seen-and-told` | `wrongWords` `descriptionHas` |
-| rounds the size up | `size-is-rounded-down` | `noText` |
+| rounds the size up | `size-is-rounded-down` | `wrongWords` |
 | takes a max-size that is no number as a limit | `max-size-that-is-no-number` | `invalid` `valid` |
 | takes a max-size below 1 as a limit | `max-size-of-zero` | `invalid` |
 | takes a max-size below 1 as a limit | `max-size-below-one` | `invalid` |
 | does not warn about a bad max-size | `max-size-that-is-no-number` | `warned` |
 | does not warn about a bad max-size | `max-size-of-zero` | `warned` |
 | does not warn about a bad max-size | `max-size-below-one` | `warned` |
-| does not take 1 as a max-size | `max-size-of-one` | `invalid` |
+| does not take 1 as a max-size | `max-size-of-one` | `invalid` `wrongWords` |
 | puts its own words over the error of the page | `page-error-wins` | `wrongWords` `noText` `descriptionHas` |
 | checks only when the files are chosen | `accept-narrowed-after-the-choice` | `invalid` `wrongWords` |
 | checks only when the files are chosen | `accept-widened-after-the-choice` | `invalid` `wrongShown` `valid` |
@@ -485,7 +492,6 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | never shows a button to take away | `disabled-has-no-button` | `readings` |
 | never shows a button to take away | `button-back-when-enabled` | `buttons` |
 | names the button without the label | `button-to-take-away` | `namedWithLabel` |
-| makes the take-away button too small | `button-to-take-away` | `largeEnough` |
 | sends no events when the files are taken away | `take-away` | `events` |
 | sends no events when the files are taken away | `take-away-by-keys` | `events` |
 | drops the focus after taking away | `take-away` | `focused` |
@@ -703,6 +709,43 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | lets the unseen input of the one button reach beside it | `menu-beside-the-one-button` | `menuPressed` |
 | lies above what the page draws over it | `menu-over-the-field` | `menuPressed` |
 | tells that the field is wrong only after the page has heard input | `refused-file-not-sent-by-a-page-that-sends-on-input` | `submits` |
+| does not tell that the field is wrong | `refused-file-after-a-right-one-not-sent-on-input` | `invalid` |
+| sends the value under another name | `refused-file-after-a-right-one-not-sent-on-input` | `readings` `submits` |
+| sends the value under another name | `right-file-after-a-refused-one-sent-on-input` | `submits` |
+| adds a new choice to the old one | `refused-file-after-a-right-one-not-sent-on-input` | `files` |
+| adds a new choice to the old one | `right-file-after-a-refused-one-sent-on-input` | `submits` `files` `invalid` |
+| sends no input event for a choice | `refused-file-after-a-right-one-not-sent-on-input` | `readings` `submits` `events` |
+| sends no input event for a choice | `right-file-after-a-refused-one-sent-on-input` | `readings` `submits` `events` |
+| sends no change event for a choice | `refused-file-after-a-right-one-not-sent-on-input` | `events` |
+| sends no change event for a choice | `right-file-after-a-refused-one-sent-on-input` | `events` |
+| sends change twice for a choice | `refused-file-after-a-right-one-not-sent-on-input` | `events` |
+| sends change twice for a choice | `right-file-after-a-refused-one-sent-on-input` | `events` |
+| does not check accept | `refused-file-after-a-right-one-not-sent-on-input` | `submits` `invalid` |
+| does not check accept | `right-file-after-a-refused-one-sent-on-input` | `readings` `submits` |
+| drops the bad file | `refused-file-after-a-right-one-not-sent-on-input` | `submits` `files` `invalid` |
+| drops the bad file | `right-file-after-a-refused-one-sent-on-input` | `readings` `submits` |
+| sends the form with a bad file | `refused-file-after-a-right-one-not-sent-on-input` | `submits` |
+| sends the form with a bad file | `right-file-after-a-refused-one-sent-on-input` | `readings` `submits` |
+| does not say what size is allowed | `max-size-of-one` | `wrongWords` |
+| counts 1 MB as 1,048,576 bytes | `size-is-rounded-down` | `wrongWords` |
+| keeps the words after a good choice | `right-file-after-a-refused-one-sent-on-input` | `invalid` |
+| puts a small button to take away against the field | `button-to-take-away` | `largeEnough` |
+| tells that the field is wrong only after the page has heard input | `refused-file-after-a-right-one-not-sent-on-input` | `submits` |
+| tells that the field is wrong only after the page has heard input | `right-file-after-a-refused-one-sent-on-input` | `readings` `submits` |
+| draws ordinary words as faint as large ones may be | `words-readable-on-a-light-page` | `readable` |
+| draws ordinary words as faint as large ones may be | `words-readable-on-a-dark-page` | `readable` |
+| says a size in MB that is ten above the limit | `one-byte-too-large` | `wrongWords` `descriptionHas` |
+| says a size in MB that is ten above the limit | `one-of-two-too-large` | `wrongWords` |
+| says a size in MB that is ten above the limit | `size-is-rounded-down` | `wrongWords` |
+| says a size in MB that is ten above the limit | `max-size-lowered-after-the-choice` | `wrongWords` |
+| says a size in MB that is ten above the limit | `fault-said-once-while-in-field` | `politely` |
+| says a size in MB that is ten above the limit | `button-error-seen-and-told` | `wrongWords` `descriptionHas` |
+| says a size in MB that is ten above the limit | `a-wrong-kind-and-a-file-too-large` | `wrongWords` |
+| says a size in MB that is ten above the limit | `every-kind-still-has-a-largest-size` | `wrongWords` |
+| says a size in kB that is a whole unit below the limit | `size-in-thousands` | `wrongWords` |
+| tells a page that sends on input of the choice before | `refused-file-not-sent-by-a-page-that-sends-on-input` | `submits` |
+| tells a page that sends on input of the choice before | `refused-file-after-a-right-one-not-sent-on-input` | `submits` |
+| tells a page that sends on input of the choice before | `right-file-after-a-refused-one-sent-on-input` | `readings` `submits` |
 
 ## Running them against an implementation
 
@@ -718,7 +761,7 @@ browser; elsewhere report those cases as not run.
 | FF-1 | `check-by-the-page-shows-nothing` `error-comes-again` `markup-in-the-words-of-the-field-stays-words` `disabled-one-button-takes-no-file` `label-seen` `label-pressed` `label-hidden` `label-missing` `help-seen-and-told` `help-and-error-told` `error-comes-while-in-field` `error-taken-away` `required-not-wrong-at-start` `required-wrong-after-leaving` `required-wrong-after-trying-to-send` `required-right-with-a-file` `required-taken-away` `sent-under-its-name` `disabled-takes-no-file` `disabled-later` `enabled-again` `read-only-warns` `one-stop-for-tab` `dialog-asks-as-the-page-says` `dialog-asks-anew-after-a-change` `other-attributes-reach-the-input` `words-change-after-a-choice` `focus-is-seen` `no-words-of-the-platform` `menu-beside-the-field` `menu-over-the-field` `menu-beside-the-one-button` | autofill, undo and the method that reports a check to the reader: the platform's own; that `capture` opens a camera: the platform's; what a screen reader gets as the value of the platform's input; the language of the part's own words: there is no list of words to compare with; the words of a warning |
 | FF-2 | `markup-in-the-name-of-a-refused-file` `one-file` `several-files` `name-with-markup` `very-long-name-in-a-narrow-place` `long-label-in-a-narrow-place` `new-choice-replaces-the-names` `chosen-by-keys` `right-again-after-a-refused-name-with-a-line-break` `turning-characters-in-the-list-of-names` `turning-characters-in-the-words-about-a-refused-file` `name-in-hebrew-letters` | files dropped onto the input: the platform's own; what a screen reader is told of a name with a line break or a turning character; the same file dropped twice may send nothing the second time; folders |
 | FF-3 | `empty-value-ends-the-fault` `clear-takes-the-files-away` `empty-value-takes-the-files-away` `another-text-changes-nothing` `the-same-name-changes-nothing-and-warns` `a-text-into-an-empty-field` `reset-empties-it` `clear-on-an-empty-field` `clear-ends-the-fault` `reset-ends-the-fault` | |
-| FF-4 | `a-wrong-kind-and-a-file-too-large` `every-kind-still-has-a-largest-size` `limits-taken-away-after-the-choice` `page-error-taken-away-leaves-the-file-refused` `ending-does-not-fit` `ending-fits-in-any-case` `type-does-not-fit` `type-fits-without-an-ending` `any-image-fits` `not-an-image` `each-file-fits-one-of-the-list` `one-of-two-does-not-fit` `two-bad-files-both-named` `exactly-the-largest-size` `one-byte-too-large` `one-of-two-too-large` `size-is-rounded-down` `size-in-thousands` `max-size-that-is-no-number` `max-size-of-zero` `max-size-below-one` `max-size-of-one` `unknown-kind-with-endings-only` `unknown-kind-with-a-type` `unknown-kind-with-a-type-among-endings` `unknown-kind-with-a-fitting-ending` `page-error-wins` `not-sent-with-a-bad-file` `right-again-after-a-good-choice` `accept-narrowed-after-the-choice` `accept-widened-after-the-choice` `max-size-lowered-after-the-choice` `max-size-raised-after-the-choice` `fault-said-once-while-in-field` `every-kind-next-to-other-entries` `every-kind-alone-with-an-unknown-kind` `refused-file-not-sent-by-a-page-that-sends-on-input` `right-file-sent-by-a-page-that-sends-on-input` | the wording beyond the file names, the kinds and the size; how many decimals a size is written with; how a size is written in another language; whether a page's `error` alone, with fitting files, stops the form |
+| FF-4 | `a-wrong-kind-and-a-file-too-large` `every-kind-still-has-a-largest-size` `limits-taken-away-after-the-choice` `page-error-taken-away-leaves-the-file-refused` `ending-does-not-fit` `ending-fits-in-any-case` `type-does-not-fit` `type-fits-without-an-ending` `any-image-fits` `not-an-image` `each-file-fits-one-of-the-list` `one-of-two-does-not-fit` `two-bad-files-both-named` `exactly-the-largest-size` `one-byte-too-large` `one-of-two-too-large` `size-is-rounded-down` `size-in-thousands` `max-size-that-is-no-number` `max-size-of-zero` `max-size-below-one` `max-size-of-one` `unknown-kind-with-endings-only` `unknown-kind-with-a-type` `unknown-kind-with-a-type-among-endings` `unknown-kind-with-a-fitting-ending` `page-error-wins` `not-sent-with-a-bad-file` `right-again-after-a-good-choice` `accept-narrowed-after-the-choice` `accept-widened-after-the-choice` `max-size-lowered-after-the-choice` `max-size-raised-after-the-choice` `fault-said-once-while-in-field` `every-kind-next-to-other-entries` `every-kind-alone-with-an-unknown-kind` `refused-file-not-sent-by-a-page-that-sends-on-input` `right-file-sent-by-a-page-that-sends-on-input` `refused-file-after-a-right-one-not-sent-on-input` `right-file-after-a-refused-one-sent-on-input` | the wording beyond the file names, the kinds and the size; how many decimals a size is written with; how a size is written in another language; whether a page's `error` alone, with fitting files, stops the form |
 | FF-5 | `button-to-take-away-has-the-new-label` `take-away-takes-all-the-files` `button-to-take-away` `take-away` `take-away-by-keys` `nothing-sent-after-taking-away` `take-away-ends-the-fault` `disabled-has-no-button` `button-back-when-enabled` | the order of the two Tab stops while files are chosen; the words of the button beyond the label |
 | FF-6 | `dialog-closed-with-nothing-chosen` `dialog-closed-keeps-the-files` | |
 | FF-7 | `markup-in-the-words-of-the-button` `button-error-goes-when-the-page-sets-an-empty-value` `button-error-goes-at-a-reset` `button-page-error-stays-when-the-page-empties-it` `one-button` `button-shows-no-name` `button-with-several-files` `button-takes-the-same-file-twice` `button-is-empty-after-a-closed-dialog` `button-error-seen-and-told` `button-error-goes-with-a-closed-dialog` `button-error-goes-when-the-page-empties-it` `button-page-error-stays-after-a-closed-dialog` `button-page-error` `button-by-keys` `button-with-a-long-label` `unknown-as-is-a-field` | `label-hidden` on the one button |

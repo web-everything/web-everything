@@ -19,9 +19,12 @@ The page is in `en` and reads left to right, unless `direction` is `rtl`. Its wi
 and longer where the things go on below. The typeface is the platform's own, at a size at which the
 box round one line of words is 20 to 24 CSS pixels high. The first thing that
 no other value places stands in the middle of the window, with more than twice the size of an area of free room round
-it. Add no styles of your own beyond what places the things as the case says. After `render` and after every step the
-driver waits for one frame, no longer, before it reads or presses; only `move` waits first for the movement to end.
-A step that the platform does not allow is still tried, and then does nothing.
+it. Add no styles of your own beyond what places the things as the case says. After `render`, and after every step that
+changes the page or acts on it, the driver waits for one frame, no longer, before the next step or look; only `move`
+waits first for the movement to end. `probe`, `measure`, `measureAll` and `read` change nothing and the driver waits for
+no frame after them: what they ask for is read from the page as it is in that first frame. So the keys that are read at
+the end of a case are asked one frame after the last step that changed the page or acted on it, however many of these
+four steps stand between. A step that the platform does not allow is still tried, and then does nothing.
 
 A thing has a `name` (only the case and the driver use it), a `kind` and `words`:
 
@@ -40,7 +43,7 @@ A thing has a `name` (only the case and the driver use it), a `kind` and `words`
 A `link` or a `button` stands in a press area, unless `part` is `false`: then it is an ordinary one. `size` and `row`
 are the attributes of its press area (`row` with an empty text is the attribute with no value). A thing with `line`
 stands in a line of text. `in` puts it into a table `cell`, the `box` or the `row` of the page. A thing with `disabled` or
-`hidden` is so from the start. With `inside: "none"` the press area holds the words but no link or button (they take no
+`hidden` or `inert` is so from the start. With `inside: "none"` the press area holds the words but no link or button (they take no
 press); with `inside: "two"` it holds that link and a second one after it, with `inside: "link and button"` that link and
 a button after it, and `words x` and the thing's name stand for the first.
 
@@ -58,8 +61,12 @@ it is taken out of the flow and drawn in the upper far corner of its row, clear 
 `position: absolute`). With `position: "absolute"` it is taken out of the flow and drawn above the page where `after`
 puts it (web: `position: absolute` with a `z-index`). A `layer` with `covers: x` stands in the row, taken out of the flow and drawn above it: it covers the
 words of `x` from where they start and reaches well past their far side, beyond the size of an area, and not before
-them. With `over: "row end"` it is no part of the row, stands outside it in the page's structure and is drawn over the
-point `row end`.
+them. With `over: "row end"` it is drawn over the point `row end`: without `in` it is no part of the row and stands
+outside it in the page's structure; with `in: "row"` it stands in the row in the page's structure. A `layer` with `by`
+is not taken out of the flow. It is drawn there because the page's layout gives it the same place as the row, or as
+what stands there in the row, and draws it above (`grid`; web: the same grid cell), because it keeps its place in the
+flow elsewhere and is drawn moved from it (`relative`; web: `position: relative` with offsets), or because a transform
+that has ended draws it there (`transform`). Without `by` it is taken out of the flow.
 
 Where it stands, by the words of the things, not their areas:
 
@@ -70,6 +77,7 @@ Where it stands, by the words of the things, not their areas:
 - `diagonal: x`: below and after `x`, with `across` CSS pixels between them sideways and `down` between them downwards.
 - `edge`: its words touch that edge of the `box`, or without one of the window.
 - `typeface: "huge"`: its words are both wider and higher than 44 CSS pixels.
+- `typeface: "small"`: the box round its words is 10 to 16 CSS pixels high.
 - `broken`: its words are broken over two lines of the text it stands in: they begin after some plain words, about in the
   middle of one line, and end about in the middle of the next, with plain words after them. The second part lies wholly
   before the place where the first begins. `after: x` and `under: x` of a broken `x` are meant from its second part.
@@ -106,6 +114,8 @@ A point is named in words. `x` and `y` are names of things. Words, not areas, ar
 | `row top` | the same, near the upper edge of the row |
 | `row corner` | just inside the corner of the row where its text starts, at the top |
 | `row text` | on the text of the row |
+| `row text start` | on the row, just before the first letter of its text, at half the height of the text |
+| `row text end` | on the row, just after the last letter of its text, at half the height of the text, before the first thing |
 | `next row` | on the row below, away from its words |
 | `outer row end` | in the outer list item, after the end of the marked element |
 | `past the box above x`, `past the box below x` | one CSS pixel outside that edge of the box, at the middle of `x` |
@@ -174,7 +184,7 @@ a step that a driver cannot do.
 | `warned` | whether the developer has been given a warning since the page was built |
 | `newScroll` | of `page` and `box`, those that can be scrolled now and could not on the same page without the part |
 | `selected` | the text that is selected on the page; empty: none |
-| `placed` | for each thing on the page, by name: its visible words, then `hidden`, or where it is drawn: `in the middle` or `at the <edge> edge` for the first thing, and for another `beside <first>` or `below <first>` when nearer than 44 CSS pixels to it, else `far`; then `off` when disabled, `inert` when inert, `large` when the typeface is the larger one, `on two lines` when its words are broken, `in a label`, `in a summary`, `in a card` or `in a panel` when it has a `holder`, `scaled` for a thing after the first on a page with `scale`, then `relative` or `in a corner` for a `position`, `over <name>` for `covers` and `over the row end` for `over`, each after a comma; the distance of 44 is meant before the scale |
+| `placed` | for each thing on the page, by name: its visible words, then `hidden`, or where it is drawn: `in the middle` or `at the <edge> edge` for the first thing, and for another `beside <first>` or `below <first>` when nearer than 44 CSS pixels to it, else `far`; then `off` when disabled, `inert` when inert, `large` when the typeface is the larger one, `on two lines` when its words are broken, `in a label`, `in a summary`, `in a card` or `in a panel` when it has a `holder`, `scaled` for a thing after the first on a page with `scale`, then `relative`, `absolute` or `in a corner` for a `position`, `over <name>` for `covers` and `over the row end` for `over`, then, for `by`, `by the grid`, `moved from its place` or `moved by a transform`, each after a comma; the distance of 44 is meant before the scale |
 | `readings` | for each `read` step in order, its keys and their values then |
 
 ## Faulty samples
@@ -604,29 +614,29 @@ line.
 | takes a summary round the link for no neighbour | `a-summary-round-the-link` | `readings` `opens` `area` `followed` `linkClicks` |
 | takes what can be dragged for no neighbour | `something-draggable-beside` | `opens` `free` |
 | takes a card that holds the link for a neighbour | `a-draggable-card-holds-the-link` | `opens` `area` `followed` `linkClicks` |
-| does not look at the press | `shown-on-hover-takes-the-press` | `followed` `linkClicks` |
-| does not look at the press | `shown-on-focus-takes-the-press` | `followed` `linkClicks` |
-| does not look at the press | `still-moving-under-the-finger` | `followed` `linkClicks` |
-| does not look at the press | `something-laid-over-the-area` | `followed` `linkClicks` |
-| does not look at the press | `under-a-scaled-box` | `followed` `linkClicks` |
-| does not look at the press | `row-with-a-thing-shown-on-hover` | `followed` `linkClicks` |
-| does not look at the press | `row-with-a-thing-still-moving` | `followed` `linkClicks` |
+| does not look at the press | `shown-on-hover-takes-the-press` | `readings` `followed` `linkClicks` |
+| does not look at the press | `shown-on-focus-takes-the-press` | `readings` `followed` `linkClicks` |
+| does not look at the press | `still-moving-under-the-finger` | `readings` `followed` `linkClicks` |
+| does not look at the press | `something-laid-over-the-area` | `readings` `followed` `linkClicks` |
+| does not look at the press | `under-a-scaled-box` | `readings` `followed` `linkClicks` |
+| does not look at the press | `row-with-a-thing-shown-on-hover` | `readings` `followed` `linkClicks` |
+| does not look at the press | `row-with-a-thing-still-moving` | `readings` `followed` `linkClicks` |
 | does not look at the press | `a-turned-off-button-in-the-row` | `readings` `followed` `linkClicks` |
 | does not look at the press | `a-turned-off-button-within-a-small-area` | `readings` `followed` `linkClicks` |
-| does not look at the press | `a-badge-out-of-the-flow-beside-a-small-link` | `followed` `linkClicks` |
+| does not look at the press | `a-badge-out-of-the-flow-beside-a-small-link` | `readings` `followed` `linkClicks` |
 | does not look at the press | `something-in-the-row-over-the-words` | `readings` `followed` `linkClicks` |
 | does not look at the press | `something-from-outside-over-the-row` | `readings` `followed` `linkClicks` |
-| looks only for buttons and links at the press | `still-moving-under-the-finger` | `followed` `linkClicks` |
-| looks only for buttons and links at the press | `something-laid-over-the-area` | `followed` `linkClicks` |
-| looks only for buttons and links at the press | `row-with-a-thing-still-moving` | `followed` `linkClicks` |
-| looks only for buttons and links at the press | `a-badge-out-of-the-flow-beside-a-small-link` | `followed` `linkClicks` |
+| looks only for buttons and links at the press | `still-moving-under-the-finger` | `readings` `followed` `linkClicks` |
+| looks only for buttons and links at the press | `something-laid-over-the-area` | `readings` `followed` `linkClicks` |
+| looks only for buttons and links at the press | `row-with-a-thing-still-moving` | `readings` `followed` `linkClicks` |
+| looks only for buttons and links at the press | `a-badge-out-of-the-flow-beside-a-small-link` | `readings` `followed` `linkClicks` |
 | looks only for buttons and links at the press | `something-in-the-row-over-the-words` | `readings` `followed` `linkClicks` |
 | looks only for buttons and links at the press | `something-from-outside-over-the-row` | `readings` `followed` `linkClicks` |
-| lets its area beat what is laid over it | `something-laid-over-the-area` | `followed` `linkClicks` |
+| lets its area beat what is laid over it | `something-laid-over-the-area` | `readings` `followed` `linkClicks` |
 | lets its area beat what is laid over it | `something-in-the-row-over-the-words` | `readings` `followed` `linkClicks` |
 | lets its area beat what is laid over it | `something-from-outside-over-the-row` | `readings` `followed` `linkClicks` |
-| does not look at a press on a row area | `row-with-a-thing-shown-on-hover` | `followed` `linkClicks` |
-| does not look at a press on a row area | `row-with-a-thing-still-moving` | `followed` `linkClicks` |
+| does not look at a press on a row area | `row-with-a-thing-shown-on-hover` | `readings` `followed` `linkClicks` |
+| does not look at a press on a row area | `row-with-a-thing-still-moving` | `readings` `followed` `linkClicks` |
 | does not look at a press on a row area | `a-turned-off-button-in-the-row` | `readings` `followed` `linkClicks` |
 | does not look at a press on a row area | `something-from-outside-over-the-row` | `readings` `followed` `linkClicks` |
 | passes a press on by a script where it gives way | `shown-on-hover-takes-the-press` | `passedOn` |
@@ -660,10 +670,10 @@ line.
 | counts a badge in the row as laid over | `a-badge-that-only-stands-in-the-row` | `followed` `linkClicks` |
 | counts a badge in the row as laid over | `a-badge-in-a-corner-of-the-row` | `followed` `linkClicks` |
 | misses what lies over the words inside the row | `something-in-the-row-over-the-words` | `readings` `followed` `linkClicks` |
-| counts only what covers the words as laid over | `something-laid-over-the-area` | `followed` `linkClicks` |
-| counts only what covers the words as laid over | `a-badge-out-of-the-flow-beside-a-small-link` | `followed` `linkClicks` |
+| counts only what covers the words as laid over | `something-laid-over-the-area` | `readings` `followed` `linkClicks` |
+| counts only what covers the words as laid over | `a-badge-out-of-the-flow-beside-a-small-link` | `readings` `followed` `linkClicks` |
 | counts only what covers the words as laid over | `something-from-outside-over-the-row` | `readings` `followed` `linkClicks` |
-| lets a badge that covers no words through at a small link too | `a-badge-out-of-the-flow-beside-a-small-link` | `followed` `linkClicks` |
+| lets a badge that covers no words through at a small link too | `a-badge-out-of-the-flow-beside-a-small-link` | `readings` `followed` `linkClicks` |
 | passes presses on by a script | `a-button-press-is-not-passed-on` | `passedOn` |
 | passes presses on by a script | `a-hidden-button-in-the-row` | `passedOn` |
 | passes presses on by a script | `an-inert-button-in-the-row` | `passedOn` |
@@ -734,6 +744,82 @@ line.
 | never covers the row | `an-unknown-value-of-row-on-touch` | `opens` |
 | does not warn about an unknown value of row | `an-unknown-value-of-row-on-touch` | `warned` |
 | takes an unknown row value as no row | `an-unknown-value-of-row-on-touch` | `opens` |
+| passes presses on by a script | `a-panel-in-the-row-beside-the-words` | `passedOn` |
+| never covers the row | `a-panel-in-the-row-beside-the-words` | `followed` `linkClicks` |
+| lays the row over what else can be pressed | `a-panel-in-the-row-beside-the-words` | `followed` `linkClicks` |
+| follows the row by a script | `a-panel-in-the-row-beside-the-words` | `passedOn` |
+| counts a badge in the row as laid over | `a-panel-in-the-row-beside-the-words` | `followed` `linkClicks` |
+| counts a panel in the row as laid over wherever it stands | `a-panel-in-the-row-beside-the-words` | `followed` `linkClicks` |
+| passes presses on by a script | `something-from-outside-in-the-same-grid-place` | `passedOn` |
+| passes presses on by a script | `something-in-the-row-in-the-same-grid-place` | `passedOn` |
+| passes presses on by a script | `something-from-outside-moved-from-its-place` | `passedOn` |
+| passes presses on by a script | `something-in-the-row-moved-from-its-place` | `passedOn` |
+| passes presses on by a script | `something-from-outside-moved-by-a-transform` | `passedOn` |
+| passes presses on by a script | `something-in-the-row-moved-by-a-transform` | `passedOn` |
+| passes presses on by a script | `something-in-the-row-out-of-the-flow-at-the-row-end` | `passedOn` |
+| clicks the link a second time | `something-from-outside-in-the-same-grid-place` | `linkClicks` |
+| clicks the link a second time | `something-in-the-row-in-the-same-grid-place` | `linkClicks` |
+| clicks the link a second time | `something-from-outside-moved-from-its-place` | `linkClicks` |
+| clicks the link a second time | `something-in-the-row-moved-from-its-place` | `linkClicks` |
+| clicks the link a second time | `something-from-outside-moved-by-a-transform` | `linkClicks` |
+| clicks the link a second time | `something-in-the-row-moved-by-a-transform` | `linkClicks` |
+| clicks the link a second time | `something-in-the-row-out-of-the-flow-at-the-row-end` | `linkClicks` |
+| never covers the row | `something-from-outside-in-the-same-grid-place` | `followed` `linkClicks` |
+| never covers the row | `something-in-the-row-in-the-same-grid-place` | `followed` `linkClicks` |
+| never covers the row | `something-from-outside-moved-from-its-place` | `followed` `linkClicks` |
+| never covers the row | `something-in-the-row-moved-from-its-place` | `followed` `linkClicks` |
+| never covers the row | `something-from-outside-moved-by-a-transform` | `followed` `linkClicks` |
+| never covers the row | `something-in-the-row-moved-by-a-transform` | `followed` `linkClicks` |
+| never covers the row | `something-in-the-row-out-of-the-flow-at-the-row-end` | `followed` `linkClicks` |
+| lays the row over what else can be pressed | `something-in-the-row-in-the-same-grid-place` | `followed` `linkClicks` |
+| lays the row over what else can be pressed | `something-in-the-row-moved-from-its-place` | `followed` `linkClicks` |
+| lays the row over what else can be pressed | `something-in-the-row-moved-by-a-transform` | `followed` `linkClicks` |
+| lays the row over what else can be pressed | `something-in-the-row-out-of-the-flow-at-the-row-end` | `followed` `linkClicks` |
+| follows the row by a script | `something-from-outside-in-the-same-grid-place` | `passedOn` |
+| follows the row by a script | `something-in-the-row-in-the-same-grid-place` | `passedOn` |
+| follows the row by a script | `something-from-outside-moved-from-its-place` | `passedOn` |
+| follows the row by a script | `something-in-the-row-moved-from-its-place` | `passedOn` |
+| follows the row by a script | `something-from-outside-moved-by-a-transform` | `passedOn` |
+| follows the row by a script | `something-in-the-row-moved-by-a-transform` | `passedOn` |
+| follows the row by a script | `something-in-the-row-out-of-the-flow-at-the-row-end` | `passedOn` |
+| does not look at the press | `something-from-outside-in-the-same-grid-place` | `readings` `followed` `linkClicks` |
+| does not look at the press | `something-from-outside-moved-from-its-place` | `readings` `followed` `linkClicks` |
+| does not look at the press | `something-from-outside-moved-by-a-transform` | `readings` `followed` `linkClicks` |
+| looks only for buttons and links at the press | `something-from-outside-in-the-same-grid-place` | `readings` `followed` `linkClicks` |
+| looks only for buttons and links at the press | `something-from-outside-moved-from-its-place` | `readings` `followed` `linkClicks` |
+| looks only for buttons and links at the press | `something-from-outside-moved-by-a-transform` | `readings` `followed` `linkClicks` |
+| lets its area beat what is laid over it | `something-from-outside-in-the-same-grid-place` | `readings` `followed` `linkClicks` |
+| lets its area beat what is laid over it | `something-from-outside-moved-from-its-place` | `readings` `followed` `linkClicks` |
+| lets its area beat what is laid over it | `something-from-outside-moved-by-a-transform` | `readings` `followed` `linkClicks` |
+| does not look at a press on a row area | `something-from-outside-in-the-same-grid-place` | `readings` `followed` `linkClicks` |
+| does not look at a press on a row area | `something-from-outside-moved-from-its-place` | `readings` `followed` `linkClicks` |
+| does not look at a press on a row area | `something-from-outside-moved-by-a-transform` | `readings` `followed` `linkClicks` |
+| passes a press on by a script where it gives way | `something-from-outside-in-the-same-grid-place` | `passedOn` |
+| passes a press on by a script where it gives way | `something-from-outside-moved-from-its-place` | `passedOn` |
+| passes a press on by a script where it gives way | `something-from-outside-moved-by-a-transform` | `passedOn` |
+| stays without its area after it gave way | `something-from-outside-in-the-same-grid-place` | `followed` `linkClicks` |
+| stays without its area after it gave way | `something-from-outside-moved-from-its-place` | `followed` `linkClicks` |
+| stays without its area after it gave way | `something-from-outside-moved-by-a-transform` | `followed` `linkClicks` |
+| counts a badge in the row as laid over | `something-in-the-row-in-the-same-grid-place` | `followed` `linkClicks` |
+| counts a badge in the row as laid over | `something-in-the-row-moved-from-its-place` | `followed` `linkClicks` |
+| counts a badge in the row as laid over | `something-in-the-row-moved-by-a-transform` | `followed` `linkClicks` |
+| counts a badge in the row as laid over | `something-in-the-row-out-of-the-flow-at-the-row-end` | `followed` `linkClicks` |
+| counts only what covers the words as laid over | `something-from-outside-in-the-same-grid-place` | `readings` `followed` `linkClicks` |
+| counts only what covers the words as laid over | `something-from-outside-moved-from-its-place` | `readings` `followed` `linkClicks` |
+| counts only what covers the words as laid over | `something-from-outside-moved-by-a-transform` | `readings` `followed` `linkClicks` |
+| counts a panel in the row as laid over wherever it stands | `something-in-the-row-in-the-same-grid-place` | `followed` `linkClicks` |
+| counts a panel in the row as laid over wherever it stands | `something-in-the-row-moved-from-its-place` | `followed` `linkClicks` |
+| counts a panel in the row as laid over wherever it stands | `something-in-the-row-moved-by-a-transform` | `followed` `linkClicks` |
+| counts a panel in the row as laid over wherever it stands | `something-in-the-row-out-of-the-flow-at-the-row-end` | `followed` `linkClicks` |
+| counts from outside the row only what is taken out of the flow | `something-from-outside-in-the-same-grid-place` | `readings` `followed` `linkClicks` |
+| counts from outside the row only what is taken out of the flow | `something-from-outside-moved-from-its-place` | `readings` `followed` `linkClicks` |
+| counts from outside the row only what is taken out of the flow | `something-from-outside-moved-by-a-transform` | `readings` `followed` `linkClicks` |
+| does not see what a grid puts in the same place | `something-from-outside-in-the-same-grid-place` | `readings` `followed` `linkClicks` |
+| does not see what is moved from its own place | `something-from-outside-moved-from-its-place` | `readings` `followed` `linkClicks` |
+| does not see what a transform brought there | `something-from-outside-moved-by-a-transform` | `readings` `followed` `linkClicks` |
+| counts what a grid puts over it inside the row too | `something-in-the-row-in-the-same-grid-place` | `followed` `linkClicks` |
+| counts what is moved from its place inside the row too | `something-in-the-row-moved-from-its-place` | `followed` `linkClicks` |
+| counts what a transform moved inside the row too | `something-in-the-row-moved-by-a-transform` | `followed` `linkClicks` |
 
 ## Running them against an implementation
 
@@ -754,6 +840,6 @@ run.
 | PA-6 | `touch-covers-a-list-item` `touch-covers-a-table-row` `touch-covers-a-marked-row` `the-closest-row` `press-in-the-row-follows-once` `the-row-is-the-link-itself` `mouse-keeps-the-ordinary-area` `mouse-selects-the-text-of-the-row` `always-covers-with-a-mouse` `dragging-with-always-follows-nothing` `another-link-in-the-row-stays-free` `another-link-stays-free-with-always` `another-press-area-in-the-row-stays-free` `two-rows-in-one-row` `no-row-to-cover` `a-value-of-row-that-is-not-known` `under-a-head-that-stays` `row-taken-off` `always-covers-with-touch` `a-button-and-a-field-in-the-row-stay-free` `each-row-has-its-area` `row-set-by-script` `row-always-set-by-script` `row-taken-off-by-script` `an-unknown-value-of-row-on-touch` | a sticky column; selecting by a long press on a touch screen; a pointer that changes while the page is open |
 | PA-7 | `words-change` `window-made-narrower` `typeface-made-larger` `neighbour-added` `neighbour-taken-away` `neighbour-disabled-and-followed` `neighbour-shown` `box-scrolled` `after-a-movement` `many-after-one-change` `broken-then-on-one-line` | what the areas are while a movement is going on: the rule asks nothing then |
 | PA-8 | `works-without-script` `no-link-inside` `two-links-inside` `a-second-link-comes` `link-given-later` `a-link-and-a-button-inside` | |
-| PA-9 | `shown-on-hover-takes-the-press` `shown-on-focus-takes-the-press` `still-moving-under-the-finger` `something-laid-over-the-area` `under-a-scaled-box` `row-with-a-thing-shown-on-hover` `row-with-a-thing-still-moving` `a-turned-off-button-in-the-row` `a-turned-off-button-within-a-small-area` `where-a-hidden-button-would-stand` `on-an-inert-button` `a-badge-that-only-stands-in-the-row` `a-badge-in-a-corner-of-the-row` `a-badge-out-of-the-flow-beside-a-small-link` `something-in-the-row-over-the-words` `something-from-outside-over-the-row` `a-hidden-button-in-the-row` `an-inert-button-in-the-row` `a-link-in-a-laid-over-box` | a thing that the press itself brings up, between down and up, and a long press: a driver cannot place the moment alike everywhere; whether the thing got the press or nothing happened: both are right; a press with the middle button or a key held; `fixed` and `sticky` apart from the head of PA-6: the same words cover them |
+| PA-9 | `shown-on-hover-takes-the-press` `shown-on-focus-takes-the-press` `still-moving-under-the-finger` `something-laid-over-the-area` `under-a-scaled-box` `row-with-a-thing-shown-on-hover` `row-with-a-thing-still-moving` `a-turned-off-button-in-the-row` `a-turned-off-button-within-a-small-area` `where-a-hidden-button-would-stand` `on-an-inert-button` `a-badge-that-only-stands-in-the-row` `a-badge-in-a-corner-of-the-row` `a-badge-out-of-the-flow-beside-a-small-link` `a-panel-in-the-row-beside-the-words` `something-in-the-row-over-the-words` `something-from-outside-over-the-row` `a-hidden-button-in-the-row` `an-inert-button-in-the-row` `a-link-in-a-laid-over-box` `something-from-outside-in-the-same-grid-place` `something-in-the-row-in-the-same-grid-place` `something-from-outside-moved-from-its-place` `something-in-the-row-moved-from-its-place` `something-from-outside-moved-by-a-transform` `something-in-the-row-moved-by-a-transform` `something-in-the-row-out-of-the-flow-at-the-row-end` | a thing that the press itself brings up, between down and up, and a long press: a driver cannot place the moment alike everywhere; whether the thing got the press or nothing happened: both are right; a press with the middle button or a key held; `fixed` and `sticky` apart from the head of PA-6: the same words cover them |
 
 Also not graded: PP-3 (the page's duty), colours and their contrast (PP-5): a person looks.

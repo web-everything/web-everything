@@ -49,7 +49,7 @@ export const samples = [
   'checks only when the files are chosen', 'keeps the words after a good choice', 'does not say a fault that comes',
   // FF-5
   'shows the button while nothing is chosen', 'never shows a button to take away', 'names the button without the label',
-  'makes the take-away button too small', 'sends no events when the files are taken away',
+  'puts a small button to take away against the field', 'sends no events when the files are taken away',
   'drops the focus after taking away', 'still sends the files that were taken away', 'keeps the fault after taking away',
   'keeps the button when disabled', 'does not bring the button back', 'does not take away by keys',
   // FF-6
@@ -74,7 +74,10 @@ export const samples = [
   'lets the unseen input of the one button reach beside it', 'lies above what the page draws over it',
   'tells that the field is wrong only after the page has heard input',
   // PP
-  'draws faint words', 'draws faint words on a dark page',
+  'draws faint words', 'draws faint words on a dark page', 'draws ordinary words as faint as large ones may be',
+  // a size in the words, and a page that sends on input after an earlier choice
+  'says a size in MB that is ten above the limit', 'says a size in kB that is a whole unit below the limit',
+  'tells a page that sends on input of the choice before',
   // a check by the page, given text, and what is taken away, emptied or comes again
   'takes a check by the page for a try to send', 'says an error only the first time it comes',
   'reads the label as markup', 'reads the help as markup', 'reads the error as markup',
@@ -107,8 +110,26 @@ const turning = ['\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u
 const hasBreak = (name: string) => name.includes('\r') || name.includes('\n');
 const rightToLeft = (name: string) => /[\u0590-\u08FF]/.test(name);
 
+const units: Record<string, number> = { B: 1, byte: 1, bytes: 1, kB: 1000, MB: 1000000 };
+
+/** Whether the words hold an entry. An entry that is a size stands for a limit, not for its letters. */
+function holds(words: string, entry: string): boolean {
+  const asked = /^(\d+) (B|kB|MB)$/.exec(entry);
+  if (!asked) return words.includes(entry);
+  const limit = Number(asked[1]) * units[asked[2]!]!;
+  return [...words.matchAll(/(\d[\d,]*(?:\.(\d+))?) ?(bytes|byte|B|kB|MB)\b/g)].some((written) => {
+    const unit = units[written[3]!]!;
+    const said = Math.round(Number(written[1]!.split(',').join('')) * unit);
+    const step = unit / 10 ** (written[2]?.length ?? 0);
+    return said <= limit && limit < said + step;
+  });
+}
+
+/** Other ways of being right: what a rule allows beside what the model does else. */
+export type Right = { oneDecimal?: true; smallButtonWithRoom?: true; largeLabelAtThree?: true };
+
 /** Runs the steps of a case on the model and returns one value for each key of `observeVia`. */
-export function runVector(vector: ConformanceVector, sample?: Sample): Record<string, unknown> {
+export function runVector(vector: ConformanceVector, sample?: Sample, right: Right = {}): Record<string, unknown> {
   const has = (name: Sample) => sample === name;
   const attributes: Attributes = {};
   let page: Step = { do: 'render' };
@@ -193,7 +214,10 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
         const thousand = has('counts 1 MB as 1,048,576 bytes') ? 1024 : 1000;
     const [per, unit] = bytes >= 1e6 ? [thousand * thousand, 'MB'] : bytes >= 1000 ? [thousand, 'kB'] : [1, 'B'];
     const round = has('rounds the size up') ? Math.ceil : Math.floor;
-    return `${round((bytes / per) * 10) / 10} ${unit}`;
+    let number = round((bytes / per) * 10) / 10;
+    if (unit === 'MB' && has('says a size in MB that is ten above the limit')) number += 10;
+    if (unit === 'kB' && has('says a size in kB that is a whole unit below the limit')) number = Math.floor(number) - 1;
+    return `${right.oneDecimal && unit !== 'B' ? number.toFixed(1) : number} ${unit}`;
   };
   /** A name as the field shows it, in the list of names or in the words about what is wrong. */
   const shownName = (name: string, where: 'list' | 'words'): string => {
@@ -211,8 +235,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     const bad = badFiles();
     if (!bad.length) return '';
     if (has('loses its own words once the page gave an error') && hadError && !text('error')) return '';
-    const onlyKind = has('says only the first reason') && !fitsKind(bad[0]);
-    const onlySize = has('says only the first reason') && fitsKind(bad[0]);
+    const onlyKind = has('says only the first reason') && !fitsKind(bad[0]!);
+    const onlySize = has('says only the first reason') && fitsKind(bad[0]!);
     const named = has('names only the first bad file') ? bad.slice(0, 1) : bad;
     const who = has('does not name the bad file')
       || (isButton() && has('does not name the bad file on the one button')) ? 'A file' : named.map((file) => shownName(file.name, 'words')).join(', ');
@@ -253,7 +277,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
   const value = (): string => {
     if (typedValue) return typedValue;
     if (!files.length) return '';
-    const file = has('gives the last name as the value') ? files[files.length - 1] : files[0];
+    const file: File = (has('gives the last name as the value') ? files[files.length - 1] : files[0])!;
     return has('gives the value with a path') ? `C:\\fakepath\\${file.name}` : givenName(file.name);
   };
   const buttons = (): string[] => {
@@ -263,6 +287,20 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     if (has('does not bring the button back') && wasDisabled) return [];
     if (disabled() && !has('keeps the button when disabled')) return [];
     return files.length ? ['take-away'] : [];
+  };
+  /** WCAG 2.5.8 for the button to take away: 24 by 24, or a circle 24 across on it that reaches nothing else. */
+  const buttonMeets = (): boolean => {
+    const small = has('puts a small button to take away against the field');
+    const side = small || right.smallButtonWithRoom ? 16 : 24;
+    const gap = right.smallButtonWithRoom ? 8 : 0;
+    return side >= 24 || side / 2 + gap >= 12;
+  };
+  /** Each size of words that is drawn, with its contrast against what is behind it. */
+  const drawnWords = (): { large: boolean; ratio: number }[] => {
+    const faint = page.scheme === 'dark' ? has('draws faint words on a dark page') : has('draws faint words');
+    const ordinary = faint ? 2.5 : has('draws ordinary words as faint as large ones may be') ? 3.5 : 7;
+    const label = right.largeLabelAtThree ? { large: true, ratio: faint ? 2.5 : 3.5 } : { large: false, ratio: ordinary };
+    return [label, { large: false, ratio: ordinary }];
   };
   const tabStops = (): string[] => {
     if (disabled() && !has('takes a disabled field into the Tab order')) return [];
@@ -296,12 +334,12 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
   };
   const platformWords = (): string => {
     if (!has('leaves the words of the platform in sight')) return '';
-    return files.length === 0 ? 'No file chosen' : files.length > 1 ? `${files.length} files` : files[0].name;
+    return files.length === 0 ? 'No file chosen' : files.length > 1 ? `${files.length} files` : files[0]!.name;
   };
   const seen = () => [
     isButton() ? buttonWords() : labelSeen() ? labelText() : '',
     helpSeen(), wrongSeen(), ...nameLines(), required() && !has('shows no sign of required') ? '*' : '', platformWords(),
-    has('shows the path the platform gives') && files.length ? `C:\\fakepath\\${files[0].name}` : '',
+    has('shows the path the platform gives') && files.length ? `C:\\fakepath\\${files[0]!.name}` : '',
   ].join('\n');
   const name = () => (has('gives the field no name') ? '' : labelText());
   const description = () => [
@@ -324,21 +362,21 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
       case 'drawnAs': return isButton() ? 'button' : 'field';
       case 'buttonWords': return buttonWords();
       case 'warned': return warned;
-      case 'text': return entries.filter((entry) => seen().includes(entry));
-      case 'noText': return entries.filter((entry) => !seen().includes(entry));
-      case 'seenBelow': return has('does not show the help under the field') ? [] : entries.filter((entry) => seen().includes(entry));
-      case 'descriptionHas': return entries.filter((entry) => description().includes(entry));
-      case 'toldHas': return entries.filter((entry) => told().includes(entry));
-      case 'notSaid': return entries.filter((entry) => !`${seen()}\n${told()}`.includes(entry));
+      case 'text': return entries.filter((entry) => holds(seen(), entry));
+      case 'noText': return entries.filter((entry) => !holds(seen(), entry));
+      case 'seenBelow': return has('does not show the help under the field') ? [] : entries.filter((entry) => holds(seen(), entry));
+      case 'descriptionHas': return entries.filter((entry) => holds(description(), entry));
+      case 'toldHas': return entries.filter((entry) => holds(told(), entry));
+      case 'notSaid': return entries.filter((entry) => !holds(`${seen()}\n${told()}`, entry));
       case 'invalid': return invalid();
       case 'valid': return has('says a field with a bad file is valid') ? true : valid();
       case 'checkPasses': return has('says that the check passes') || has('says a field with a bad file is valid') ? true : valid();
-      case 'wrongWords': return entries.filter((entry) => wrongSeen().includes(entry));
+      case 'wrongWords': return entries.filter((entry) => holds(wrongSeen(), entry));
       case 'saidAllowed': return entries.filter((entry) => wrongSeen().toLowerCase().includes(entry));
       case 'wrongShown': return wrongSeen() !== '';
       case 'announced': return [...announced];
       case 'politely': return entries.filter((entry) => announced.filter(
-        (one) => one.politeness === 'polite' && one.words.includes(entry)).length === 1);
+        (one) => one.politeness === 'polite' && holds(one.words, entry)).length === 1);
       case 'requiredTold': return required() && !has('does not tell that it is required');
       case 'requiredSeen': return required() && !has('shows no sign of required');
       case 'focused': return focused;
@@ -359,7 +397,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
       case 'buttons': return buttons();
       case 'namedWithLabel': return has('names the button without the label')
         || (has('keeps the old name of the button to take away') && text('label') !== String(atStart.label)) ? [] : buttons();
-      case 'largeEnough': return ['field', ...(has('makes the take-away button too small') ? [] : buttons())];
+      case 'largeEnough': return ['field', ...(buttonMeets() ? buttons() : [])];
       case 'dialogAsks': {
         const from = has('keeps what the dialog asks from the start') ? atStart : attributes;
         return {
@@ -374,7 +412,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
         || (longLabel && isButton() && has('lets a long button widen the page')));
       case 'inPlace': return !(narrow && ((longName && has('lets a long name widen the field'))
         || (longLabel && has('lets a long label widen the field'))));
-      case 'readable': return !(page.scheme === 'dark' ? has('draws faint words on a dark page') : has('draws faint words'));
+      case 'readable': return drawnWords().every((words) => words.ratio >= (words.large ? 3 : 4.5));
       case 'readings': return [...readings];
       default: throw new Error(`the model does not know the key ${key}`);
     }
@@ -390,10 +428,13 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     if (has('says an error that comes twice')) announced.push({ words, politeness });
   };
 
-  /** The form is asked to be sent; `early`: before the field has been told to be wrong. */
-  const send = (early: boolean) => {
+  /**
+   * The form is asked to be sent; `early`: before the field has been told to be wrong; `stale`: the field still says
+   * what it said of the choice before.
+   */
+  const send = (early: boolean, stale?: boolean) => {
     if (!has('does not call it wrong after trying to send')) tried = true;
-    submits.push(early || valid() || has('sends the form with a bad file')
+    submits.push(early || (stale ?? valid()) || has('sends the form with a bad file')
       || (has('sends a bad file when the page gives the words') && text('error') !== '') ? sent() : null);
   };
 
@@ -403,6 +444,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
       && !(isButton() && has('lets a disabled one button take files'))) return;
     if (on('readonly') && has('lets readonly stop the choice')) return;
     const before = files;
+    const validBefore = valid();
     if (isButton() && given === null) {
       if (has('keeps the words after a closed dialog on the one button')) stuckFault = ownWords();
       if (has('drops the error of the page after a closed dialog')) delete attributes.error;
@@ -434,7 +476,10 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     }
     if (!has('sends no input event for a choice')) {
       events.push('input');
-      if (page.sendsOnInput) send(has('tells that the field is wrong only after the page has heard input'));
+      if (page.sendsOnInput) {
+        send(has('tells that the field is wrong only after the page has heard input'),
+          has('tells a page that sends on input of the choice before') ? validBefore : undefined);
+      }
     }
     if (!has('sends no change event for a choice')) events.push('change');
     if (has('sends change twice for a choice')) events.push('change');
@@ -496,7 +541,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
           if (has('warns when the page empties the field')) warned = true;
           break;
         }
-        if (files.length && step.value === files[0].name) {
+        if (files.length && step.value === files[0]!.name) {
           if (!has('does not warn about the name it has')) warned = true;
           break;
         }
@@ -552,7 +597,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
       }
       case 'read': {
         const expected = (vector.expect.readings as Record<string, unknown>[])[readings.length];
-        readings.push(Object.fromEntries(step.of!.map((key) => [key, observe(key, expected[key])])));
+        readings.push(Object.fromEntries(step.of!.map((key) => [key, observe(key, expected![key])])));
         break;
       }
       default:

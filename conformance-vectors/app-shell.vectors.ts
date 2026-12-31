@@ -240,20 +240,28 @@ export const appShellSuite: ConformanceVectorSuite = {
 
     frame('the-focus-from-the-drawer-goes-to-a-thing-in-sight', [
       narrow(), press('menu'), ...used, focusOn('close'), read('focused', 'drawer', 'navState'), resize(1200),
-    ], { readings: [{ focused: 'close', drawer, navState: inNav }], navFocusSeen: true, navState: inNav, navAt: 'side' }),
+    ], {
+      readings: [{ focused: 'close', drawer, navState: inNav }], focused: 'nav-link', navFocusSeen: true, navState: inNav,
+      navAt: 'side',
+    }),
     frame('the-focus-from-the-button-goes-to-a-thing-in-sight', [
       narrow(), press('menu'), ...used, press('close'), read('focused', 'drawer'), resize(1200),
-    ], { readings: [{ focused: 'menu', drawer: null }], navFocusSeen: true, navState: inNav, navAt: 'side' }),
+    ], {
+      readings: [{ focused: 'menu', drawer: null }], focused: 'nav-link', navFocusSeen: true, navState: inNav, navAt: 'side',
+    }),
 
     // AS-5: header
     frame('the-header-stays', [render(), scrollPage], { headerStays: true }),
     frame('scroll-header-lets-it-scroll', [render({ 'scroll-header': true }), scrollPage], { headerStays: false }),
     frame('scroll-header-added', [
-      render({}, { scrollPadding: '12px' }), read('headerStays', 'rootPadding'), change({ 'scroll-header': true }),
-    ], { readings: [{ headerStays: true, rootPadding: 'header' }], headerStays: false, rootPadding: 'page' }),
+      render({}, { scrollPadding: '12px' }), read('headerStays'), change({ 'scroll-header': true }),
+    ], { readings: [{ headerStays: true }], headerStays: false, rootPadding: 'page' }),
     frame('scroll-header-taken-away', [
       render({ 'scroll-header': true }), read('headerStays', 'rootPadding'), change({ 'scroll-header': null }),
-    ], { readings: [{ headerStays: false, rootPadding: 'none' }], headerStays: true, rootPadding: 'header' }),
+      scrollPage, focusOn('upper'),
+    ], {
+      readings: [{ headerStays: false, rootPadding: 'none' }], focused: 'upper', headerStays: true, underHeader: false,
+    }),
     frame('the-focus-is-not-under-the-header', [render(), scrollPage, focusOn('upper')], {
       focused: 'upper', underHeader: false, headerStays: true,
     }),
@@ -261,11 +269,11 @@ export const appShellSuite: ConformanceVectorSuite = {
       underHeader: false, headerStays: true,
     }),
     frame('the-page-gets-its-scroll-padding-back', [
-      render({}, { partLater: true, scrollPadding: '12px' }), read('rootPadding'), addPart, read('rootPadding'),
+      render({}, { partLater: true, scrollPadding: '12px' }), read('rootPadding'), addPart, read('headerStays'),
       removePart,
-    ], { readings: [{ rootPadding: 'page' }, { rootPadding: 'header' }], rootPadding: 'page' }),
-    frame('no-scroll-padding-is-left-behind', [render(), read('rootPadding'), removePart], {
-      readings: [{ rootPadding: 'header' }], rootPadding: 'none',
+    ], { readings: [{ rootPadding: 'page' }, { headerStays: true }], rootPadding: 'page' }),
+    frame('no-scroll-padding-is-left-behind', [render(), read('headerStays'), removePart], {
+      readings: [{ headerStays: true }], rootPadding: 'none',
     }),
     frame('scroll-header-sets-nothing', [render({ 'scroll-header': true }, { scrollPadding: '12px' })], {
       rootPadding: 'page',
@@ -354,9 +362,12 @@ export const appShellSuite: ConformanceVectorSuite = {
       read('focused', 'drawer'), resize(1200),
     ], { readings: [{ focused: 'close', drawer }], focused: 'nav-head', navFocusSeen: true, navAt: 'side' }),
     frame('the-scroll-padding-follows-the-header', [
-      render({}, { width: 320, height: 256, scrollPadding: '12px' }), read('rootPadding'), add('controls'),
-      read('rootPadding'), remove('controls'),
-    ], { readings: [{ rootPadding: 'header' }, { rootPadding: 'page' }], rootPadding: 'header' }),
+      render({}, { width: 320, height: 256, scrollPadding: '12px' }), read('headerStays'), add('controls'),
+      read('headerStays', 'rootPadding'), remove('controls'), scrollPage, focusOn('upper'),
+    ], {
+      readings: [{ headerStays: true }, { headerStays: false, rootPadding: 'page' }], focused: 'upper',
+      headerStays: true, underHeader: false,
+    }),
     frame('a-header-stays-again-when-the-window-grows', [
       render({}, { width: 320, height: 256, controls: 'many' }), read('headerStays'), resize(1200, 900), scrollPage,
     ], { readings: [{ headerStays: false }], headerStays: true }),

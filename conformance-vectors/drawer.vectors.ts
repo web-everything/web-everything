@@ -8,12 +8,14 @@ const contract = '@webeverything/drawer';
 
 type Attributes = Record<string, string | boolean | null>;
 type Item = {
-  id: string; kind: 'field' | 'button' | 'text' | 'link'; words: string; fills?: true;
+  id: string; kind: 'field' | 'button' | 'text' | 'link' | 'tick'; words: string; fills?: true;
   opens?: 'new-tab' | 'same-page'; takesFocus?: true; cancels?: true;
 };
 type Page = { window?: number; direction?: 'rtl'; motion?: 'reduced'; slow?: true };
 
 const note: Item = { id: 'note', kind: 'field', words: 'Note' };
+/** A check box, for what is pending in a form besides typed words. */
+const keep: Item = { id: 'keep', kind: 'tick', words: 'Keep a copy' };
 const more: Item = { id: 'more', kind: 'button', words: 'More' };
 const done: Item = { id: 'done', kind: 'button', words: 'Done' };
 const help: Item = { id: 'help', kind: 'link', words: 'Help' };
@@ -212,9 +214,12 @@ export const drawerSuite: ConformanceVectorSuite = {
       ...opened('start', [{ ...help, cancels: true }]), press('help'),
     ], { ...linkClosed, followed: [], focused: 'opener' }),
     one('what-was-typed-is-there-again-after-a-cancelled-click', [
-      ...opened('start', [note, { ...help, cancels: true }]), press('note'), type('note', 'Milk'), press('help'),
-      read('shown'), open,
-    ], { readings: [wasShown, { shown: [] }], shown: ['first'], typed: 'Milk', followed: [] }),
+      ...opened('start', [note, keep, { ...help, cancels: true }]), press('note'), type('note', 'Milk'), press('keep'),
+      read('typed', 'ticked'), press('help'), read('shown'), open,
+    ], {
+      readings: [wasShown, { typed: 'Milk', ticked: true }, { shown: [] }], shown: ['first'], typed: 'Milk',
+      ticked: true, followed: [],
+    }),
     one('a-link-to-a-place-in-the-same-page-closes-it', [...opened('start', [place]), press('place')], {
       readings: [wasShown], shown: [], events: byPart, reasons: ['link'], followed: ['place'], shownAtClick: [[]],
       pageScrolls: true,

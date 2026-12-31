@@ -109,6 +109,13 @@ export const relativeTimeSuite: ConformanceVectorSuite = {
     one('a-day-that-does-not-exist-is-no-moment', [
       single(time('2026-02-30T10:00:00Z', {}, { inside: '30 February' })),
     ], { seen: ['30 February'], moment: [null], warned: true }),
+    one('a-time-that-does-not-exist-is-no-moment', [
+      render(times(
+        time('2026-06-15T11:60:00Z', {}, { inside: 'minute 60' }), time('2026-06-15T11:56:60Z', {}, { inside: 'second 60' }),
+        time('2026-06-15T24:00:00Z', {}, { inside: 'hour 24' }), time('2026-06-15T11:56:00+01:60', {}, { inside: 'offset 1:60' }),
+        time('2026-06-15T11:56:00+24:00', {}, { inside: 'offset 24' }),
+      )),
+    ], { seen: ['minute 60', 'second 60', 'hour 24', 'offset 1:60', 'offset 24'], moment: [null, null, null, null, null], warned: true }),
     one('with-nothing-inside-it-says-not-known', [
       render(times(...wrong.map((w) => time(w, {}, { inside: '' })))),
     ], { seen: [notKnown, notKnown, notKnown, notKnown], warned: true }),
@@ -281,9 +288,12 @@ export const relativeTimeSuite: ConformanceVectorSuite = {
     ], { readings: [{ seen: [now], warnedTimes: 1 }], seen: [now], warned: true, warnedTimes: 1 }),
     one('past-counts-what-has-been', [single(time(before(5 * M), { past: true }))], { seen: [ago(5, 'minute')], warned: false }),
     one('a-moment-ahead-that-past-has-reached', [
-      single(time(after(5 * M), { past: true })), read('seen'), pass(10 * M),
+      single(time(after(5 * M), { past: true })), read('seen'), pass(10 * M + S),
     ], { readings: [{ seen: [now] }], seen: [ago(5, 'minute')] }),
     one('a-from-that-is-no-moment', [single(time(fourAgo, { from: '2026-06-14' }))], {
+      seen: [ago(4, 'minute')], warned: true,
+    }),
+    one('a-from-at-a-time-that-does-not-exist', [single(time(fourAgo, { from: '2026-06-15T12:60:00Z' }))], {
       seen: [ago(4, 'minute')], warned: true,
     }),
 
@@ -373,7 +383,7 @@ export const relativeTimeSuite: ConformanceVectorSuite = {
       )),
     ], { seen: [day('2025-10-01T12:00:00Z'), { ...ago(1, 'hour'), ...exact('2025-12-10T11:00:00Z') }] }),
     one('with-a-from-that-is-no-moment-the-words-move-on', [
-      single(time(fourAgo, { from: '2026-06-14' })), read('seen'), pass(M),
+      single(time(fourAgo, { from: '2026-06-14' })), read('seen'), pass(M + S),
     ], { readings: [{ seen: [ago(4, 'minute')] }], seen: [ago(5, 'minute')] }),
     one('from-taken-away-and-time-goes-on', [
       single(time('2026-06-14T11:56:00Z', { from: '2026-06-14T12:00:00Z' })), change({ from: null }), read('seen'), pass(D),
@@ -387,18 +397,26 @@ export const relativeTimeSuite: ConformanceVectorSuite = {
     }),
     one('a-property-that-is-set-counts', [
       single(time(null, {}, { inside: 'soon' })),
-      property('dateTime', fourAgo), read('seen'),
-      property('full', true), read('seen'),
-      property('full', false), property('zone', 'Asia/Tokyo'), read('tip'),
-      property('length', true), read('seen'),
-      property('length', false), property('from', '2026-06-15T11:57:00Z'), read('seen'),
-      property('dateTime', after(5 * M)), property('past', true),
+      property('dateTime', fourAgo), read('seen', 'attributes'),
+      property('full', true), read('seen', 'attributes'),
+      property('full', false), read('attributes'), property('zone', 'Asia/Tokyo'), read('tip', 'attributes'),
+      property('length', true), read('seen', 'attributes'),
+      property('length', false), read('attributes'),
+      property('from', '2026-06-15T11:57:00Z'), read('seen', 'attributes'),
+      property('dateTime', after(5 * M)), read('attributes'), property('past', true),
     ], {
       readings: [
-        { seen: [ago(4, 'minute')] }, { seen: [{ ...ago(4, 'minute'), ...exact(fourAgo) }] },
-        { tip: [inZone(tip(fourAgo), 'Asia/Tokyo')] }, { seen: [length(4, 'minute')] }, { seen: [ago(1, 'minute')] },
+        { seen: [ago(4, 'minute')], attributes: [{ datetime: fourAgo }] },
+        { seen: [{ ...ago(4, 'minute'), ...exact(fourAgo) }], attributes: [{ datetime: fourAgo, full: true }] },
+        { attributes: [{ datetime: fourAgo }] },
+        { tip: [inZone(tip(fourAgo), 'Asia/Tokyo')], attributes: [{ datetime: fourAgo, zone: 'Asia/Tokyo' }] },
+        { seen: [length(4, 'minute')], attributes: [{ datetime: fourAgo, length: true, zone: 'Asia/Tokyo' }] },
+        { attributes: [{ datetime: fourAgo, zone: 'Asia/Tokyo' }] },
+        { seen: [ago(1, 'minute')], attributes: [{ datetime: fourAgo, from: '2026-06-15T11:57:00Z', zone: 'Asia/Tokyo' }] },
+        { attributes: [{ datetime: after(5 * M), from: '2026-06-15T11:57:00Z', zone: 'Asia/Tokyo' }] },
       ],
       seen: [now],
+      attributes: [{ datetime: after(5 * M), past: true, from: '2026-06-15T11:57:00Z', zone: 'Asia/Tokyo' }],
     }),
   ],
 };

@@ -30,6 +30,7 @@ The steps mean what they mean in `dialog-harness-contract.md`, with what follows
   in a new tab, `opens: same-page` one that leads to a place further down the same page; `takesFocus` means that the
   page, when the link is clicked, moves the focus to the page's text field `field`, which stands away from the drawer;
   `cancels` means that the page's click handler cancels the click, as a router does that follows the link itself. A
+  `tick` is a check box of the page's own with those words, not ticked at the start; a press on it ticks or unticks it. A
   `text` with `fills` is running text: the driver repeats its words until the text alone is higher than the window.
   `window` is the width of the window in CSS pixels (without it: 1024). `direction: rtl` is a page written from right to
   left. `motion: reduced` is a reader who asks for less movement. `slow: true` asks the driver to make every movement of
@@ -37,7 +38,9 @@ The steps mean what they mean in `dialog-harness-contract.md`, with what follows
 - `set` with `wait: false`: the page sets the property, and the driver goes on without waiting for any movement to
   end; it waits only until the drawer is shown. A `read` that follows at once does not wait either, and the first step
   after it that is no `read` is taken while the movement is still going on. From that step on the driver waits again. A
-  driver that cannot act before the movement has ended reports the case as incomplete.
+  drawer need not move (DW-5). Where nothing moves or fades once the drawer is shown, the driver takes that step at once,
+  and the case is graded by the same keys. Where something does move and the driver cannot act before the movement has
+  ended, it reports the case as incomplete.
 - `change`: as there; `side` is the edge. `null` takes a setting away.
 - `press`: press with a pointer at the place where `on` is: a content item or action of the drawer, or `close`, its
   control named Close. `held` is a modifier held with it; on a link, `Control` stands for whatever the platform uses to
@@ -71,7 +74,7 @@ Every step of the suite has `do` and, of the other fields, only those named for 
 | `stop` | `event` |
 | `read` | `of` |
 
-Wait until the part has finished after each step, except as `wait: false` says. A press on a button, a field or a link
+Wait until the part has finished after each step, except as `wait: false` says. A press on a button, a field, a check box or a link
 gives it the focus; where the platform does not focus it on a press, the driver does so as part of the step. A step with
 nothing to act on is still tried, and then does nothing. A link that is followed is noted by the driver, which keeps the
 page as it is; a link to a place in the same page is let through.
@@ -97,6 +100,7 @@ elements are their ids. Prove the driver first: for each key, one sample that br
 | `cancelReasons` | the `detail.reason` of each `dialog-cancel`, in order; `null`: none was given |
 | `pageScrolls` | whether the reader can scroll the page behind, by wheel, finger or keys |
 | `typed` | the text that is in the field `note`; empty: none |
+| `ticked` | whether the check box `keep` is ticked, as it is drawn and as assistive technology is told; where the two differ, what is drawn |
 | `scrollPlace` | the content item that stands at the top of what is seen after a `scroll` step; empty: the drawer was not scrolled |
 | `touches` | the edges of the window that the panel lies on, of `left`, `top`, `right`, `bottom`, in that order; a panel lies on an edge when its own side is no more than one pixel away from it over its whole length; `null`: no drawer is shown |
 | `strip` | whether a band at least 44 CSS pixels wide, as high as the window, lies between the panel and the edge of the window opposite its own, with the page behind seen in it; `null`: no drawer is shown |
@@ -205,7 +209,7 @@ The case names are short for `drawer/edge/<name>`.
 | lets a sheet fill the window | `bottom-from-right-to-left-is-the-lower-edge` | `touches` |
 | lets a sheet fill the window | `it-turns-into-a-sheet-while-it-is-open` | `touches` |
 | lets a sheet fill the window | `a-sheet-turns-to-a-side-while-the-focus-is-on-close` | `readings` |
-| lets a sheet fill the window | `a-sheet-with-little-content-is-as-high-as-it` | `withinNineTenths` `touches` |
+| lets a sheet fill the window | `a-sheet-with-little-content-is-as-high-as-it` | `heightFollowsContent` `withinNineTenths` `touches` |
 | lets a sheet fill the window | `a-sheet-with-much-content-stops-at-nine-tenths` | `withinNineTenths` `touches` |
 | lets long content push the actions out of a sheet | `a-sheet-with-much-content-stops-at-nine-tenths` | `inSight` |
 | cuts off long content of a sheet | `a-sheet-with-much-content-stops-at-nine-tenths` | `reachable` |
@@ -378,8 +382,8 @@ The case names are short for `drawer/edge/<name>`.
 | does not put a side set by the page on the attribute | `the-page-sets-the-side-by-the-property` | `sideAttribute` |
 | reads back the side it started with | `the-page-sets-the-side-by-the-property` | `sideProperty` |
 | keeps the edge when the side is taken away | `the-side-taken-away-while-it-is-open-is-start` | `touches` |
-| keeps the width of a sheet when it turns to a side | `a-sheet-turned-to-a-side-leaves-a-strip` | `strip` |
-| keeps the height of a side when it turns into a sheet | `a-side-turned-into-a-sheet-stops-at-nine-tenths` | `withinNineTenths` |
+| keeps the width of a sheet when it turns to a side | `a-sheet-turned-to-a-side-leaves-a-strip` | `touches` `strip` |
+| keeps the height of a side when it turns into a sheet | `a-side-turned-into-a-sheet-stops-at-nine-tenths` | `touches` `withinNineTenths` |
 | does not close for a link among the actions | `a-link-among-the-actions-closes-it` | `shown` `openProperty` `events` `reasons` `shownAtClick` `focusAtClick` `focused` |
 | does not close for a link that was added later | `a-link-added-while-it-is-open-closes-it` | `shown` `openProperty` `events` `reasons` `shownAtClick` `focusAtClick` `focused` |
 | closes on a swipe towards its edge | `a-swipe-at-the-start-leaves-it-open` | `shown` `events` `cancelReasons` |
@@ -394,7 +398,7 @@ The case names are short for `drawer/edge/<name>`.
 | closes and opens again when the side changes | `an-unknown-word-set-by-the-property-is-start-and-warns` | `events` |
 | stays open when a link is followed | `what-was-typed-is-there-again-after-a-cancelled-click` | `readings` |
 | stays open when the page cancels the click | `what-was-typed-is-there-again-after-a-cancelled-click` | `readings` |
-| closes on every press inside | `what-was-typed-is-there-again-after-a-cancelled-click` | `typed` |
+| closes on every press inside | `what-was-typed-is-there-again-after-a-cancelled-click` | `readings` `typed` `ticked` |
 | does not take the side from the property | `an-unknown-word-set-by-the-property-is-start-and-warns` | `touches` |
 | reads back the side it started with | `an-unknown-word-while-it-is-open-is-start` | `sideProperty` |
 | reads back the side it started with | `an-unknown-word-set-by-the-property-is-start-and-warns` | `sideProperty` |
@@ -407,6 +411,9 @@ The case names are short for `drawer/edge/<name>`.
 | reads an unknown side back as it was written | `an-unknown-word-is-start-and-warns` | `sideProperty` |
 | reads an unknown side back as it was written | `an-unknown-word-while-it-is-open-is-start` | `sideProperty` |
 | reads an unknown side back as it was written | `an-unknown-word-set-by-the-property-is-start-and-warns` | `sideProperty` |
+| keeps the width of a sheet when it turns to a side | `a-sheet-turns-to-a-side-while-the-focus-is-on-close` | `touches` |
+| keeps the height of a side when it turns into a sheet | `it-turns-into-a-sheet-while-it-is-open` | `touches` |
+| loses what was ticked when a link closes it | `what-was-typed-is-there-again-after-a-cancelled-click` | `ticked` |
 
 ## Running them against an implementation
 
@@ -446,5 +453,5 @@ incomplete, never as passed.
 | DW-1 | `at-the-end-close-asks-and-closes` `at-the-bottom-a-stopped-escape-keeps-it` `a-press-above-a-sheet-closes-it` `a-swipe-at-the-start-leaves-it-open` `a-swipe-at-the-end-leaves-it-open` `a-swipe-down-leaves-a-sheet-open` and the whole dialog suite | the dialog's rules at `end` and `bottom` beyond the press cases here; a swipe that does not go towards the drawer's own edge, and a swipe in a page written from right to left |
 | DW-2 | `without-side-it-stands-at-the-start` `start-from-right-to-left-is-the-right-edge` `end-is-the-far-edge` `end-from-right-to-left-is-the-left-edge` `bottom-is-the-lower-edge` `bottom-from-right-to-left-is-the-lower-edge` `an-unknown-word-is-start-and-warns` `the-edge-changes-while-it-is-open` `it-turns-into-a-sheet-while-it-is-open` `a-sheet-turns-to-a-side-while-the-focus-is-on-close` `an-unknown-word-while-it-is-open-is-start` `an-unknown-word-set-by-the-property-is-start-and-warns` `the-page-sets-the-side-by-the-property` `the-side-taken-away-while-it-is-open-is-start` | what the warning says; a direction of writing that runs from top to bottom |
 | DW-3 | `at-320-the-start-leaves-a-strip` `at-320-the-end-leaves-a-strip` `wide-the-start-leaves-a-strip` `wide-the-end-leaves-a-strip` `a-press-on-the-strip-closes-at-the-start` `a-press-on-the-strip-closes-at-the-end` `below-320-nothing-is-lost` `a-sheet-with-little-content-is-as-high-as-it` `a-sheet-with-much-content-stops-at-nine-tenths` `a-sheet-turned-to-a-side-leaves-a-strip` `a-side-turned-into-a-sheet-stops-at-nine-tenths` | that the field with the focus stays in sight above the on-screen keyboard (by hand: `field-with-the-focus-stays-above-the-keyboard`) and that what the device covers hides no word and no control (by hand: `nothing-lies-under-what-the-device-covers`), since a test can't set them up; below 320 pixels, whether there is a strip |
-| DW-4 | `a-link-pressed-closes-it-at-the-start` `a-link-followed-by-enter-closes-it-at-the-start` `a-link-pressed-closes-it-at-the-end` `a-link-followed-by-enter-closes-it-at-the-end` `a-link-pressed-closes-a-sheet` `a-link-followed-by-enter-closes-a-sheet` `the-page-can-move-the-focus-on-from-a-link` `the-page-can-move-the-focus-on-from-a-link-in-a-sheet` `a-link-closes-it-although-the-page-stops-dialog-cancel` `a-click-that-the-page-cancels-closes-it-all-the-same` `what-was-typed-is-there-again-after-a-cancelled-click` `a-link-to-a-place-in-the-same-page-closes-it` `a-link-with-a-modifier-key-leaves-it-open` `enter-with-a-modifier-key-leaves-a-sheet-open` `a-link-that-opens-a-new-tab-leaves-it-open` `a-press-on-what-is-no-link-leaves-it-open` `a-link-among-the-actions-closes-it` `a-link-added-while-it-is-open-closes-it` | whether `dialog-closed` is heard before or after the click; where the focus is after a link to a place in the same page; a link that downloads; a click with the middle button, which the platform does not report as a click; a link in a dialog opened from inside the drawer |
+| DW-4 | `a-link-pressed-closes-it-at-the-start` `a-link-followed-by-enter-closes-it-at-the-start` `a-link-pressed-closes-it-at-the-end` `a-link-followed-by-enter-closes-it-at-the-end` `a-link-pressed-closes-a-sheet` `a-link-followed-by-enter-closes-a-sheet` `the-page-can-move-the-focus-on-from-a-link` `the-page-can-move-the-focus-on-from-a-link-in-a-sheet` `a-link-closes-it-although-the-page-stops-dialog-cancel` `a-click-that-the-page-cancels-closes-it-all-the-same` `what-was-typed-is-there-again-after-a-cancelled-click` `a-link-to-a-place-in-the-same-page-closes-it` `a-link-with-a-modifier-key-leaves-it-open` `enter-with-a-modifier-key-leaves-a-sheet-open` `a-link-that-opens-a-new-tab-leaves-it-open` `a-press-on-what-is-no-link-leaves-it-open` `a-link-among-the-actions-closes-it` `a-link-added-while-it-is-open-closes-it` | whether `dialog-closed` is heard before or after the click; where the focus is after a link to a place in the same page; a link that downloads; a click with the middle button, which the platform does not report as a click; a link in a dialog opened from inside the drawer; after a cancelled click, what a field holds besides its words (the place of the cursor, what Undo takes back) |
 | DW-5 | `no-slide-when-the-reader-asks-for-less` `a-sheet-does-not-slide-when-the-reader-asks-for-less` `the-focus-is-in-while-it-slides` `escape-closes-while-it-slides` `close-closes-while-it-slides` `close-closes-a-sheet-while-it-slides` `a-press-beside-closes-while-it-slides` `a-link-closes-it-while-it-slides` | that it slides at all (it may); how long; a movement while it closes |

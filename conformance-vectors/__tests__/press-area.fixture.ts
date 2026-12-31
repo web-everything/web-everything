@@ -55,7 +55,7 @@ export const samples = [
   'stays without its area after it gave way', 'gives way at a press on the words too',
   'opens the link from a button that is turned off', 'holds back a press where something hidden or inert stands',
   'counts a badge in the row as laid over', 'misses what lies over the words inside the row',
-  'counts only what covers the words as laid over', 'lets a badge that covers no words through at a small link too',
+  'counts only what covers the words as laid over', 'counts a panel in the row as laid over wherever it stands', 'lets a badge that covers no words through at a small link too',
   // one case for each branch of a rule, and for each property
   'counts only the links inside', 'passes a button press on by a script', 'takes no size that a script sets',
   'takes no row that a script sets', 'takes an empty row that a script sets for no row',
@@ -63,6 +63,11 @@ export const samples = [
   'tells only when the page is built', 'takes always for the mouse only', 'lays the row over buttons and fields',
   'gives only one row of the page its area', 'holds back a row press where something hidden or inert stands',
   'takes a laid-over box that holds the link for one laid over it', 'takes an unknown row value as no row',
+  // PA-9: how a thing was brought over a row
+  'counts from outside the row only what is taken out of the flow',
+  'does not see what a grid puts in the same place', 'does not see what is moved from its own place',
+  'does not see what a transform brought there', 'counts what a grid puts over it inside the row too',
+  'counts what is moved from its place inside the row too', 'counts what a transform moved inside the row too',
 ] as const;
 
 export type Sample = (typeof samples)[number];
@@ -74,6 +79,8 @@ type Thing = {
   typeface?: string; line?: boolean; disabled?: boolean; hidden?: boolean; inert?: boolean; inside?: string; takesFocus?: boolean;
   holdsButton?: boolean; bare?: boolean; broken?: boolean; when?: 'hover' | 'focus'; holder?: 'label' | 'summary' | 'card' | 'panel';
   position?: 'relative' | 'corner' | 'absolute'; covers?: string; over?: 'row end';
+  /** How a thing comes to be drawn over a point other than by being taken out of the flow. */
+  by?: 'grid' | 'relative' | 'transform';
 };
 type Page = {
   things: Thing[]; box: { kind: string; high?: number; wide?: number } | null; rows: string; pointer: string;
@@ -95,6 +102,7 @@ const isPart = (t: Thing) => t.part !== false && (t.kind === 'link' || t.kind ==
 const validSize = (t: Thing) => t.size === undefined || Number.isFinite(Number(t.size));
 
 function measureWords(t: Thing, large: boolean) {
+  if (t.typeface === 'small') return { w: t.words.length * 6, h: 14 };
   const factor = t.typeface === 'huge' ? 3 : large ? 2 : 1;
   if (t.kind === 'field' || t.kind === 'label') return { w: 100, h: 24 };
   if (t.kind === 'own-tree' || t.kind === 'draggable') return { w: 60, h: 30 };
@@ -452,6 +460,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     const get = (n: string | undefined) => things.find((t) => t.name === n)!;
     const rowPoints: Record<string, [number, number]> = {
       'row end': [898, 400], 'row corner': [102, 372], 'row top': [898, 375], 'row text': [200, 400],
+      'row text start': [150, 400], 'row text end': [260, 400],
       'next row': [898, 460], 'outer row end': [950, 400],
     };
     const fixed = rowPoints[name];
@@ -513,12 +522,22 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       if ((t.hidden || t.inert) && !is('holds back a press where something hidden or inert stands')
         && !(row && is('holds back a row press where something hidden or inert stands'))) return false;
       if (t.disabled && is('opens the link from a button that is turned off')) return false;
-      // Laid over: out of the flow and drawn above. For a row area only from outside the row or over the link's words.
+      // Laid over: drawn above. For a row area: everything from outside the row, however it came there; of what stands
+      // in the row, only what is out of the flow and covers the link's words.
+      const inside = t.in === 'row';
+      if (t.by && !inside && (is('counts from outside the row only what is taken out of the flow')
+        || (t.by === 'grid' && is('does not see what a grid puts in the same place'))
+        || (t.by === 'relative' && is('does not see what is moved from its own place'))
+        || (t.by === 'transform' && is('does not see what a transform brought there')))) return false;
+      const countedInside = (t.by === 'grid' && is('counts what a grid puts over it inside the row too'))
+        || (t.by === 'relative' && is('counts what is moved from its place inside the row too'))
+        || (t.by === 'transform' && is('counts what a transform moved inside the row too'));
       if (t.kind === 'layer' || t.kind === 'badge') {
         if (t.position === 'relative') return row && is('counts a badge in the row as laid over') && holds(t.rect, x, y);
         if (t.covers && is('misses what lies over the words inside the row')) return false;
         if (!t.covers && is('counts only what covers the words as laid over')) return false;
-        if (row && t.in === 'row' && !t.covers && !is('counts a badge in the row as laid over')) return false;
+        if (row && inside && !t.covers && !countedInside && !is('counts a badge in the row as laid over')
+          && !(t.kind === 'layer' && is('counts a panel in the row as laid over wherever it stands'))) return false;
         if (!row && t.kind === 'badge' && is('lets a badge that covers no words through at a small link too')) return false;
       }
       if (onlyTwo && t.kind !== 'link' && t.kind !== 'button') return false;
@@ -598,7 +617,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       const state = t.disabled ? ', off' : t.inert ? ', inert' : '';
       const large = `${page.large ? ', large' : ''}${t.broken ? ', on two lines' : ''}${
         t.holder ? `, in a ${t.holder}` : ''}${t.position === 'corner' ? ', in a corner' : t.position ? `, ${t.position}` : ''}${
-        t.covers ? `, over ${t.covers}` : ''}${t.over ? `, over the ${t.over}` : ''}${page.scale !== 1 && t !== first ? ', scaled' : ''}`;
+        t.covers ? `, over ${t.covers}` : ''}${t.over ? `, over the ${t.over}` : ''}${
+        t.by ? `, ${{ grid: 'by the grid', relative: 'moved from its place', transform: 'moved by a transform' }[t.by]}` : ''}${page.scale !== 1 && t !== first ? ', scaled' : ''}`;
       if (t !== first && reported.size > 0 && is('moves things apart when they are too close')) where = 'far';
       return [t.name, t.hidden ? `${t.words}, hidden` : `${t.words}, ${where}${state}${large}`];
     }));

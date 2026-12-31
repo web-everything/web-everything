@@ -33,11 +33,19 @@ const lines = section('## Faulty samples')
 describe('the file field on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(fileFieldSuite)).not.toThrow();
-    expect(cases).toHaveLength(122);
+    expect(cases).toHaveLength(124);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it.each([
+    ['writes a size with one decimal', { oneDecimal: true }],
+    ['has a small button to take away with room round it', { smallButtonWithRoom: true }],
+    ['draws a large label at 3.5 to 1', { largeLabelAtThree: true }],
+  ] as const)('so does one that %s', (_, right) => {
+    expect(cases.filter((v) => broken(v, runVector(v, undefined, right)).length > 0).map((v) => short(v.id))).toEqual([]);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

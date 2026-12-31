@@ -58,7 +58,8 @@ export const samples = [
   'does not warn about an unknown nav-place set later', 'keeps a width that was taken away',
   'tells the button as open after Escape', 'tells the button as open after a link',
   'leaves the focus out of sight when nothing else is in sight', 'leaves the focus nowhere when nothing is in sight',
-  'keeps its scroll padding when the header starts to scroll', 'sets no scroll padding when the header stays again',
+  'keeps its scroll padding when the header starts to scroll',
+  'lets the header cover the focus when it stays again', 'takes the last thing in sight for the focus',
   'does not measure when the window grows',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -124,7 +125,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   let config = spec.config;
   let pastEnd = false;
-  let wasTall = false;
+  let scrolledAway = false;
   let everStayed = false;
   let lateFooter = false;
   let lateNav = false;
@@ -194,6 +195,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return !scrollHeader() && !isTall && !is('does not keep the header');
   };
   let lastMeasure = measure();
+  if (!lastMeasure) scrolledAway = true;
   const stays = () => attached && scripted && lastMeasure;
   const remeasure = (why: 'window' | 'header' | 'setting', shrunk = false) => {
     if (why === 'header' && is('does not measure when the header changes')) return;
@@ -201,14 +203,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const before = lastMeasure;
     if (before) everStayed = true;
     lastMeasure = measure();
-    if (!lastMeasure && tall()) wasTall = true;
+    if (!lastMeasure) scrolledAway = true;
     if (before !== lastMeasure) switches += is('flickers between the two') && why === 'window' ? 5 : 1;
   };
 
   const padding = () => {
     const page = spec.scrollPadding;
     if (is('keeps its scroll padding when the header starts to scroll') && everStayed && tall()) return 'header';
-    if (is('sets no scroll padding when the header stays again') && wasTall && stays()) return page ? 'page' : 'none';
     if (stays() || (is('sets scroll padding although the header scrolls') && attached && scripted)) return 'header';
     if (removed && is('keeps its scroll padding when it goes')) return 'header';
     if (!page) return 'none';
@@ -378,7 +379,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'atFirstFrame': return atFirstFrame;
       case 'headerStays': return stays();
       case 'underHeader': return stays() && ((focusUnder && is('lets the header cover the focus'))
-        || (targetUnder && is('lets the header cover a link target')));
+        || (targetUnder && is('lets the header cover a link target'))
+        || (focusUnder && scrolledAway && is('lets the header cover the focus when it stays again')));
       case 'rootPadding': return padding();
       case 'switches': return switches;
       case 'reached': return tabOrder().filter((n) => !(n === 'skip' && !scripted));
@@ -428,6 +430,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         /* A scrolled navigation has its head out of sight: the first thing in sight takes the focus. */
         if (scrolled && is('scrolls the navigation back for the focus')) scrolled = false;
         if (scrolled && !is('focuses a thing scrolled out of sight')) to = 'nav-link';
+        if (is('takes the last thing in sight for the focus')) to = 'nav-field';
         if (is('leaves the focus nowhere when what had it is gone')) to = null;
         if (is('sends the focus of what is gone to the skip link')) to = 'skip';
         if (is('sends the focus of what is gone to the content region')) to = 'main';

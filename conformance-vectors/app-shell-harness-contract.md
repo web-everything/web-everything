@@ -24,11 +24,13 @@ The elements a case can name. The driver builds them as the names say and can fi
 - `controls`: the page's own control in the header.
 - `nav`: one navigation landmark of the page named `Main`, holding, in this order: `nav-head`, the head of a section
   that starts closed and holds no other listed thing; `nav-link`, a link to a place in this page; and `nav-field`, a text
-  field. With more entries after them than the window is high, so that the navigation can be scrolled by itself. The
-  section stays as it is until `nav-head` is pressed. `nav-link`, `nav-field` and `nav-head` can be reached also while
-  the section is closed.
-- `content`: a button in the content; `to-part`: a link in the content to a heading far down; `upper`: a button near the
-  top of the content. The content is much higher than the window.
+  field. After them stand more entries, words only, that together are higher than the window, so that the navigation can
+  be scrolled by itself. Nothing in `nav` but these three can take the focus; the open section of `nav-head` shows words
+  only. The section stays as it is until `nav-head` is pressed. `nav-link`, `nav-field` and `nav-head` can be reached
+  also while the section is closed.
+- `content`: a button in the content; `to-part`: a link in the content to a heading far down, with more than the
+  height of the window of content after that heading; `upper`: a button near the top of the content. The content is much
+  higher than the window.
 - `footer`: a link at the end.
 
 ## Steps
@@ -58,7 +60,8 @@ After every step, and after `render`, the driver waits until the part is drawn a
 - `press`: press with a pointer on `on`: an element of the page, `menu` (the button) or `close` (the drawer's control
   named Close). A thing that is not seen is still tried, and then nothing happens.
 - `type`: the reader types `words` into the field `on`.
-- `scrollNav`: the reader scrolls the navigation so far that `nav-head` is out of sight and other entries are in sight.
+- `scrollNav`: the reader scrolls the navigation just so far that `nav-head`, with what its open section shows, is out
+  of sight: `nav-link` is then the first entry that is wholly in sight, and `nav-field` is wholly in sight after it.
 - `scrollPage`: the reader scrolls the page to its end.
 - `mark`: the driver keeps hold of the page's elements, and begins to count `switches`.
 - `add`: the page puts into the page what `item` names: `controls`: more controls into `controls`, as
@@ -72,7 +75,8 @@ After every step, and after `render`, the driver waits until the part is drawn a
 - `read`: note now, for `readings`, the keys named in `of`.
 
 A step that the platform does not allow is still tried, and then does nothing. A link that is followed is noted by the
-driver, which keeps the page as it is.
+driver, which keeps the page as it is; a link to a place in the same page is let through, so that the platform itself
+brings that place into sight.
 
 ## What a driver returns
 
@@ -84,7 +88,7 @@ driver first: for each key, one sample that breaks that key MUST fail. Lists of 
 | Key | The driver returns |
 |---|---|
 | `regions` | of `banner`, `main` and `contentinfo`, those that assistive technology is told of, in the order drawn |
-| `holds` | `header`, `main` and `footer`: the elements seen in each of those regions, in the order drawn |
+| `holds` | `header`, `main` and `footer`: of `brand`, `controls`, `content`, `footer`, `c-brand`, `c-control`, `c-main` and `c-footer` only, those seen in each of those regions, in the order drawn; nothing else is counted (not `to-part`, `upper`, the button, the skip link or the navigation) |
 | `navAt` | where the navigation is seen: `side` (beside the content), `header` (in the header's row) or `null` (not seen, or only in the open drawer) |
 | `navLandmarks` | the names of the navigation landmarks told on the page, in order |
 | `menu` | the button, when it is seen or covered by the open drawer: its accessible name (empty: none) and `expanded`: `true` when it is told as open, `false` when it is told as closed, `"not told"` when it says neither; `null`: there is none |
@@ -114,8 +118,8 @@ driver first: for each key, one sample that breaks that key MUST fail. Lists of 
 | `atFirstFrame` | after the last change of width that turned narrow to wide: `drawer`, `pageScrolls` and `pointerReaches` as they were at the first animation frame after the change; `null`: no such change |
 | `cancels` | how many `dialog-cancel` events the page heard |
 | `headerStays` | with the page scrolled to its end, whether the whole header is in sight at the top of the window |
-| `underHeader` | whether any part of the element with the focus, or of the target of the last link followed in the page, lies under the header |
-| `rootPadding` | the `scroll-padding-top` of the page's root: `header` (at least the height of the header), `page` (what the page set itself), `none`, or else the value |
+| `underHeader` | whether one thing is hidden. The thing is the heading that a link leads to, when the last `press` or `focusOn` of the case was a `press` on a link to a place in the page; else the element with the focus. It is hidden when any part of it lies under the header, or when it is not wholly inside the window (it was not brought into sight). The driver reads this before it scrolls the page for another key |
+| `rootPadding` | the `scroll-padding-top` of the page's root: `header` (at least the height of the header), `page` (what the page set itself), `none`, or else the value. A part may keep the header off what has the focus in another way, so no case asks for `header` |
 | `switches` | how many times the header changed between staying and scrolling away since the last `mark`, watched for some frames after the last step |
 | `order` | of `brand`, `controls`, `nav`, `content` and `footer`, those seen, in the order they are read and seen from the top |
 | `sideways` | whether the page can be scrolled sideways |
@@ -330,7 +334,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | thinks of the column only when it becomes wide | `the-focus-goes-into-a-navigation-in-the-header` | `focused` |
 | does not keep the header | `the-header-stays` | `headerStays` |
 | does not keep the header | `scroll-header-added` | `readings` |
-| does not keep the header | `scroll-header-taken-away` | `headerStays` `rootPadding` |
+| does not keep the header | `scroll-header-taken-away` | `headerStays` |
 | does not keep the header | `the-focus-is-not-under-the-header` | `headerStays` |
 | does not keep the header | `a-link-target-is-not-under-the-header` | `headerStays` |
 | does not keep the header | `the-page-gets-its-scroll-padding-back` | `readings` |
@@ -344,7 +348,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | ignores scroll-header | `scroll-header-taken-away` | `readings` |
 | ignores scroll-header | `scroll-header-sets-nothing` | `rootPadding` |
 | does not follow scroll-header when added | `scroll-header-added` | `headerStays` `rootPadding` |
-| does not follow scroll-header when taken away | `scroll-header-taken-away` | `headerStays` `rootPadding` |
+| does not follow scroll-header when taken away | `scroll-header-taken-away` | `headerStays` |
 | lets the header cover the focus | `the-focus-is-not-under-the-header` | `underHeader` |
 | lets the header cover a link target | `a-link-target-is-not-under-the-header` | `underHeader` |
 | keeps its scroll padding when it goes | `the-page-gets-its-scroll-padding-back` | `rootPadding` |
@@ -394,14 +398,14 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | follows any config address | `config-address-empty` | `brandLink` |
 | links an empty config address | `config-address-empty` | `brandLink` |
 | warns about an empty config address | `config-address-empty` | `warned` |
-| focuses a thing scrolled out of sight | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| focuses a thing scrolled out of sight | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navFocusSeen` |
+| focuses a thing scrolled out of sight | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| focuses a thing scrolled out of sight | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
 | scrolls the navigation back for the focus | `wide-to-narrow-and-back` | `navState` |
 | scrolls the navigation back for the focus | `narrow-to-wide-and-back` | `readings` `navState` |
-| scrolls the navigation back for the focus | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navState` |
-| scrolls the navigation back for the focus | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navState` |
+| scrolls the navigation back for the focus | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` `navState` |
+| scrolls the navigation back for the focus | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `focused` `navState` |
 | gives the button and the skip link no words | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `readings` |
-| does not put the focus back on the button | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `readings` `navFocusSeen` |
+| does not put the focus back on the button | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `readings` `focused` `navFocusSeen` |
 | opens the drawer at the end | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `readings` |
 | forgets what was opened | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `readings` `navState` |
 | forgets what was opened | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navState` |
@@ -410,15 +414,15 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | forgets the scroll place | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `readings` `navState` |
 | forgets the scroll place | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navState` |
 | keeps the drawer open when it becomes wide | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navFocusSeen` `navAt` |
-| moves the focus to the start when wide | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| moves the focus to the start when wide | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| leaves the focus nowhere when what had it is gone | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| leaves the focus nowhere when what had it is gone | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| sends the focus of what is gone to the skip link | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| sends the focus of what is gone to the skip link | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| sends the focus of what is gone to the content region | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| sends the focus of what is gone to the content region | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `navFocusSeen` |
-| thinks of the button only when it becomes wide | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `navFocusSeen` |
+| moves the focus to the start when wide | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| moves the focus to the start when wide | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| leaves the focus nowhere when what had it is gone | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| leaves the focus nowhere when what had it is gone | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| sends the focus of what is gone to the skip link | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| sends the focus of what is gone to the skip link | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| sends the focus of what is gone to the content region | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| sends the focus of what is gone to the content region | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
+| thinks of the button only when it becomes wide | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` `navFocusSeen` |
 | tells the header as no region | `footer-added-later` | `readings` `regions` |
 | draws a footer although the page gave none | `footer-added-later` | `readings` |
 | keeps the button without a navigation | `navigation-added-when-narrow` | `readings` |
@@ -474,14 +478,14 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends the focus of what is gone to the skip link | `with-nothing-in-sight-the-navigation-shows-the-focus` | `focused` `navFocusSeen` |
 | sends the focus of what is gone to the content region | `with-nothing-in-sight-the-navigation-shows-the-focus` | `focused` `navFocusSeen` |
 | thinks of the button only when it becomes wide | `with-nothing-in-sight-the-navigation-shows-the-focus` | `focused` `navFocusSeen` |
-| does not keep the header | `the-scroll-padding-follows-the-header` | `readings` `rootPadding` |
+| does not keep the header | `the-scroll-padding-follows-the-header` | `readings` `headerStays` |
 | does not keep the header | `a-header-stays-again-when-the-window-grows` | `headerStays` |
 | sets scroll padding although the header scrolls | `the-scroll-padding-follows-the-header` | `readings` |
 | keeps a tall header | `the-scroll-padding-follows-the-header` | `readings` |
 | keeps a tall header | `a-header-stays-again-when-the-window-grows` | `readings` |
-| scrolls a low header away | `the-scroll-padding-follows-the-header` | `readings` `rootPadding` |
+| scrolls a low header away | `the-scroll-padding-follows-the-header` | `readings` `headerStays` |
 | does not measure when the header changes | `the-scroll-padding-follows-the-header` | `readings` |
-| does not measure when the header shrinks | `the-scroll-padding-follows-the-header` | `rootPadding` |
+| does not measure when the header shrinks | `the-scroll-padding-follows-the-header` | `headerStays` |
 | does not draw a footer that comes later | `footer-added-later` | `regions` `holds` |
 | gives a navigation that comes later no button | `navigation-added-when-narrow` | `menu` |
 | lets the config win over a brand slot | `a-brand-slot-wins-over-config` | `holds` `warned` |
@@ -499,7 +503,6 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | leaves the focus out of sight when nothing else is in sight | `with-nothing-in-sight-the-navigation-shows-the-focus` | `navFocusSeen` |
 | leaves the focus nowhere when nothing is in sight | `with-nothing-in-sight-the-navigation-shows-the-focus` | `focused` `navFocusSeen` |
 | keeps its scroll padding when the header starts to scroll | `the-scroll-padding-follows-the-header` | `readings` |
-| sets no scroll padding when the header stays again | `the-scroll-padding-follows-the-header` | `rootPadding` |
 | does not measure when the window grows | `a-header-stays-again-when-the-window-grows` | `headerStays` |
 | says nothing about the drawer being closed | `navigation-taken-away-when-narrow` | `readings` |
 | says nothing about the drawer being closed | `just-below-the-default` | `menu` |
@@ -516,6 +519,16 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | says nothing about the drawer being closed | `narrow-below-taken-away` | `readings` |
 | says nothing about the drawer being closed | `escape-tells-the-button-closed` | `menu` |
 | says nothing about the drawer being closed | `a-link-tells-the-button-closed` | `menu` |
+| lets the header cover the focus | `scroll-header-taken-away` | `underHeader` |
+| lets the header cover the focus | `the-scroll-padding-follows-the-header` | `underHeader` |
+| lets the header cover the focus when it stays again | `scroll-header-taken-away` | `underHeader` |
+| lets the header cover the focus when it stays again | `the-scroll-padding-follows-the-header` | `underHeader` |
+| takes the last thing in sight for the focus | `the-focus-on-the-button-goes-into-the-navigation` | `focused` |
+| takes the last thing in sight for the focus | `the-focus-on-the-drawer-title-goes-into-the-navigation` | `focused` |
+| takes the last thing in sight for the focus | `the-focus-on-close-goes-into-the-navigation` | `focused` |
+| takes the last thing in sight for the focus | `the-focus-goes-into-a-navigation-in-the-header` | `focused` |
+| takes the last thing in sight for the focus | `the-focus-from-the-drawer-goes-to-a-thing-in-sight` | `focused` |
+| takes the last thing in sight for the focus | `the-focus-from-the-button-goes-to-a-thing-in-sight` | `focused` |
 
 ## Running them
 
