@@ -73,6 +73,8 @@ export const samples = [
   'keeps an element with a link out although its link is not refused', 'says nothing for an element that it keeps out',
   'leaves the focus on the part whenever a record goes', 'keeps the place of the row by its distance from the end',
   'tells nothing of an element beside a trend line',
+  'hides a picture of the page and says its name as text',
+  'hides a picture of the page and offers the trend line in its place',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -221,6 +223,7 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
     { piece: 'cell', sets: ['size', 'padding', 'border'], inside: is('pads the cells inside a page element like its own') },
     { piece: 'value', sets: ['background'], inside: is('fills the values inside a page element like its own') },
   ];
+  const besideTrend = (key: string) => columns.some((c) => c.attributes.key === key && c.properties.trends);
   const insideLooks = stands.flatMap(({ element: one }) => (one.inside ?? []).map(({ piece }) => [one.id, piece,
     ['size', 'padding', 'border', 'background'].filter((property) => !rules.some((rule) => rule.piece === piece
       && rule.inside && rule.sets.includes(property)))]));
@@ -229,10 +232,20 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
     ...observed,
     insideLooks,
     elementsIn: stands.map((one) => [one.record, one.key, one.element.id]),
+    // The page's own pictures keep their place among the images; the table's line has no name of its own.
+    imageNames: [
+      ...stands.filter(({ element: one, ...at }) => one.kind === 'drawing' && !one.decoration
+        && !is('hides a picture of the page and says its name as text')
+        && !(is('hides a picture of the page and offers the trend line in its place') && besideTrend(at.key))
+        && !(is('tells nothing of an element beside a trend line') && besideTrend(at.key))).map(({ element: one }) => one.name ?? ''),
+      ...(is('hides a picture of the page and offers the trend line in its place')
+        && columns.some((c) => c.properties.trends) ? [''] : []),
+      ...Array.from({ length: observed.images as number }, () => ''),
+    ],
     elementsKept: stands.map((one) => one.element.id).filter((id) => !rebuilt.includes(id)),
     textRead: list('textRead').filter((part) => `${table.read} ${fromElements}`.includes(part)
       && !(is('tells nothing of an element beside a trend line') && stands.some((one) => readable(one.element) === part
-        && columns.some((c) => c.attributes.key === one.key && c.properties.trends)))),
+        && besideTrend(one.key)))),
     nowhere: list('nowhere').filter((part) => !`${table.everything} ${fromElements}`.includes(part)),
     whyNot: table.records.flatMap((r) => r.cells.flatMap((c) => (
       c.missing && !built.some((one) => one.key === c.key && one.record === r.place) ? [c.missing] : []))),

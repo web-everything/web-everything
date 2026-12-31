@@ -96,6 +96,7 @@ by column.
 | `markedBefore` | what `marked` was before the last `set` |
 | `gapSaid` | whether the cell of that trend line says in words that a reading given cannot be drawn |
 | `images` | how many images assistive technology finds in the part |
+| `imageNames` | the name of each image that assistive technology finds in the part, in the order of the page, those in the page's own elements too; an empty text for one without a name |
 | `reached` | the expected texts that a reader can read at this width, with the keyboard alone: as shown, or after scrolling or opening a row |
 | `whereSaid` | whether, where a column has left the layout or a record is a row that opens, visible words say where the values are; `true` where neither happens |
 | `places` | the numbers of all `data-record` in the part, in the order shown |
@@ -376,9 +377,12 @@ The case names are short for `record-table/<name>`.
 | says nothing for an element that it keeps out | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `textRead` |
 | says nothing for an element that it keeps out | `element/a-refused-link-does-not-come-back-in-an-element` | `textRead` |
 | says nothing for an element that it keeps out | `element/a-refusal-that-comes-later-takes-the-elements-out` | `textRead` |
-| offers the trend line as an image | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `images` |
+| offers the trend line as an image | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
 | takes an element without visible words for no value | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `strokes` |
-| tells nothing of an element beside a trend line | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `textRead` |
+| tells nothing of an element beside a trend line | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `textRead` `imageNames` |
+| hides a picture of the page and says its name as text | `element/a-drawing-with-a-name-is-read` | `imageNames` |
+| hides a picture of the page and says its name as text | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
+| hides a picture of the page and offers the trend line in its place | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
 
 ## Not graded
 
