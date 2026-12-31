@@ -189,8 +189,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       } else waiting[at] = note;
     } else if (shown.length < limit) {
       display(note, false, step.atLoad);
-    } else if (limit === 1 && !(limitText === undefined && is('makes a new one wait at a limit of one'))) {
-      if (limitText === undefined && is('replaces without an event')) remove(shown[0]);
+    } else if (limit === 1 && !is('makes a new one wait at a limit of one')) {
+      if (is('replaces without an event')) remove(shown[0]);
       else close(shown[0], 'replaced', false);
       display(note, false);
     } else waiting.push(note);

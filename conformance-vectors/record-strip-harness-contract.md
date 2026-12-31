@@ -36,7 +36,7 @@ name" is the name that assistive technology gets for the image of the strip.
 | `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; the attributes that the page itself set on the part do not count |
 | `text` | the expected texts that the visible words of the part contain |
 | `saysSomething` | whether the part shows any words |
-| `noElement` | the expected element names of which the part has no element made from a host text |
+| `noElement` | the expected element names of which the part has no element made from a host text, in the page or inside a drawing (SVG) |
 | `places` | for each drawn cell, its `data-record` as a number, or the word `other` |
 | `cellsDrawn` | how many drawn cells there are, with or without `data-record` |
 | `piecesHeld` | the expected `data-piece` names that the part carries |
@@ -176,6 +176,7 @@ no line.
 | says nothing when there is no cell and no empty text | `empty/says-that-there-is-nothing` | `saysSomething` |
 | makes each cell a stop for the tab key | `reader/nothing-stops-the-tab-key-or-can-be-pressed` | `stops` |
 | makes a cell a button | `reader/nothing-stops-the-tab-key-or-can-be-pressed` | `pressable` |
+| reads a text as markup in the drawing | `text/host-text-is-never-markup` | `noElement` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `nameHas` |
 | draws after each change | `redraw/lists-changed-in-one-turn-are-one-redraw` | `redraws` |
 | keeps the first lists after a change | `redraw/lists-changed-in-one-turn-are-one-redraw` | `nameItems` `places` |

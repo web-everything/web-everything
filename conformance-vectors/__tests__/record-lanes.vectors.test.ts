@@ -30,7 +30,7 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record lanes on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordLanesSuite)).not.toThrow();
-    expect(cases).toHaveLength(44);
+    expect(cases).toHaveLength(46);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
@@ -107,7 +107,7 @@ describe('record lanes on the model', () => {
 
   it('every rule has a line under rules and cases', () => {
     const named = rows('## Rules and cases', undefined, '| Rule').map(([rule]) => rule);
-    for (const [prefix, count] of [['RN', 10], ['RV', 17], ['RS', 4]] as const) {
+    for (const [prefix, count] of [['RN', 10], ['RV', 18], ['RS', 4]] as const) {
       for (let n = 1; n <= count; n += 1) expect(named).toContain(`${prefix}-${n}`);
     }
   });

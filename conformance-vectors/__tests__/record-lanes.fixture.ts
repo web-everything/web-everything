@@ -34,6 +34,7 @@ export const samples = [
   'folds the rows again after a redraw', 'gives the part that takes the focus no name',
   'gives the focus to the record now at that place when its key is gone', 'draws after each change', 'writes the key on the mark',
   'reads only the first entry of a list of entries',
+  'shows only the count of the host', 'drops the tone of a record without a label', 'reads a text as markup in the drawing',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -165,7 +166,8 @@ export function runVector(
     const label = missing ? null : (given as string);
 
     const tone = p.tones?.[r.place] ?? null;
-    const known = tone !== null && (TONES.includes(tone) || is('marks an unknown tone word')) ? tone : null;
+    const known = tone !== null && (TONES.includes(tone) || is('marks an unknown tone word'))
+      && !(missing !== null && is('drops the tone of a record without a label')) ? tone : null;
 
     let target: string | null = null;
     let origin: string | null = null;
@@ -228,7 +230,8 @@ export function runVector(
 
   const host = (name: string) => Number(attributes[name] ?? 0);
   const counts: Record<string, number> = {};
-  const outside = host('outside') + ownOutside;
+  const outside = is('shows only the count of the host') && attributes.outside !== undefined
+    ? host('outside') : host('outside') + ownOutside;
   const unreadable = host('unreadable') + ownUnreadable;
   const hiddenCount = host('hidden-count');
   const zero = is('says a count of zero');
@@ -320,7 +323,8 @@ export function runVector(
     captionShown,
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),
     noText: list('noText').filter((part) => !seen.includes(part)),
-    noElement: list('noElement').filter((name) => !(markup && name === 'i')),
+    noElement: list('noElement').filter((name) => !(markup && name === 'i')
+      && !(is('reads a text as markup in the drawing') && name === 'ellipse')),
     toneSeen: !is('shows a tone by colour alone on the mark'),
     tonesMarked: rows.map((r) => [r.tone, r.tone]),
     piecesHeld: list('piecesHeld').filter((name) => pieces.includes(name)),

@@ -21,6 +21,7 @@ never asks for class names or a markup shape.
   only how a case and a driver name it. A press on a link of the page is followed as on any page.
 - `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
 - `unmark`: the page takes every mark of decoration off the element `element`, and waits until the row is drawn.
+- `focus`: put the keyboard focus on the link of the row's title.
 - `render-list`: build one `list` with `attributes`, holding this many `records` before it is connected, and wait until it is
   drawn: `list` (`we-record-list`), `tiles` (`we-record-tiles`), `group` (`we-record-group`) or `items` (`we-record-items`).
   A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. The language and the
@@ -71,7 +72,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `nested` | whether a link or a button stands inside another |
 | `actionClear` | whether every point inside the action's visible shape leads to the action; the corners that a rounded shape leaves out do not count |
 | `actionBigEnough` | whether the action's press area is at least 24 by 24 CSS pixels |
-| `saysRefused` | whether the row shows words beyond the title and the action word |
+| `saysRefused` | whether the row says in words that the link isn't allowed; an origin shown beside a link isn't that |
 | `saysHidden` | whether the row shows words where its title would stand |
 | `actionShown` | whether the action is visible |
 | `sideScroll` | whether the row or the page needs sideways scrolling |
@@ -83,6 +84,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `elementsClear` | whether every point inside each of the page's links, buttons and fields leads to that element |
 | `warned` | whether the developer was given a warning about this row |
 | `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there |
+| `focusKept` | whether the keyboard focus is on the link of the row's title after the last `set` |
 | `emptyTimes` | how many times the text of `empty` is in sight in the list |
 | `saysNothingThere` | whether the list shows words of its own or of `empty` beside its name and its records |
 | `toldAs` | `list` or `group`: as what assistive technology gets the list or the tile set |
@@ -93,86 +95,251 @@ platform cannot read is reported as incomplete, with the name of each such key, 
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line that the case asks, in every case of its line. A link that a script puts
-inside another link still follows its own address, so the sample "puts the action inside the title's link" puts there
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
+pass every case for which it has no line. A link that a script puts inside another link still follows its own address, so the sample "puts the action inside the title's link" puts there
 a button that leads nowhere.
 
-| Faulty sample | Cases | Keys |
+| Faulty sample | Case | Keys |
 |---|---|---|
-| says nothing of a list with no record | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
-| says nothing once the last record goes | `list/emptied-later` `list/emptied-twice` `list/tiles-emptied-later` `list/a-group-emptied-later` `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/emptied-twice` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/empty-without-words` | `saysNothingThere` |
+| says nothing of a list with no record | `list/tiles-empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/tiles-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/a-group-empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/a-group-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/texts-empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/emptied-twice` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/tiles-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/a-group-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
 | keeps the words for nothing beside a record | `list/filled-again` | `emptyTimes` `saysNothingThere` |
 | says the words for nothing once more each time | `list/emptied-twice` | `emptyTimes` |
-| says words of its own although the page gives some | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` | `emptyTimes` |
-| calls a list with no record a list | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` | `toldAs` |
-| stays a list once the last record goes | `list/emptied-later` `list/emptied-twice` `list/tiles-emptied-later` | `toldAs` |
+| says words of its own although the page gives some | `list/empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/emptied-later` | `emptyTimes` |
+| says words of its own although the page gives some | `list/emptied-twice` | `emptyTimes` |
+| says words of its own although the page gives some | `list/tiles-empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/tiles-emptied-later` | `emptyTimes` |
+| says words of its own although the page gives some | `list/a-group-empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/a-group-emptied-later` | `emptyTimes` |
+| says words of its own although the page gives some | `list/texts-empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/texts-emptied-later` | `emptyTimes` |
+| calls a list with no record a list | `list/empty-from-the-start` | `toldAs` |
+| calls a list with no record a list | `list/emptied-later` | `toldAs` |
+| calls a list with no record a list | `list/emptied-twice` | `toldAs` |
+| calls a list with no record a list | `list/empty-without-words` | `toldAs` |
+| calls a list with no record a list | `list/tiles-empty-from-the-start` | `toldAs` |
+| calls a list with no record a list | `list/tiles-emptied-later` | `toldAs` |
+| stays a list once the last record goes | `list/emptied-later` | `toldAs` |
+| stays a list once the last record goes | `list/emptied-twice` | `toldAs` |
+| stays a list once the last record goes | `list/tiles-emptied-later` | `toldAs` |
 | is no list again once a record comes | `list/filled-again` | `toldAs` |
-| leaves a list with no record without its name | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` | `toldName` |
+| leaves a list with no record without its name | `list/empty-from-the-start` | `toldName` |
+| leaves a list with no record without its name | `list/emptied-later` | `toldName` |
+| leaves a list with no record without its name | `list/emptied-twice` | `toldName` |
+| leaves a list with no record without its name | `list/empty-without-words` | `toldName` |
+| leaves a list with no record without its name | `list/tiles-empty-from-the-start` | `toldName` |
+| leaves a list with no record without its name | `list/tiles-emptied-later` | `toldName` |
 | joins the note lines into one | `more-note-lines-in-order` | `lines` |
+| joins the note lines into one | `unreadable-note-line-is-said` | `lineCount` `unreadableLines` |
+| joins the note lines into one | `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
+| joins the note lines into one | `yes-no-and-zero-note-lines` | `lines` |
 | draws the note lines last first | `more-note-lines-in-order` | `lines` `textInOrder` |
+| draws the note lines last first | `yes-no-and-zero-note-lines` | `lines` |
 | draws a line for an empty entry | `empty-note-lines-draw-nothing` | `lines` |
-| drops the line it cannot read | `unreadable-note-line-is-said` `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
-| writes an object as it comes | `unreadable-note-line-is-said` | `noText` `unreadableLines` |
+| drops the line it cannot read | `unreadable-note-line-is-said` | `lineCount` `unreadableLines` |
+| drops the line it cannot read | `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
+| writes an object as it comes | `unreadable-note-line-is-said` | `unreadableLines` `noText` |
 | writes a number that is not finite as it comes | `a-number-that-is-not-finite-is-said` | `unreadableLines` |
 | reads a note line as markup | `note-line-written-as-text` | `lines` `noElement` |
-| names the action by its word alone | `action-named-after-the-record` `action-with-its-own-subject` `title-link-and-action` `the-keyboard-reaches-the-pages-controls` `the-action-takes-the-elements-words-once` `an-element-named-for-assistive-technology-is-not-missing` `a-closed-element-with-a-name-is-not-missing` `words-that-change-are-followed` `an-element-taken-out-gives-the-text-back` | `tabStops` |
-| shows the long name instead of the word | `action-named-after-the-record` `action-with-its-own-subject` | `actionWords` |
-| puts the action before the title | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` `words-that-change-are-followed` | `textInOrder` |
-| reaches the action before the title's link | `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| names the action by its word alone | `action-named-after-the-record` | `tabStops` |
+| names the action by its word alone | `action-with-its-own-subject` | `tabStops` |
+| names the action by its word alone | `title-link-and-action` | `tabStops` |
+| names the action by its word alone | `address-set-later` | `tabStops` |
+| names the action by its word alone | `action-link-wins-over-action-href` | `tabStops` |
+| names the action by its word alone | `an-address-object-shows-its-origin-on-the-same-site` | `tabStops` |
+| names the action by its word alone | `another-site-shows-its-origin` | `tabStops` |
+| names the action by its word alone | `narrow-screen-keeps-the-action` | `tabStops` |
+| names the action by its word alone | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| names the action by its word alone | `the-action-takes-the-elements-words-once` | `tabStops` |
+| names the action by its word alone | `the-keyboard-reaches-a-field` | `tabStops` |
+| names the action by its word alone | `an-element-named-for-assistive-technology-is-not-missing` | `tabStops` |
+| names the action by its word alone | `a-closed-element-with-a-name-is-not-missing` | `tabStops` |
+| names the action by its word alone | `words-that-change-are-followed` | `tabStops` |
+| names the action by its word alone | `an-element-taken-out-gives-the-text-back` | `tabStops` |
+| shows the long name instead of the word | `action-named-after-the-record` | `actionWords` |
+| shows the long name instead of the word | `action-with-its-own-subject` | `actionWords` |
+| puts the action before the title | `action-named-after-the-record` | `textInOrder` |
+| puts the action before the title | `title-link-and-action` | `textInOrder` |
+| puts the action before the title | `narrow-screen-keeps-the-action` | `textInOrder` |
+| puts the action before the title | `words-that-change-are-followed` | `textInOrder` |
+| reaches the action before the title's link | `title-link-and-action` | `tabStops` |
+| reaches the action before the title's link | `narrow-screen-keeps-the-action` | `tabStops` |
+| reaches the action before the title's link | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| reaches the action before the title's link | `the-keyboard-reaches-a-field` | `tabStops` |
 | puts the action inside the title's link | `title-link-and-action` | `nested` `pressAction` |
-| makes the whole row press the action | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` | `pressRowSafe` |
-| lets the row's press area cover the action | `title-link-and-action` `narrow-screen-keeps-the-action` | `actionClear` `pressAction` |
+| makes the whole row press the action | `action-named-after-the-record` | `pressRowSafe` |
+| makes the whole row press the action | `title-link-and-action` | `pressRowSafe` |
+| makes the whole row press the action | `narrow-screen-keeps-the-action` | `pressRowSafe` |
+| lets the row's press area cover the action | `title-link-and-action` | `pressAction` `actionClear` |
+| lets the row's press area cover the action | `narrow-screen-keeps-the-action` | `actionClear` |
 | calls a yes or no unreadable | `yes-no-and-zero-note-lines` | `lines` |
 | drops a zero or a no | `yes-no-and-zero-note-lines` | `lines` |
 | puts the action before the state word | `title-link-and-action` | `textInOrder` |
-| falls back to the other address when one is refused | `refused-action-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` |
-| takes action-href over actionLink | `action-link-wins-over-action-href` `the-link-object-comes-first-beside-an-element` | `pressAction` |
-| makes no link from a link object | `action-link-wins-over-action-href` | `tabStops` |
-| links a script address | `script-address-is-no-link` `script-link-object-is-no-link` `a-script-address-beside-an-element-is-no-link` | `tabStops` |
+| falls back to the other address when one is refused | `refused-action-says-so` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `refused-by-false-says-so` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `refused-by-attribute-with-no-address` | `saysRefused` |
+| falls back to the other address when one is refused | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
+| takes action-href over actionLink | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
+| takes action-href over actionLink | `action-link-wins-over-action-href` | `pressAction` |
+| takes action-href over actionLink | `the-link-object-comes-first-beside-an-element` | `pressAction` |
+| makes no link from a link object | `action-link-wins-over-action-href` | `tabStops` `pressAction` |
+| makes no link from a link object | `an-address-object-shows-its-origin-on-the-same-site` | `tabStops` `text` |
+| makes no link from a link object | `the-link-object-comes-first-beside-an-element` | `pressAction` |
+| links a script address | `script-address-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `script-link-object-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `mail-address-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `data-address-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `a-script-address-keeps-the-word-and-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a script address | `a-script-address-beside-an-element-is-no-link` | `tabStops` `pressAction` |
+| leads away without showing where | `an-address-object-shows-its-origin-on-the-same-site` | `text` |
 | leads away without showing where | `another-site-shows-its-origin` | `text` |
+| refuses another site | `an-address-object-shows-its-origin-on-the-same-site` | `tabStops` `text` |
 | refuses another site | `another-site-shows-its-origin` | `tabStops` `text` |
 | names the action piece as a link too | `action-named-after-the-record` | `actionPieces` |
 | hears the press on the action in a script on the row | `title-link-and-action` | `pressAction` |
 | follows the title from a script on the row | `title-link-and-action` | `rowPressIsLink` |
-| sends the action to the record | `action-named-after-the-record` `the-link-object-comes-first-beside-an-element` | `pressAction` |
-| makes a small press area | `action-named-after-the-record` `narrow-screen-keeps-the-action` | `actionBigEnough` |
-| draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` `a-script-address-beside-an-element-is-no-link` `a-refused-action-beside-an-element-says-so` | `tabStops` |
-| shows the word without an address | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `noText` |
+| sends the action to the record | `action-named-after-the-record` | `pressAction` |
+| sends the action to the record | `title-link-and-action` | `pressAction` |
+| sends the action to the record | `address-set-later` | `pressAction` |
+| sends the action to the record | `action-link-wins-over-action-href` | `pressAction` |
+| sends the action to the record | `the-link-object-comes-first-beside-an-element` | `pressAction` |
+| makes a small press area | `action-named-after-the-record` | `actionBigEnough` |
+| makes a small press area | `narrow-screen-keeps-the-action` | `actionBigEnough` |
+| draws a button that leads nowhere | `no-address-no-action` | `tabStops` |
+| draws a button that leads nowhere | `absent-action-link-is-no-action` | `tabStops` |
+| draws a button that leads nowhere | `a-link-object-without-an-address-is-no-action` | `tabStops` |
+| draws a button that leads nowhere | `no-word-no-action` | `tabStops` |
+| draws a button that leads nowhere | `refused-action-says-so` | `tabStops` |
+| draws a button that leads nowhere | `refused-by-false-says-so` | `tabStops` |
+| draws a button that leads nowhere | `refused-by-attribute-says-so` | `tabStops` |
+| draws a button that leads nowhere | `refused-by-attribute-with-no-address` | `tabStops` |
+| draws a button that leads nowhere | `refusal-set-later` | `tabStops` |
+| draws a button that leads nowhere | `script-address-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `script-link-object-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `mail-address-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `data-address-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `a-script-address-keeps-the-word-and-says-so` | `tabStops` |
+| draws a button that leads nowhere | `an-address-with-a-user-name-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `a-script-address-beside-an-element-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `a-refused-action-beside-an-element-says-so` | `tabStops` |
+| shows the word without an address | `no-address-no-action` | `noText` |
+| shows the word without an address | `absent-action-link-is-no-action` | `noText` |
+| shows the word without an address | `a-link-object-without-an-address-is-no-action` | `noText` |
 | uses action-href when a link object gives no address | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
-| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refusal-set-later` `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` `a-script-address-beside-an-element-is-no-link` `a-refused-action-beside-an-element-says-so` | `pressAction` |
-| blocks script addresses only | `mail-address-is-no-link` `data-address-is-no-link` | `tabStops` |
-| links a refused address | `refused-action-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` |
-| drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refused-by-attribute-with-no-address` `refusal-set-later` `a-refused-action-beside-an-element-says-so` | `text` `saysRefused` |
-| does not know the attribute that refuses | `refused-by-attribute-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
+| leaves a refused address clickable | `refused-action-says-so` | `pressAction` |
+| leaves a refused address clickable | `refused-by-false-says-so` | `pressAction` |
+| leaves a refused address clickable | `refused-by-attribute-says-so` | `pressAction` |
+| leaves a refused address clickable | `refused-by-attribute-with-no-address` | `pressAction` |
+| leaves a refused address clickable | `refusal-set-later` | `pressAction` |
+| leaves a refused address clickable | `script-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `script-link-object-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `mail-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `data-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `a-script-address-keeps-the-word-and-says-so` | `pressAction` |
+| leaves a refused address clickable | `an-address-with-a-user-name-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `a-script-address-beside-an-element-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `a-refused-action-beside-an-element-says-so` | `pressAction` |
+| blocks script addresses only | `mail-address-is-no-link` | `tabStops` `pressAction` |
+| blocks script addresses only | `data-address-is-no-link` | `tabStops` `pressAction` |
+| links a refused address | `refused-action-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refused-by-false-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refused-by-attribute-with-no-address` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
+| drops a refused action without a word | `refused-action-says-so` | `text` `saysRefused` |
+| drops a refused action without a word | `refused-by-false-says-so` | `text` `saysRefused` |
+| drops a refused action without a word | `refused-by-attribute-says-so` | `text` `saysRefused` |
+| drops a refused action without a word | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
+| drops a refused action without a word | `refusal-set-later` | `text` `saysRefused` |
+| drops a refused action without a word | `a-refused-action-beside-an-element-says-so` | `saysRefused` |
+| does not know the attribute that refuses | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| does not know the attribute that refuses | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
+| does not know the attribute that refuses | `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
 | shows no refusal where there is no address | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
-| draws a button for a refused action | `refused-by-attribute-with-no-address` `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
-| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `tabStops` `saysRefused` `pressTitle` `pressAction` `noText` `notTold` `saysHidden` |
-| leaves the place of a hidden title blank | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `saysHidden` |
-| shows a hidden title | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `noText` `notTold` |
-| keeps the link of a hidden title | `a-hidden-title-has-no-link` `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` |
+| draws a button for a refused action | `refused-action-says-so` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refused-by-false-says-so` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refused-by-attribute-says-so` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refused-by-attribute-with-no-address` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refusal-set-later` | `tabStops` `pressAction` |
+| draws a button for a refused action | `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
+| keeps its first drawing when something is set later | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
+| keeps its first drawing when something is set later | `address-set-later` | `tabStops` `pressAction` |
+| keeps its first drawing when something is set later | `hidden-title-set-later` | `noText` `notTold` `saysHidden` |
+| keeps its first drawing when something is set later | `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` `noText` `saysHidden` |
+| keeps its first drawing when something is set later | `the-focus-stays-on-the-same-row-over-a-redraw` | `text` |
+| keeps its first drawing when something is set later | `a-refusal-that-comes-later-takes-the-element-out` | `elementsShown` `followed` `saysRefused` `warned` |
+| leaves the place of a hidden title blank | `a-hidden-title-has-no-link` | `saysHidden` |
+| leaves the place of a hidden title blank | `hidden-title-set-later` | `saysHidden` |
+| leaves the place of a hidden title blank | `a-title-hidden-later-loses-its-link` | `saysHidden` |
+| leaves the place of a hidden title blank | `a-hidden-title-shows-no-element` | `saysHidden` |
+| shows a hidden title | `a-hidden-title-has-no-link` | `noText` |
+| shows a hidden title | `hidden-title-set-later` | `noText` `notTold` |
+| shows a hidden title | `a-title-hidden-later-loses-its-link` | `noText` |
+| shows a hidden title | `a-hidden-title-shows-no-element` | `noText` `notTold` |
+| keeps the link of a hidden title | `a-hidden-title-has-no-link` | `tabStops` `pressTitle` |
+| keeps the link of a hidden title | `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` |
 | keeps the link of a hidden title until the redraw | `a-title-hidden-later-loses-its-link` | `pressTitle` |
-| shows the title without its link | `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` | `tabStops` `pressTitle` |
-| names the action after a title that is hidden | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `notTold` |
-| drops the action with a hidden title | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `actionShown` |
-| takes away what is refused or hidden only with the redraw | `refusal-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `noText` `notTold` `pressTitle` `pressAction` `followed` |
-| takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
+| shows the title without its link | `title-link-and-action` | `tabStops` `pressTitle` |
+| shows the title without its link | `narrow-screen-keeps-the-action` | `tabStops` |
+| shows the title without its link | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| shows the title without its link | `the-keyboard-reaches-a-field` | `tabStops` |
+| names the action after a title that is hidden | `hidden-title-set-later` | `notTold` |
+| names the action after a title that is hidden | `a-hidden-title-shows-no-element` | `notTold` |
+| drops the action with a hidden title | `hidden-title-set-later` | `actionShown` |
+| drops the action with a hidden title | `a-hidden-title-shows-no-element` | `actionShown` |
+| takes away what is refused or hidden only with the redraw | `refusal-set-later` | `pressAction` |
+| takes away what is refused or hidden only with the redraw | `hidden-title-set-later` | `noText` `notTold` |
+| takes away what is refused or hidden only with the redraw | `a-title-hidden-later-loses-its-link` | `pressTitle` `noText` |
+| takes away what is refused or hidden only with the redraw | `a-refusal-that-comes-later-takes-the-element-out` | `followed` |
+| takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` `pressAction` |
+| takes false for no link given | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
 | keeps one line on a narrow screen | `narrow-screen-keeps-the-action` | `sideScroll` |
-| hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` |
+| hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` `textInOrder` |
 | copies a badge into its place | `elements-in-the-four-places` | `elementsKept` |
 | shows the text beside the element | `elements-in-the-four-places` | `noText` |
-| places the elements as the page added them | `elements-in-the-four-places` | `elementsShown` `textInOrder` `toldInOrder` |
-| shows only the first element of a place | `two-elements-for-one-place` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` `textInOrder` |
+| places the elements as the page added them | `elements-in-the-four-places` | `elementsShown` `elementsKept` `textInOrder` `toldInOrder` |
+| shows only the first element of a place | `two-elements-for-one-place` | `elementsShown` `textInOrder` |
+| shows only the first element of a place | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` |
 | reads a text of the page as markup | `a-text-of-markup-stays-text` | `text` `noElement` |
 | puts its link around the element | `a-link-beside-a-title-element-is-not-used` | `followed` `nested` |
 | drops the link beside an element without a warning | `a-link-beside-a-title-element-is-not-used` | `warned` |
 | reaches the elements after the action | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| reaches the elements after the action | `the-keyboard-reaches-a-field` | `tabStops` |
 | lets the row's press area cover an element | `the-keyboard-reaches-the-pages-controls` | `elementsClear` |
+| lets the row's press area cover an element | `the-keyboard-reaches-a-field` | `elementsClear` |
 | says the words and the name of an element | `the-action-takes-the-elements-words-once` | `tabStops` |
-| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-title-is-no-decoration` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
-| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-state-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-title-is-no-decoration` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-closed-element-without-a-name-is-missing` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
 | calls an image with an empty alt missing | `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
-| calls a decoration missing | `a-decoration-needs-no-words` `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
-| takes out a decoration | `a-decoration-needs-no-words` `a-mark-on-one-of-two-silent-elements-is-not-enough` `an-image-with-an-empty-alt-is-decoration` | `elementsShown` |
+| calls a decoration missing | `a-decoration-needs-no-words` | `saysMissing` `warned` |
+| calls a decoration missing | `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
+| takes out a decoration | `a-decoration-needs-no-words` | `elementsShown` |
+| takes out a decoration | `an-image-with-an-empty-alt-is-decoration` | `elementsShown` |
+| takes out a decoration | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` |
 | keeps quiet when the mark of decoration goes | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
 | takes a title for decoration | `a-title-is-no-decoration` | `saysMissing` `warned` |
 | takes one mark of decoration for the whole place | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
@@ -182,22 +349,41 @@ a button that leads nowhere.
 | shows a closed element where the link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `text` `warned` |
 | looks for a link only at the element itself | `an-element-that-holds-a-link-is-kept-out-too` | `elementsShown` `followed` `warned` |
 | calls an element without visible words missing | `an-element-named-for-assistive-technology-is-not-missing` | `saysMissing` `warned` |
-| calls an element it cannot read missing | `a-closed-element-with-a-name-is-not-missing` | `saysMissing` |
+| calls an element it cannot read missing | `a-closed-element-with-a-name-is-not-missing` | `saysMissing` `warned` |
 | shows an element beside a hidden entry | `a-hidden-title-shows-no-element` | `elementsShown` `noText` `notTold` |
 | hides such an element from sight only | `a-hidden-title-shows-no-element` | `notTold` |
 | does not warn about an element beside a hidden entry | `a-hidden-title-shows-no-element` | `warned` |
-| keeps the words it first read | `words-that-change-are-followed` | `tabStops` `textInOrder` |
+| keeps the words it first read | `words-that-change-are-followed` | `textInOrder` `tabStops` |
 | leaves the place empty when the element is taken out | `an-element-taken-out-gives-the-text-back` | `text` |
 | names the action without an element's name for assistive technology | `an-element-named-for-assistive-technology-is-not-missing` | `tabStops` |
-| takes out an element it cannot read | `a-closed-element-with-a-name-is-not-missing` `a-closed-element-without-a-name-is-missing` | `elementsShown` |
+| takes out an element it cannot read | `a-closed-element-with-a-name-is-not-missing` | `elementsShown` |
+| takes out an element it cannot read | `a-closed-element-without-a-name-is-missing` | `elementsShown` |
 | says nothing of a nameless element it cannot read | `a-closed-element-without-a-name-is-missing` | `saysMissing` `warned` |
-| shows an element with a link where the link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `followed` |
-| drops the words of an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `text` |
-| does not say that the link beside an element is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `saysRefused` |
-| does not warn about an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `warned` |
+| shows an element with a link where the link is refused | `a-refused-link-does-not-come-back-in-an-element` | `elementsShown` `followed` `warned` |
+| shows an element with a link where the link is refused | `a-refusal-that-comes-later-takes-the-element-out` | `elementsShown` `followed` `warned` |
+| shows an element with a link where the link is refused | `an-element-that-holds-a-link-is-kept-out-too` | `elementsShown` `followed` `warned` |
+| shows an element with a link where the link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `text` `warned` |
+| drops the words of an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `text` |
+| drops the words of an element whose link is refused | `a-refusal-that-comes-later-takes-the-element-out` | `text` |
+| drops the words of an element whose link is refused | `an-element-that-holds-a-link-is-kept-out-too` | `text` |
+| drops the words of an element whose link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `text` |
+| does not say that the link beside an element is refused | `a-refused-link-does-not-come-back-in-an-element` | `saysRefused` |
+| does not say that the link beside an element is refused | `a-refusal-that-comes-later-takes-the-element-out` | `saysRefused` |
+| does not say that the link beside an element is refused | `an-element-that-holds-a-link-is-kept-out-too` | `saysRefused` |
+| does not say that the link beside an element is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `saysRefused` |
+| does not warn about an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `warned` |
+| does not warn about an element whose link is refused | `a-refusal-that-comes-later-takes-the-element-out` | `warned` |
+| does not warn about an element whose link is refused | `an-element-that-holds-a-link-is-kept-out-too` | `warned` |
+| does not warn about an element whose link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `warned` |
 | warns about an element it cannot read although it has a name | `a-closed-element-with-a-name-is-not-missing` | `warned` |
 | says nothing at the place of a hidden element | `a-hidden-title-shows-no-element` | `saysHidden` |
-| does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `noText` `tabStops` |
+| does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `text` `noText` `tabStops` |
+| keeps the keyboard off a field | `the-keyboard-reaches-a-field` | `tabStops` |
+| loses the focus when the row draws again | `the-focus-stays-on-the-same-row-over-a-redraw` | `focusKept` |
+| drops the word of an address it will not link | `a-script-address-keeps-the-word-and-says-so` | `text` `saysRefused` |
+| drops the word of an address it will not link | `an-address-with-a-user-name-is-no-link` | `text` `saysRefused` |
+| links an address with a user name | `an-address-with-a-user-name-is-no-link` | `tabStops` `saysRefused` `pressAction` |
+| shows no origin for an address object on the same site | `an-address-object-shows-its-origin-on-the-same-site` | `text` |
 
 The case names are short for `record-list/row/<name>`, and `list/<name>` for `record-list/list/<name>`.
 
@@ -206,17 +392,17 @@ The case names are short for `record-list/row/<name>`, and `list/<name>` for `re
 Whether the words for an unreadable line and a refused action mean the right thing: a person reads them. Also not
 graded: the size of the title's link (RL-13), as what a group and a list of texts with no record is told (RL-5 names the list and
 the tile set), the name of the action on a row without a title, a link flagged
-`text-names-another-address`, the origin beside a link object of kind `address` on the page's own site, an address with
-a user name or a password, what the followed page is told about this one, and that a search leaves the action out.
+`text-names-another-address`, an address with a password alone, a link object whose address may not be linked, what the
+followed page is told about this one, and that a search leaves the action out.
 
 No case yet: a tile or a group on which something is set later, and where the focus goes then (RV-16).
 
 No case either: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
 so a driver that replaced a row here would be grading its own code.
 
-Of the page's own elements in a row, no case yet: a `field`, an element given again or moved in a redraw, one element
+Of the page's own elements in a row, no case yet: an element given again or moved in a redraw, what was typed in a field, one element
 given for two places of a row, and an element of a tag that is not defined yet. That the page answers for its own
-addresses, names, sizes and colours is asked of the page. Each faulty sample of an element fails the cases of its line and no other.
+addresses, names, sizes and colours is asked of the page.
 
 ## Running them against an implementation
 

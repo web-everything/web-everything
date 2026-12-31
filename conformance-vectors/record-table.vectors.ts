@@ -48,6 +48,10 @@ const wide = (first: Column) => [first, ...Array.from({ length: 9 }, (_, i) =>
   column(`more${i}`, `Measure number ${i + 1}`, (first.properties.values as unknown[])
     .map((_value, record) => `reading_${i + 1}_of_record_${record + 1}_in_full`)))];
 
+/** So many columns that no wrapping fits them into a narrow space. */
+const tooWide = [names(['Ada review']), ...Array.from({ length: 59 }, (_, i) =>
+  column(`more${i}`, `Measure number ${i + 1}`, [`reading_${i + 1}_in_full`]))];
+
 const redraw = (
   id: string,
   keys: unknown[] | undefined,
@@ -67,6 +71,14 @@ const redraw = (
 const many = (first: number, last: number) => {
   const numbers = Array.from({ length: last - first + 1 }, (_, i) => first + i + 100);
   return { keys: numbers.map((n) => `k${n}`), records: numbers.map((n) => `Run ${n}`), links: numbers.map((n) => `/runs/${n}`) };
+};
+
+/** The records of several runs of numbers, one run after the other. */
+const runs = (...spans: [number, number][]) => {
+  const parts = spans.map(([first, last]) => many(first, last));
+  return {
+    keys: parts.flatMap((p) => p.keys), records: parts.flatMap((p) => p.records), links: parts.flatMap((p) => p.links),
+  };
 };
 
 /** An element inside an element of the page, that carries a part name, with a look that the page gives it. */
@@ -102,6 +114,10 @@ const noted = (who: string[]) => [column('who', 'Who', who), column('note', 'Not
 const linkedElements = [
   el('h', 'holder', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
   el('c', 'closed', { words: 'Inside', name: 'Late' }, ['review', 1]),
+];
+const linkAndBadge = [
+  el('l', 'link', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
+  el('m', 'badge', { words: 'Late' }, ['review', 1]),
 ];
 const refusedLater = [names(['Ada', 'Ben']), column('review', 'Review', [null, null])];
 const typeInTheSecond = [{ do: 'focus', record: 1, column: 'note' }, { do: 'type', element: 'f2', text: 'half a sentence' }];
@@ -233,8 +249,11 @@ export const recordTableSuite: ConformanceVectorSuite = {
       attributes: { empty: 'No reviews yet' },
     }),
     table('structure/a-wide-table-scrolls-in-a-reachable-region', wide(names(['Ada review'])), {
-      scrollsInside: true, regionReached: true,
+      scrollsInside: true, regionReachedIfScrolled: true,
     }, { width: 600 }),
+    table('structure/a-table-too-wide-to-fit-scrolls-or-opens', tooWide, {
+      scrollsInside: true, madeRoom: true, regionReachedIfScrolled: true,
+    }, { width: 320 }),
 
     // Tones.
     table('tones/a-tone-is-said-and-seen', [
@@ -339,7 +358,11 @@ export const recordTableSuite: ConformanceVectorSuite = {
       ['Build', 'Deploy'], ['/runs', '/runs'], 1,
       { records: ['Deploy to the new host', 'Build'], links: ['/runs', '/builds'] },
       { focusOn: 'part' }),
-    redraw('a-key-finds-the-record-under-another-name-and-address', ['a', 'b'],
+    redraw('without-keys-an-address-that-two-records-have-now-is-not-enough', undefined,
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { records: ['Deploy to the new host', 'Build'], links: ['/deploys', '/deploys'] },
+      { focusOn: 'part' }),
+    redraw('a-key-finds-the-record-under-another-name-and-address',['a', 'b'],
       ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
       { keys: ['b', 'a', 'c'], records: ['Release', 'Build', 'Deploy'], links: ['/releases', '/builds', '/deploys'] },
       { focusOn: [0, 'name'] }),
@@ -347,6 +370,12 @@ export const recordTableSuite: ConformanceVectorSuite = {
       many(-5, 59), { focusOn: [45, 'name'], rowStays: true }),
     redraw('records-that-go-above-do-not-move-the-record-with-the-focus', many(0, 79).keys, many(0, 79).records, many(0, 79).links, 40,
       many(5, 79), { focusOn: [35, 'name'], rowStays: true }),
+    // Five records go above and three come; below, ten go and ten come.
+    redraw('records-that-come-and-go-above-and-below-at-once', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
+      runs([-3, -1], [5, 49], [60, 69]), { focusOn: [38, 'name'], rowStays: true }),
+    // Nothing changes above; below, five go and ten come.
+    redraw('records-that-come-and-go-below-leave-the-row-where-it-is', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
+      runs([0, 44], [50, 69]), { focusOn: [40, 'name'], rowStays: true }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
       { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },
@@ -438,6 +467,24 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('a-refusal-that-comes-later-takes-the-elements-out', refusedLater, linkedElements, {
       elementsIn: [], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true], warned: true,
     }, [{ do: 'set', properties: {}, columns: { review: { links: [false, refused] } }, elements: linkedElements }]),
+    // An element that holds a link, beside a link that is refused from the start; the other place holds no link.
+    withElements('a-holder-of-a-link-is-kept-out-from-the-first-drawing', [
+      names(['Ada', 'Ben']), column('review', 'Review', [null, null], { links: [false, false] }),
+    ], [
+      el('h', 'holder', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
+      el('m', 'badge', { words: 'Late' }, ['review', 1]),
+    ], {
+      elementsIn: [[1, 'review', 'm']], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true],
+      warned: true,
+    }),
+    // One of two places is refused after both elements stood there.
+    withElements('a-link-element-goes-when-its-link-is-refused-later', refusedLater, linkAndBadge, {
+      readings: [{ elementsIn: [[0, 'review', 'l'], [1, 'review', 'm']] }], elementsIn: [[1, 'review', 'm']],
+      linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, false], warned: true,
+    }, [
+      { do: 'read', of: ['elementsIn'] },
+      { do: 'set', properties: {}, columns: { review: { links: [false, null] } }, elements: linkAndBadge },
+    ]),
     withElements('an-element-that-goes-leaves-the-focus-on-the-part', noted(['Ada', 'Ben']), noteFields(0, 1), {
       elementsIn: [[0, 'note', 'f1']], focusOn: 'part',
     }, [...typeInTheSecond, {

@@ -46,7 +46,7 @@ export const samples = [
   'names the action after a title that is hidden',
   'drops the action with a hidden title', 'takes away what is refused or hidden only with the redraw',
   'keeps the link of a hidden title until the redraw', 'shows the title without its link',
-  // The page's own elements (RL-14, RV-18). Each of these fails one case and no other.
+  // The page's own elements (RL-14, RV-18).
   'copies a badge into its place', 'shows the text beside the element', 'places the elements as the page added them',
   'shows only the first element of a place', 'reads a text of the page as markup', 'puts its link around the element',
   'drops the link beside an element without a warning', 'reaches the elements after the action',
@@ -66,11 +66,11 @@ export const samples = [
   'takes null for a refused link', 'does not take false for a refused link beside an element',
   'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
   'calls an image with an empty alt missing',
+  'keeps the keyboard off a field', 'loses the focus when the row draws again',
+  'drops the word of an address it will not link', 'links an address with a user name',
+  'shows no origin for an address object on the same site',
 ] as const;
 export type Sample = (typeof samples)[number];
-
-/** The samples of the cases with the page's own elements: those from this one on. */
-export const elementSamples = samples.slice(samples.indexOf('copies a badge into its place'));
 
 type Element = {
   id: string; slot: 'title' | 'note' | 'state' | 'end'; kind: string; words?: string; name?: string; href?: string;
@@ -209,7 +209,8 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const told = inRow(true);
 
   const around = is('puts its link around the element') && a.href !== undefined && titles.length > 0;
-  const controls = shown.filter((one) => ['link', 'holder', 'button', 'field'].includes(one.kind)).map((one) => says(one) as string);
+  const controls = shown.filter((one) => ['link', 'holder', 'button', 'field'].includes(one.kind)
+    && !(one.kind === 'field' && is('keeps the keyboard off a field'))).map((one) => says(one) as string);
   const [ownLink, actionStop] = [plain.titleStop, plain.actionStop];
   let tabStops = [...ownLink, ...controls, ...actionStop];
   if (is('reaches the elements after the action')) tabStops = [...ownLink, ...actionStop, ...controls];
@@ -254,6 +255,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     warned,
     saysMissing: missing,
     saysHidden: hidden && place('title', false).some(Boolean),
+    focusKept: !is('loses the focus when the row draws again'),
   };
 }
 
@@ -375,6 +377,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
 
   const word = titleHidden && is('drops the action with a hidden title') ? '' : a.action ?? '';
   const refused = p.actionLink?.state === 'refused' && !is('links a refused address');
+  const page = new URL('https://app.example/list');
   // A refused link comes without its address; the stand-in is what a part that links it anyway would use.
   const fromObject = p.actionLink?.state === 'absent' ? undefined
     : p.actionLink?.href ?? (p.actionLink?.state === 'refused' ? '/reviews/7'
@@ -382,11 +385,15 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const fallsBack = refused && is('falls back to the other address when one is refused');
   let address = p.actionLink && !fallsBack ? fromObject : a['action-href'];
   if (p.actionLink && is('takes action-href over actionLink')) address = a['action-href'] ?? address;
-  const page = new URL('https://app.example/list');
   const resolved = address === undefined ? undefined : new URL(address, page);
   const web = resolved !== undefined && (resolved.protocol === 'http:' || resolved.protocol === 'https:');
-  const away = web && resolved.origin !== page.origin;
+  // An address object says where it leads, also on the page's own site (RV-7).
+  const object = (p.actionLink as { kind?: string } | undefined)?.kind === 'address'
+    && !is('shows no origin for an address object on the same site');
+  const away = web && (resolved.origin !== page.origin || object);
+  const user = web && (resolved.username !== '' || resolved.password !== '');
   const linked = word !== '' && address !== undefined && (!refused || fallsBack)
+    && (!user || is('links an address with a user name'))
     && (web || is('links a script address')
       || (is('blocks script addresses only') && SCHEME_FAULT_ADDRESSES.has(address)))
     && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))
@@ -399,7 +406,10 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? named}`;
   const shown = is('shows the long name instead of the word') ? stop : word;
   const droppedRefusal = refused && is('drops a refused action without a word');
-  const wordShown = linked || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
+  // A text address that may not be linked is a refused one (RV-8).
+  const barred = !p.actionLink && word !== '' && address !== undefined && !linked && (!web || user);
+  const barredSaid = barred && !is('drops the word of an address it will not link');
+  const wordShown = linked || barredSaid || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
 
   const titleStop = a.href && !is('shows the title without its link') && (!titleHidden || is('keeps the link of a hidden title')) ? [titleShown] : [];
   const actionStop = (linked && !hidden) || dead ? [stop] : [];
@@ -409,7 +419,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const parts = [titleShown, ...lines, a.state ?? '', a.end ?? '', wordShown && !hidden ? shown : ''];
   if (is('puts the action before the title')) parts.unshift(parts.pop() as string);
   if (is('puts the action before the state word')) parts.splice(1, 0, parts.pop() as string);
-  const refusedNote = refused && !fallsBack && !droppedRefusal ? 'link not allowed' : '';
+  const refusedNote = (refused && !fallsBack && !droppedRefusal) || barredSaid ? 'link not allowed' : '';
   const origin = away && linked && !is('leads away without showing where') ? resolved!.origin : '';
   const text = [...parts, refusedNote, origin].filter(Boolean).join(' ');
 

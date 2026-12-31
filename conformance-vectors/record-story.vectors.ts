@@ -354,6 +354,28 @@ export const recordStorySuite: ConformanceVectorSuite = {
       attributes: { order: 'newest-first' },
       then: [{ do: 'focus', row: 'e1' }, { do: 'add', at: 'start', rows: [row('e3', { at: at('11:00', 3) })] }],
     }),
+    // RO-7: more entries at the older end, after a press for more (RL-9).
+    story('earlier-entries-shown-stand-above-in-their-order', [
+      row('e3', { at: at('11:00') }), row('e4', { at: at('12:00') }),
+    ], {
+      readings: [{ lists: [['e3', 'e4']], cuts: [{ place: 'above', end: 'older', count: 2 }] }],
+      lists: [['e1', 'e2', 'e3', 'e4']], cuts: [], entryFocused: 'e1', warned: false,
+    }, {
+      attributes: { before: '2' },
+      then: [read('lists', 'cuts'), {
+        do: 'add', at: 'start', rows: atTimes('09:00', '10:00'), attributes: { before: null }, focus: 'e1',
+      }],
+    }),
+    story('earlier-entries-shown-stand-below-in-their-order-newest-first', atTimes('12:00', '11:00'), {
+      readings: [{ lists: [['e1', 'e2']], cuts: [{ place: 'below', end: 'older', count: 5 }] }],
+      lists: [['e1', 'e2', 'e3', 'e4']], cuts: [{ place: 'below', end: 'older', count: 3 }], entryFocused: 'e3', warned: false,
+    }, {
+      attributes: { order: 'newest-first', before: '5' },
+      then: [read('lists', 'cuts'), {
+        do: 'add', at: 'end', rows: [row('e3', { at: at('10:00') }), row('e4', { at: at('09:00') })],
+        attributes: { before: '3' }, focus: 'e3',
+      }],
+    }),
 
     // RO-10: shared.
     story('words-with-markup-in-them-stay-words', [

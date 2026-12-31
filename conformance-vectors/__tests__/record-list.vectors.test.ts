@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordListSuite } from '../record-list.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { elementSamples, limits, rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
+import { limits, rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
 
 const short = (id: string) => id.replace('record-list/row/', '').replace('record-list/', '');
 const cases = recordListSuite.vectors;
@@ -30,13 +30,12 @@ const lines = contract
 describe('note lines and the action of a record list row on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(67);
+    expect(cases).toHaveLength(72);
   });
 
-  it.each(elementSamples)("a fault in the page's elements fails the cases of its line and no other: %s", (words) => {
-    const line = lines.find((one) => one.words === words);
-    expect(line?.where.length).toBeGreaterThan(0);
-    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...line!.where].sort());
+  it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
+    const named = lines.filter((line) => line.words === words).flatMap((line) => line.where);
+    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
   });
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
@@ -69,7 +68,8 @@ describe('note lines and the action of a record list row on the model', () => {
     ])('does not offer an action for a non-web scheme: %s', (address) => {
       const got = runVector(withAddress(address));
       expect(got.tabStops).toEqual([]);
-      expect(got.actionShown).toBe(false);
+      // A text address is refused and keeps the word; a link object that gives no link is no address (RL-11).
+      expect(got.actionShown).toBe(source === 'action-href');
     });
 
     it.each([
@@ -88,7 +88,7 @@ describe('note lines and the action of a record list row on the model', () => {
     ])('keeps the scheme fault limited to its witness inputs: %s', (address) => {
       const got = runVector(withAddress(address), 'blocks script addresses only');
       expect(got.tabStops).toEqual([]);
-      expect(got.actionShown).toBe(false);
+      expect(got.actionShown).toBe(source === 'action-href');
       expect(got.pressAction).toBeNull();
     });
   });
@@ -112,26 +112,13 @@ describe('note lines and the action of a record list row on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });
 
-  it.each(lines.map((line) => [line.words, line] as const))('%s breaks its keys in each case of its line', (words, line) => {
-    expect(line.where.length).toBeGreaterThan(0);
-    for (const name of line.where) {
-      const v = cases.find((one) => short(one.id) === name);
-      expect(v, name).toBeDefined();
-      const due = line.keys.filter((key) => v!.observeVia.includes(key));
-      expect(due.length, name).toBeGreaterThan(0);
-      const wrong = broken(v!, runVector(v!, words));
-      expect([name, due.filter((key) => !wrong.includes(key))]).toEqual([name, []]);
-    }
-  });
-
-  it('every key that a line names is asked by a case of that line', () => {
-    const left = lines.flatMap((line) => line.keys
-      .filter((key) => !line.where.some((name) => cases.find((v) => short(v.id) === name)?.observeVia.includes(key)))
-      .map((key) => `${line.words}: ${key}`));
-    expect(left).toEqual([]);
+  it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks exactly its keys in %s', (words, _, line) => {
+    expect(line.where).toHaveLength(1);
+    const v = cases.find((one) => short(one.id) === line.where[0])!;
+    expect(broken(v, runVector(v, words)).sort()).toEqual([...line.keys].sort());
   });
 
   it('a key that is `null` in one case has another value in some other case', () => {
