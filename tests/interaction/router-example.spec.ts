@@ -2145,6 +2145,31 @@ test.describe('two route views', () => {
     expect(await focus(page)).toBe('In the part');
   });
 
+  test('one from a second copy of the router leaves the focus to the first, which has the part', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await page.evaluate(async ([chosen, file]) => {
+      const adapter = await import(chosen);
+      const copy = await import(file); // the same file once more, under another address: a class of its own
+      adapter.register(copy, 'guard', 'asked', () => (window as any).t.wait());
+      customElements.define('copy-view', adapter.elementClass(copy));
+      const second = document.createElement('copy-view');
+      second.setAttribute('scroll', 'manual');
+      second.innerHTML = '<template route="/app/a"><h1>copy a</h1></template><template route="/app/part" route:guard="asked"><h1>side</h1></template>';
+      document.body.append(second);
+    }, ['router-adapter', `${adapter.modules.routeView}?copy`]);
+    const other = () => page.evaluate(() => document.querySelector('copy-view h1')?.textContent);
+    await poll(other).toBe('copy a');
+    await start(page, '/app/part#part');
+    await waiting(page, 1);
+    await shows(page, 'part');
+    await answer(page, 0, true);
+    await poll(other).toBe('side');
+    await settled(page);
+    await page.keyboard.press('Tab');
+    expect(await focus(page)).toBe('In the part');
+  });
+
   test('a refusal leaves both on the page shown before', async ({ page }) => {
     await open(page, '/app/a', { two: true });
     await shows(page, 'a', 'a');
@@ -2651,8 +2676,23 @@ test.describe('a change of account', () => {
   // The browser's own preparing is not started here: the page is told what the browser would tell it.
   const prepared = () => { Object.defineProperty(document, 'prerendering', { configurable: true, value: !sessionStorage.shown }); };
 
+  /**
+   * As `first`, and notes each time the content of such a page can be seen: when a step to another document begins, and
+   * once the page's modules have run. The sign-in page, and the document after the check, are shown as they come.
+   */
+  const watched = (first: string) => `() => {
+    (${first})();
+    const checked = (Object.hasOwn(document, 'prerendering') && !document.prerendering)
+      || (window.anew && performance.getEntriesByType('navigation')[0].deliveryType !== 'navigational-prefetch');
+    if (checked || location.pathname === '/login') return;
+    const note = (when) => { if (document.getElementById('field')?.checkVisibility()) sessionStorage.exposed = (sessionStorage.exposed ?? '') + when + ' '; };
+    navigation.addEventListener('navigate', () => note('navigate'));
+    document.addEventListener('DOMContentLoaded', () => note('loaded'));
+  }`;
+  const exposed = (page: Page) => page.evaluate(() => { const seen = sessionStorage.exposed ?? ''; delete sessionStorage.exposed; return seen; });
+
   test('a page that the browser prepares ahead is hidden, and loads anew when it is shown', async ({ page }) => {
-    await open(page, '/app/loaded', { first: prepared });
+    await open(page, '/app/loaded', { first: (0, eval)(watched(String(prepared))) });
     await mark(page);
     await settled(page);
     expect([await page.locator('html').isVisible(), served.get(page)!.count]).toEqual([false, 1]);
@@ -2660,6 +2700,7 @@ test.describe('a change of account', () => {
     await renewed(page);
     await shows(page, 'loaded');
     expect([await page.locator('h1').isVisible(), await path(page), served.get(page)!.count]).toEqual([true, '/app/loaded', 2]);
+    expect(await exposed(page)).toBe('');
     await page.evaluate(() => { delete sessionStorage.shown; });
   });
 
@@ -2676,22 +2717,24 @@ test.describe('a change of account', () => {
     ['a page whose document was fetched ahead', beginsWith({ deliveryType: 'navigational-prefetch' }, { deliveryType: '' })],
   ]) {
     test(`${name} loads anew too, once`, async ({ page }) => {
-      await open(page, '/app/a', { first: (0, eval)(first) });
+      await open(page, '/app/a', { first: (0, eval)(watched(first)) });
       await page.waitForFunction(() => (window as any).anew && 't' in window); // the new document
       await shows(page, 'a');
       await settled(page);
       expect([await page.locator('h1').isVisible(), served.get(page)!.count]).toEqual([true, 2]);
+      expect(await exposed(page)).toBe('');
       await page.evaluate(() => { delete sessionStorage.shown; });
     });
   }
 
   test('a page that is fetched ahead at the reload too leads to the sign-in page, and does not load for ever', async ({ page }) => {
     const always = { deliveryType: 'navigational-prefetch' };
-    await open(page, '/app/a', { first: (0, eval)(beginsWith(always, always)) });
+    await open(page, '/app/a', { first: (0, eval)(watched(beginsWith(always, always))) });
     await page.waitForFunction(() => location.pathname === '/login' && (performance.getEntriesByType('navigation')[0] as any).type === 'reload' && 't' in window);
     await shows(page, 'login');
     await settled(page);
     expect([await page.locator('h1').isVisible(), served.get(page)!.count]).toEqual([true, 4]); // each address twice
+    expect(await exposed(page)).toBe('');
     await page.evaluate(() => { delete sessionStorage.shown; });
   });
 

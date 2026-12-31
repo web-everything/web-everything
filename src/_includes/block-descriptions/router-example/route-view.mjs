@@ -49,14 +49,16 @@ function addressFrom(answer, here) {
 /** The answer of a leave guard: does the person stay? An address counts as a no to this step. */
 const isNo = (answer) => answer === false || typeof answer === 'string';
 
-/** The view that holds this element, under whatever element name it is registered. */
+/** The view that holds this element, under whatever element name it is registered, also one of another copy of this module. */
 function viewAround(element) {
   let at = element;
-  while (at && !(at instanceof RouteViewElement)) at = at.parentElement;
+  while (at && !at.constructor.isRouteView) at = at.parentElement;
   return at;
 }
 
 export class RouteViewElement extends HTMLElement {
+  static isRouteView = true; // a copy of this module has a class of its own, with the same mark
+
   #shown = null; // the page on the screen: its definition, target, history entry, state and place
   #nodes = []; // its content
   #latest = null; // the last navigation, or the last move to another part of the page shown
