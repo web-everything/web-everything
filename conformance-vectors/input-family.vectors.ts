@@ -497,6 +497,9 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('date-after-max', [day(limits), focus, enter('2027-04-16'), leave], {
       value: '2027-04-16', typed: '2027-04-16', invalid: true, text: ['24', 'March'], descriptionHas: ['24', 'March'],
     }),
+    field('date-before-min-in-a-year-before-100', [
+      day({ min: '0050-04-01' }), focus, enter('0050-03-01'), leave,
+    ], { value: '0050-03-01', typed: '0050-03-01', invalid: true, valid: false, checkPasses: false }),
     field('date-on-the-limits', [
       day(limits), focus, enter('2027-03-11'), leave, read('value', 'invalid'), focus, enter('2027-03-24'), leave,
       read('value', 'invalid'),
@@ -667,9 +670,9 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     ], { invalid: true, noText: ['Choose one'] }),
     field('select-required-words-there-in-german', [
       select({ required: true, placeholder: 'Noch nichts' }, { own: fruit, lang: 'de' }), focus,
-      read('wordsOfItsOwn'), leave,
+      read('ownWordsSeen', 'ownWordsTold'), leave,
     ], {
-      readings: [{ wordsOfItsOwn: false }], wordsOfItsOwn: true, invalid: true, noText: ['Choose one', 'missing'],
+      readings: [{ ownWordsSeen: false, ownWordsTold: false }], wordsOfItsOwn: true, invalid: true, noText: ['Choose one', 'missing'],
     }),
     field('select-required-empty-first-choice', [
       select({ required: true }, { own: [anyFruit, apple, banana] }), read('value', 'valid', 'checkPasses', 'invalid'),
@@ -1113,8 +1116,8 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       readings: [{ told: '30 percent' }], value: 70, told: '70 percent', shownValue: '70 percent',
     }),
     field('slider-words-heard-with-a-key', [worded(), focus, key('ArrowRight')], { heard: [heard(31)] }),
-    field('slider-words-heard-during-a-pull', [worded(), focus, take, move(40), move(50), letGo], {
-      heard: [heard(40), heard(50)],
+    field('slider-words-heard-during-a-pull', [worded(), focus, take, move(40), read('told'), move(50), letGo], {
+      heard: [heard(40), heard(50)], readings: [{ told: '40 percent' }],
     }),
     field('slider-same-function-asked-anew', [
       worded({}, { made: { before: '', add: 0, after: ' percent', noted: true } }), read('told'),
@@ -1439,7 +1442,7 @@ export const inputFamilySuite: ConformanceVectorSuite = {
 
     // IN-5: a check by the page that isn't meant to be reported
     field('check-by-the-page-shows-nothing', [text({ required: true }), checkForm], {
-      formChecks: [false], invalid: false, announced: [], wordsOfItsOwn: false,
+      formChecks: [false], invalid: false, announced: [], ownWordsSeen: false, ownWordsTold: false,
     }),
     field('select-check-by-the-page-shows-nothing', [select({ required: true, placeholder: pick }), checkForm], {
       formChecks: [false], invalid: false, noText: ['Choose one'], notSaid: ['Choose one'], announced: [], shown: pick,
@@ -1479,10 +1482,10 @@ export const inputFamilySuite: ConformanceVectorSuite = {
 
     // IN-5: the other fields at a check by the page
     field('date-check-by-the-page-shows-nothing', [day({ required: true }), checkForm], {
-      formChecks: [false], invalid: false, announced: [], wordsOfItsOwn: false,
+      formChecks: [false], invalid: false, announced: [], ownWordsSeen: false, ownWordsTold: false,
     }),
     field('area-check-by-the-page-shows-nothing', [area({ required: true }), checkForm], {
-      formChecks: [false], invalid: false, announced: [], wordsOfItsOwn: false,
+      formChecks: [false], invalid: false, announced: [], ownWordsSeen: false, ownWordsTold: false,
     }),
 
     // DT-1: the settings on the time field and on the date and time field
