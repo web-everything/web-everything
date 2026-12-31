@@ -265,6 +265,10 @@ export const appShellSuite: ConformanceVectorSuite = {
     frame('the-focus-is-not-under-the-header', [render(), scrollPage, focusOn('upper')], {
       focused: 'upper', underHeader: false, headerStays: true,
     }),
+    // The page's own padding is lower than the header, so it does not keep the focus in sight by itself.
+    frame('the-focus-is-not-under-the-header-with-a-padding-of-the-page', [
+      render({}, { scrollPadding: '12px' }), scrollPage, focusOn('upper'),
+    ], { focused: 'upper', underHeader: false, headerStays: true }),
     frame('a-link-target-is-not-under-the-header', [render(), press('to-part')], {
       underHeader: false, headerStays: true,
     }),
@@ -272,9 +276,9 @@ export const appShellSuite: ConformanceVectorSuite = {
       focused: 'upper', underHeader: false, headerStays: true,
     }),
     frame('the-page-gets-its-scroll-padding-back', [
-      render({}, { partLater: true, scrollPadding: '12px' }), read('rootPadding'), addPart, read('headerStays'),
-      removePart,
-    ], { readings: [{ rootPadding: 'page' }, { headerStays: true }], rootPadding: 'page' }),
+      render({}, { partLater: true, scrollPadding: '12px' }), read('rootPadding'), addPart, scrollPage,
+      focusOn('upper'), read('headerStays', 'underHeader'), removePart,
+    ], { readings: [{ rootPadding: 'page' }, { headerStays: true, underHeader: false }], rootPadding: 'page' }),
     frame('no-scroll-padding-is-left-behind', [render(), read('headerStays'), removePart], {
       readings: [{ headerStays: true }], rootPadding: 'none',
     }),

@@ -495,7 +495,6 @@ The case names are short for `relative-time/time/<name>`.
 | stands still at a from that is no moment | `with-a-from-that-is-no-moment-the-words-move-on` | `seen` |
 | stands still for good once from was set | `from-taken-away-and-time-goes-on` | `seen` |
 | has no properties for its attributes | `the-properties-are-the-attributes` | `properties` |
-| does not write the attribute at a property set | `a-property-that-is-set-counts` | `readings` `attributes` |
 | takes a time that does not exist | `a-time-that-does-not-exist-is-no-moment` | `seen` `moment` `warned` |
 | takes a time that does not exist | `a-from-at-a-time-that-does-not-exist` | `seen` `warned` |
 | drops the words inside at no moment | `a-time-that-does-not-exist-is-no-moment` | `seen` |
@@ -505,8 +504,10 @@ The case names are short for `relative-time/time/<name>`.
 | does not read from | `a-from-at-a-time-that-does-not-exist` | `warned` |
 | says not known when from is no moment | `a-from-at-a-time-that-does-not-exist` | `seen` |
 | does not tell of a wrong from | `a-from-at-a-time-that-does-not-exist` | `warned` |
-| ignores a property that is set | `a-property-that-is-set-counts` | `readings` `seen` `attributes` |
-| keeps the attribute at a property set to false | `a-property-that-is-set-counts` | `readings` `attributes` |
+| ignores a property that is set | `a-property-that-is-set-counts` | `readings` `seen` |
+| does not write the attribute at a property set | `a-property-that-is-set-is-written-to-its-attribute` | `readings` `attributes` |
+| ignores a property that is set | `a-property-that-is-set-is-written-to-its-attribute` | `readings` `attributes` |
+| keeps the attribute at a property set to false | `a-property-that-is-set-is-written-to-its-attribute` | `readings` `attributes` |
 
 ## Running them against an implementation
 
@@ -526,4 +527,4 @@ imports `relativeTimeSuite` from `@webeverything/conformance-vectors`.
 | RE-6 | `with-from-the-words-count-from-it` `with-from-the-words-stand-still` `from-taken-away` `past-with-a-moment-a-little-ahead` `past-with-a-moment-far-ahead` `past-counts-what-has-been` `a-moment-ahead-that-past-has-reached` `a-from-that-is-no-moment` `a-from-at-a-time-that-does-not-exist` `the-day-and-the-year-are-counted-from-from` `with-a-from-that-is-no-moment-the-words-move-on` `from-taken-away-and-time-goes-on` | none |
 | RE-7 | `without-script-the-words-inside-are-seen` | a time with nothing inside and no script: the page has put nothing there |
 | RE-8 | `a-length-in-each-unit` `a-length-past-thirty-days-goes-on-in-days` `a-length-under-a-minute` `a-length-to-a-moment-ahead` `a-length-with-past-and-a-moment-ahead` `a-length-with-from-stands-still` `a-length-moves-on` `a-length-with-full` `length-taken-away` `a-length-in-german` | whether the German words for under a minute are right German: a person reads them |
-| Properties | `the-properties-are-the-attributes` `a-property-that-is-set-counts` | what a property gives where its attribute is absent: the page says no value for it |
+| Properties | `the-properties-are-the-attributes` `a-property-that-is-set-counts` `a-property-that-is-set-is-written-to-its-attribute` | what a property gives where its attribute is absent: the page says no value for it |

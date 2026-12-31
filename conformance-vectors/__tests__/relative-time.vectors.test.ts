@@ -109,7 +109,7 @@ describe('the relative time on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(relativeTimeSuite)).not.toThrow();
     expect(conformanceSuites).toContain(relativeTimeSuite);
-    expect(cases).toHaveLength(87);
+    expect(cases).toHaveLength(88);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
