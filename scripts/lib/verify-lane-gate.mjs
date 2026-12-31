@@ -116,7 +116,9 @@ function policyGit(args, cwd) {
 export function captureVerifierIdentity({ root = TOOLING_ROOT, runGit = policyGit } = {}) {
   try {
     const sha = runGit(['rev-parse', 'HEAD'], root);
-    const scriptsClean = runGit(['-c', 'core.fileMode=true', 'status', '--porcelain', '--untracked-files=all', '--', 'scripts/'], root) === ''
+    // With a nested repository a status does not list all there is, so it cannot say "clean".
+    const scriptsClean = !holdsUnlistedFiles(() => checkoutTop(root))
+      && runGit(['-c', 'core.fileMode=true', 'status', '--porcelain', '--untracked-files=all', '--', 'scripts/'], root) === ''
       && !runGit(['ls-files', '-v', '--', 'scripts/'], root).split('\n').some(line => /^[a-zS] /.test(line));
     return Object.freeze({ sha: /^[0-9a-f]{40}$/.test(sha) ? sha : null, scriptsClean });
   } catch { return Object.freeze({ sha: null, scriptsClean: false }); }
@@ -150,6 +152,8 @@ export function aliasPolicyInputs({ root = TOOLING_ROOT, aliasPaths = Object.val
       const aliasRoot = join(root, path);
       const rel = relative(root, aliasRoot);
       if (rel !== '..' && !rel.startsWith(`..${sep}`)) continue;
+      // A sibling that holds a nested repository may have changes its status does not list: no policy key then.
+      if (holdsUnlistedFiles(() => checkoutTop(aliasRoot))) return null;
       const sha = runGit(['rev-parse', 'HEAD'], aliasRoot);
       if (!/^[0-9a-f]{40}$/.test(sha)
         || runGit(['-c', 'core.fileMode=true', 'status', '--porcelain', '--untracked-files=all'], aliasRoot) !== ''
@@ -856,6 +860,14 @@ export function capExplicitRelatedGate({ gate, uncapped = false, runGit, readRep
   if (shards) { selection.shards = shards; vitestCmd = shardWrap(vitestCmd, shards, settings); }
   return { command: vitestCmd + (tail ? ` ${tail}` : ''), selection,
     notice: `explicit related gate capped (${targets.length} → ${selection.tests.length} tests)` };
+}
+
+/** The checkout that `dir` is in: the nearest folder upwards that has a `.git`, or '' when there is none. */
+function checkoutTop(dir) {
+  for (let at = dir; ; at = dirname(at)) {
+    try { lstatSync(join(at, '.git')); return at; } catch { /* not this folder */ }
+    if (dirname(at) === at) return '';
+  }
 }
 
 /**

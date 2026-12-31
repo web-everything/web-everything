@@ -56,7 +56,7 @@ import { PR_BASE_MERGE_TARGET, recordBorrowOutcome, recordRoutedOutcome, consecu
 import { appendFixLoopRow, isInfraFixRunOutcome, FIX_RUN_OUTCOME } from '../conveyor/fix-loop-ledger.mjs';
 import { learningCauseFor } from '../conveyor/fix-learning-cause.mjs';
 import { collapseRollupToLatestPerName, isFailedCheckRow } from '../lib/rollup-collapse.mjs';
-import { riskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneGitConfigArgs, laneGitHardeningEnv } from '../lib/lane-git-hardening.mjs';
+import { riskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneGitConfigArgs, laneGitHardeningEnv, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, renewedLease } from '../lib/lane-lease.mjs';
 import { cascadePolicy } from '../lib/policy-cascade.mjs';
 import { openOperatorSendBacks, isFixEvidence } from '../lib/operator-send-backs.mjs';
@@ -648,7 +648,11 @@ export function inspectLaneHead({ lanePath, prHead, holder, run = sh, readLease 
   const config = run('git', [...LANE_CONFIG_LIST_ARGS], opts);
   if (riskyLaneConfig(config).length) throw new LauncherError('unsafe lane git config; refusing lane head inspection');
   const laneHead = run('git', [...HARDENED_GIT_ARGS, 'rev-parse', '--verify', 'HEAD'], opts).trim();
-  const clean = !run('git', [...HARDENED_GIT_ARGS, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], opts).trim();
+  // A status does not go into a nested repository, so the lane is not called clean with one there, nor when its index
+  // cannot be read for one. A clone git itself cannot read is left to the status below, which then fails.
+  const nested = existsSync(lanePath) ? nestedRepositoryState(lanePath, process.env) : null;
+  const clean = nested !== 'nested' && nested !== 'unreadable'
+    && !run('git', [...HARDENED_GIT_ARGS, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], opts).trim();
   const lease = readLease(lanePath);
   return { laneHead, prHead, holder: holder || null, lease, clean,
     ...laneHeadCheck({ laneHead, prHead, lease, holder, clean }) };

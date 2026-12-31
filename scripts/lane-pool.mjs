@@ -2801,6 +2801,25 @@ const PROGRAM_SETTING = 'a filter or hook setting could not be removed, or one t
 const OTHER_ORIGIN = 'the pool\'s origin address and fetch lines cannot be written into the lane';
 const FOREIGN_GIT_DIR = 'its .git is not a folder of its own';
 
+/** The first thing in the git folder `own` that leads out of it, or null: a link, or a folder that can be entered but not listed.
+ *  Git writes through a link inside just as well. Refs and their logs are looked at whole, the rest two levels deep. A folder
+ *  that cannot be entered leads nowhere: git cannot write through it either, and the checks of the refs name it. */
+function leadsOut(own) {
+  const enters = (folder) => { try { accessSync(folder, fsConstants.X_OK); return true; } catch { return folder === own; } };
+  const first = (folder, levels) => {
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch (e) { return e?.code !== 'ENOENT' && enters(folder) ? { path: folder, link: false } : null; }
+    for (const entry of entries) {
+      const path = join(folder, entry.name);
+      if (entry.isSymbolicLink()) return { path, link: true };
+      const found = entry.isDirectory() && levels > 1 ? first(path, ['refs', 'logs'].includes(entry.name) ? Infinity : levels - 1) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  return first(own, 2);
+}
+
 /** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and it, its `.git`, or a link inside that,
  *  leads to another repository. A daemon's rebuild candidate (`.candidate-…`) is a linked worktree by design, and never a lane. */
 export function foreignGitDir(dir) {
@@ -2812,17 +2831,7 @@ export function foreignGitDir(dir) {
   const git = stat(own);
   if (git === null) return false;
   if (!git.isDirectory?.() || stat(join(own, 'commondir')) !== null) return true;
-  // Git writes through a link inside just as well. Refs and their logs are looked at whole, the rest two levels deep.
-  // A folder that can be entered but not listed counts as foreign. One that cannot be entered leads nowhere: git cannot
-  // write through it either, and the checks of the refs name it.
-  const enters = (folder) => { try { accessSync(folder, fsConstants.X_OK); return true; } catch { return folder === own; } };
-  const linked = (folder, levels) => {
-    let entries;
-    try { entries = readdirSync(folder, { withFileTypes: true }); } catch (e) { return e?.code !== 'ENOENT' && enters(folder); }
-    return entries.some((entry) => entry.isSymbolicLink() || (entry.isDirectory() && levels > 1
-      && linked(join(folder, entry.name), ['refs', 'logs'].includes(entry.name) ? Infinity : levels - 1)));
-  };
-  return linked(own, 2);
+  return leadsOut(own) !== null;
 }
 
 function refuseForeignGitDir(dir) {
@@ -4259,6 +4268,12 @@ function releaseGitDirRedirect(dir) {
     real = realpathSync(own);
   } catch { return 'lane .git is unreadable; inspect it manually'; }
   if (present(join(own, 'commondir'))) return 'lane .git/commondir redirects refs and objects to another repository; remove it';
+  // Named here: no git call runs in such a lane, so the read below could not say what is wrong.
+  const found = leadsOut(own);
+  if (found) {
+    const name = relative(dir, found.path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' '); // the lane chose the name
+    return `${name} ${found.link ? 'is a filesystem symlink' : 'cannot be read'}; inspect it manually`;
+  }
   const dirs = releaseEvidenceGit(['rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'], dir);
   const lines = dirs === null ? [] : dirs.split('\n');
   const ownsPath = path => { try { return realpathSync(path) === real; } catch { return false; } };
@@ -5516,12 +5531,13 @@ function cmdRemove(repo) {
     const state = nestedRepositoryState(laneDir(repo, n), LANE_GIT_ENV);
     const gone = existsSync(join(laneDir(repo, n), '.git', 'HEAD')) && !existsSync(join(laneDir(repo, n), '.git', 'index'));
     let nested = nestedRepositoryReason(state) ?? (state === 'broken' || gone ? 'its index is damaged or missing' : null);
-    // Nor one with a repository that its index does not hold. A linked worktree (`.git` is a file) has its commits in
-    // the lane's own git folder, and a reserved lane is only here when its whole contents were given up by name.
+    // Nor one with a repository that its index does not hold. A worktree of this lane's own has its commits in the
+    // lane's own git folder, and a reserved lane is only here when its whole contents were given up by name.
     if (!nested && !isReservedLease(leases.get(n))) {
       try {
-        const own = findRepositories(laneDir(repo, n)).find((folder) => !lstatSync(join(folder, '.git'), { throwIfNoEntry: false })?.isFile());
-        if (own) nested = `it holds another repository (${relative(laneDir(repo, n), own)})`;
+        const root = realpathSync(laneDir(repo, n));
+        const own = findRepositories(root).find((folder) => !leadsToOwnRecord(root, folder));
+        if (own) nested = `it holds another repository (${relative(root, own)})`;
       } catch (error) { nested = `it cannot be searched for repositories (${error.message})`; }
     }
     // Nor one whose own settings put its work tree elsewhere, or cannot be read.
@@ -5941,6 +5957,20 @@ function stoppedOperation(dir) {
 }
 
 const WORKTREE_WORK = 'a linked worktree holds changes of its own';
+
+/** Is `folder` a worktree of the lane at `root` as it was registered: its `.git` a file that leads to a record of the
+ *  lane, and that record back to it? Anything else there is a repository of its own. */
+function leadsToOwnRecord(root, folder) {
+  const text = (path) => {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > 65536) throw new Error('not a small file');
+    return readFileSync(path, 'utf8').replace(/^gitdir:/, '').trim();
+  };
+  try {
+    const record = realpathSync(resolve(folder, text(join(folder, '.git'))));
+    return dirname(record) === join(root, '.git', 'worktrees') && realpathSync(resolve(record, text(join(record, 'gitdir')))) === join(folder, '.git');
+  } catch { return false; }
+}
 
 /** Does the linked worktree at `path` hold anything of its own? An unreadable answer counts. */
 export function worktreeHoldsWork(path) {

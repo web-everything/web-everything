@@ -1,17 +1,17 @@
 import { beforeEach, afterEach, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, statSync, realpathSync, symlinkSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, statSync, realpathSync, symlinkSync, rmSync, readdirSync, lstatSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadVerifySettingsFile, resolveVerifySettings } from '../lib/verify-settings.mjs';
 import { createHash } from 'node:crypto';
 import { resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname, basename, relative, sep } from 'node:path';
+import { join, dirname, basename, relative, sep, isAbsolute } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import * as gate from '../lib/verify-lane-gate.mjs';
 import * as land from '../pr-land.mjs';
 import { shouldRecordGreen, repoSlugFromRemote } from '../lib/lane-verify.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 import { isAllowlistedLitterPath } from '../lib/lane-litter.mjs';
 
 // Unknown WE_* names enter the digest automatically; only exact exceptions need review.
@@ -297,7 +297,12 @@ const policyEnd = policySource.indexOf('/**\n * PR 7008', policyStart);
 function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = resolveBuildPolicy, initialize = true } = {}) {
   expect(policyStart).toBeGreaterThan(-1);
   expect(policyEnd).toBeGreaterThan(policyStart);
-  const functions = policySource.slice(policyStart, policyEnd).replace(/\bexport /g, '').replaceAll('import.meta.url', 'moduleUrl');
+  // The nested-repository question the policy functions ask lives further down the same file.
+  const askStart = policySource.indexOf('function checkoutTop(');
+  const askEnd = policySource.indexOf('/**', policySource.indexOf('function holdsUnlistedFiles('));
+  expect(askStart).toBeGreaterThan(-1);
+  expect(askEnd).toBeGreaterThan(askStart);
+  const functions = `${policySource.slice(policyStart, policyEnd)}\n${policySource.slice(askStart, askEnd)}`.replace(/\bexport /g, '').replaceAll('import.meta.url', 'moduleUrl');
   return runInNewContext(`${functions}\n${initialize ? 'initializeVerifierIdentity();' : ''}\n({verifyPolicyInputs, verifyPolicyKey, initializeVerifierIdentity});`, {
     // Resolve startup identity and sibling aliases exclusively inside the temporary fixture.
     moduleUrl: pathToFileURL(join(laneA, 'scripts/lib/verify-lane-gate.mjs')).href,
@@ -305,6 +310,7 @@ function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = r
     SIBLING_PATHS: { plugs: '../frontierui/plugs', webtheme: '../frontierui/webtheme' },
     execFileSync: (_command, args, options) => runGit(args, options.cwd),
     defaultFileConfig: loadVerifySettingsFile(), resolveVerifySettings, SELECTION_FLAG: 'WE_DIFF_TEST_SELECTION',
+    lstatSync, isAbsolute, nestedRepositoryState,
     process: { env: {} },
   });
 }

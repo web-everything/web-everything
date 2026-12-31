@@ -7,7 +7,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { laneReadArgs, laneGitHardeningEnv, namesLanePrograms, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
+import { laneReadArgs, laneGitHardeningEnv, namesLanePrograms, nestedRepositoryState, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { lanesNeedingDecision, whoisForLane } from '../lane-whois.mjs';
 import { planSalvageCandidates, reclaimFinishedLanes } from '../conveyor/lane-pool-health-watch.mjs';
 import { withGhStub } from './fixtures/shared-git-fixture.mjs';
@@ -54,6 +54,49 @@ describe('settings that do not belong in a lane', () => {
   it.each(['remote.upstream.url', 'remote.upstream.fetch', 'remote.my.fork.url', 'branch.main.remote', 'user.email',
     'remote.origin.url'])('%s does not', (key) => {
     expect(namesLanePrograms(listed(key))).toBe(false);
+  });
+});
+
+describe('settings with which git refuses more', () => {
+  const kept = [['fetch.fsckObjects', 'true'], ['transfer.fsckObjects', 'yes'], ['receive.fsckObjects', 'on'], ['core.protectHFS', '1'],
+    ['core.protectNTFS', 'true'], ['push.default', 'nothing'], ['receive.denyNonFastForwards', 'true'], ['receive.denyDeletes', 'true'],
+    ['core.safecrlf', 'true'], ['merge.verifySignatures', 'true'], ['pull.ff', 'only'], ['merge.ff', 'only'], ['fsck.badDate', 'error'],
+    ['fetch.fsck.badDate', 'error'], ['receive.fsck.badDate', 'error'], ['receive.denyCurrentBranch', 'refuse'],
+    ['receive.denyDeleteCurrent', 'refuse'], ['apply.whitespace', 'error'],
+    ['receive.maxInputSize', '20m'], ['transfer.credentialsInUrl', 'die'], ['core.checkRoundtripEncoding', 'SHIFT-JIS, EUC-JP']];
+  const lane = () => {
+    const dir = join(base, 'lane');
+    git(['init', '--quiet', '--initial-branch=main', dir], base);
+    return dir;
+  };
+  const valuesOf = (dir, key) => spawnSync('git', ['config', '--local', '--get-all', key], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+  const listing = (dir) => git(['config', '--show-scope', '--includes', '--null', '--list'], dir);
+  it.each(kept)('%s = %s stays in the lane', (key, value) => {
+    const dir = lane();
+    git(['config', key, value], dir);
+    expect(namesLanePrograms(listing(dir))).toBe(false);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(valuesOf(dir, key)).toBe(value);
+  });
+  it.each([...kept.map(([key]) => [key, { 'push.default': 'current', 'apply.whitespace': 'nowarn', 'receive.maxInputSize': '0', 'transfer.credentialsInUrl': 'allow',
+    'core.checkRoundtripEncoding': 'EUC-JP' }[key] ?? (/fsck\./.test(key) ? 'ignore' : 'false')]),
+    ['fetch.fsck.skipList', 'error'], ['core.safecrlf', 'warn']])('%s = %s goes', (key, value) => {
+    const dir = lane();
+    git(['config', key, value], dir);
+    expect(namesLanePrograms(listing(dir))).toBe(true);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(valuesOf(dir, key)).toBe('');
+  });
+  it('the last value of a key decides, as it does for git; a key without a value is switched on', () => {
+    const dir = lane();
+    for (const value of ['false', 'true']) git(['config', '--add', 'fetch.fsckObjects', value], dir);
+    writeFileSync(join(dir, '.git', 'config'), `${readFileSync(join(dir, '.git', 'config'), 'utf8')}[transfer]\n\tfsckObjects\n`);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(git(['config', '--type=bool', 'fetch.fsckObjects'], dir)).toBe('true');
+    expect(git(['config', '--type=bool', 'transfer.fsckObjects'], dir)).toBe('true');
+    git(['config', '--add', 'fetch.fsckObjects', 'false'], dir);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(valuesOf(dir, 'fetch.fsckObjects')).toBe('');
   });
 });
 

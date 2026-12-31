@@ -5,8 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
-const guardSource = (root) => readFileSync(join(root, 'scripts/lane-pool.mjs'), 'utf8')
-  .match(/function foreignGitDir\([^]*?\n\}/)?.[0];
+// The guard together with the helper it asks, so both run as they stand in the tool.
+const guardSource = (root) => {
+  const tool = readFileSync(join(root, 'scripts/lane-pool.mjs'), 'utf8');
+  const [guard, helper = ''] = ['foreignGitDir', 'leadsOut'].map((name) => tool.match(new RegExp(`function ${name}\\([^]*?\\n\\}`))?.[0]);
+  return guard && `(() => { ${helper}\nreturn ${guard}; })()`;
+};
 
 export default {
   id: 'pool-clone-foreign-git-dir',

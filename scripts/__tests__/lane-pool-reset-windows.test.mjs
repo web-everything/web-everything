@@ -44,7 +44,7 @@ beforeEach(() => {
 afterEach(() => { rmSync(base, { recursive: true, force: true }); });
 
 describe('a remembered origin ref that changes after the reclaim fetch', () => {
-  it('keeps HEAD and files when origin/main moves after the first fetch ancestry check', () => {
+  it.each([['reclaim', []], ['reclaim --salvage', ['--salvage']]])('%s keeps HEAD and files when origin/main moves after the first fetch ancestry check', (_name, more) => {
     const dir = lane();
     const head = git(['rev-parse', 'HEAD'], dir);
     writeFileSync(join(dir, 'file.txt'), 'not fetched\n');
@@ -56,17 +56,20 @@ describe('a remembered origin ref that changes after the reclaim fetch', () => {
     git(['push', '--quiet', 'origin', 'main'], referenceDir);
     const fetched = join(base, 'fetched');
     const moved = join(base, 'moved');
+    // Only a lane with something to save takes the salvage path.
+    if (more.length) writeFileSync(join(dir, 'unsaved.txt'), 'work\n');
     // Return the first check's real successful result, then change the ref before reclaim's final check.
     stub(`case " $* " in
 *" fetch "*" --refmap= "*) "${real}" "$@"; code=$?; if [ "$(pwd -P)" = '${dir}' ] && [ "$code" -eq 0 ]; then : > '${fetched}'; fi; exit $code;;
 *" merge-base --is-ancestor refs/remotes/origin/main FETCH_HEAD "*) "${real}" "$@"; code=$?; if [ "$(pwd -P)" = '${dir}' ] && [ -e '${fetched}' ] && [ ! -e '${moved}' ] && [ "$code" -eq 0 ]; then "${real}" update-ref refs/remotes/origin/main '${notFetched}'; : > '${moved}'; fi; exit $code;;
 esac`);
-    const r = runPool(['reclaim', '--lane=2', '--json']);
+    const r = runPool(['reclaim', '--lane=2', '--json', ...more]);
     expect(r.code, r.err + r.out).toBe(0);
     expect(existsSync(moved), r.err + r.out).toBe(true);
     expect(git(['rev-parse', 'refs/remotes/origin/main'], dir)).toBe(notFetched);
     expect(git(['rev-parse', 'HEAD'], dir), r.err + r.out).toBe(head);
     expect(readFileSync(join(dir, 'file.txt'), 'utf8')).toBe('v1\n');
+    if (more.length) expect(readFileSync(join(dir, 'unsaved.txt'), 'utf8')).toBe('work\n');
     expect(r.out).toContain('"kept": true');
     expect(r.out).toContain("origin/main is not what this fetch brought from the pool's origin");
   });

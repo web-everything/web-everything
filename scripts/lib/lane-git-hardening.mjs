@@ -546,12 +546,27 @@ function ownSettings(listOutput) {
   for (let i = 0; i + 1 < parts.length; i += 2) {
     if (parts[i] !== 'local' && parts[i] !== 'worktree') continue;
     const cut = parts[i + 1].indexOf('\n');
-    found.push({ scope: parts[i], key: cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut), value: cut < 0 ? '' : parts[i + 1].slice(cut + 1) });
+    found.push({ scope: parts[i], key: cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut), value: cut < 0 ? '' : parts[i + 1].slice(cut + 1), bare: cut < 0 });
   }
   return found;
 }
 
-const isForeign = ({ key }) => !LANE_OWN_KEY_RE.test(key) && !LANE_HIDING_KEY_RE.test(key);
+/** Settings with which git refuses more than it does by itself, switched on. A lane keeps them. */
+const STRICTER_SWITCH_RE = /^((fetch|transfer|receive)\.fsckobjects|core\.protect(hfs|ntfs)|receive\.deny(nonfastforwards|deletes)|core\.safecrlf|merge\.verifysignatures)$/i;
+/** The same for settings that take a word: the word with which git refuses. */
+const STRICTER_WORDS = [[/^push\.default$/i, /^nothing$/], [/^(pull|merge)\.ff$/i, /^only$/], [/^((fetch|receive)\.)?fsck\.(?!skiplist$)[^.]+$/i, /^error$/i],
+  [/^receive\.deny(currentbranch|deletecurrent)$/i, /^(refuse|true|yes|on|1)$/i], [/^apply\.whitespace$/i, /^error(-all)?$/],
+  [/^receive\.maxinputsize$/i, /^[1-9]\d*[kmg]?$/i], [/^transfer\.credentialsinurl$/i, /^die$/], [/^core\.checkroundtripencoding$/i, /(^|[\s,])shift-jis($|[\s,])/i]];
+const isStricter = ({ key, value, bare }) => (STRICTER_SWITCH_RE.test(key) && (bare || /^(true|yes|on|[1-9]\d*)$/i.test(value)))
+  || STRICTER_WORDS.some(([name, word]) => name.test(key) && word.test(value));
+
+/** The keys of a listing that do not belong in a lane's own settings. Git takes the last value of a key, so that one
+ *  tells whether a key makes it stricter. */
+function foreignKeys(listOutput) {
+  const last = new Map(ownSettings(listOutput).map((setting) => [setting.key, setting]));
+  return new Set([...last.values()].filter((setting) => !LANE_OWN_KEY_RE.test(setting.key) && !LANE_HIDING_KEY_RE.test(setting.key)
+    && !isStricter(setting)).map(({ key }) => key));
+}
 
 /** A format of the refs that names a place, or that git does not write itself, can put them in another repository. */
 const isForeignRefStore = ({ key, value }) => /^extensions\.refstorage$/i.test(key) && !/^(files|reftable)$/.test(value);
@@ -560,7 +575,7 @@ const isForeignRefStore = ({ key, value }) => /^extensions\.refstorage$/i.test(k
  *  that does not belong in a lane's own settings? Pure. */
 export function namesLanePrograms(listOutput) {
   return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => FETCH_STEERING_KEY_RE.test(key))
-    || ownSettings(listOutput).some((setting) => isForeign(setting) || isForeignRefStore(setting));
+    || foreignKeys(listOutput).size > 0 || ownSettings(listOutput).some(isForeignRefStore);
 }
 
 /** An address in a form two spellings of one repository share. Only on github.com are the https, ssh and
@@ -578,31 +593,47 @@ function repositoryOf(url, base) {
     const github = host.toLowerCase() === 'github.com' && (!web || /^(https|ssh)$/i.test(web[1]));
     return github ? `github.com/${path.replace(/\.git$/i, '')}` : `only ${text}`;
   }
-  // With a host or a `%`, git reads a `file://` address its own way, so it matches only itself.
-  if (/^file:\/\/(?!\/[^%]*$)/i.test(text)) return text;
-  const path = resolve(base, text.replace(/^file:\/\//i, ''));
-  try { return realpathSync(path); } catch { return path; }
+  // With a host or a `%`, git reads a `file://` address its own way, so it matches only itself. So does `~`.
+  if (/^file:\/\/(?!\/[^%]*$)/i.test(text) || text.startsWith('~')) return text;
+  const local = text.replace(/^file:\/\//i, '');
+  // As the system reads it, which is how git does: `..` after a link goes on from where the link leads.
+  const path = isAbsolute(local) ? local : `${base}/${local}`;
+  try { return realpathSync.native(path); } catch { return path; }
 }
 
-/** `url` as git will use it: the account's `insteadOf` rewrites applied, in a neutral folder and with no transfer. */
+/** A git read in a neutral folder, in the environment of the fetch itself, so the same global settings are read. */
+const neutralGit = (args) => execFileSync('git', laneReadArgs(args), {
+  cwd: tmpdir(), env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, maxBuffer: 1024 * 1024,
+});
+
+/** `url` as git will use it: the account's `insteadOf` rewrites applied, with no transfer. null when git does not say. */
 function rewritten(url) {
-  try {
-    return execFileSync('git', ['ls-remote', '--get-url', '--', url], {
-      // The environment of the fetch itself, so the same global settings are read.
-      cwd: tmpdir(), env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, maxBuffer: 1024 * 1024,
-    }).replace(/\n$/, '') || url;
-  } catch { return url; }
+  try { return neutralGit(['ls-remote', '--get-url', '--', url]).replace(/\n$/, '') || url; } catch { return null; }
 }
 
-/** Does `url`, set in the lane at `dir`, name another repository than the pool's `origin`? */
-function otherRepository(url, { dir, origin }) {
-  // A path in a lane is relative to the lane; one the caller gave is relative to the caller.
-  if (repositoryOf(url, dir) === repositoryOf(origin, process.cwd())) return false;
-  const pool = rewritten(origin);
-  // A rewrite may give a relative path, which the clone reads from the caller and a fetch from the lane.
-  const bases = pool === origin ? [process.cwd()] : [process.cwd(), dir];
-  const own = repositoryOf(rewritten(url), dir);
-  return !bases.some((base) => own === repositoryOf(pool, base));
+/** Does a setting of the account rewrite addresses? git ends with 1 when none does; any other failure counts as yes. */
+function accountRewrites() {
+  try { neutralGit(['config', '--get-regexp', '^url\\..*\\.insteadof$']); return true; } catch (e) { return e?.status !== 1; }
+}
+
+/** What the pool's `origin` stands for: `address` is written into a lane, `target` is what git reaches with it. This
+ *  is the one place a relative path of the pool's is resolved, also one that an `insteadOf` rewrite gives: from the
+ *  caller's folder, as the clone reads it, and written out in full. null when git does not say. */
+function poolOrigin(origin) {
+  const effective = rewritten(origin);
+  if (effective === null) return null;
+  if (/^[^/]*:/.test(effective) || isAbsolute(effective)) return { address: origin, target: effective };
+  const path = repositoryOf(effective, process.cwd());
+  return { address: path, target: path };
+}
+
+/** Does a fetch of `url`, set in the lane at `dir`, reach another repository than the pool's `origin`? A fetch reads a
+ *  relative path from the lane, the pool's own is read from the caller's folder. `rewrites` says that a setting rewrites
+ *  addresses; without one, both are read as written. */
+function otherRepository(url, { dir, origin, rewrites }) {
+  const own = rewrites ? rewritten(url) : url;
+  const pool = rewrites ? poolOrigin(origin)?.target : origin;
+  return own === null || pool === undefined || repositoryOf(own, dir) !== repositoryOf(pool, process.cwd());
 }
 
 /**
@@ -616,16 +647,16 @@ export function originDrift(listOutput, { dir, origin, fetchLines }) {
   const values = (name) => settings.filter(({ key }) => key === name).map(({ value }) => value);
   const urls = values('remote.origin.url');
   const lines = values('remote.origin.fetch');
+  const rewrites = urls.length > 0 && accountRewrites();
   return {
-    address: !urls.length || urls.some((url) => otherRepository(url, { dir, origin })),
+    address: !urls.length || urls.some((url) => otherRepository(url, { dir, origin, rewrites })),
     mapping: lines.length !== fetchLines.length || !fetchLines.every((line) => lines.includes(line)),
   };
 }
 
 /** The address to write into a lane for the pool's `origin`: as a clone of the pool would have it. */
 export function poolAddress(origin) {
-  const effective = rewritten(origin);
-  return /^[^/]*:/.test(effective) || isAbsolute(effective) ? origin : resolve(effective);
+  return poolOrigin(origin)?.address ?? origin;
 }
 
 /**
@@ -666,11 +697,11 @@ export function scrubRiskyLaneConfig(dir, {
     const output = String(run([...LANE_CONFIG_LIST_ARGS], opts));
     onConfig(output);
     const parts = output.split('\0');
-    const sections = new Set();
+    const sections = new Set(), foreign = strict ? foreignKeys(output) : new Set();
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const scope = parts[i], entry = parts[i + 1];
       const [risky] = riskyLaneConfig(`${scope}\0${entry}\0`);
-      const [other] = strict ? ownSettings(`${scope}\0${entry}\0`).filter(isForeign) : [];
+      const [other] = ownSettings(`${scope}\0${entry}\0`).filter(({ key: name }) => foreign.has(name));
       const key = risky ?? other?.key;
       if (!key) continue;
       let remote = /^remote\.(.+)\.[^.]+$/is.exec(key);
