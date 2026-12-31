@@ -82,7 +82,6 @@ export const LOGIN_LINES_ALLOWED = Object.freeze({
   'scripts/merge-gate-check.mjs': [1, `${OTHER} (requires account number and type; never grants trust)`],
   'scripts/operations/extend-rounds-io.mjs': [1, OWN],
   'scripts/operations/extend-rounds.mjs': [1, CLAIM],
-  'scripts/operations/graduate-chain.mjs': [2, SAME],
   'scripts/operations/host-credential-cutover.mjs': [5, OWN],
   'scripts/operations/label-swap-reconcile.mjs': [1, OTHER],
   'scripts/operations/land-human-only-io.mjs': [1, OWN],
