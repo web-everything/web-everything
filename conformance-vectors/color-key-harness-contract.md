@@ -19,11 +19,18 @@ drawing which one a sign is drawn in.
 - `render`: build one part with `attributes` (attribute name to text; none where it is empty) and `properties` (the
   lists), all set before the element is connected, and wait until it is drawn. The page's language is `en` and its
   address is `https://page.example/reports/`. Give each build its own copy of the lists. `room` is one of the words of
-  the next section, and `all` where the step has none.
+  the next section, and `all` where the step has none. `others` are elements of the page outside the part, each with its
+  `id` and its `words`, seen, and there before the part is connected. With `tree: "shadow"` the part stands in a tree of
+  its own inside the document (on the web a shadow root): each of the `others` stands in that tree, except one with
+  `in: "document"`, which stands in the document outside it.
+- `change`: the page sets the `attributes` of the part to these texts, takes away one that is `null`, lets its turn end
+  and waits until the part is drawn.
+- `put`: the page adds the element `other`, one like those of `others`, outside the part.
 - `room`: the width of the place becomes `to`. Wait until the part is drawn.
 - `note`: read the keys named in `keys` now, and keep them for `noted`.
 - `set`: the page sets the property `property` to `to`, then lets its turn end and waits until the part is drawn.
-- `together`: the `steps` in it, all `set`, are done in one turn of the page's script, without waiting between them.
+- `together`: the `steps` in it are done in one turn of the page's script, without waiting between them, also not after
+  a `render`.
 - `focus`: put the keyboard focus on the link of the entry `entry`.
 - `colours`: with `to: "forced"`, turn on the system's forced colours (on the web the `forced-colors` mode), which put a
   small set of the reader's colours in place of the page's. With `scheme: "dark"` the reader's colours are light on a
@@ -60,11 +67,14 @@ is reported as incomplete, naming each such key, and never as passed.
 | `shapes` | per entry, the shape of the sign as drawn: `fill`, `line`, `dashed`, `dotted`, `band`, `point`, `glyph` or `gap`; `null` when no sign is seen |
 | `flat` | per entry with a `line`, `dashed` or `dotted` sign, whether its stroke is drawn wider than it is high; `null` for every other entry |
 | `alike` | per entry, the place of the first entry whose sign, as drawn and with all colour left out, looks the same as its own; `null` when no sign is seen |
-| `numbers` | per entry, the number that its sign shows, or `null` |
-| `readable` | per entry whose sign has a number to show, whether the number is seen and its contrast with what it stands on is at least 4.5:1; `null` for an entry with no number to show |
+| `numbers` | per entry, the number that its sign shows, or `null`; a sign of the page's own is not a number |
+| `own` | per entry, the characters that the page gave as its own sign and that are seen on the entry's sign, as one text, or `null` when none of them are seen there |
+| `ground` | per entry with a sign of the page's own seen on its sign, the place of the first such entry whose sign, with all colour and those characters left out, looks the same as its own; `null` for every other entry |
+| `readable` | per entry whose sign has a number or a sign of the page's own to show, whether it is seen and its contrast with what it stands on is at least 4.5:1; `null` for an entry with neither. For a sign of the page's own before forced colours, measure on a build of the case in which the driver gave no colours, so that the implementation's own are read |
+| `warned` | whether the developer had at least one warning from the part when it was first drawn |
 | `surface` | `light` or `dark`: whether what the key stands on, as drawn, is lighter or darker than the words on it |
 | `colour` | per entry, the colour name whose colour the sign is drawn in, or `null` when it is drawn in none of them, as under forced colours, or when there is no sign; a sign of a gap returns `null` |
-| `names` | per entry, the `data-mark`, `data-series`, `data-pattern`, `data-sign`, `data-tone` and `data-missing` that it carries, each with its value, and no name that it does not carry |
+| `names` | per entry, the `data-mark`, `data-series`, `data-pattern`, `data-sign`, `data-tone`, `data-missing` and `data-own-sign` that it carries, each with its value, and no name that it does not carry |
 | `together` | per entry with a sign, whether the sign stands before the first word, on the same line; `null` when no sign is seen |
 | `records` | per entry, the record number that it carries (`data-record`) |
 | `warnings` | how many warnings the part gave the developer when it was first drawn |
@@ -505,6 +515,383 @@ has no line.
 | colours a hidden entry by its tone | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` |
 | drops the tone of a missing label | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` `names` |
 | counts only the entries without a tone | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` |
+| draws the entries as loose text | `a-name-by-reference` | `list` `items` |
+| gives the list no name | `a-name-by-reference` | `name` `nameSeen` |
+| gives the list no name | `the-label-wins-over-a-reference` | `name` `nameSeen` |
+| gives the list no name | `a-reference-to-several-elements` | `name` |
+| gives the list no name | `a-reference-in-the-parts-own-tree` | `name` |
+| gives the list no name | `a-reference-in-a-shadow-tree-alone` | `name` |
+| gives the list no name | `a-heading-that-comes-in-the-same-turn` | `name` |
+| gives the list no name | `a-reference-that-changes` | `noted` `name` |
+| gives the list no name | `a-reference-that-comes-later` | `name` |
+| gives the list no name | `a-reference-taken-away` | `noted` |
+| gives the list no name | `a-reference-that-comes-to-lead-nowhere` | `noted` |
+| gives the list no name | `a-label-taken-away-leaves-the-reference` | `noted` `name` |
+| gives the list no name | `a-label-that-comes-later-wins` | `noted` `name` `nameSeen` |
+| tells the name without showing it | `the-label-wins-over-a-reference` | `nameSeen` |
+| tells the name without showing it | `a-label-that-comes-later-wins` | `nameSeen` |
+| makes up a name for a list without one | `a-reference-to-no-element` | `name` `nameSeen` |
+| makes up a name for a list without one | `a-reference-to-an-element-without-words` | `name` |
+| makes up a name for a list without one | `a-reference-into-another-tree` | `name` |
+| makes up a name for a list without one | `a-reference-that-comes-later` | `noted` |
+| makes up a name for a list without one | `a-reference-taken-away` | `name` |
+| makes up a name for a list without one | `a-reference-that-comes-to-lead-nowhere` | `name` |
+| says nothing to the developer about a missing name | `a-reference-to-no-element` | `warnings` |
+| says nothing to the developer about a missing name | `a-reference-to-an-element-without-words` | `warnings` |
+| says nothing to the developer about a missing name | `a-reference-into-another-tree` | `warnings` |
+| sorts the entries by their words | `own-signs-stand-for-the-patterns` | `own` `ground` `names` |
+| sorts the entries by their words | `the-other-entries-keep-their-place` | `own` `numbers` `names` |
+| sorts the entries by their words | `two-entries-with-one-own-sign` | `own` `names` |
+| sorts the entries by their words | `two-entries-with-one-own-sign-keep-their-numbers` | `numbers` `names` |
+| sorts the entries by their words | `an-empty-own-sign` | `own` `names` |
+| sorts the entries by their words | `an-own-sign-of-blanks` | `own` `names` |
+| sorts the entries by their words | `an-own-sign-of-three-characters` | `own` `names` |
+| sorts the entries by their words | `one-or-two-characters-as-a-reader-sees-them` | `own` |
+| sorts the entries by their words | `an-own-sign-on-another-shape-is-ignored` | `shapes` `names` |
+| sorts the entries by their words | `an-ignored-sign-is-no-second-sign` | `own` `names` |
+| sorts the entries by their words | `own-signs-can-be-read` | `own` |
+| sorts the entries by their words | `own-signs-in-forced-colours` | `noted` `own` |
+| sorts the entries by their words | `own-signs-in-forced-colours-in-the-dark` | `noted` `own` |
+| sorts the entries by their words | `own-signs-that-come` | `noted` `own` `names` |
+| sorts the entries by their words | `own-signs-taken-away` | `noted` `names` |
+| puts the sign after the words | `own-signs-stand-for-the-patterns` | `together` |
+| draws a fill for every shape | `own-signs-stand-for-the-patterns` | `ground` `names` |
+| draws a fill for every shape | `two-entries-with-one-own-sign` | `names` |
+| draws a fill for every shape | `an-own-sign-on-another-shape-is-ignored` | `own` `shapes` `names` `warnings` |
+| draws a fill for every shape | `an-ignored-sign-is-no-second-sign` | `own` `names` `warnings` |
+| draws a band as a fill | `own-signs-stand-for-the-patterns` | `ground` `names` |
+| draws a band as a fill | `two-entries-with-one-own-sign` | `names` |
+| warns about nothing | `two-entries-with-one-own-sign` | `warned` |
+| warns about nothing | `two-entries-with-one-own-sign-keep-their-numbers` | `warned` |
+| warns about nothing | `an-empty-own-sign` | `warnings` |
+| warns about nothing | `an-own-sign-of-blanks` | `warnings` |
+| warns about nothing | `an-own-sign-of-three-characters` | `warnings` |
+| warns about nothing | `an-own-sign-on-another-shape-is-ignored` | `warnings` |
+| warns about nothing | `an-ignored-sign-is-no-second-sign` | `warnings` |
+| warns about nothing | `a-reference-to-no-element` | `warnings` |
+| warns about nothing | `a-reference-to-an-element-without-words` | `warnings` |
+| warns about nothing | `a-reference-into-another-tree` | `warnings` |
+| warns twice for one entry | `an-empty-own-sign` | `warnings` |
+| warns twice for one entry | `an-own-sign-of-blanks` | `warnings` |
+| warns twice for one entry | `an-own-sign-of-three-characters` | `warnings` |
+| warns twice for one entry | `an-own-sign-on-another-shape-is-ignored` | `warnings` |
+| warns twice for one entry | `an-ignored-sign-is-no-second-sign` | `warnings` |
+| warns twice for one entry | `a-reference-to-no-element` | `warnings` |
+| warns twice for one entry | `a-reference-to-an-element-without-words` | `warnings` |
+| warns twice for one entry | `a-reference-into-another-tree` | `warnings` |
+| tells two fills apart by colour alone | `no-own-sign-is-no-fault` | `alike` `names` |
+| tells two fills apart by colour alone | `the-other-entries-keep-their-place` | `numbers` `alike` `names` |
+| tells two fills apart by colour alone | `two-entries-with-one-own-sign` | `names` |
+| tells two fills apart by colour alone | `two-entries-with-one-own-sign-keep-their-numbers` | `numbers` `names` |
+| tells two fills apart by colour alone | `an-empty-own-sign` | `names` |
+| tells two fills apart by colour alone | `an-own-sign-of-blanks` | `names` |
+| tells two fills apart by colour alone | `an-own-sign-of-three-characters` | `names` |
+| tells two fills apart by colour alone | `own-signs-that-come` | `noted` |
+| tells two fills apart by colour alone | `own-signs-taken-away` | `names` |
+| leaves the pattern out of the names | `no-own-sign-is-no-fault` | `names` |
+| leaves the pattern out of the names | `the-other-entries-keep-their-place` | `names` |
+| leaves the pattern out of the names | `two-entries-with-one-own-sign` | `names` |
+| leaves the pattern out of the names | `two-entries-with-one-own-sign-keep-their-numbers` | `names` |
+| leaves the pattern out of the names | `an-empty-own-sign` | `names` |
+| leaves the pattern out of the names | `an-own-sign-of-blanks` | `names` |
+| leaves the pattern out of the names | `an-own-sign-of-three-characters` | `names` |
+| leaves the pattern out of the names | `own-signs-that-come` | `noted` |
+| leaves the pattern out of the names | `own-signs-taken-away` | `names` |
+| tells two bands apart by colour alone | `two-entries-with-one-own-sign` | `names` |
+| starts the patterns again after the eighth | `the-other-entries-keep-their-place` | `numbers` `names` |
+| starts the patterns again after the eighth | `two-entries-with-one-own-sign-keep-their-numbers` | `numbers` `names` |
+| numbers every fill | `no-own-sign-is-no-fault` | `numbers` `names` |
+| numbers every fill | `the-other-entries-keep-their-place` | `numbers` `names` |
+| numbers every fill | `two-entries-with-one-own-sign` | `numbers` `names` |
+| numbers every fill | `two-entries-with-one-own-sign-keep-their-numbers` | `numbers` `names` |
+| numbers every fill | `an-empty-own-sign` | `numbers` `names` |
+| numbers every fill | `an-own-sign-of-blanks` | `numbers` `names` |
+| numbers every fill | `an-own-sign-of-three-characters` | `numbers` `names` |
+| numbers every fill | `own-signs-that-come` | `noted` |
+| numbers every fill | `own-signs-taken-away` | `names` |
+| numbers a single line | `an-own-sign-on-another-shape-is-ignored` | `numbers` `names` |
+| numbers a single line | `an-ignored-sign-is-no-second-sign` | `names` |
+| numbers glyphs | `an-own-sign-on-another-shape-is-ignored` | `numbers` `names` |
+| keeps its own colours when others are forced | `own-signs-in-forced-colours` | `colour` |
+| loses its fills when colours are forced | `own-signs-in-forced-colours` | `alike` |
+| loses its fills when colours are forced | `own-signs-in-forced-colours-in-the-dark` | `alike` |
+| numbers a gap by its place | `an-own-sign-on-another-shape-is-ignored` | `numbers` `names` |
+| tells the signs to assistive technology | `own-signs-stand-for-the-patterns` | `signsTold` |
+| hides the words from assistive technology | `own-signs-stand-for-the-patterns` | `wordsTold` |
+| does not follow a list set anew | `own-signs-that-come` | `own` `names` `redraws` |
+| does not follow a list set anew | `own-signs-taken-away` | `own` `names` `redraws` |
+| does not follow a list set anew | `a-reference-that-changes` | `name` |
+| does not follow a list set anew | `a-reference-that-comes-later` | `name` |
+| does not follow a list set anew | `a-reference-taken-away` | `name` |
+| does not follow a list set anew | `a-reference-that-comes-to-lead-nowhere` | `name` |
+| does not follow a list set anew | `a-label-taken-away-leaves-the-reference` | `name` |
+| does not follow a list set anew | `a-label-that-comes-later-wins` | `name` |
+| puts a new list in place of the old one | `own-signs-that-come` | `inPlace` |
+| leaves the number in the pattern name | `the-other-entries-keep-their-place` | `names` |
+| leaves the number in the pattern name | `two-entries-with-one-own-sign-keep-their-numbers` | `names` |
+| writes both a pattern and a number | `the-other-entries-keep-their-place` | `names` |
+| writes both a pattern and a number | `two-entries-with-one-own-sign-keep-their-numbers` | `names` |
+| writes the number one too low | `the-other-entries-keep-their-place` | `names` |
+| writes the number one too low | `two-entries-with-one-own-sign-keep-their-numbers` | `names` |
+| leaves the shape out of the names | `own-signs-stand-for-the-patterns` | `names` |
+| leaves the shape out of the names | `no-own-sign-is-no-fault` | `names` |
+| leaves the shape out of the names | `the-other-entries-keep-their-place` | `names` |
+| leaves the shape out of the names | `two-entries-with-one-own-sign` | `names` |
+| leaves the shape out of the names | `two-entries-with-one-own-sign-keep-their-numbers` | `names` |
+| leaves the shape out of the names | `an-empty-own-sign` | `names` |
+| leaves the shape out of the names | `an-own-sign-of-blanks` | `names` |
+| leaves the shape out of the names | `an-own-sign-of-three-characters` | `names` |
+| leaves the shape out of the names | `an-own-sign-on-another-shape-is-ignored` | `names` |
+| leaves the shape out of the names | `an-ignored-sign-is-no-second-sign` | `names` |
+| leaves the shape out of the names | `own-signs-that-come` | `noted` `names` |
+| leaves the shape out of the names | `own-signs-taken-away` | `names` |
+| stays light when the colours are forced dark | `own-signs-in-forced-colours-in-the-dark` | `surface` |
+| draws no sign of the page | `own-signs-stand-for-the-patterns` | `own` `ground` `names` |
+| draws no sign of the page | `no-own-sign-is-no-fault` | `own` `names` |
+| draws no sign of the page | `the-other-entries-keep-their-place` | `own` `numbers` `names` |
+| draws no sign of the page | `two-entries-with-one-own-sign` | `own` `names` `warned` |
+| draws no sign of the page | `two-entries-with-one-own-sign-keep-their-numbers` | `warned` |
+| draws no sign of the page | `an-empty-own-sign` | `own` `names` `warnings` |
+| draws no sign of the page | `an-own-sign-of-blanks` | `own` `names` `warnings` |
+| draws no sign of the page | `an-own-sign-of-three-characters` | `own` `names` `warnings` |
+| draws no sign of the page | `one-or-two-characters-as-a-reader-sees-them` | `own` |
+| draws no sign of the page | `an-own-sign-on-another-shape-is-ignored` | `warnings` |
+| draws no sign of the page | `an-ignored-sign-is-no-second-sign` | `own` `names` `warnings` |
+| draws no sign of the page | `own-signs-can-be-read` | `own` `numbers` `readable` |
+| draws no sign of the page | `own-signs-in-forced-colours` | `noted` `own` `readable` |
+| draws no sign of the page | `own-signs-in-forced-colours-in-the-dark` | `noted` `own` `readable` |
+| draws no sign of the page | `own-signs-that-come` | `own` `names` `redraws` |
+| draws no sign of the page | `own-signs-taken-away` | `noted` `redraws` |
+| keeps the pattern under an own sign | `own-signs-stand-for-the-patterns` | `ground` |
+| writes the pattern beside an own sign | `own-signs-stand-for-the-patterns` | `names` |
+| writes the pattern beside an own sign | `no-own-sign-is-no-fault` | `names` |
+| writes the pattern beside an own sign | `the-other-entries-keep-their-place` | `names` |
+| writes the pattern beside an own sign | `two-entries-with-one-own-sign` | `names` |
+| writes the pattern beside an own sign | `an-empty-own-sign` | `names` |
+| writes the pattern beside an own sign | `an-own-sign-of-blanks` | `names` |
+| writes the pattern beside an own sign | `an-own-sign-of-three-characters` | `names` |
+| writes the pattern beside an own sign | `an-ignored-sign-is-no-second-sign` | `names` |
+| writes the pattern beside an own sign | `own-signs-that-come` | `names` |
+| keeps the number beside an own sign | `own-signs-stand-for-the-patterns` | `ground` `names` |
+| keeps the number beside an own sign | `no-own-sign-is-no-fault` | `names` |
+| keeps the number beside an own sign | `the-other-entries-keep-their-place` | `numbers` `names` |
+| keeps the number beside an own sign | `two-entries-with-one-own-sign` | `names` |
+| keeps the number beside an own sign | `an-empty-own-sign` | `names` |
+| keeps the number beside an own sign | `an-own-sign-of-blanks` | `names` |
+| keeps the number beside an own sign | `an-own-sign-of-three-characters` | `names` |
+| keeps the number beside an own sign | `an-ignored-sign-is-no-second-sign` | `names` |
+| keeps the number beside an own sign | `own-signs-can-be-read` | `numbers` |
+| keeps the number beside an own sign | `own-signs-that-come` | `names` |
+| counts only the patterned entries | `no-own-sign-is-no-fault` | `names` |
+| counts only the patterned entries | `the-other-entries-keep-their-place` | `numbers` `names` |
+| counts only the patterned entries | `an-empty-own-sign` | `names` |
+| counts only the patterned entries | `an-own-sign-of-blanks` | `names` |
+| counts only the patterned entries | `an-own-sign-of-three-characters` | `names` |
+| leaves the own sign out of the names | `own-signs-stand-for-the-patterns` | `names` |
+| leaves the own sign out of the names | `no-own-sign-is-no-fault` | `names` |
+| leaves the own sign out of the names | `the-other-entries-keep-their-place` | `names` |
+| leaves the own sign out of the names | `two-entries-with-one-own-sign` | `names` |
+| leaves the own sign out of the names | `an-empty-own-sign` | `names` |
+| leaves the own sign out of the names | `an-own-sign-of-blanks` | `names` |
+| leaves the own sign out of the names | `an-own-sign-of-three-characters` | `names` |
+| leaves the own sign out of the names | `an-ignored-sign-is-no-second-sign` | `names` |
+| leaves the own sign out of the names | `own-signs-that-come` | `names` |
+| takes no own sign on a band | `own-signs-stand-for-the-patterns` | `own` `ground` `names` `warned` |
+| takes no own sign on a band | `two-entries-with-one-own-sign` | `own` `names` |
+| warns where no own sign is given | `no-own-sign-is-no-fault` | `warned` |
+| warns where no own sign is given | `the-other-entries-keep-their-place` | `warned` |
+| keeps two same own signs | `two-entries-with-one-own-sign` | `own` `names` `warned` |
+| keeps two same own signs | `two-entries-with-one-own-sign-keep-their-numbers` | `own` `numbers` `names` `warned` |
+| leaves out only the second of two same signs | `two-entries-with-one-own-sign` | `own` `names` |
+| leaves out only the second of two same signs | `two-entries-with-one-own-sign-keep-their-numbers` | `own` `numbers` `names` |
+| says nothing about two same signs | `two-entries-with-one-own-sign` | `warned` |
+| says nothing about two same signs | `two-entries-with-one-own-sign-keep-their-numbers` | `warned` |
+| takes an empty own sign | `an-empty-own-sign` | `own` `names` `warnings` |
+| takes blanks for a sign | `an-own-sign-of-blanks` | `own` `names` `warnings` |
+| takes three characters for a sign | `an-own-sign-of-three-characters` | `own` `names` `warnings` |
+| cuts a long sign to two characters | `an-own-sign-of-three-characters` | `own` `names` `warnings` |
+| counts code points | `one-or-two-characters-as-a-reader-sees-them` | `own` `warnings` |
+| counts code units | `one-or-two-characters-as-a-reader-sees-them` | `own` `warnings` |
+| takes an own sign on a line | `an-own-sign-on-another-shape-is-ignored` | `own` `names` `warnings` |
+| takes an own sign on a line | `an-ignored-sign-is-no-second-sign` | `own` `names` `warnings` |
+| takes an own sign on a glyph | `an-own-sign-on-another-shape-is-ignored` | `own` `names` `warnings` |
+| takes an own sign on a gap | `an-own-sign-on-another-shape-is-ignored` | `own` `names` `warnings` |
+| says nothing about an ignored sign | `an-own-sign-on-another-shape-is-ignored` | `warnings` |
+| says nothing about an ignored sign | `an-ignored-sign-is-no-second-sign` | `warnings` |
+| counts an ignored sign against a fill | `an-ignored-sign-is-no-second-sign` | `own` `names` `warnings` |
+| draws an own sign faintly | `own-signs-can-be-read` | `readable` |
+| draws an own sign faintly | `own-signs-in-forced-colours` | `readable` |
+| draws an own sign faintly | `own-signs-in-forced-colours-in-the-dark` | `readable` |
+| loses own signs when colours are forced | `own-signs-in-forced-colours` | `own` `readable` `alike` |
+| loses own signs when colours are forced | `own-signs-in-forced-colours-in-the-dark` | `own` `readable` `alike` |
+| loses own signs in the dark scheme only | `own-signs-in-forced-colours-in-the-dark` | `own` `readable` `alike` |
+| keeps own signs that were taken away | `own-signs-taken-away` | `own` `names` `redraws` |
+| does not read a reference | `a-name-by-reference` | `name` `nameSeen` `warnings` |
+| does not read a reference | `a-reference-to-several-elements` | `name` `warnings` |
+| does not read a reference | `a-reference-in-the-parts-own-tree` | `name` `warnings` |
+| does not read a reference | `a-reference-in-a-shadow-tree-alone` | `name` `warnings` |
+| does not read a reference | `a-heading-that-comes-in-the-same-turn` | `name` `warnings` |
+| does not read a reference | `a-reference-that-changes` | `noted` `name` |
+| does not read a reference | `a-reference-that-comes-later` | `name` |
+| does not read a reference | `a-reference-taken-away` | `noted` |
+| does not read a reference | `a-reference-that-comes-to-lead-nowhere` | `noted` |
+| does not read a reference | `a-label-taken-away-leaves-the-reference` | `name` |
+| does not read a reference | `a-label-that-comes-later-wins` | `noted` |
+| lets the reference win over the label | `the-label-wins-over-a-reference` | `name` |
+| lets the reference win over the label | `a-label-taken-away-leaves-the-reference` | `noted` |
+| lets the reference win over the label | `a-label-that-comes-later-wins` | `name` |
+| takes any reference for a name | `a-name-by-reference` | `name` |
+| takes any reference for a name | `a-reference-to-no-element` | `name` `nameSeen` `warnings` |
+| takes any reference for a name | `a-reference-to-an-element-without-words` | `name` `warnings` |
+| takes any reference for a name | `a-reference-to-several-elements` | `name` |
+| takes any reference for a name | `a-reference-in-the-parts-own-tree` | `name` |
+| takes any reference for a name | `a-reference-in-a-shadow-tree-alone` | `name` |
+| takes any reference for a name | `a-reference-into-another-tree` | `name` `warnings` |
+| takes any reference for a name | `a-heading-that-comes-in-the-same-turn` | `name` |
+| takes any reference for a name | `a-reference-that-changes` | `noted` `name` |
+| takes any reference for a name | `a-reference-that-comes-later` | `name` |
+| takes any reference for a name | `a-reference-taken-away` | `noted` |
+| takes any reference for a name | `a-reference-that-comes-to-lead-nowhere` | `noted` `name` |
+| takes any reference for a name | `a-label-taken-away-leaves-the-reference` | `name` |
+| takes any reference for a name | `a-label-that-comes-later-wins` | `noted` |
+| takes an element without words for a name | `a-reference-to-an-element-without-words` | `name` `warnings` |
+| takes an element without words for a name | `a-reference-to-several-elements` | `name` |
+| reads only the first id of a reference | `a-reference-to-several-elements` | `name` |
+| names by several ids in the order of the page | `a-reference-to-several-elements` | `name` |
+| looks for a reference in the document only | `a-reference-in-the-parts-own-tree` | `name` |
+| looks for a reference in the document only | `a-reference-in-a-shadow-tree-alone` | `name` `warnings` |
+| looks for a reference in the document only | `a-reference-into-another-tree` | `name` `warnings` |
+| looks for a reference in every tree | `a-reference-into-another-tree` | `name` `warnings` |
+| reads a reference before the turn has ended | `a-heading-that-comes-in-the-same-turn` | `name` `warnings` |
+| never reads a reference again | `a-reference-that-changes` | `name` |
+| never reads a reference again | `a-reference-that-comes-later` | `name` |
+| never reads a reference again | `a-reference-taken-away` | `name` |
+| never reads a reference again | `a-reference-that-comes-to-lead-nowhere` | `name` |
+| keeps the old name when a reference leads nowhere | `a-reference-taken-away` | `name` |
+| keeps the old name when a reference leads nowhere | `a-reference-that-comes-to-lead-nowhere` | `name` |
+| reads a reference only where there never was a label | `a-label-taken-away-leaves-the-reference` | `name` |
+| sorts the entries by their words | `a-hidden-ninth-entry-keeps-its-number` | `numbers` `names` |
+| sorts the entries by their words | `a-label-hidden-later-takes-the-own-sign` | `noted` `own` `names` |
+| sorts the entries by their words | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `numbers` `names` |
+| sorts the entries by their words | `a-number-that-comes-with-a-sign-not-used-counts` | `numbers` `names` |
+| draws a fill for every shape | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| draws a fill for every shape | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `own` `numbers` `names` `warned` |
+| draws a fill for every shape | `a-number-that-no-entry-shows-is-an-own-sign` | `names` |
+| draws a band as a fill | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| draws a band as a fill | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| warns about nothing | `an-own-sign-that-a-fill-shows-as-its-number` | `warned` |
+| warns about nothing | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `warned` |
+| warns about nothing | `a-number-that-comes-with-a-sign-not-used-counts` | `warned` |
+| tells two fills apart by colour alone | `a-hidden-label-has-no-own-sign` | `names` |
+| tells two fills apart by colour alone | `a-hidden-ninth-entry-keeps-its-number` | `numbers` `names` |
+| tells two fills apart by colour alone | `a-label-hidden-later-takes-the-own-sign` | `names` |
+| tells two fills apart by colour alone | `an-own-sign-that-a-fill-shows-as-its-number` | `numbers` `names` |
+| tells two fills apart by colour alone | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| tells two fills apart by colour alone | `an-entry-may-give-its-own-number-as-its-sign` | `names` |
+| tells two fills apart by colour alone | `a-number-that-comes-with-a-sign-not-used-counts` | `numbers` `names` |
+| leaves the pattern out of the names | `a-hidden-label-has-no-own-sign` | `names` |
+| leaves the pattern out of the names | `a-hidden-ninth-entry-keeps-its-number` | `names` |
+| leaves the pattern out of the names | `a-label-hidden-later-takes-the-own-sign` | `names` |
+| leaves the pattern out of the names | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| leaves the pattern out of the names | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| leaves the pattern out of the names | `an-entry-may-give-its-own-number-as-its-sign` | `names` |
+| leaves the pattern out of the names | `a-number-that-comes-with-a-sign-not-used-counts` | `names` |
+| tells two bands apart by colour alone | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| tells two bands apart by colour alone | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| starts the patterns again after the eighth | `a-hidden-ninth-entry-keeps-its-number` | `numbers` `names` |
+| starts the patterns again after the eighth | `an-own-sign-that-a-fill-shows-as-its-number` | `numbers` `names` |
+| starts the patterns again after the eighth | `a-number-that-comes-with-a-sign-not-used-counts` | `numbers` `names` |
+| numbers every fill | `a-hidden-label-has-no-own-sign` | `numbers` `names` |
+| numbers every fill | `a-hidden-ninth-entry-keeps-its-number` | `numbers` `names` |
+| numbers every fill | `a-label-hidden-later-takes-the-own-sign` | `names` |
+| numbers every fill | `an-own-sign-that-a-fill-shows-as-its-number` | `numbers` `names` |
+| numbers every fill | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `numbers` `names` |
+| numbers every fill | `an-entry-may-give-its-own-number-as-its-sign` | `names` |
+| numbers every fill | `a-number-that-comes-with-a-sign-not-used-counts` | `numbers` `names` |
+| numbers a single line | `a-number-that-no-entry-shows-is-an-own-sign` | `names` |
+| tells two lines apart by colour alone | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `numbers` `names` |
+| numbers no points, dashes or dots | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `numbers` `names` |
+| reads only the word hidden | `a-hidden-label-has-no-own-sign` | `own` `names` `nowhere` |
+| draws no sign beside a missing label | `a-hidden-label-has-no-own-sign` | `own` `names` |
+| draws no sign beside a missing label | `a-hidden-ninth-entry-keeps-its-number` | `numbers` `names` |
+| draws no sign beside a missing label | `a-label-hidden-later-takes-the-own-sign` | `names` |
+| does not follow a list set anew | `a-label-hidden-later-takes-the-own-sign` | `own` `names` `nowhere` `redraws` |
+| leaves the number in the pattern name | `a-hidden-ninth-entry-keeps-its-number` | `names` |
+| leaves the number in the pattern name | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| leaves the number in the pattern name | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| leaves the number in the pattern name | `a-number-that-comes-with-a-sign-not-used-counts` | `names` |
+| writes both a pattern and a number | `a-hidden-ninth-entry-keeps-its-number` | `names` |
+| writes both a pattern and a number | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| writes both a pattern and a number | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| writes both a pattern and a number | `a-number-that-comes-with-a-sign-not-used-counts` | `names` |
+| writes the number one too low | `a-hidden-ninth-entry-keeps-its-number` | `names` |
+| writes the number one too low | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| writes the number one too low | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| writes the number one too low | `a-number-that-comes-with-a-sign-not-used-counts` | `names` |
+| leaves the shape out of the names | `a-hidden-label-has-no-own-sign` | `names` |
+| leaves the shape out of the names | `a-hidden-ninth-entry-keeps-its-number` | `names` |
+| leaves the shape out of the names | `a-label-hidden-later-takes-the-own-sign` | `noted` `names` |
+| leaves the shape out of the names | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| leaves the shape out of the names | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `names` |
+| leaves the shape out of the names | `a-number-that-no-entry-shows-is-an-own-sign` | `names` |
+| leaves the shape out of the names | `an-entry-may-give-its-own-number-as-its-sign` | `names` |
+| leaves the shape out of the names | `a-number-that-comes-with-a-sign-not-used-counts` | `names` |
+| reads no absence for a label that is there | `a-hidden-label-has-no-own-sign` | `own` `names` `warned` `warnings` `nowhere` |
+| reads no absence for a label that is there | `a-hidden-ninth-entry-keeps-its-number` | `own` `numbers` `names` `nowhere` |
+| reads no absence for a label that is there | `a-label-hidden-later-takes-the-own-sign` | `own` `names` `nowhere` `redraws` |
+| draws no sign of the page | `a-hidden-label-has-no-own-sign` | `own` `names` |
+| draws no sign of the page | `a-label-hidden-later-takes-the-own-sign` | `noted` `own` `names` |
+| draws no sign of the page | `an-own-sign-that-a-fill-shows-as-its-number` | `own` `names` `warned` |
+| draws no sign of the page | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `warned` |
+| draws no sign of the page | `a-number-that-no-entry-shows-is-an-own-sign` | `own` `names` |
+| draws no sign of the page | `an-entry-may-give-its-own-number-as-its-sign` | `own` `names` |
+| draws no sign of the page | `a-number-that-comes-with-a-sign-not-used-counts` | `warned` |
+| writes the pattern beside an own sign | `a-hidden-label-has-no-own-sign` | `names` |
+| writes the pattern beside an own sign | `a-label-hidden-later-takes-the-own-sign` | `noted` `names` |
+| writes the pattern beside an own sign | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| writes the pattern beside an own sign | `a-number-that-no-entry-shows-is-an-own-sign` | `names` |
+| writes the pattern beside an own sign | `an-entry-may-give-its-own-number-as-its-sign` | `names` |
+| keeps the number beside an own sign | `a-hidden-label-has-no-own-sign` | `names` |
+| keeps the number beside an own sign | `a-label-hidden-later-takes-the-own-sign` | `noted` `names` |
+| keeps the number beside an own sign | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| keeps the number beside an own sign | `a-number-that-no-entry-shows-is-an-own-sign` | `names` |
+| keeps the number beside an own sign | `an-entry-may-give-its-own-number-as-its-sign` | `names` |
+| counts only the patterned entries | `an-own-sign-that-a-fill-shows-as-its-number` | `numbers` `names` |
+| leaves the own sign out of the names | `a-hidden-label-has-no-own-sign` | `names` |
+| leaves the own sign out of the names | `a-label-hidden-later-takes-the-own-sign` | `noted` `names` |
+| leaves the own sign out of the names | `an-own-sign-that-a-fill-shows-as-its-number` | `names` |
+| leaves the own sign out of the names | `a-number-that-no-entry-shows-is-an-own-sign` | `names` |
+| leaves the own sign out of the names | `an-entry-may-give-its-own-number-as-its-sign` | `names` |
+| warns where no own sign is given | `a-hidden-ninth-entry-keeps-its-number` | `warned` |
+| warns where no own sign is given | `a-number-that-no-entry-shows-is-an-own-sign` | `warned` |
+| warns where no own sign is given | `an-entry-may-give-its-own-number-as-its-sign` | `warned` |
+| counts an ignored sign against a fill | `a-hidden-label-has-no-own-sign` | `own` `names` `warned` `warnings` |
+| keeps the own sign of a hidden label | `a-hidden-label-has-no-own-sign` | `own` `names` `warned` `warnings` `nowhere` |
+| keeps the own sign of a hidden label | `a-hidden-ninth-entry-keeps-its-number` | `own` `numbers` `names` `nowhere` |
+| keeps the own sign of a hidden label | `a-label-hidden-later-takes-the-own-sign` | `own` `names` `nowhere` |
+| keeps a hidden own sign in a tooltip | `a-hidden-label-has-no-own-sign` | `nowhere` |
+| keeps a hidden own sign in a tooltip | `a-hidden-ninth-entry-keeps-its-number` | `nowhere` |
+| keeps a hidden own sign in a tooltip | `a-label-hidden-later-takes-the-own-sign` | `nowhere` |
+| takes the own sign from every missing label | `a-hidden-label-has-no-own-sign` | `own` `names` |
+| warns about a hidden own sign | `a-hidden-label-has-no-own-sign` | `warned` `warnings` |
+| warns about a hidden own sign | `a-hidden-ninth-entry-keeps-its-number` | `warned` |
+| counts a hidden own sign against another | `a-hidden-label-has-no-own-sign` | `own` `names` `warned` `warnings` |
+| keeps the own sign of a label hidden later | `a-label-hidden-later-takes-the-own-sign` | `own` `names` `nowhere` |
+| takes an own sign away one drawing late | `a-label-hidden-later-takes-the-own-sign` | `redraws` |
+| keeps an own sign that is a shown number | `an-own-sign-that-a-fill-shows-as-its-number` | `own` `names` `warned` |
+| keeps an own sign that is a shown number | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `own` `names` `warned` |
+| keeps an own sign that is a shown number | `a-number-that-comes-with-a-sign-not-used-counts` | `own` `numbers` `names` `warned` |
+| takes the number from the other entry | `an-own-sign-that-a-fill-shows-as-its-number` | `own` `numbers` `names` |
+| takes the number from the other entry | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `own` `numbers` `names` |
+| takes the number from the other entry | `a-number-that-comes-with-a-sign-not-used-counts` | `own` `numbers` `names` |
+| looks for shown numbers on fills and bands only | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `own` `names` `warned` |
+| refuses every own sign of digits | `a-number-that-no-entry-shows-is-an-own-sign` | `own` `names` `warned` |
+| refuses every own sign of digits | `an-entry-may-give-its-own-number-as-its-sign` | `own` `names` `warned` |
+| counts the number of the entry itself | `an-entry-may-give-its-own-number-as-its-sign` | `own` `names` `warned` |
+| compares with the shown numbers only once | `a-number-that-comes-with-a-sign-not-used-counts` | `own` `names` |
+| says nothing about an own sign that is a shown number | `an-own-sign-that-a-fill-shows-as-its-number` | `warned` |
+| says nothing about an own sign that is a shown number | `an-own-sign-that-a-line-or-point-shows-as-its-number` | `warned` |
+| says nothing about an own sign that is a shown number | `a-number-that-comes-with-a-sign-not-used-counts` | `warned` |
 
 ## Not graded
 
@@ -520,22 +907,29 @@ has no line.
 | two drawings made one after the other after the page's script has ended, that write no word, figure or sign twice (CK-11) | a record of changes can't tell them from one drawing |
 | the data names of the pieces for styling | the names are the web's; `names` reads only the six that key and picture share |
 | a page that puts a key beside a chart in parts gives `series` with the chart's numbers (CK-2) | asked of the page's author, and a case builds one key |
+| the picture shows the same own sign on or beside its mark, and where a part is too narrow for it still says without colour which part is which (CK-3) | the page's duty; a case builds no picture |
+| what else a mark of the page's own needs, a class or a style sheet, is named in the documentation (CK-5) | a person reads the documentation |
+| an own sign that is no text, and which signs written with other code points count as the same one (CK-3) | the rules do not say |
+| an own sign that is a number written another way, with a leading zero or other digits (CK-3) | the rules do not say |
+| whether the part itself also writes the words of a name by reference (CK-1) | the rules do not say; the page's element shows them |
+| that words which change later in the element of a reference need not be followed, and an element that comes in a later turn without a change of the attribute (CK-1) | not asked of the part |
+| whether the developer is told when the name goes after the first drawing (CK-1) | `warnings` and `warned` read the first drawing only |
 
 ## Rules, their cases
 
 | Rule | What it asks | Cases |
 |---|---|---|
-| CK-1 | a named list, one entry per record, in order, sign and words | `a-list-with-its-name` `without-a-label` `no-entry` `a-missing-label` `markup-is-text` |
-| CK-2 | the shape and the colour of the sign | `each-shape` `series-counts-from-one` `series-above-six-starts-again` `a-tone-gives-the-colour-before-a-series` `a-hidden-label-takes-the-tone-of-a-fill` `a-hidden-label-takes-the-tone-of-a-glyph` |
-| CK-3 | no two entries differ by colour alone, and nothing is guessed | `two-fills-with-two-colours` `two-bands-with-two-colours` `eight-fills-show-no-number` `nine-fills-the-ninth-shows-a-number` `one-line-shows-no-number` `two-lines-show-numbers` `dashed-dotted-and-points-twice` `one-tone-and-one-shape-twice` `glyphs-of-two-tones` `an-unknown-shape` `an-unknown-tone` `series-zero` `series-one-and-a-half` `series-as-a-text` `a-glyph-without-a-tone` |
+| CK-1 | a named list, one entry per record, in order, sign and words | `a-list-with-its-name` `without-a-label` `no-entry` `a-missing-label` `markup-is-text` `a-name-by-reference` `the-label-wins-over-a-reference` `a-reference-to-no-element` `a-reference-to-an-element-without-words` `a-reference-to-several-elements` `a-reference-in-the-parts-own-tree` `a-reference-in-a-shadow-tree-alone` `a-reference-into-another-tree` `a-heading-that-comes-in-the-same-turn` `a-reference-that-changes` `a-reference-that-comes-later` `a-reference-taken-away` `a-reference-that-comes-to-lead-nowhere` `a-label-taken-away-leaves-the-reference` `a-label-that-comes-later-wins` |
+| CK-2 | the shape and the colour of the sign | `each-shape` `series-counts-from-one` `series-above-six-starts-again` `a-tone-gives-the-colour-before-a-series` `a-hidden-label-takes-the-tone-of-a-fill` `a-hidden-label-takes-the-tone-of-a-glyph` `a-hidden-label-has-no-own-sign` `a-hidden-ninth-entry-keeps-its-number` `a-label-hidden-later-takes-the-own-sign` |
+| CK-3 | no two entries differ by colour alone, and nothing is guessed | `two-fills-with-two-colours` `two-bands-with-two-colours` `eight-fills-show-no-number` `nine-fills-the-ninth-shows-a-number` `one-line-shows-no-number` `two-lines-show-numbers` `dashed-dotted-and-points-twice` `one-tone-and-one-shape-twice` `glyphs-of-two-tones` `an-unknown-shape` `an-unknown-tone` `series-zero` `series-one-and-a-half` `series-as-a-text` `a-glyph-without-a-tone` `own-signs-stand-for-the-patterns` `no-own-sign-is-no-fault` `the-other-entries-keep-their-place` `two-entries-with-one-own-sign` `two-entries-with-one-own-sign-keep-their-numbers` `an-empty-own-sign` `an-own-sign-of-blanks` `an-own-sign-of-three-characters` `one-or-two-characters-as-a-reader-sees-them` `an-own-sign-on-another-shape-is-ignored` `an-ignored-sign-is-no-second-sign` `an-own-sign-that-a-fill-shows-as-its-number` `an-own-sign-that-a-line-or-point-shows-as-its-number` `a-number-that-no-entry-shows-is-an-own-sign` `an-entry-may-give-its-own-number-as-its-sign` `a-number-that-comes-with-a-sign-not-used-counts` |
 | CK-4 | the sign of a gap | `five-gaps-have-five-signs` `a-gap-reads-the-reason-as-a-value-does` `one-reason-has-one-sign-wherever-it-stands` `a-gap-with-no-reason` `a-gap-whose-reason-cannot-be-read` |
-| CK-5 | the names that key and picture share | `the-same-with-colours-taken-away` `a-shape-set-anew` |
+| CK-5 | the names that key and picture share | `the-same-with-colours-taken-away` `a-shape-set-anew` `own-signs-stand-for-the-patterns` `no-own-sign-is-no-fault` |
 | CK-6 | figures after the words | `figures-after-the-words` `a-hidden-figure` `unknown-and-unreadable-figures` `a-partial-figure` `the-hosts-wording` `no-values-no-figures` `a-gap-figure-not-read` `a-gap-figure-unreadable` `a-figure-of-no-gap-keeps-the-usual-reasons` |
 | CK-7 | an entry that opens | `a-good-link` `where-a-link-leads` `a-refused-link` `no-link-on-a-hidden-label` `a-hidden-label-that-was-given` |
 | CK-8 | an entry that is not in the picture stays | `figures-after-the-words` |
-| CK-9 | the words are told and the sign is not | `nine-fills-the-ninth-shows-a-number` `a-list-with-its-name` |
-| CK-10 | room, and forced colours | `room-for-all` `entries-wrap` `one-entry-a-line` `a-very-long-word` `the-same-with-colours-taken-away` `forced-colours-in-the-dark` |
-| CK-11 | lists set anew | `a-list-set-anew` `a-shape-set-anew` `several-changes-in-one-turn` `two-changes-in-two-turns` `the-focus-stays-with-its-key` `without-keys-the-same-link-and-name` `a-gone-record-leaves-the-focus-on-the-part` `the-same-link-alone-when-one-entry-has-it` `a-link-refused-anew` |
+| CK-9 | the words are told and the sign is not | `nine-fills-the-ninth-shows-a-number` `a-list-with-its-name` `own-signs-stand-for-the-patterns` |
+| CK-10 | room, forced colours and contrast | `room-for-all` `entries-wrap` `one-entry-a-line` `a-very-long-word` `the-same-with-colours-taken-away` `forced-colours-in-the-dark` `own-signs-can-be-read` `own-signs-in-forced-colours` `own-signs-in-forced-colours-in-the-dark` |
+| CK-11 | lists set anew | `a-list-set-anew` `a-shape-set-anew` `several-changes-in-one-turn` `two-changes-in-two-turns` `the-focus-stays-with-its-key` `without-keys-the-same-link-and-name` `a-gone-record-leaves-the-focus-on-the-part` `the-same-link-alone-when-one-entry-has-it` `a-link-refused-anew` `own-signs-that-come` `own-signs-taken-away` |
 
 The case names are short for `color-key/key/<name>`.
 
@@ -543,5 +937,5 @@ The case names are short for `color-key/key/<name>`.
 
 The implementation writes one binding: `render` maps to its tag or factory and `observe` returns the values above. A
 runner drives each case of the suite and judges it. A JavaScript implementation imports `colorKeySuite` from
-`@webeverything/conformance-vectors`. Grade `alike`, `colour`, `together`, `lines`, `seen`, `sideways`, `bigEnough`, `readable` and
-`surface` in a real browser.
+`@webeverything/conformance-vectors`. Grade `alike`, `colour`, `together`, `lines`, `seen`, `sideways`, `bigEnough`, `readable`,
+`own`, `ground` and `surface` in a real browser.

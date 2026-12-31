@@ -19,6 +19,15 @@ const focus = (entry: number): ConformanceStep => ({ do: 'focus', entry });
 const forced: ConformanceStep = { do: 'colours', to: 'forced' };
 const forcedDark: ConformanceStep = { do: 'colours', to: 'forced', scheme: 'dark' };
 const room = (to: 'all' | 2 | 1 | 'word'): ConformanceStep => ({ do: 'room', to });
+const change = (attributes: Record<string, string | null>): ConformanceStep => ({ do: 'change', attributes });
+
+/** An element of the page outside the part. `in: 'document'`: outside the tree in which the part stands. */
+type Other = { id: string; words: string; in?: 'document' };
+const put = (other: Other): ConformanceStep => ({ do: 'put', other });
+/** A key of three entries whose name is left to these attributes, beside these elements of the page. */
+const referred = (attributes: Record<string, string>, others: Other[], more: Lists = {}) => (
+  render({ labels: three }, { attributes, others, ...more }));
+const heading: Other = { id: 'stock', words: 'Stock' };
 
 /* The names that an entry carries, as a right part writes them. */
 const n = (mark: string, more: Record<string, number | string> = {}) => ({
@@ -80,6 +89,18 @@ const links = {
 };
 const record = { kind: 'record', state: 'resolved', standard: 'orders', id: '7', href: '/orders/7' };
 const linked = (more: Lists = {}) => render({ labels: ['Open', 'Done'], links: ['/open', '/done'], ...more });
+
+/** A fill or band with a sign of the page's own: neither a pattern nor a number. */
+const own = (place: number, sign: string, shape = 'fill') => n(shape, { series: place, 'own-sign': sign });
+const ten = [...nine, 'Elder'];
+/** A sign that cannot be used: the entry beside a good one keeps its pattern. */
+const unused = (id: string, sign: string) => one(id, [render({ labels: ['Open', 'Done'], signs: ['✓', sign] })], {
+  own: ['✓', null],
+  numbers: [null, null],
+  names: [own(0, '✓'), plain(1)],
+  warnings: 1,
+});
+const signed = (signs: unknown[] = ['✓', '✗', '!']) => render({ labels: three, signs });
 
 export const colorKeySuite: ConformanceVectorSuite = {
   standard: 'color-key',
@@ -574,6 +595,298 @@ export const colorKeySuite: ConformanceVectorSuite = {
       colour: [null, 'warning', 'success'],
       names: [none, glyph('warning'), glyph('success')],
       nowhere: ['error'],
+    }),
+
+    // A sign of the page's own on a fill or band (CK-3, CK-5, CK-10).
+    one('own-signs-stand-for-the-patterns', [
+      render({ labels: three, marks: ['fill', 'band', 'fill'], signs: ['✓', '✗', '!'] }),
+    ], {
+      own: ['✓', '✗', '!'],
+      ground: [0, 1, 0],
+      numbers: nulls(3),
+      alike: places(3),
+      names: [own(0, '✓'), own(1, '✗', 'band'), own(2, '!')],
+      signsTold: 0,
+      wordsTold: all(3, true),
+      together: all(3, true),
+      warned: false,
+    }),
+    one('no-own-sign-is-no-fault', [render({ labels: nine.slice(0, 4), signs: [null, '✓'] })], {
+      own: [null, '✓', null, null],
+      alike: places(4),
+      numbers: nulls(4),
+      names: [plain(0), own(1, '✓'), plain(2), plain(3)],
+      warned: false,
+    }),
+    one('the-other-entries-keep-their-place', [render({
+      labels: ten, signs: [null, '✓', null, null, null, null, null, null, '✗', null],
+    })], {
+      own: [null, '✓', ...nulls(6), '✗', null],
+      numbers: [...nulls(9), 10],
+      alike: places(10),
+      names: [plain(0), own(1, '✓'), plain(2), plain(3), plain(4), plain(5), plain(6), plain(7), own(8, '✗'), plain(9)],
+      warned: false,
+    }),
+    one('two-entries-with-one-own-sign', [
+      render({ labels: three, marks: ['fill', 'band', 'fill'], signs: ['✓', '✓', '✗'] }),
+    ], {
+      own: [null, null, '✗'],
+      numbers: nulls(3),
+      alike: places(3),
+      names: [plain(0), plain(1, 'band'), own(2, '✗')],
+      warned: true,
+    }),
+    one('two-entries-with-one-own-sign-keep-their-numbers', [render({
+      labels: ten, signs: [...nulls(8), '✓', '✓'],
+    })], {
+      own: nulls(10),
+      numbers: [...nulls(8), 9, 10],
+      names: places(10).map((place) => plain(place)),
+      warned: true,
+    }),
+    unused('an-empty-own-sign', ''),
+    unused('an-own-sign-of-blanks', '  '),
+    unused('an-own-sign-of-three-characters', 'abc'),
+    one('one-or-two-characters-as-a-reader-sees-them', [
+      render({ labels: three, signs: ['e\u0301a\u0301', '\u2714\uFE0F\u2714\uFE0F', '\u{1F44D}\u{1F44D}'] }),
+    ], {
+      own: ['e\u0301a\u0301', '\u2714\uFE0F\u2714\uFE0F', '\u{1F44D}\u{1F44D}'],
+      numbers: nulls(3),
+      warnings: 0,
+    }),
+    one('an-own-sign-on-another-shape-is-ignored', [render({
+      labels: ['Trend', 'Plan', 'Guess', 'Seen', 'State', 'Lost'],
+      marks: ['line', 'dashed', 'dotted', 'point', 'glyph', 'gap'],
+      tones: [null, null, null, null, 'success', null],
+      absences: [null, null, null, null, null, { reason: 'hidden' }],
+      signs: ['a', 'b', 'c', 'd', 'e', 'f'],
+    })], {
+      own: nulls(6),
+      shapes: ['line', 'dashed', 'dotted', 'point', 'glyph', 'gap'],
+      numbers: nulls(6),
+      names: [n('line', { series: 0 }), n('dashed', { series: 1 }), n('dotted', { series: 2 }), n('point', { series: 3 }),
+        glyph('success'), gap('hidden')],
+      warnings: 6,
+    }),
+    one('an-ignored-sign-is-no-second-sign', [
+      render({ labels: ['Sold', 'Plan'], marks: ['fill', 'line'], signs: ['✓', '✓'] }),
+    ], {
+      own: ['✓', null],
+      names: [own(0, '✓'), n('line', { series: 1 })],
+      warnings: 1,
+    }),
+    one('own-signs-can-be-read', [render({
+      labels: [...ten, 'Fern'],
+      tones: ['neutral', 'info', 'success', 'warning', 'error'],
+      series: [...nulls(5), 1, 2, 3, 4, 5, 6],
+      signs: [...'ABCDEFGHIJK'],
+    })], {
+      own: [...'ABCDEFGHIJK'],
+      numbers: nulls(11),
+      readable: all(11, true),
+    }),
+    one('own-signs-in-forced-colours', [signed(), note('own', 'colour'), forced], {
+      noted: { own: ['✓', '✗', '!'], colour: ['series-1', 'series-2', 'series-3'] },
+      colour: nulls(3),
+      own: ['✓', '✗', '!'],
+      readable: all(3, true),
+      alike: places(3),
+      surface: 'light',
+    }),
+    one('own-signs-in-forced-colours-in-the-dark', [signed(), note('own', 'surface'), forcedDark], {
+      noted: { own: ['✓', '✗', '!'], surface: 'light' },
+      surface: 'dark',
+      own: ['✓', '✗', '!'],
+      readable: all(3, true),
+      alike: places(3),
+    }),
+    one('own-signs-that-come', [
+      render({ labels: ['Open', 'Done'] }), note('own', 'names'), set('signs', ['✓', '✗']),
+    ], {
+      noted: { own: [null, null], names: [plain(0), plain(1)] },
+      own: ['✓', '✗'],
+      names: [own(0, '✓'), own(1, '✗')],
+      inPlace: true,
+      redraws: 1,
+    }),
+    one('own-signs-taken-away', [signed(), note('own'), set('signs', [])], {
+      noted: { own: ['✓', '✗', '!'] },
+      own: nulls(3),
+      names: [plain(0), plain(1), plain(2)],
+      redraws: 1,
+    }),
+
+    // A hidden label takes the own sign with it (CK-2, RV-2).
+    one('a-hidden-label-has-no-own-sign', [render({
+      labels: ['Zed clinic', 'Yew ward', null, 'Open'],
+      labelAbsences: [{ reason: 'hidden' }, { hidden: true }, { reason: 'unknown' }, null],
+      signs: ['✓', '✗', '!', '✓'],
+    })], {
+      own: [null, null, '!', '✓'],
+      numbers: nulls(4),
+      names: [plain(0), plain(1), own(2, '!'), own(3, '✓')],
+      warned: false,
+      warnings: 0,
+      nowhere: ['✗', 'Zed clinic', 'Yew ward'],
+    }),
+    one('a-hidden-ninth-entry-keeps-its-number', [render({
+      labels: ten,
+      labelAbsences: [...nulls(8), { reason: 'hidden' }, null],
+      signs: [...nulls(8), '✓'],
+    })], {
+      own: nulls(10),
+      numbers: [...nulls(8), 9, 10],
+      names: places(10).map((place) => plain(place)),
+      warned: false,
+      nowhere: ['✓'],
+    }),
+    one('a-label-hidden-later-takes-the-own-sign', [
+      render({ labels: ['Open', 'Done'], signs: ['✓', '✗'] }), note('own', 'names'),
+      set('labelAbsences', [{ reason: 'hidden' }, null]),
+    ], {
+      noted: { own: ['✓', '✗'], names: [own(0, '✓'), own(1, '✗')] },
+      own: [null, '✗'],
+      names: [plain(0), own(1, '✗')],
+      nowhere: ['✓', 'Open'],
+      redraws: 1,
+    }),
+
+    // An own sign that another entry shows as its number is the same sign (CK-3).
+    one('an-own-sign-that-a-fill-shows-as-its-number', [
+      render({ labels: nine, marks: ['fill', 'band'], signs: ['✓', '9'] }),
+    ], {
+      own: ['✓', ...nulls(8)],
+      numbers: [...nulls(8), 9],
+      names: [own(0, '✓'), plain(1, 'band'), ...[2, 3, 4, 5, 6, 7, 8].map((place) => plain(place))],
+      warned: true,
+    }),
+    one('an-own-sign-that-a-line-or-point-shows-as-its-number', [render({
+      labels: ['A plan', 'A cap', 'Open', 'Done', 'A peak', 'A dip'],
+      marks: ['line', 'line', 'fill', 'band', 'point', 'point'],
+      signs: [null, null, '2', '6'],
+    })], {
+      own: nulls(6),
+      numbers: [1, 2, null, null, 5, 6],
+      names: [numbered(0, 'line'), numbered(1, 'line'), plain(2), plain(3, 'band'), numbered(4, 'point'),
+        numbered(5, 'point')],
+      warned: true,
+    }),
+    one('a-number-that-no-entry-shows-is-an-own-sign', [
+      render({ labels: ['Open', 'Plan'], marks: ['fill', 'line'], signs: ['2'] }),
+    ], {
+      own: ['2', null],
+      names: [own(0, '2'), n('line', { series: 1 })],
+      warned: false,
+    }),
+    one('an-entry-may-give-its-own-number-as-its-sign', [
+      render({ labels: nine, signs: [...nulls(8), '9'] }),
+    ], {
+      own: [...nulls(8), '9'],
+      names: [...places(8).map((place) => plain(place)), own(8, '9')],
+      warned: false,
+    }),
+    one('a-number-that-comes-with-a-sign-not-used-counts', [
+      render({ labels: ten, signs: ['9', ...nulls(7), '10'] }),
+    ], {
+      own: nulls(10),
+      numbers: [...nulls(8), 9, 10],
+      names: places(10).map((place) => plain(place)),
+      warned: true,
+    }),
+
+    // A name by reference (CK-1).
+    one('a-name-by-reference', [referred({ 'aria-labelledby': 'stock' }, [heading])], {
+      list: true,
+      name: 'Stock',
+      nameSeen: true,
+      items: 3,
+      warnings: 0,
+    }),
+    one('the-label-wins-over-a-reference', [referred({ label: name, 'aria-labelledby': 'stock' }, [heading])], {
+      name,
+      nameSeen: true,
+      warnings: 0,
+    }),
+    one('a-reference-to-no-element', [referred({ 'aria-labelledby': 'gone' }, [heading])], {
+      name: null,
+      nameSeen: false,
+      warnings: 1,
+    }),
+    one('a-reference-to-an-element-without-words', [
+      referred({ 'aria-labelledby': 'stock' }, [{ id: 'stock', words: '   ' }]),
+    ], {
+      name: null,
+      warnings: 1,
+    }),
+    one('a-reference-to-several-elements', [
+      referred({ 'aria-labelledby': 'by gone blank stock' }, [heading, { id: 'by', words: 'by site' },
+        { id: 'blank', words: ' ' }]),
+    ], {
+      name: 'by site Stock',
+      warnings: 0,
+    }),
+    one('a-reference-in-the-parts-own-tree', [
+      referred({ 'aria-labelledby': 'stock' }, [{ id: 'stock', words: 'Elsewhere', in: 'document' }, heading],
+        { tree: 'shadow' }),
+    ], {
+      name: 'Stock',
+      warnings: 0,
+    }),
+    one('a-reference-in-a-shadow-tree-alone', [
+      referred({ 'aria-labelledby': 'stock' }, [heading], { tree: 'shadow' }),
+    ], {
+      name: 'Stock',
+      warnings: 0,
+    }),
+    one('a-reference-into-another-tree', [
+      referred({ 'aria-labelledby': 'stock' }, [{ ...heading, in: 'document' }], { tree: 'shadow' }),
+    ], {
+      name: null,
+      warnings: 1,
+    }),
+    one('a-heading-that-comes-in-the-same-turn', [
+      together(referred({ 'aria-labelledby': 'stock' }, []), put(heading)),
+    ], {
+      name: 'Stock',
+      warnings: 0,
+    }),
+    one('a-reference-that-changes', [
+      referred({ 'aria-labelledby': 'stock' }, [heading, { id: 'sales', words: 'Sales' }]), note('name'),
+      change({ 'aria-labelledby': 'sales' }),
+    ], {
+      noted: { name: 'Stock' },
+      name: 'Sales',
+    }),
+    one('a-reference-that-comes-later', [
+      referred({}, [heading]), note('name'), change({ 'aria-labelledby': 'stock' }),
+    ], {
+      noted: { name: null },
+      name: 'Stock',
+    }),
+    one('a-reference-taken-away', [
+      referred({ 'aria-labelledby': 'stock' }, [heading]), note('name'), change({ 'aria-labelledby': null }),
+    ], {
+      noted: { name: 'Stock' },
+      name: null,
+    }),
+    one('a-reference-that-comes-to-lead-nowhere', [
+      referred({ 'aria-labelledby': 'stock' }, [heading]), note('name'), change({ 'aria-labelledby': 'gone' }),
+    ], {
+      noted: { name: 'Stock' },
+      name: null,
+    }),
+    one('a-label-taken-away-leaves-the-reference', [
+      referred({ label: name, 'aria-labelledby': 'stock' }, [heading]), note('name'), change({ label: null }),
+    ], {
+      noted: { name },
+      name: 'Stock',
+    }),
+    one('a-label-that-comes-later-wins', [
+      referred({ 'aria-labelledby': 'stock' }, [heading]), note('name'), change({ label: name }),
+    ], {
+      noted: { name: 'Stock' },
+      name,
+      nameSeen: true,
     }),
   ],
 };

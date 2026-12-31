@@ -35,7 +35,7 @@ describe('the empty page or panel on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(emptyStateSuite)).not.toThrow();
     expect(conformanceSuites).toContain(emptyStateSuite);
-    expect(cases).toHaveLength(93);
+    expect(cases).toHaveLength(104);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

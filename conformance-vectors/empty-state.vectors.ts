@@ -9,7 +9,9 @@ const contract = '@webeverything/empty-state';
 type Attributes = Record<string, string | null>;
 type Thing = { kind: 'button' | 'link' | 'element' | 'text'; id?: string; words: string };
 type Part = { id: string; attributes: Attributes; content?: Thing[] };
-type Page = { lang?: string; room?: 'narrow'; script?: 'not run' };
+/** An element of the page outside the parts. `in: 'document'`: outside the tree in which the parts stand. */
+type Other = { id: string; words: string; in?: 'document' };
+type Page = { lang?: string; room?: 'narrow'; script?: 'not run'; others?: Other[]; tree?: 'shadow' };
 
 const reasons = [
   'none', 'no-match', 'part', 'unread', 'withheld', 'reading', 'not-connected', 'not-chosen',
@@ -57,6 +59,11 @@ const between = (letters: string) => [...letters].map((letter, i) => (i === 0 ? 
 const addFirst = link('add', 'Add the first order');
 const help = link('help', 'How orders come in');
 const retry = button('retry', 'Try again');
+const put = (other: Other): ConformanceStep => ({ do: 'put', other });
+const ordersTitle: Other = { id: 'orders-title', words: 'Orders' };
+/** One part with no label and this reference, beside these elements of the page. */
+const referred = (reference: string, others: Other[], more: Page = {}) => bare(
+  { reason: 'none', 'aria-labelledby': reference }, undefined, { others, ...more });
 
 /* The part's own words, as codes. A driver turns them into the words of the implementation. */
 const own = (reason: Reason) => ({ own: reason });
@@ -147,6 +154,41 @@ export const emptyStateSuite: ConformanceVectorSuite = {
     one('a-label-set-in-the-same-turn-is-not-missed', [
       together(bare({ reason: 'none' }), change({ label: 'Orders' })),
     ], { seen: [[title, own('none')]], heading: [heading(3)], warnings: [], drawings: [[[title, own('none')]]] }),
+    // EP-4: without a label, a reference to words of the page spares the warning and draws no heading.
+    one('a-reference-instead-of-a-label', [referred('orders-title', [ordersTitle])], {
+      seen: [[own('none')]], heading: [null], warnings: [],
+    }),
+    one('a-reference-to-no-element-is-told', [referred('gone', [ordersTitle])], {
+      heading: [null], warnings: [told('label')],
+    }),
+    one('a-reference-to-an-element-without-words-is-told', [
+      referred('orders-title', [{ id: 'orders-title', words: '   ' }]),
+    ], { heading: [null], warnings: [told('label')] }),
+    one('one-of-several-references-is-enough', [referred('gone orders-title', [ordersTitle])], {
+      heading: [null], warnings: [],
+    }),
+    one('a-reference-in-the-parts-own-tree', [referred('orders-title', [ordersTitle], { tree: 'shadow' })], {
+      heading: [null], warnings: [],
+    }),
+    one('a-reference-into-another-tree-is-told', [
+      referred('orders-title', [{ ...ordersTitle, in: 'document' }], { tree: 'shadow' }),
+    ], { heading: [null], warnings: [told('label')] }),
+    one('a-referenced-heading-that-comes-in-the-same-turn', [
+      together(referred('orders-title', []), put(ordersTitle)),
+    ], { seen: [[own('none')]], heading: [null], warnings: [] }),
+    one('a-reference-that-comes-to-lead-nowhere-is-told', [
+      referred('orders-title', [ordersTitle]), read('warnings'), change({ 'aria-labelledby': 'gone' }),
+    ], { readings: [{ warnings: [] }], heading: [null], warnings: [told('label')] }),
+    one('a-reference-taken-away-is-told', [
+      referred('orders-title', [ordersTitle]), read('warnings'), change({ 'aria-labelledby': null }),
+    ], { readings: [{ warnings: [] }], heading: [null], warnings: [told('label')] }),
+    one('a-label-taken-away-leaves-the-reference', [
+      orders({ reason: 'none', 'aria-labelledby': 'orders-title' }, undefined, { others: [ordersTitle] }),
+      read('heading'), change({ label: null }),
+    ], { readings: [{ heading: [heading(3)] }], seen: [[own('none')]], heading: [null], warnings: [] }),
+    one('a-label-beside-a-reference-is-the-heading', [
+      orders({ reason: 'none', 'aria-labelledby': 'stock' }, undefined, { others: [{ id: 'stock', words: 'Stock' }] }),
+    ], { seen: [[title, own('none')]], heading: [heading(3)], warnings: [] }),
     one('heading-level-2', [orders({ reason: 'none', 'heading-level': '2' })], { heading: [heading(2)] }),
     one('heading-level-6', [orders({ reason: 'none', 'heading-level': '6' })], { heading: [heading(6)] }),
     one('heading-level-below-2-is-3', [orders({ reason: 'none', 'heading-level': '1' })], { heading: [heading(3)] }),

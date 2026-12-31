@@ -48,6 +48,33 @@ export const samples = [
   'colours a hidden entry by its tone',
   'drops the tone of a missing label',
   'counts only the entries without a tone',
+  // the page's own sign
+  'draws no sign of the page', 'keeps the pattern under an own sign', 'writes the pattern beside an own sign',
+  'keeps the number beside an own sign', 'counts only the patterned entries', 'leaves the own sign out of the names',
+  'takes no own sign on a band', 'warns where no own sign is given', 'keeps two same own signs',
+  'leaves out only the second of two same signs', 'says nothing about two same signs', 'takes an empty own sign',
+  'takes blanks for a sign', 'takes three characters for a sign', 'cuts a long sign to two characters',
+  'counts code points', 'counts code units', 'takes an own sign on a line', 'takes an own sign on a glyph',
+  'takes an own sign on a gap', 'says nothing about an ignored sign', 'counts an ignored sign against a fill',
+  'draws an own sign faintly', 'loses own signs when colours are forced', 'loses own signs in the dark scheme only',
+  'keeps own signs that were taken away',
+  // a hidden label and the own sign
+  'keeps the own sign of a hidden label', 'keeps a hidden own sign in a tooltip',
+  'takes the own sign from every missing label', 'warns about a hidden own sign',
+  'counts a hidden own sign against another', 'keeps the own sign of a label hidden later',
+  'takes an own sign away one drawing late',
+  // an own sign that is a shown number
+  'keeps an own sign that is a shown number', 'takes the number from the other entry',
+  'looks for shown numbers on fills and bands only', 'refuses every own sign of digits',
+  'counts the number of the entry itself', 'compares with the shown numbers only once',
+  'says nothing about an own sign that is a shown number',
+  // a name by reference
+  'does not read a reference', 'lets the reference win over the label', 'takes any reference for a name',
+  'takes an element without words for a name', 'reads only the first id of a reference',
+  'names by several ids in the order of the page', 'looks for a reference in the document only',
+  'looks for a reference in every tree', 'reads a reference before the turn has ended',
+  'never reads a reference again', 'keeps the old name when a reference leads nowhere',
+  'reads a reference only where there never was a label',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -65,11 +92,17 @@ interface Inputs {
   labelAbsences?: unknown[];
   links?: unknown[];
   keys?: string[];
+  signs?: unknown[];
 }
+
+interface Other { id: string; words: string; in?: 'document' }
 
 interface Step {
   do: string;
-  attributes?: Record<string, string>;
+  attributes?: Record<string, string | null>;
+  others?: Other[];
+  other?: Other;
+  tree?: 'shadow';
   properties?: Inputs;
   room?: 'all' | 2 | 1 | 'word';
   keys?: string[];
@@ -110,15 +143,50 @@ interface Entry {
   key: string | undefined;
   /** The tone given to an entry whose label is hidden: only a faulty part makes anything of it. */
   under: string | null;
+  /** The page's own sign that the entry shows. */
+  own: string | null;
+  /** The pattern that only a faulty part leaves under an own sign. */
+  below: number | null;
+  /** The own sign of an entry whose label is hidden: it stands nowhere. */
+  held: string | null;
 }
+
+/** How many characters a reader sees in a text. */
+const clusters = (text: string) => [...new Intl.Segmenter().segment(text)].length;
 
 interface Drawn { name: string | null; entries: Entry[]; warnings: number }
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
-  const first = steps[0] as Step;
+  // The part is built in the first turn, alone or with what the page adds in that turn.
+  const opening = steps[0] as Step;
+  const [first, ...added] = (opening.do === 'together' ? opening.steps ?? [] : [opening]) as [Step, ...Step[]];
   const is = (sample: Sample) => fault === sample;
-  const attributes = first.attributes ?? {};
+  let attributes: Record<string, string | null> = { ...first.attributes };
+  const others: Other[] = [...(first.others ?? [])];
+  let hadLabel = false;
+  /** Whether the page has changed anything since the part was drawn first. */
+  let changed = false;
+  let referenceRead: string | null | undefined;
+
+  /** The words that `aria-labelledby` leads to, or `null`. */
+  function referred(): string | null {
+    const reference = attributes['aria-labelledby'];
+    if (reference === undefined || reference === null || is('does not read a reference')) return null;
+    if (is('takes any reference for a name')) return reference;
+    let ids = reference.split(' ').filter(Boolean);
+    if (is('reads only the first id of a reference')) ids = ids.slice(0, 1);
+    const shadow = first.tree === 'shadow';
+    const own = others.filter((o) => !shadow || o.in !== 'document');
+    const outside = shadow ? others.filter((o) => o.in === 'document') : [];
+    const where = is('looks for a reference in the document only') ? (shadow ? outside : own)
+      : is('looks for a reference in every tree') ? [...own, ...outside] : own;
+    let found = ids.flatMap((id) => where.find((o) => o.id === id) ?? []);
+    if (is('names by several ids in the order of the page')) found = [...found].sort((a, b) => where.indexOf(a) - where.indexOf(b));
+    if (is('takes an element without words for a name') && found.length) return found.map((o) => o.words.trim()).join(' ').trim();
+    const words = found.map((o) => o.words.trim()).filter(Boolean).join(' ');
+    return words === '' ? null : words;
+  }
 
   function readLink(input: unknown): Link {
     if (input === undefined || input === null || input === '') return noLink;
@@ -151,7 +219,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   function draw(p: Inputs): Drawn {
     let warnings = 0;
     const warn = () => { warnings += is('warns twice for one entry') ? 2 : 1; };
-    let name: string | null = attributes.label ?? null;
+    const label = attributes.label ?? null;
+    if (label !== null) hadLabel = true;
+    let reference = referred();
+    if (is('never reads a reference again')) {
+      if (referenceRead === undefined) referenceRead = reference;
+      reference = referenceRead;
+    }
+    if (is('keeps the old name when a reference leads nowhere')) {
+      reference ??= referenceRead ?? null;
+      referenceRead = reference;
+    }
+    if (is('reads a reference only where there never was a label') && hadLabel) reference = null;
+    let name: string | null = label !== null && !(reference !== null && is('lets the reference win over the label'))
+      ? label : reference;
     if (name !== null && is('reads the name as markup')) name = bare(name);
     if (name === null) {
       if (!is('says nothing to the developer about a missing name')) warn();
@@ -226,6 +307,40 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (shape === null) { tone = null; series = null; missing = null; }
       if (shape !== null && labelWhy !== null && is('draws no sign beside a missing label')) shape = null;
 
+      // The page's own sign.
+      const sign = p.signs?.[place];
+      let own: string | null = null;
+      let held: string | null = null;
+      if (p.signs && (sign === undefined || sign === null) && is('warns where no own sign is given')) warn();
+      // A hidden label takes the own sign with it (RV-2), and that is no fault of the page.
+      const hides = (is('takes the own sign from every missing label') ? word === null : labelHidden)
+        && !is('keeps the own sign of a hidden label')
+        && !(is('keeps the own sign of a label hidden later') && changed);
+      if (hides && sign !== undefined && sign !== null) {
+        held = String(sign);
+        if (is('warns about a hidden own sign')) warn();
+      } else if (shape !== null && sign !== undefined && sign !== null && !is('draws no sign of the page')) {
+        const takes = shape === 'fill' || (shape === 'band' && !is('takes no own sign on a band'))
+          || (lineShapes.includes(shape) && is('takes an own sign on a line') && shape === 'line')
+          || (shape === 'glyph' && is('takes an own sign on a glyph'))
+          || (shape === 'gap' && is('takes an own sign on a gap'));
+        if (!takes) {
+          if (!is('says nothing about an ignored sign')) warn();
+        } else {
+          const text = String(sign);
+          const length = is('counts code units') ? text.length : is('counts code points') ? [...text].length : clusters(text);
+          if (text === '') {
+            if (is('takes an empty own sign')) own = text; else warn();
+          } else if (/^\s+$/.test(text)) {
+            if (is('takes blanks for a sign')) own = text; else warn();
+          } else if (length > 2) {
+            if (is('takes three characters for a sign')) own = text;
+            else if (is('cuts a long sign to two characters')) own = text.slice(0, 2);
+            else warn();
+          } else own = text;
+        }
+      }
+
       // The figure.
       let figure: string | number | null = null;
       let why: string | null = null;
@@ -267,8 +382,43 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         place, word, labelWhy, shape, tone, series, pattern: null, missing, figure, why, partial, link,
         key: is('ignores the keys') ? undefined : p.keys?.[place],
         under: labelHidden && toneWords.includes(String(p.tones?.[place])) ? String(p.tones?.[place]) : null,
+        own, below: null, held,
       };
     });
+
+    // Two entries with one own sign both go without it.
+    const same = (e: Entry) => entries.filter((x) => (is('counts an ignored sign against a fill')
+      ? p.signs?.[x.place] : x.own) === e.own || (is('counts a hidden own sign against another') && x.held === e.own));
+    const twice = entries.filter((e) => e.own !== null && same(e).length > 1
+      && !(is('leaves out only the second of two same signs') && same(e)[0] === e));
+    if (!is('keeps two same own signs')) {
+      for (const e of twice) {
+        e.own = null;
+        if (!is('says nothing about two same signs')) warn();
+      }
+    }
+
+    // An own sign that is a number another entry shows is the same sign. An entry that gives its own sign up may then
+    // show a number itself, so this is asked again until nothing changes.
+    const shownBy = (x: Entry): string | null => {
+      if (x.shape === 'fill' || x.shape === 'band') return x.own === null && x.place >= 8 ? String(x.place + 1) : null;
+      if (x.shape === null || !lineShapes.includes(x.shape) || is('looks for shown numbers on fills and bands only')) return null;
+      return entries.filter((y) => y.shape === x.shape).length > 1 ? String(x.place + 1) : null;
+    };
+    const taken = new Set<number>();
+    for (let again = true; again;) {
+      const clash = entries.filter((e) => e.own !== null && !is('keeps an own sign that is a shown number') && (
+        is('refuses every own sign of digits') ? /^\d+$/.test(e.own)
+          : entries.some((x) => (x !== e && shownBy(x) === e.own)
+            || (x === e && is('counts the number of the entry itself') && e.place >= 8 && e.own === String(e.place + 1)))));
+      for (const e of clash) {
+        if (is('takes the number from the other entry')) {
+          entries.forEach((x) => { if (x !== e && shownBy(x) === e.own) taken.add(x.place); });
+        } else e.own = null;
+        if (!is('says nothing about an own sign that is a shown number')) warn();
+      }
+      again = clash.length > 0 && !is('takes the number from the other entry') && !is('compares with the shown numbers only once');
+    }
 
     // The second sign.
     for (const e of entries) {
@@ -291,7 +441,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (pattern !== null && is('gives two entries of one tone one sign') && e.tone !== null) {
         pattern = entries.findIndex((x) => x.shape === e.shape && colourOf(x) === colourOf(e));
       }
-      e.pattern = pattern;
+      if (pattern !== null && is('counts only the patterned entries') && (e.shape === 'fill' || e.shape === 'band')) {
+        pattern = entries.filter((x) => x.place < e.place && x.own === null).length;
+      }
+      // An own sign stands in place of the pattern or the number.
+      if (e.own !== null && !is('keeps the number beside an own sign')) {
+        if (is('keeps the pattern under an own sign')) e.below = pattern;
+        pattern = null;
+      }
+      e.pattern = taken.has(e.place) ? null : pattern;
     }
     let listed = entries;
     if (is('drops an entry whose figure is zero or missing')) listed = listed.filter((e) => !p.values || Boolean(e.figure));
@@ -300,7 +458,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   }
 
   let inputs: Inputs = { ...(first.properties as Inputs) };
+  const addAll = () => added.forEach((s) => { if (s.do === 'put') others.push(s.other as Other); });
+  if (!is('reads a reference before the turn has ended')) addAll();
   let drawn = draw(inputs);
+  if (is('reads a reference before the turn has ended')) addAll();
   const warnings = drawn.warnings;
   let room = first.room ?? 'all';
   let forced = false;
@@ -315,8 +476,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (e.shape === 'gap') return `gap ${is('draws one sign for every gap') ? '' : e.missing} ${e.pattern}`;
     if (e.shape === 'glyph') return `glyph ${is('draws one glyph for every tone') ? '' : e.tone} ${e.pattern}`;
     const lost = (forced && is('loses its patterns when colours are forced')) || (gone() && number(e) !== null);
-    return `${e.shape} ${lost ? '' : e.pattern}`;
+    return `${e.shape} ${lost ? '' : e.pattern} ${shownOwn(e) ?? ''} ${e.below ?? ''}`;
   };
+  /** The page's own sign as it is seen. */
+  const shownOwn = (e: Entry) => ((forced && is('loses own signs when colours are forced'))
+    || (forced && dark && is('loses own signs in the dark scheme only')) ? null : e.own);
+  /** What an own-signed entry looks like when its characters are left out. */
+  const groundOf = (e: Entry) => (shownOwn(e) === null ? null : `${e.shape} ${e.pattern ?? ''} ${e.below ?? ''}`);
   /** Whether the numbers of the signs can no longer be seen. */
   const gone = () => forced && dark && is('loses its numbers in the dark scheme only');
   const number = (e: Entry) => {
@@ -357,6 +523,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         out['data-sign'] = String(is('writes the number one too low') ? shown - 1 : shown);
       }
     } else if (e.pattern !== null && !is('leaves the pattern out of the names')) out['data-pattern'] = String(e.pattern);
+    if (e.own !== null) {
+      if (is('writes the pattern beside an own sign')) out['data-pattern'] = String(e.place % 8);
+      if (!is('leaves the own sign out of the names')) out['data-own-sign'] = e.own;
+    }
     return out;
   };
   const stopsNow = () => drawn.entries.flatMap((e, i) => (e.link.href || is('lets the keyboard stop on every entry') ? [i] : []));
@@ -378,10 +548,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   function turn(changes: Step[]) {
     const next: Inputs = { ...inputs };
-    for (const c of changes) (next as unknown as Record<string, unknown>)[c.property as string] = c.to;
+    for (const c of changes) {
+      if (c.do === 'change') attributes = { ...attributes, ...c.attributes };
+      else (next as unknown as Record<string, unknown>)[c.property as string] = c.to;
+    }
+    if (is('keeps own signs that were taken away') && next.signs?.length === 0) next.signs = inputs.signs;
     inputs = next;
     if (is('does not follow a list set anew')) return;
+    changed = true;
     const after = draw(next);
+    if (is('takes an own sign away one drawing late')
+      && after.entries.some((e, i) => e.held !== null && drawn.entries[i]?.own !== null)) redraws += 1;
     if (is('keeps a link that is refused anew')) {
       after.entries.forEach((e, i) => {
         const before = drawn.entries[i];
@@ -417,17 +594,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const carried = entries.map(names);
     const wrote = JSON.stringify([words, figures, partial, origins, addresses, carried,
       is('writes the keys into the page') ? inputs.keys : null,
-      is('keeps the tone of a hidden label in a tooltip') ? entries.map((e) => e.under) : null]);
+      is('keeps the tone of a hidden label in a tooltip') ? entries.map((e) => e.under) : null,
+      is('keeps a hidden own sign in a tooltip') ? entries.map((e) => e.held) : null]);
     const made = [
       ...(is('reads a label as markup') ? inputs.labels.flatMap((l) => tagsIn(String(l))) : []),
-      ...(is('reads the name as markup') ? tagsIn(attributes.label ?? '') : []),
+      ...(is('reads the name as markup') ? tagsIn(String(attributes.label ?? '')) : []),
       ...(is('reads a value as markup') ? (inputs.values ?? []).flatMap((v) => tagsIn(String(v))) : []),
     ];
     const links = entries.filter((e) => e.link.href);
     return {
       list: !loose,
       name: drawn.name,
-      nameSeen: drawn.name !== null && !is('tells the name without showing it'),
+      // A name by reference is written by the page's own element, not by the part.
+      nameSeen: drawn.name !== null && !(is('tells the name without showing it') && attributes.label !== undefined),
+      own: entries.map(shownOwn),
+      ground: entries.map((e) => (groundOf(e) === null ? null : entries.findIndex((x) => groundOf(x) === groundOf(e)))),
+      warned: warnings > 0,
       items: loose ? 0 : entries.length,
       words,
       labelWhy: entries.map((e) => e.labelWhy),
@@ -436,7 +618,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       flat: entries.map((e) => (e.shape !== null && ['line', 'dashed', 'dotted'].includes(e.shape)
         ? !is('draws a line upright as the picture has it') : null)),
       numbers: entries.map((e) => (gone() ? null : number(e))),
-      readable: entries.map((e) => (number(e) === null ? null : !gone())),
+      readable: entries.map((e) => (shownOwn(e) !== null ? !is('draws an own sign faintly')
+        : number(e) === null ? null : !gone())),
       surface: dark && !is('stays light when the colours are forced dark') ? 'dark' : 'light',
       colour: entries.map(colour),
       names: carried,
@@ -470,7 +653,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   }
 
   for (const step of steps.slice(1)) {
-    if (step.do === 'note') {
+    if (step.do === 'put') others.push(step.other as Other);
+    else if (step.do === 'note') {
       const now = observe();
       noted = Object.fromEntries((step.keys ?? []).map((k) => [k, now[k]]));
     } else if (step.do === 'focus') {

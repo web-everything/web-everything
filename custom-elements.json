@@ -2012,7 +2012,14 @@
               "type": {
                 "text": "string"
               },
-              "description": "The name of the list. Required."
+              "description": "The name of the list. Required unless aria-labelledby names an element with words."
+            },
+            {
+              "name": "aria-labelledby",
+              "type": {
+                "text": "string"
+              },
+              "description": "Without label, the ids of elements in the part's own tree whose words are the name."
             }
           ],
           "members": [
@@ -2114,6 +2121,15 @@
                 "text": "readonly unknown[]"
               },
               "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            },
+            {
+              "kind": "field",
+              "name": "signs",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "Optional. A sign of the page's own for an entry of fill or band: one or two characters."
             }
           ],
           "x-webeverything": {
@@ -4285,7 +4301,14 @@
               "type": {
                 "text": "string"
               },
-              "description": "What is meant, such as Orders. It is the heading; without it, or with only blanks or characters that nobody can see, there is none, and the developer is told."
+              "description": "What is meant, such as Orders. It is the heading; without it, or with only blanks or characters that nobody can see, there is none, and the developer is told unless aria-labelledby leads to an element with words."
+            },
+            {
+              "name": "aria-labelledby",
+              "type": {
+                "text": "string"
+              },
+              "description": "Without label, ids of elements in the part's own tree; when one has words, the developer is not told of the missing label."
             },
             {
               "name": "text",
