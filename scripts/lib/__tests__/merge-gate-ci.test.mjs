@@ -18,7 +18,16 @@ import { DRAIN_GATES } from '../merge-gate-inventory.mjs';
 import { rulesetSuggestion } from '../merge-queue-enqueue.mjs';
 import { scoreEscalation } from '../review-escalation.mjs';
 import { MANIFEST_BODY_BEGIN, MANIFEST_BODY_END, extractManifestFromBody } from '../../readiness/lane-manifest.mjs';
-import { gatherPrFacts, readGroupPrs, readLedgerConfig, mergeEventOfFlags, pinnedHeadOf, bodyHistoryOf, groupHeadsOf, verifyRunningWorkflow } from '../../merge-gate-check.mjs';
+import { loadRedTeamInQueue } from '../merge-gate-ci.mjs';
+import { readRedTeamThreadFact } from '../../merge-gate-check.mjs';
+import { RED_TEAM_WAITING } from '../merge-gate-verdict.mjs';
+import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
+import { liveResultGateState, redTeamGateMarker, redTeamMarker } from '../red-team-gate.mjs';
+import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
+import { buildVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
+import { buildReviewedShaMarker, buildClearedHumanMarker } from '../review-escalation.mjs';
+import { attemptsOf, redTeamLines, tally } from '../../ci/red-team-queue-count.mjs';
+import { gatherPrFacts, readGroupPrs,readLedgerConfig, mergeEventOfFlags, pinnedHeadOf, bodyHistoryOf, groupHeadsOf, verifyRunningWorkflow } from '../../merge-gate-check.mjs';
 import { findDuplicateIds } from '../duplicate-id-tripwire.mjs';
 import { buildVerdictRecord, buildLedgerEvent } from '../verdict-ledger.mjs';
 import { readRedTeamCheckFact, redTeamPublicationContext } from '../red-team-check-run.mjs';
@@ -66,6 +75,188 @@ function check(input, id, status, ok = false, options) {
 const labels = (...names) => names.map((name) => ({ name }));
 const codeql = [{ name: 'CodeQL', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-01-01T00:00:00Z' }];
 const manifestBody = `${MANIFEST_BODY_BEGIN}\n${JSON.stringify({ item: '123', blockedBy: ['9'], dismissedFindings: 2 })}\n${MANIFEST_BODY_END}`;
+
+describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
+  const account = { web: { login: 'web-everything', id: 332649731, type: 'Bot' }, operator: { login: 'chalbert', id: 760299, type: 'User' } };
+  const posted = (body, author = account.web, at = '2026-10-10T02:00:00Z') => ({ author, body, createdAt: at });
+  const result = (findings = [], rev = HEAD) => posted(renderRedTeamComment({ pr: 7, rev, provider: 'codex', model: 'm',
+    findings, recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }));
+  const broken = { summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true };
+  const notRequired = posted(`${redTeamMarker(7, HEAD)}\n\nRed team not required on this head: card-only diff (policy redTeam.skipCardOnly)`);
+  const OLD = '2'.repeat(40);
+  const oldResult = result([], OLD);
+  const oldId = liveResultGateState([oldResult], 7, OLD).resultId;
+  const carry = posted([redTeamGateMarker(7, HEAD, 'no-send-back', oldId),
+    buildVerdictCarriedMarker({ fromSha: OLD, toSha: HEAD, patchId: 'c'.repeat(40) }),
+    'Review verdict carried across an identical contribution.', oldResult.body.replace(OLD, HEAD)].join('\n'), account.web, '2026-10-10T03:00:00Z');
+  const breakResult = result([broken]);
+  const breakId = liveResultGateState([breakResult], 7, HEAD).resultId;
+  const cap = posted(`${redTeamGateMarker(7, HEAD, 'round-cap', breakId)}\n- 1 confirmed break(s) NOT sent back: cap (#1).`, account.web, '2026-10-10T03:00:00Z');
+  const ruling = posted(['✅ review — `review:human` cleared via the sanctioned path', '',
+    'Cleared by chalbert via `review-set-label.mjs --to=clear-human` (gate-self).', '',
+    buildReviewedShaMarker(HEAD), buildClearedHumanMarker('chalbert')].join('\n'), account.operator, '2026-10-10T04:00:00Z');
+  const threadFact = (comments, over = {}) => readRedTeamThreadFact({ repo: 'o/r', num: 7, head: HEAD, labels: [], readComments: () => comments,
+    readHold: () => ({ ok: true }), ...over });
+  const evaluate = (redTeamThread, { value = 'hold', mergeEvent = 'merge_group', policy = null, over = {} } = {}) => {
+    const lines = [];
+    const out = evaluatePrGates(facts({ redTeamThread, duplicateIds: { main: [], group: [] }, ...over }),
+      { mergeEvent, policy, redTeamInQueue: { value }, write: (s) => lines.push(s) });
+    return { row: out.results.find((g) => g.id === 'red-team'), ok: out.ok, printed: lines.join('') };
+  };
+
+  it.each([
+    ['no result', []],
+    ['an open break', [breakResult]],
+    ['another head’s result', [oldResult]],
+    ['a stranger’s result', [{ ...result(), author: { login: 'stranger', id: 1, type: 'User' } }]],
+    ['our login without a number', [{ ...result(), author: { login: 'web-everything' } }]],
+    ['our number without a type', [{ ...result(), author: { login: 'web-everything', id: 332649731 } }]],
+  ])('queue + hold: %s holds', (_name, comments) => {
+    const fact = threadFact(comments);
+    expect(fact.ok).toBe(false);
+    expect(evaluate(fact)).toMatchObject({ ok: false, row: { status: 'hold', reason: fact.reason } });
+  });
+
+  it.each([['a clean result', [result()]], ['"not required"', [notRequired]], ['a valid carry', [oldResult, carry]],
+    ['a break ruled on by a person', [breakResult, cap, ruling]]])('queue + hold: %s passes', (_name, comments) => {
+    const fact = threadFact(comments);
+    expect(fact, fact.reason).toMatchObject({ ok: true });
+    expect(evaluate(fact)).toMatchObject({ ok: true, row: { status: 'pass' } });
+  });
+
+  it('gives the answer the merge service gives for the same thread; only an open break is not a wait', () => {
+    for (const comments of [[], [result()], [breakResult], [notRequired], [oldResult, carry], [breakResult, cap, ruling]]) {
+      const service = redTeamEnqueueHold({ comments, pr: 7, head: HEAD, repo: 'o/r', env: {} });
+      const fact = threadFact(comments);
+      expect(fact.ok).toBe(service === null);
+      if (service) expect(fact.reason.startsWith(RED_TEAM_WAITING)).toBe(!/confirmed a break/.test(service));
+    }
+  });
+
+  it('holds an unreadable or incomplete thread after three tries, and passes after two failed reads and a good one', () => {
+    let reads = 0;
+    const dead = threadFact([], { readComments: () => { reads += 1; throw new Error('HTTP 502'); } });
+    expect(reads).toBe(3);
+    expect(evaluate(dead).row).toMatchObject({ status: 'hold', reason: expect.stringMatching(/^waiting for the red team: .*3 tries/) });
+    let tries = 0;
+    expect(threadFact([], { readComments: () => { if (++tries < 3) throw new Error('x'); return [result()]; } }).ok).toBe(true);
+  });
+
+  it('reads through the complete REST reader: account number and type arrive, a short page count holds', () => {
+    const body = result().body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
+    const exec = (count) => (_cmd, args) => (args.includes('--paginate')
+      ? `${body}\t2026-10-10T02:00:00Z\tweb-everything\tIC_1\thttps://x\tBot\t332649731\n`
+      : JSON.stringify(args.some((a) => String(a).includes('/status?')) ? { total_count: 0, statuses: [] } : count));
+    const run = (total) => readRedTeamThreadFact({ repo: 'o/r', num: 7, head: HEAD, labels: [], exec: exec(total) });
+    const complete = run({ data: { repository: { pullRequest: { comments: { totalCount: 1 } } } } });
+    const short = run({ data: { repository: { pullRequest: { comments: { totalCount: 2 } } } } });
+    expect(short.ok).toBe(false);
+    expect(complete, complete.reason).toMatchObject({ ok: true });
+  });
+
+  it('a publication hold on the head outranks an older clean result, also when set between the reads', () => {
+    for (const source of [() => ({ ok: false, reason: 'held' }), (() => { let n = 0; return () => ({ ok: n++ === 0 }); })()]) {
+      expect(threadFact([result()], { readHold: source })).toMatchObject({ ok: false, reason: expect.stringContaining('not published') });
+    }
+    const exec = (_cmd, args) => {
+      if (args.some((a) => String(a).includes('/status?'))) {
+        return JSON.stringify({ total_count: 1, statuses: [{ context: redTeamPublicationContext(7), state: 'failure' }] });
+      }
+      return args.includes('--paginate') ? '' : JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0 } } } } });
+    };
+    expect(readRedTeamThreadFact({ repo: 'o/r', num: 7, head: HEAD, labels: [], exec }).reason).toContain('not published');
+  });
+
+  it.each([['both'], ['drain']])('drain-direct keeps the hold in the final verdict with placement %s', (placement) => {
+    const out = evaluate(threadFact([]), { mergeEvent: 'pull_request', policy: { strategy: 'drain-direct', gatePlacement: { 'red-team': placement } } });
+    expect(out).toMatchObject({ ok: false, row: { status: 'hold' } });
+  });
+
+  it('the blocked label holds; the pending label is only printed', () => {
+    expect(threadFact([result()], { labels: [{ name: 'red-team:blocked' }] })).toEqual({ ok: false, reason: 'state is red-team:blocked' });
+    expect(threadFact([result()], { labels: [{ name: 'red-team:pending' }] })).toMatchObject({ ok: true, reason: expect.stringContaining('red-team:pending') });
+  });
+
+  it('a kill switch in the environment does not pass a missing result', () => {
+    vi.stubEnv('WE_REVIEW_RED_TEAM', '0');
+    vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '0');
+    try { expect(threadFact([]).ok).toBe(false); } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('never prints the text of a read error', () => {
+    for (const secret of ['token="made up value"', 'made_up_token=abc123madeup', 'line one\nmadeup-secret-two', 'ghp_madeupAAAA']) {
+      const fail = () => { throw new Error(secret); };
+      for (const fact of [threadFact([], { readComments: fail }), threadFact([result()], { scope: fail })]) {
+        const { printed, row } = evaluate(fact);
+        expect(`${fact.reason}${printed}${row.reason}`).not.toMatch(/made[ _-]?up/);
+      }
+    }
+  });
+
+  it('count: the same facts leave every row as it is today and add one line', () => {
+    const fact = threadFact([]);
+    const today = evaluatePrGates(facts({ redTeamThread: fact, duplicateIds: { main: [], group: [] } }), { mergeEvent: 'merge_group' });
+    const counted = evaluate(fact, { value: 'count' });
+    expect(counted.row).toEqual(today.results.find((g) => g.id === 'red-team'));
+    expect(counted.ok).toBe(true);
+    expect(counted.printed).toMatch(/^red-team \(count\): would hold: waiting for the red team: .* \(#7 at aaaaaaaaa\)\n$/);
+    expect(evaluate(threadFact([result()]), { value: 'count' }).printed).toMatch(/^red-team \(count\): would pass: /);
+  });
+
+  it.each([
+    ['the PR run under the queue', 'pull_request', { strategy: 'github-merge-queue' }, 'pass'],
+    ['the PR run when the drain merges directly', 'pull_request', { strategy: 'drain-direct' }, 'hold'],
+    ['a queue run', 'merge_group', { strategy: 'github-merge-queue' }, 'hold'],
+    ['a run with no known event', null, { strategy: 'github-merge-queue' }, 'hold'],
+  ])('hold: %s', (_name, mergeEvent, policy, status) => {
+    expect(evaluate(threadFact([]), { mergeEvent, policy }).row.status).toBe(status);
+  });
+
+  it('an absent fact fails closed under hold, and a failed check run still holds whatever the setting says', () => {
+    expect(evaluate(undefined).row.status).toBe('fail-closed');
+    for (const value of ['count', 'hold']) {
+      expect(evaluate(threadFact([result()]), { value, over: { redTeamGateSource: 'both',
+        redTeamCheck: { ok: false, reason: 'red-team check run failed' } } }).row).toMatchObject({ status: 'hold', reason: 'red-team check run failed' });
+    }
+  });
+
+  it('setting: standard count; a wrong, duplicate or unreadable layer means hold', () => {
+    const load = (declared, env = {}) => loadRedTeamInQueue({ env, platformPath: 'p', readDeclared: declared,
+      readFile: () => { throw Object.assign(new Error('none'), { code: 'ENOENT' }); } }).value;
+    const repo = (value) => () => ({ settings: { mergeGate: { redTeamInQueue: value } }, errors: [], duplicates: [] });
+    expect(load(repo(undefined))).toBe('count');
+    expect(load(repo('hold'))).toBe('hold');
+    expect(load(repo('hold'), { MERGE_GATE_RED_TEAM_IN_QUEUE: 'count' })).toBe('count');
+    expect(load(repo('count'), { MERGE_GATE_RED_TEAM_IN_QUEUE: '' })).toBe('count');
+    expect(load(repo('off'))).toBe('hold');
+    expect(load(repo(null))).toBe('hold');
+    expect(load(repo(''))).toBe('hold');
+    expect(load(repo('count'), { MERGE_GATE_RED_TEAM_IN_QUEUE: 'no' })).toBe('hold');
+    expect(load(() => ({ settings: {}, errors: [{ source: 's', error: 'bad' }] }))).toBe('hold');
+    expect(load(() => ({ settings: {}, duplicates: [{ path: 'mergeGate.redTeamInQueue', sources: ['a', 'b'] }] }))).toBe('hold');
+    expect(load(() => { throw new Error('unreadable'); })).toBe('hold');
+  });
+
+  it('the workflow passes the repository variable through', () => {
+    expect(readFileSync(new URL('../../../.github/workflows/merge-gate.yml', import.meta.url), 'utf8'))
+      .toContain("MERGE_GATE_RED_TEAM_IN_QUEUE: ${{ inputs.hold_red_team && 'hold' || vars.MERGE_GATE_RED_TEAM_IN_QUEUE }}");
+  });
+
+  it('counting: every queue attempt, merged or not, and every would-hold', () => {
+    const log = '2026-12-30T10:00:00.1Z red-team (count): would hold: waiting for the red team: x (#3 at abcdef012)\nnoise\n'
+      + '2026-12-30T10:00:00.2Z red-team (count): would pass: settled for this head (#4 at abcdef012)';
+    expect(redTeamLines(log)).toEqual([{ num: 3, pass: false, reason: 'waiting for the red team: x' }, { num: 4, pass: true, reason: 'settled for this head' }]);
+    const at = (hour) => `2026-12-30T${hour}:00:00Z`;
+    const seen = [{ num: 2, pass: true, at: at(10) }, { num: 9, pass: false, reason: 'r', at: at(11) },
+      { num: 4, pass: true, at: at(12) }, { num: 5, pass: true, at: at(13) }];
+    expect(tally([{ number: 4 }, { number: 5 }], seen)).toEqual({ attempts: 4, inARow: 2, endedAt: { num: 9, why: 'would hold' },
+      holds: [{ num: 9, at: at(11), reason: 'r', merged: false }] });
+    const table = (n) => `2026-12-31T00:00:00Z #${n}: PASS\n`;
+    expect(attemptsOf(`${table(3)}${table(4)}2026-12-31T00:00:01Z red-team (count): would pass: settled for this head (#3 at abc123)\n`, 5))
+      .toEqual([{ num: 3, pass: true, reason: 'settled for this head' }, { num: 5, pass: null }, { num: 4, pass: null }]);
+    expect(tally([], [{ num: 2, pass: null, at: at(10) }])).toMatchObject({ inARow: 0, endedAt: { num: 2, why: 'no count line' }, holds: [] });
+  });
+});
 
 describe('red-team check run merge gate', () => {
   it('merge-group members sharing a head require their own PR-bound red-team check', () => {

@@ -1758,6 +1758,8 @@ export function redTeamClearProof({ comments, pr, head } = {}) {
 
 export const redTeamClearHoldReason = head => `post-accept red team unknown(missing) on ${String(head ?? '').slice(0, 12)}: no result, policy-clear or carry for this head; re-run the red team on the head`;
 
+export const RED_TEAM_BREAK_HOLD = 'post-accept red team confirmed a break requiring send-back';
+
 export function redTeamEnqueueHold({ ok, reason, loopPayload, comments, pr, head, repo = null, standingRuling = null, env = process.env, confirmedBreaks, scheduled = false, inFlight = false, recorded = false, skipCardOnly } = {}) {
   // A recorded break still holds even if the scheduler is now disabled or the payload is unavailable.
   // `standingRuling`: the verified scope, so an automatic grant counts here exactly as in the gate (PR #5758).
@@ -1770,7 +1772,7 @@ export function redTeamEnqueueHold({ ok, reason, loopPayload, comments, pr, head
   // reason, so a capped scan is reported as such.
   const pendingOnly = redTeamHoldPendingOnly(disposition);
   if (!pendingOnly && (disposition.sendBack.length || disposition.held.length))
-    return 'post-accept red team confirmed a break requiring send-back';
+    return RED_TEAM_BREAK_HOLD;
   // Unknown run evidence holds after the break check, so a capped scan never hides send-back routing; a result
   // comment cannot release it either.
   if (ok === false) return `post-accept red team evidence unknown (${reason}); hold and inspect run evidence`;

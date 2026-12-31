@@ -71,7 +71,7 @@
     "scripts/settings/liveness-sweep.json": {"livenessSweep":{"prNoMovementMinutes":120,"prRedUnownedMinutes":60,"selfUpdateRefusedMinutes":30,"laneHeldMinutes":30,"claimHolderGoneMinutes":60,"reviewRoundCap":5,"maxRungAttempts":2,"rungs":{"retry-self-update":true,"release-dead-lane":true,"refresh-stale-base":false,"release-dead-claim":false}}},
     "scripts/settings/load-governor.json": {"loadGovernor":{"enabled":true,"targetLoadPerCore":2,"resumeBelowPerCore":1.6,"holdFromClass":"daemon-fix","maxPauseMinutes":90,"priority":["main-fix","delivery-unblock","daemon-fix","build","report"],"classPatterns":{"main-fix":["main-fix","red-main","repair"],"delivery-unblock":["unblock","drain","land","conflict"],"daemon-fix":["daemon","prototype"],"report":["report","metrics","bottleneck","stray-process","coroner","audit-sweep"]}}},
     "scripts/settings/main-fix-capacity.json": {"mainFixCapacity":{"pastFixCap":true}},
-    "scripts/settings/merge-gate.json": {"mergeGate":{"candidacyHoldIsNotCiFailure":"on","prEventCandidacyHoldsPass":"on"}},
+    "scripts/settings/merge-gate.json": {"mergeGate":{"candidacyHoldIsNotCiFailure":"on","prEventCandidacyHoldsPass":"on","redTeamInQueue":"count"}},
     "scripts/settings/merge-queue-batching.json": {"mergeQueueBatching":{"enabled":true,"groupSize":3,"maxGroupsInFlight":8}},
     "scripts/settings/merge-queue-numbering.json": {"mergeQueue":{"numberCardsBeforeEnqueue":true}},
     "scripts/settings/merge-queue-obsolete-runs.json": {"mergeQueue":{"cancelObsoleteRuns":"on","cancelObsoleteRunsMinAgeSeconds":30}},

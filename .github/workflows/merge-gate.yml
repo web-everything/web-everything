@@ -66,6 +66,10 @@
 # review:*). Any other label event is skipped under a DIFFERENT job name (a skipped job counts as passing for a
 # required check, so it must never post as `merge-gate`) and in its own concurrency group (it never cancels a real
 # run). Body edits do not re-run the PR leg; the merge_group run re-evaluates everything before GitHub merges.
+# A label change does not reliably start a new PR-leg run, so nothing may depend on it: a rerun of the run or a new
+# head does. RED TEAM (`mergeGate.redTeamInQueue`, count | hold; the MERGE_GATE_RED_TEAM_IN_QUEUE repository
+# variable): the merge_group run, which always starts fresh, judges the red team on each PR's exact head; under `hold`
+# it holds until that is settled, and the PR leg only prints it (unless the drain merges directly).
 name: Merge gate
 
 on:
@@ -83,6 +87,10 @@ on:
         required: false
       merge_group_base_sha:
         description: 'Dry-run a merge group: its base commit'
+        required: false
+      hold_red_team:
+        description: 'Judge the red team as `hold` in this dry run (prints and exits by verdict; changes nothing)'
+        type: boolean
         required: false
 
 permissions:
@@ -140,6 +148,7 @@ jobs:
           WE_RED_TEAM_GATE_SOURCE: ${{ vars.WE_RED_TEAM_GATE_SOURCE }}
           WE_APP_ID: ${{ vars.WE_APP_ID }}
           MERGE_GATE_MODE: ${{ vars.MERGE_GATE_MODE }}
+          MERGE_GATE_RED_TEAM_IN_QUEUE: ${{ inputs.hold_red_team && 'hold' || vars.MERGE_GATE_RED_TEAM_IN_QUEUE }}
         run: |
           # A `run:` with no `shell:` key is `bash -e {0}` — no pipefail. The blobless clone makes `git archive` below
           # fetch backlog blobs lazily; if that dies mid-stream, tar still exits 0 and the gate would read a partial

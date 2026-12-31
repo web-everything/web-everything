@@ -38,7 +38,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluatePrGates, evaluateGroup, groupMembership, prNumberOfSubject, formatPrResult } from './lib/merge-gate-ci.mjs';
+import { evaluatePrGates, evaluateGroup, groupMembership, prNumberOfSubject, formatPrResult, loadRedTeamInQueue } from './lib/merge-gate-ci.mjs';
+import { redTeamEnqueueHold, queueLabels, RED_TEAM_BREAK_HOLD } from './lib/drain-queue-safety.mjs';
+import { RED_TEAM_WAITING } from './lib/merge-gate-verdict.mjs';
+import { carriesAccount } from './lib/marker-authorship.mjs';
+import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
+import { standingRulingScope, readStandingRuling, readOperatorIssues, headIsCardOnly, headBelongsToPr, readUneditedCommentIds } from './conveyor/standing-ruling-io.mjs';
 import { deferCandidacyHoldsOnPrEvent, loadMergeGateHoldSetting } from './lib/merge-gate-hold-class.mjs';
 import { readDrainAcceptance, computeNetDiffSignals, computeNetDiffText } from './merge-ai-prs.mjs';
 import { extractManifestFromBody } from './readiness/lane-manifest.mjs';
@@ -164,6 +169,56 @@ export function readLedgerConfig(read = readDeclaredSettings) {
   } catch (e) { return { error: firstLine(e) }; }
 }
 
+const carriesRedTeam = (c) => /red[- ]team/i.test(String(c?.body ?? ''));
+
+/**
+ * What the merge service's own rule says about the thread of this exact head (`redTeamEnqueueHold`): no second rule.
+ * Only what GitHub shows goes in: the complete thread, the head, the labels. `env` is empty on purpose, so no switch
+ * in the job's environment passes a missing result. `{ok, reason}`; a reason that only waits starts with
+ * `RED_TEAM_WAITING`, an open break does not. Never throws, and never prints an error's text.
+ */
+export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFileSync, readComments = readCompletePrComments, scope = standingRulingScope,
+  readHold = () => readRedTeamPublicationHoldFact({ repo, pr: num, headSha: head,
+    gh: (args, options) => (exec === execFileSync ? runGhSync(args, options) : exec('gh', args, options)) }) }) {
+  const waiting = (why) => ({ ok: false, reason: `${RED_TEAM_WAITING}: ${why}` });
+  try {
+    if (queueLabels(labels).includes('red-team:blocked')) return { ok: false, reason: 'state is red-team:blocked' };
+    if (!head) return waiting('head not pinned');
+    const readThread = () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { return readComments(num, { repo, ...(exec === execFileSync ? {} : { exec }) }); }
+        catch { /* tried again; still unreadable after three tries holds below */ }
+      }
+      return null;
+    };
+    // The writer's publication hold on this head and PR (a commit status) outranks an older result in the thread,
+    // whatever the check-run source. Read, hold, read again, hold again: a writer mid-way is seen either way.
+    const published = () => readHold().ok === true;
+    let comments = readThread();
+    const unpublished = () => waiting('a result for this head is not published yet, or that hold is unreadable');
+    if (Array.isArray(comments)) {
+      if (!published()) return unpublished();
+      comments = readThread();
+      if (Array.isArray(comments) && !published()) return unpublished();
+    }
+    if (!Array.isArray(comments)) return waiting('comment thread unreadable or incomplete after 3 tries');
+    // A login alone is not enough: every red-team comment must carry the account number and type GitHub names.
+    if (comments.some((c) => carriesRedTeam(c) && !(carriesAccount(c) && (c.author ?? c.user)?.type))) {
+      return waiting('a red-team comment names no account number and type');
+    }
+    const gh = exec === execFileSync ? undefined : (args) => exec('gh', args, { encoding: 'utf8' });
+    const via = gh ? { gh } : {};
+    const standingRuling = scope({ repo, pr: { number: num, headRefOid: head, comments } }, gh ? {
+      readRuling: (slug) => readStandingRuling(slug, { readIssues: (target) => readOperatorIssues(target, via) }),
+      cardOnly: (target) => headIsCardOnly(target, { belongs: (identity) => headBelongsToPr(identity, via) }),
+      unedited: (target) => readUneditedCommentIds(target, via),
+    } : undefined);
+    const reason = redTeamEnqueueHold({ comments, pr: num, head, repo, standingRuling, env: {} });
+    if (reason) return reason === RED_TEAM_BREAK_HOLD ? { ok: false, reason } : waiting(reason);
+    return { ok: true, reason: `settled for this head${queueLabels(labels).includes('red-team:pending') ? ' (label red-team:pending is set)' : ''}` };
+  } catch { return waiting('red-team evidence unreadable'); }
+}
+
 /** Gather every fact `evaluatePrGates` needs for one PR. Never throws; each failure is recorded on its fact. */
 export function gatherPrFacts({ repo, num, cwd, defaultBranch, groupDuplicateIds = null, ledgerConfig = null, redMain = null, mainCi = null, expectedHeadSha = null, requireExpectedHead = false, env = process.env, exec = execFileSync }) {
   const facts = { repo, num };
@@ -218,6 +273,7 @@ export function gatherPrFacts({ repo, num, cwd, defaultBranch, groupDuplicateIds
       .map(slug => readRedTeamPublicationHold({ repo: slug, pr: num, head: pin.sha, env })).find(Boolean);
     if (hold) facts.redTeamCheck = { ok: false, reason: hold };
   }
+  facts.redTeamThread = readRedTeamThreadFact({ repo, num, head: pin.sha, labels: pr.labels, exec });
 
   if (!facts.ledger.error && ['ledger', 'both'].includes(facts.ledger.authority)) {
     try {
@@ -536,8 +592,10 @@ async function main() {
   const factsOf = nums.map((num) => gatherPrFacts({ repo, num, cwd, defaultBranch, groupDuplicateIds: groupDup, ledgerConfig, redMain, mainCi, ...pinOf(num) }));
   const mergeEvent = mergeEventOfFlags(f);
   const setting = loadMergeGateHoldSetting({ key: 'prEventCandidacyHoldsPass' });
+  const redTeamInQueue = loadRedTeamInQueue();
+  process.stderr.write(`merge-gate · mergeGate.redTeamInQueue=${redTeamInQueue.value} (source: ${redTeamInQueue.source})\n`);
   const prs = factsOf.map((facts) => deferCandidacyHoldsOnPrEvent(
-    evaluatePrGates(facts, { policy, blockOnCodeQL, mergeEvent }), { mergeEvent, setting }));
+    evaluatePrGates(facts, { policy, blockOnCodeQL, mergeEvent, redTeamInQueue }), { mergeEvent, setting }));
   const wfCheck = verifyRunningWorkflow({ cwd, defaultBranch: defaultBranch || 'main' });
   process.stderr.write(`merge-gate: workflow self-check — ${wfCheck.ok ? 'ok' : 'FAIL'}: ${wfCheck.reason}\n`);
   const base = f['merge-group'] ? evaluateGroup(prs, membership) : { ok: prs.every((p) => p.ok), reason: prs.every((p) => p.ok) ? 'all pass' : 'held', prs };

@@ -239,6 +239,15 @@ describe('E5 the excusal setting never affects publishable', () => {
   });
 });
 
+describe('red-team waiting reason', () => {
+  it.each([['waiting for the red team: no result yet', 'A'], ['post-accept red team confirmed a break requiring send-back', 'X']])(
+    '%s -> %s', (reason, cls) => {
+      const got = deriveReviewHold(input({ mergeGate: mg({}, rows({ 'red-team': reason })) }));
+      expect(got.holds[0].class).toBe(cls);
+      expect(got.publishable).toBe(cls === 'A');
+    });
+});
+
 describe('E6 ready-to-merge', () => {
   it('a ready-to-merge label turns candidacy off but not publishability', () => {
     const got = deriveReviewHold(input({ labels: ['review:pending', 'ready-to-merge'] }));
