@@ -165,6 +165,7 @@ export const popoverSuite: ConformanceVectorSuite = {
       panel([note], { window: 320, at: 'bar' }, { label: 'Your settings', 'narrow-below': '0' }), button,
     ], {
       shown: true, form: 'beside', role: 'group', above: true, inWindow: true, byButton: true, pointerReaches: both,
+      reachable: ['note'],
     }),
     one('long-content-scrolls-inside-the-panel', [panel([text, note]), button], {
       reachable: ['text', 'note'], inWindow: true,

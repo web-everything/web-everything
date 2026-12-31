@@ -46,6 +46,7 @@ export const samples = [
   'leaves a focus elsewhere on the page behind the sheet when the form changes', 'reads a changed label as markup',
   'reads the label as markup', 'reads the words of the button as markup',
   'opens below a button at the lower edge', 'reads a narrow-below of zero as none',
+  'squeezes the panel into the little room below',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -337,13 +338,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     pageScrolls: () => reaches().length > 0,
     onTop: () => whenShown(() => !(page.raised && is('opens under what stands high on the page'))),
     byButton: () => whenShown(() => !isSheet() && !is('opens away from its button')),
-    above: () => whenShown(() => !isSheet() && !(page.at === 'bar' && is('opens below a button at the lower edge'))),
+    above: () => whenShown(() => !isSheet() && !(page.at === 'bar'
+      && (is('opens below a button at the lower edge') || is('squeezes the panel into the little room below')))),
     pageMoved: () => everOpened && is('pushes the page'),
     cutOff: () => whenShown(() => page.at === 'clipped' && is('is cut off by what it stands in')),
     inWindow: () => whenShown(() => !(page.at !== undefined && is('leaves the window'))
       && !(page.at === 'bar' && is('opens below a button at the lower edge'))),
     reachable: () => whenShown(() => {
       const ids = content.map((i) => i.id);
+      if (page.at === 'bar' && is('squeezes the panel into the little room below')) return [];
       return hasText() && is('cuts off long content') ? ids.slice(0, 1) : ids;
     }),
     inSight: () => whenShown(() => [

@@ -20,6 +20,8 @@ const products = { id: 'products', words: 'All products', href: '/products/' };
 const tools = { id: 'tools', words: 'Garden tools', href: '/products/tools/' };
 const saws = { id: 'saws', words: 'Pruning saws', href: '/products/tools/saws/' };
 const blade = { id: 'blade', words: 'Folding saw, long blade' };
+const longHome = { ...home, words: 'Front page of the garden and orchard supply shop' };
+const longSaws = { ...saws, words: 'Pruning saws and pole saws' };
 const textHome = { id: 'home', words: 'Home page' };
 const textProducts = { id: 'products', words: 'All products' };
 const five: Item[] = [home, products, tools, saws, blade];
@@ -314,8 +316,10 @@ export const breadcrumbSuite: ConformanceVectorSuite = {
     one('the-focused-link-that-is-still-there-keeps-the-focus', [
       trail(), focus('tools'), read('focused'), items([home, tools, saws, blade]),
     ], { readings: [{ focused: 'tools' }], focused: 'tools', drawn: ['home', 'tools', 'saws', 'blade'] }),
+    // Long words at both ends of the fold, so that how many items fold does not hang on the typeface.
     one('new-items-fold-the-focused-link-and-the-button-gets-the-focus', [
-      trail(three, { room: 'just' }), focus('tools'), read('focused', 'button'), items(five),
+      trail([longHome, tools, blade], { room: 'just' }), focus('tools'), read('focused', 'button'),
+      items([longHome, products, tools, longSaws, blade]),
     ], { readings: [{ focused: 'tools', button: false }], focused: 'button', drawn: mostFolded }),
     // The focused link is gone, and the last link left stands among the folded ones.
     one('the-last-link-is-folded-and-the-button-gets-the-focus', [

@@ -50,7 +50,7 @@ export const samples = [
   'keeps the mark after typing', 'picks the old one at Enter while waiting', 'keeps Enter while waiting without mark-first',
   'sends the form at Enter while waiting with mark-first', 'marks with an arrow while waiting',
   'does not wait after erasing', 'still waits when the same ones are set', 'does not mark the first at the answer',
-  'ignores a press while waiting',
+  'ignores a press while waiting', 'still waits when the very same list is set',
   // AC-6: picking
   'puts the id into the field', 'sends no pick event', 'sends the pick event twice', 'leaves the id out of the pick',
   'leaves the label out of the pick', 'sends the pick before the text is in the field', 'sends a pick that does not bubble',
@@ -107,6 +107,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const attributes: Attributes = { ...spec.attributes };
   let given: Suggestion[] = [];
+  /** The list that the page set last, whether or not the part took it. */
+  let lastSet: Suggestion[] = [];
   let text = typeof attributes.value === 'string' ? attributes.value : '';
   let base = text;
   const start = text;
@@ -434,7 +436,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const perform = (step: Step) => {
     switch (step.do) {
       case 'render':
-        offer(step.suggestions ?? []);
+        lastSet = step.suggestions ?? [];
+        offer(lastSet);
         answers = 0;
         if (!has('label') && !is('does not warn about a missing label')) warned = true;
         if (has('label') && is('warns about every label')) warned = true;
@@ -509,7 +512,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
           default: throw new Error(`the model does not know the key ${step.key}`);
         }
         break;
-      case 'offer': offer(step.suggestions!); break;
+      case 'offer': lastSet = step.suggestions!; offer(lastSet); break;
+      case 'offerAgain': if (!is('still waits when the very same list is set')) offer(lastSet); break;
       case 'set':
         if (is('does not take a value that the page sets')) break;
         text = step.value!;

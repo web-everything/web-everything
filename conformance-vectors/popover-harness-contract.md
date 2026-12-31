@@ -29,7 +29,9 @@ Away from them stands a text field `field`.
   `raised: true` puts something on the page that stands above the rest of it. `inside: dialog` puts the part in
   something of the page that `Escape` closes. `at: edge` puts the part in the bottom corner of the window on the end
   side; `at: clipped` puts it in a small box that cuts off what reaches outside it; `at: bar` puts the button in a bar
-  that stays at the lower edge of the window, the bar higher than the button, with room of the bar above and below it. `textSize: large` is text at twice
+  that stays at the lower edge of the window, the bar higher than the button. The button is as wide as the window, with no
+  room at either side; above it there is room of the bar, and below it only a little of the bar, less than the height of
+  one text field. `textSize: large` is text at twice
   the usual size; `motion: reduced` is a reader who asks for less movement; `script: off` is a page on which the part's
   own behaviour never starts. Set everything before the part is connected. At the start the focus is nowhere.
 - `focus`: the reader moves the focus to `on`.
@@ -522,9 +524,10 @@ The case names are short for `popover/panel/<name>`.
 | leaves the window | `above-a-button-in-a-bar-with-narrow-below-0` | `inWindow` |
 | keeps the page behind out of reach in the wide form | `above-a-button-in-a-bar-with-narrow-below-0` | `pointerReaches` |
 | tells the wide form as a dialog | `above-a-button-in-a-bar-with-narrow-below-0` | `role` |
-| does not open on a press | `above-a-button-in-a-bar-with-narrow-below-0` | `shown` `form` `role` `above` `inWindow` `byButton` |
+| does not open on a press | `above-a-button-in-a-bar-with-narrow-below-0` | `shown` `form` `role` `above` `inWindow` `byButton` `reachable` |
 | opens below a button at the lower edge | `above-a-button-in-a-bar-with-narrow-below-0` | `above` `inWindow` |
 | reads a narrow-below of zero as none | `above-a-button-in-a-bar-with-narrow-below-0` | `form` `role` `above` `byButton` `pointerReaches` |
+| squeezes the panel into the little room below | `above-a-button-in-a-bar-with-narrow-below-0` | `above` `reachable` |
 
 ## Running them against an implementation
 
