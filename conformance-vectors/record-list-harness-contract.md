@@ -1223,6 +1223,15 @@ a button that leads nowhere.
 | drops the tone of a row with a missing title | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` |
 | drops the tone of state words beside a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
+| shows a hidden title | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
+| keeps the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| says the tone of a hidden title to assistive technology | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `nowhere` |
+| draws the shape of the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
+| keeps the tone of a hidden title in a tooltip | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
+| drops the tone beside the page's state element where the title is hidden | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `looksToned` |
+| takes a silent state element for state words | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| says no tone beside a silent state element | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` |
+| does not take the name of a state element for state words | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `looksToned` |
 | keeps a hidden title's tone beside any words of the page | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
 
 The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
@@ -1291,7 +1300,7 @@ addresses, names, sizes and colours is asked of the page.
 | RL-17 | the open row lies no higher than any other row: what the page lays above it is seen there and takes the press | `current/a-menu-of-the-row-before-lies-over-the-open-row` `current/a-heading-that-stays-lies-over-the-open-row` |
 | RV-18 | where the title's link is refused, an element that is a link, holds one or cannot be looked into is not shown, also when the link comes into it later | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` `an-element-that-gets-a-link-later-is-kept-out` |
 | RV-2 | a row with a hidden title has no tone; a title missing for another reason keeps it | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` |
-| RL-4 | state words of the page, as `state` or an element in that slot, keep the tone beside a hidden title; other words of the page don't | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` |
+| RL-4 | state words of the page, as `state` or an element in that slot, keep the tone beside a hidden title; other words of the page don't, nor does an element that says nothing | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` `only-words-of-a-state-element-keep-the-tone` |
 
 ## Running them against an implementation
 

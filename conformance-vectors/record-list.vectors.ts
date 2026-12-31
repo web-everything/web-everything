@@ -735,5 +735,17 @@ export const recordListSuite: ConformanceVectorSuite = {
     ], {
       tonesMarked: ['error', 'warning', null], looksToned: [true, true, false], nowhere: ['info', 'Zed clinic'],
     }),
+    // An element in the state's place that says nothing is no state word: beside a hidden title the tone goes, and beside
+    // a title that is there the tone is said in words.
+    toned('only-words-of-a-state-element-keep-the-tone', [
+      { attributes: { title: 'Zed clinic', tone: 'error' }, properties: hiddenTitle, elements: [el('d', 'state', 'drawing', { decoration: true })] },
+      { attributes: { title: 'Zed clinic', tone: 'error' }, properties: hiddenTitle, elements: [el('i', 'state', 'image')] },
+      { attributes: { title: 'Zed clinic', tone: 'error' }, properties: hiddenTitle, elements: [el('c', 'state', 'closed', { words: 'Late' })] },
+      { attributes: { title: 'Zed clinic', tone: 'warning' }, properties: hiddenTitle, elements: [el('n', 'state', 'drawing', { name: 'Late' })] },
+      { attributes: { title: 'Nightly build', tone: 'success' }, properties: {}, elements: [el('e', 'state', 'drawing', { decoration: true })] },
+    ], {
+      tonesMarked: [null, null, null, 'warning', 'success'], toneSaid: [null, null, null, null, 'success'],
+      looksToned: [false, false, false, true, true], nowhere: ['error', 'Zed clinic'],
+    }),
   ],
 };

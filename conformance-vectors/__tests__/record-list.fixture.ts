@@ -150,6 +150,8 @@ export const samples = [
   'drops the tone of a row with a missing title',
   'drops the tone of state words beside a hidden title',
   "drops the tone beside the page's state element where the title is hidden",
+  'takes a silent state element for state words', 'says no tone beside a silent state element',
+  'does not take the name of a state element for state words',
   "keeps a hidden title's tone beside any words of the page",
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -724,7 +726,12 @@ function rowTone(row: RowGiven, fault?: Sample) {
   const a = row.attributes;
   const given = ['neutral', 'info', 'success', 'warning', 'error'].includes(a.tone ?? '') ? a.tone ?? null : null;
   const hidden = hides(row.properties?.absence, is('hides a title only where the reason is the word hidden'));
-  const element = (row.elements ?? []).some((one) => one.slot === 'state');
+  // Only an element that says something gives state words; into a closed one nobody can look, so there its name counts.
+  const speaks = (one: Element) => (Boolean(one.name) && !is('does not take the name of a state element for state words'))
+    || (Boolean(one.words) && one.kind !== 'closed');
+  const inState = (row.elements ?? []).filter((one) => one.slot === 'state');
+  const element = inState.some((one) => speaks(one) || is('takes a silent state element for state words'));
+  const unsaid = inState.length > 0 && is('says no tone beside a silent state element');
   const stateShown = (Boolean(a.state) && !is('drops the tone of state words beside a hidden title'))
     || (element && !is("drops the tone beside the page's state element where the title is hidden"))
     || (Boolean(a.note || a.end) && is("keeps a hidden title's tone beside any words of the page"));
@@ -734,7 +741,7 @@ function rowTone(row: RowGiven, fault?: Sample) {
   return {
     marked: tone,
     // Where a state word stands beside the title, the tone needs no words of its own (RV-5).
-    said: a.state || element ? null : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : null),
+    said: a.state || element || unsaid ? null : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : null),
     looks: tone !== null || (under !== null && is('draws the shape of the tone of a row with a hidden title')),
     tooltip: is('keeps the tone of a hidden title in a tooltip') ? under : null,
   };
