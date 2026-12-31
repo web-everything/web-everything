@@ -26,6 +26,8 @@ const render = (things: Thing[], page: Record<string, unknown> = {}): Conformanc
 });
 const probe = (...at: string[]): ConformanceStep => ({ do: 'probe', at });
 const press = (at: string, using?: 'control' | 'middle'): ConformanceStep => ({ do: 'press', at, ...(using ? { with: using } : {}) });
+/** A press with one of the two pointing devices of a device that has a mouse and a touch screen. */
+const pressBy = (by: 'mouse' | 'touch', at: string): ConformanceStep => ({ do: 'press', at, by });
 const measure = (...of: string[]): ConformanceStep => ({ do: 'measure', of });
 const measureAll: ConformanceStep = { do: 'measureAll' };
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
@@ -444,6 +446,18 @@ export const pressAreaSuite: ConformanceVectorSuite = {
     part('row-taken-off-by-script', [
       inRow(''), probe(...ends), read('opens'), setProperty('a', 'row', null), probe(...ends),
     ], { readings: [{ opens: covered }], opens: notCovered }),
+
+    // PA-6, again: a device with both. The main pointer is used first, then the other one.
+    part('a-mouse-device-with-touch-keeps-the-mouse-area', [
+      inRow('', [], { pointer: 'mouse', otherPointer: 'touch' }), probe(...ends), read('opens'),
+      pressBy('mouse', 'words a'), pressBy('mouse', 'row end'), pressBy('touch', 'words a'), pressBy('touch', 'row end'),
+      probe(...ends),
+    ], { readings: [{ opens: notCovered }], opens: notCovered, followed: ['a', 'a'], clicks: ['a', 'a'] }),
+    part('a-touch-device-with-a-mouse-keeps-the-row', [
+      inRow('', [], { pointer: 'touch', otherPointer: 'mouse' }), probe(...ends), read('opens'),
+      pressBy('touch', 'words a'), pressBy('touch', 'row end'), pressBy('mouse', 'words a'), pressBy('mouse', 'row end'),
+      probe(...ends),
+    ], { readings: [{ opens: covered }], opens: covered, followed: ['a', 'a', 'a', 'a'], clicks: ['a', 'a', 'a', 'a'] }),
 
     // PA-7: it follows
     part('words-change', [

@@ -68,6 +68,8 @@ export const samples = [
   'does not see what a grid puts in the same place', 'does not see what is moved from its own place',
   'does not see what a transform brought there', 'counts what a grid puts over it inside the row too',
   'counts what is moved from its place inside the row too', 'counts what a transform moved inside the row too',
+  // PA-6: a device with a mouse and a touch screen
+  'follows the pointer in use', 'grows as soon as any touch pointer is there',
 ] as const;
 
 export type Sample = (typeof samples)[number];
@@ -84,6 +86,8 @@ type Thing = {
 };
 type Page = {
   things: Thing[]; box: { kind: string; high?: number; wide?: number } | null; rows: string; pointer: string;
+  /** The second pointing device of a device that has two. */
+  otherPointer?: string;
   script: boolean; large: boolean; scrolledHead: boolean; scale: number; pointerIn: boolean; focusIn: boolean;
 };
 /** `lines` are the boxes of words that are broken over two lines; `rect` is then the box round both. */
@@ -207,6 +211,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
   let tabOrder: string[] = [];
   let focusMark = 'none';
   let selected = '';
+  /** The pointer of the last press that named one. */
+  let inUse: string | undefined;
   const passedOn: string[] = [];
   const gone = new Set<string>();
   let changes = 0;
@@ -365,8 +371,12 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       }
 
       const kind = rowKind(t);
-      const covers = (kind === 'always' && !(seen.pointer === 'touch' && is('takes always for the mouse only')))
-        || (kind === 'touch' && (seen.pointer === 'touch' || is('covers the row with a mouse too')));
+      // PA-6: the device's main pointer counts, not the one in use and not any other that is there.
+      let pointer = seen.pointer;
+      if (is('follows the pointer in use')) pointer = inUse ?? pointer;
+      if (is('grows as soon as any touch pointer is there') && seen.otherPointer === 'touch') pointer = 'touch';
+      const covers = (kind === 'always' && !(pointer === 'touch' && is('takes always for the mouse only')))
+        || (kind === 'touch' && (pointer === 'touch' || is('covers the row with a mouse too')));
       const found = seen.rows !== 'none'
         && !(seen.rows === 'table row' && is('covers no table row'))
         && !(seen.rows === 'marked' && is('covers no marked row'));
@@ -554,8 +564,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     return holder && !onlyTwo ? { name: 'holder', kind: 'text', words: '' } : null;
   }
 
-  function doPress(name: string, using?: string) {
+  function doPress(name: string, using?: string, by?: string) {
     if (!page.script && is('draws the area only with a script and the link with it')) return;
+    inUse = by ?? inUse;
     const [x, y] = point(name);
     if (holds(ROW, x, y)) page.pointerIn = true;
     let { thing, own, row } = hit(x, y);
@@ -708,7 +719,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
         const things = many ? manyPage(many.count, many.apart) : (step.things as Thing[]).map((t) => ({ ...t }));
         page = {
           things, box: (step.box as Page['box']) ?? null, rows: (step.rows as string) ?? 'list item',
-          pointer: (step.pointer as string) ?? 'mouse', script: step.script !== 'not run', large: false, scrolledHead: false,
+          pointer: (step.pointer as string) ?? 'mouse', otherPointer: step.otherPointer as string | undefined, script: step.script !== 'not run', large: false, scrolledHead: false,
           scale: (step.scale as number) ?? 1, pointerIn: false, focusIn: false,
         };
         firstSizes = new Map(things.map((t) => [t.name, t.size]));
@@ -719,7 +730,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
         break;
       }
       case 'probe': probed = step.at as string[]; break;
-      case 'press': doPress(step.at as string, step.with as string | undefined); break;
+      case 'press': doPress(step.at as string, step.with as string | undefined, step.by as string | undefined); break;
       case 'measure': measured = step.of as string[]; break;
       case 'measureAll': break;
       case 'read': readings.push(Object.fromEntries((step.of as string[]).map((key) => [key, observe(key)]))); break;

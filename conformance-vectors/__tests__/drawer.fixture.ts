@@ -38,6 +38,7 @@ export const samples = [
   'loses what was typed when a link closes it', 'lets only the closing by a link bubble',
   'does not warn about an unknown side set by the property', 'gives no side word without the attribute',
   'reads an unknown side back as it was written', 'loses what was ticked when a link closes it',
+  'draws a tick that it does not tell',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -194,7 +195,8 @@ export function runVector(
       strip: up ? strip() && !(turnedFrom === 'sheet' && is('keeps the width of a sheet when it turns to a side')) : null,
       heightFollowsContent: sheet ? low && !is('gives a sheet a fixed height that short content fits into') : null,
       withinNineTenths: sheet ? low : null,
-      ticked: ticked && !lostTicked,
+      // What is drawn, and what is told: where the two differ, neither of them is the answer.
+      ticked: ticked && !lostTicked && is('draws a tick that it does not tell') ? 'drawn and told differ' : ticked && !lostTicked,
       sideProperty: sideWord(),
       bubbled: is('lets only the closing by a link bubble') ? linkEvents.map((n) => events[n]) : base.bubbled,
       sideAttribute: (is('does not put a side set by the page on the attribute')

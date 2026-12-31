@@ -90,7 +90,21 @@ there is nothing to scroll before the part is at work, unless a step says so.
 page marks as a row), `marked inside a list item`, or `none` (an ordinary box of the page). The row is at least three
 times as wide as its things need and higher than an area; its text stands before the first thing with room to spare,
 and reads `Sold in May`. Another row or item of the same kind stands below it, and for `marked inside a list item` the
-list item is wider than the marked element. `pointer` is `mouse` (the default) or `touch`.
+list item is wider than the marked element. `pointer` is the device's **main** pointer, `mouse` (the default) or
+`touch`. `otherPointer` is a second pointing device that the same device also has; without it there is one.
+
+**A device with a mouse and a touch screen.** The driver sets the device up so that the page reads the main pointer as
+`pointer` says and finds the other one beside it. On the web, what the page reads is:
+
+| `pointer`, `otherPointer` | `pointer` | `hover` | `any-pointer` | `any-hover` |
+|---|---|---|---|---|
+| `mouse`, `touch` | `fine` | `hover` | `fine` and `coarse` | `hover` |
+| `touch`, `mouse` | `coarse` | `none` | `fine` and `coarse` | `hover` |
+
+A real device of that kind serves, and so does an emulation that sets all of these. After the setup the driver reads the
+four back in the page. A press with `by` comes to the page as that device's own (on the web, the pointer type `mouse`
+or `touch`). Where the driver can't set up such a device, or read these values back, or press with each of the two,
+the case counts as not run, and the driver names the reason. It never counts as passed.
 
 `many` builds `count` links with the words `7` in press areas, one below the other, the middles of their words `apart`.
 
@@ -136,7 +150,8 @@ would stand.
 - `holdMove`: a movement (an animation of a transform) takes the things of `moved` to where their new values say and
   has not ended: the driver holds it there, for the rest of the case (web: an animation paused just before its end).
 - `press`: the reader presses at the point `at` with the main button, or `with: "control"` (the `Control` key held, or
-  the platform's key for a new tab) or `with: "middle"`.
+  the platform's key for a new tab) or `with: "middle"`. With `by: "mouse"` or `by: "touch"` it is made with that one of
+  the device's two pointing devices; without `by` with the main one.
 - `drag`: with the mouse, press at `from`, move to `to` and let go.
 - `tabThrough`: the reader goes with `Tab` from before the first thing to after the last one. `tabTo`: with `Tab` to the
   link of `name`.
@@ -820,6 +835,12 @@ line.
 | counts what a grid puts over it inside the row too | `something-in-the-row-in-the-same-grid-place` | `followed` `linkClicks` |
 | counts what is moved from its place inside the row too | `something-in-the-row-moved-from-its-place` | `followed` `linkClicks` |
 | counts what a transform moved inside the row too | `something-in-the-row-moved-by-a-transform` | `followed` `linkClicks` |
+| clicks the link a second time | `a-touch-device-with-a-mouse-keeps-the-row` | `clicks` |
+| covers the row with a mouse too | `a-mouse-device-with-touch-keeps-the-mouse-area` | `readings` `opens` `followed` `clicks` |
+| never covers the row | `a-touch-device-with-a-mouse-keeps-the-row` | `readings` `opens` `followed` `clicks` |
+| follows the pointer in use | `a-mouse-device-with-touch-keeps-the-mouse-area` | `opens` `followed` `clicks` |
+| follows the pointer in use | `a-touch-device-with-a-mouse-keeps-the-row` | `opens` `followed` `clicks` |
+| grows as soon as any touch pointer is there | `a-mouse-device-with-touch-keeps-the-mouse-area` | `readings` `opens` `followed` `clicks` |
 
 ## Running them against an implementation
 
@@ -837,7 +858,7 @@ run.
 | PA-3 | `two-side-by-side` `long-words-beside-short-ones` `two-lines-of-text` `three-close-together` `other-sides-are-kept` `diagonal-neighbour-off-to-the-side` `diagonal-neighbour-mostly-below` `beside-an-ordinary-link` `beside-a-field` `beside-the-label-of-a-field` `under-an-ordinary-link` `ordinary-link-that-touches-the-words` `neighbour-disabled` `neighbour-disabled-from-the-start` `neighbour-hidden` `neighbour-inert` `own-tree-that-takes-the-focus` `own-tree-that-holds-a-button` `own-tree-with-neither` `a-broken-link-is-an-ordinary-neighbour` `a-label-round-the-link` `a-summary-round-the-link` `something-draggable-beside` `a-draggable-card-holds-the-link` `after-an-ordinary-link` `below-an-ordinary-link` `neighbour-enabled` | a neighbour that lies over the words; a button whose words are broken over lines: the rule speaks of a link; no drag is made from beside the words: `probe` asks what lies there |
 | PA-4 | `less-than-twenty-four-wide` `less-than-twenty-four-high` `numbers-in-a-line-are-a-note` `a-button-in-a-line-is-a-warning` `the-middle-of-three-numbers-is-a-note` `told-once-after-changes` `exactly-twenty-four-is-enough` `told-when-a-neighbour-comes` | the words of the message |
 | PA-5 | `left-edge-of-the-window` `right-edge-of-the-window` `top-edge-of-the-window` `bottom-edge-of-the-window` `left-edge-of-a-box-that-scrolls` `right-edge-of-a-box-that-scrolls` `top-edge-of-a-box-that-scrolls` `bottom-edge-of-a-box-that-scrolls` `left-edge-of-a-box-that-cuts-off` `right-edge-of-a-box-that-cuts-off` `top-edge-of-a-box-that-cuts-off` `bottom-edge-of-a-box-that-cuts-off` `start-edge-from-right-to-left` `end-edge-from-right-to-left` `box-lower-than-the-size` `box-narrower-than-the-size` | a box inside a box |
-| PA-6 | `touch-covers-a-list-item` `touch-covers-a-table-row` `touch-covers-a-marked-row` `the-closest-row` `press-in-the-row-follows-once` `the-row-is-the-link-itself` `mouse-keeps-the-ordinary-area` `mouse-selects-the-text-of-the-row` `always-covers-with-a-mouse` `dragging-with-always-follows-nothing` `another-link-in-the-row-stays-free` `another-link-stays-free-with-always` `another-press-area-in-the-row-stays-free` `two-rows-in-one-row` `no-row-to-cover` `a-value-of-row-that-is-not-known` `under-a-head-that-stays` `row-taken-off` `always-covers-with-touch` `a-button-and-a-field-in-the-row-stay-free` `each-row-has-its-area` `row-set-by-script` `row-always-set-by-script` `row-taken-off-by-script` `an-unknown-value-of-row-on-touch` | a sticky column; selecting by a long press on a touch screen; a pointer that changes while the page is open |
+| PA-6 | `touch-covers-a-list-item` `touch-covers-a-table-row` `touch-covers-a-marked-row` `the-closest-row` `press-in-the-row-follows-once` `the-row-is-the-link-itself` `mouse-keeps-the-ordinary-area` `mouse-selects-the-text-of-the-row` `always-covers-with-a-mouse` `dragging-with-always-follows-nothing` `another-link-in-the-row-stays-free` `another-link-stays-free-with-always` `another-press-area-in-the-row-stays-free` `two-rows-in-one-row` `no-row-to-cover` `a-value-of-row-that-is-not-known` `under-a-head-that-stays` `row-taken-off` `always-covers-with-touch` `a-button-and-a-field-in-the-row-stay-free` `each-row-has-its-area` `row-set-by-script` `row-always-set-by-script` `row-taken-off-by-script` `an-unknown-value-of-row-on-touch` `a-mouse-device-with-touch-keeps-the-mouse-area` `a-touch-device-with-a-mouse-keeps-the-row` | a sticky column; selecting by a long press on a touch screen; a pointer that changes while the page is open |
 | PA-7 | `words-change` `window-made-narrower` `typeface-made-larger` `neighbour-added` `neighbour-taken-away` `neighbour-disabled-and-followed` `neighbour-shown` `box-scrolled` `after-a-movement` `many-after-one-change` `broken-then-on-one-line` | what the areas are while a movement is going on: the rule asks nothing then |
 | PA-8 | `works-without-script` `no-link-inside` `two-links-inside` `a-second-link-comes` `link-given-later` `a-link-and-a-button-inside` | |
 | PA-9 | `shown-on-hover-takes-the-press` `shown-on-focus-takes-the-press` `still-moving-under-the-finger` `something-laid-over-the-area` `under-a-scaled-box` `row-with-a-thing-shown-on-hover` `row-with-a-thing-still-moving` `a-turned-off-button-in-the-row` `a-turned-off-button-within-a-small-area` `where-a-hidden-button-would-stand` `on-an-inert-button` `a-badge-that-only-stands-in-the-row` `a-badge-in-a-corner-of-the-row` `a-badge-out-of-the-flow-beside-a-small-link` `a-panel-in-the-row-beside-the-words` `something-in-the-row-over-the-words` `something-from-outside-over-the-row` `a-hidden-button-in-the-row` `an-inert-button-in-the-row` `a-link-in-a-laid-over-box` `something-from-outside-in-the-same-grid-place` `something-in-the-row-in-the-same-grid-place` `something-from-outside-moved-from-its-place` `something-in-the-row-moved-from-its-place` `something-from-outside-moved-by-a-transform` `something-in-the-row-moved-by-a-transform` `something-in-the-row-out-of-the-flow-at-the-row-end` | a thing that the press itself brings up, between down and up, and a long press: a driver cannot place the moment alike everywhere; whether the thing got the press or nothing happened: both are right; a press with the middle button or a key held; `fixed` and `sticky` apart from the head of PA-6: the same words cover them |
