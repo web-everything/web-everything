@@ -182,7 +182,8 @@ pass every case for which it has no line.
 | shows only the count of the host for unreadable records | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
 | draws the marks without a table row for the last | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` |
 | leaves the tone word out of the row | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` |
-| keeps the tone of a hidden label | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` `marksAlike` |
+| keeps the tone of a hidden label | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` `marksAlike` `nowhere` |
+| keeps the tone of a hidden label in a tooltip | `tones/a-record-with-a-hidden-label-has-no-tone` | `nowhere` |
 | draws the shape of a hidden record's tone | `tones/a-record-with-a-hidden-label-has-no-tone` | `marksAlike` |
 
 The case names are short for `record-lanes/<name>`.

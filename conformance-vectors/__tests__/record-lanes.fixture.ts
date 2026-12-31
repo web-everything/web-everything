@@ -3,6 +3,7 @@
  * a driver observe, or what a part with one named fault would. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 import { asTheContractSays, cellsFollowed, type Runs } from './refused-presses.js';
 
 /** The faulty samples, by the words of their line in the harness contract. */
@@ -36,15 +37,14 @@ export const samples = [
   'reads only the first entry of a list of entries',
   'shows only the count of the host', 'drops the tone of a record without a label', 'reads a text as markup in the drawing',
   'shows only the count of the host for unreadable records', 'keeps the tone of a hidden label',
-  "draws the shape of a hidden record's tone",
+  "draws the shape of a hidden record's tone", 'keeps the tone of a hidden label in a tooltip',
 ] as const;
 export type Sample = (typeof samples)[number];
 
-type Entry = { reason?: string; hidden?: boolean } | null | undefined;
 type Lists = {
   lanes: unknown[]; starts: unknown[]; ends: unknown[]; labels: unknown[]; opens?: (boolean | null)[];
   clips?: (string | null)[]; texts?: (string | null)[]; tones?: (string | null)[]; links?: unknown[];
-  absences?: (Entry | Entry[])[]; keys?: unknown[]; laneKeys?: string[]; laneLabels?: (string | null)[];
+  absences?: (Absence | Absence[])[]; keys?: unknown[]; laneKeys?: string[]; laneLabels?: (string | null)[];
 };
 type Step = {
   do: string; record?: number; readerZone?: string; attributes: Record<string, string>; properties: Lists;
@@ -155,11 +155,11 @@ export function runVector(
   const records = shown.map((r) => {
     const given = p.labels[r.place];
     const raw = p.absences?.[r.place];
-    const hides = (one: Entry) => one?.reason === 'hidden' || (one?.hidden === true && !is('hides only where the reason is the word hidden'));
+    const hiding = (one: Absence) => hides(one, is('hides only where the reason is the word hidden'));
     const entry = Array.isArray(raw) ? raw[0] : raw;
     const hidden = Array.isArray(raw)
-      ? (is('reads only the first entry of a list of entries') ? hides(raw[0]) : raw.some(hides))
-      : hides(raw);
+      ? (is('reads only the first entry of a list of entries') ? hiding(raw[0]) : raw.some(hiding))
+      : hiding(raw);
     const empty = given === null || given === undefined || given === '';
     let missing: string | null = null;
     if (hidden) missing = 'hidden';
@@ -258,8 +258,10 @@ export function runVector(
     ...rows.flatMap((r) => [r.label ?? r.missing!, ...r.times, r.text ?? '', r.tone && !TONES.includes(r.tone) ? r.tone : '', r.origin ?? '']),
     ...Object.values(counts).map(String),
   ].join(' ');
-  const extras: string[] = records.map((r) => r.target ?? '');
+  // The tone word stands on what is drawn of a record that has one.
+  const extras: string[] = records.flatMap((r) => [r.target ?? '', r.tone ?? '']);
   records.forEach((r) => {
+    if (r.missing === 'hidden' && is('keeps the tone of a hidden label in a tooltip')) extras.push(p.tones?.[r.place] ?? '');
     if (r.missing === 'hidden' && typeof p.labels[r.place] === 'string' && is('keeps a hidden label in a tooltip')) extras.push(p.labels[r.place] as string);
   });
   if (is('writes the key on the mark')) extras.push(...(p.keys ?? []).map(String));

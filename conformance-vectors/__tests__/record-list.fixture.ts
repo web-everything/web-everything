@@ -4,6 +4,7 @@
  * driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 
 /** A browser's measures are not exact, so a length is rounded before it meets a limit. */
 const toHundredth = (pixels: number) => Math.round(pixels * 100) / 100;
@@ -64,6 +65,7 @@ export const samples = [
   'keeps quiet when the mark of decoration goes', 'says only of a title that it is missing',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
   'takes null for a refused link', 'does not take false for a refused link beside an element',
+  'hides a title only where the reason is the word hidden',
   'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
   'calls an image with an empty alt missing',
   'keeps the keyboard off a field', 'loses the focus when the row draws again',
@@ -89,7 +91,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const marked = (one: Element) => one.decoration === true || (one.kind === 'image' && fault !== 'calls an image with an empty alt missing');
   const [drawn, ...later] = vector.steps as unknown as Array<{
     do: string; element?: string; words?: string; attributes: Record<string, string>;
-    properties: { absence?: { reason?: string }; link?: false | null | { state?: string } }; elements: Element[];
+    properties: { absence?: Absence; link?: false | null | { state?: string } }; elements: Element[];
   }>;
   const is = (sample: Sample) => fault === sample;
   // What is set later is added to what was given first, as in the ordinary row.
@@ -112,7 +114,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
       takenOut = true;
     }
   }
-  const hidden = first.properties.absence?.reason === 'hidden';
+  const hidden = hides(first.properties.absence, is('hides a title only where the reason is the word hidden'));
   const order = ['title', 'note', 'state', 'end'] as const;
   let placed = is('places the elements as the page added them')
     ? given : order.flatMap((slot) => given.filter((one) => one.slot === slot));
@@ -305,11 +307,11 @@ const AT_ONCE = ['noText', 'notTold', 'pressTitle', 'pressAction', 'followed'];
 function takesAway(step: unknown) {
   const { do: what, attributes = {}, properties = {} } = step as {
     do: string; attributes?: Record<string, string>;
-    properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: { reason?: string } };
+    properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: Absence };
   };
   const refused = (link?: false | { state?: string } | null) => link === false || link?.state === 'refused';
   return what === 'set' && ('action-refused' in attributes || 'link-refused' in attributes
-    || refused(properties.actionLink) || refused(properties.link) || properties.absence?.reason === 'hidden');
+    || refused(properties.actionLink) || refused(properties.link) || hides(properties.absence));
 }
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
@@ -333,7 +335,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   interface Step {
     width: number;
     attributes: Record<string, string>;
-    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string }; absence?: { reason?: string } };
+    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string }; absence?: Absence };
   }
   const is = (sample: Sample) => fault === sample;
   const [first, ...later] = vector.steps as unknown as Step[];
@@ -351,7 +353,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const actionLink = given === false || refusedBy
     ? (given === false && is('takes false for no link given') ? undefined : { state: 'refused', href: undefined })
     : given;
-  const titleHidden = step.properties.absence?.reason === 'hidden';
+  const titleHidden = hides(step.properties.absence, is('hides a title only where the reason is the word hidden'));
   const hiddenWord = titleHidden && !is('leaves the place of a hidden title blank') ? 'Hidden' : '';
   const titleShown = titleHidden && !is('shows a hidden title') ? hiddenWord : a.title;
   const p = { notes: step.properties.notes, actionLink };

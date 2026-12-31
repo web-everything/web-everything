@@ -514,7 +514,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const expected = vector.expect as Record<string, unknown>;
   const attributes = first.attributes as Record<string, string>;
   const state: State = {
-    attributes, rows: first.rows ?? [], first: { ...attributes }, width: first.width ?? 800,
+    attributes: { ...attributes }, rows: first.rows ?? [], first: { ...attributes }, width: first.width ?? 800,
     readerZone: first.readerZone ?? 'UTC', waited: 0, focused: null, entryFocused: null, added: false, placeKept: true, announced: [],
   };
   const readings: Record<string, unknown>[] = [];

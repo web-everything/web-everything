@@ -396,6 +396,10 @@ a button that leads nowhere.
 | links an address with a user name | `password-only-link-object-is-no-link` | `tabStops` `pressAction` |
 | links an address with a password alone | `password-only-link-object-is-no-link` | `tabStops` `pressAction` |
 | shows no origin for an address object on the same site | `an-address-object-shows-its-origin-on-the-same-site` | `text` |
+| leaves the place of a hidden title blank | `a-title-with-hidden-true-has-no-link` | `saysHidden` |
+| keeps the link of a hidden title | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` |
+| shows a hidden title | `a-title-with-hidden-true-has-no-link` | `noText` |
+| hides a title only where the reason is the word hidden | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` `noText` `saysHidden` |
 
 The case names are short for `record-list/row/<name>`, and `list/<name>` for `record-list/list/<name>`.
 

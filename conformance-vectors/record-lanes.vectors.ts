@@ -206,6 +206,7 @@ export const recordLanesSuite: ConformanceVectorSuite = {
       ['Ada', on(2), on(3), 'Zed clinic'], ['Ada', on(5), on(6), 'Yew ward'], ['Ada', on(8), on(9), 'Cover'],
     ], {
       toneSaid: [null, null, 'success'], tonesMarked: [[null, null], [null, null], ['success', 'success']], marksAlike: true,
+      nowhere: ['error'],
     }, { properties: { tones: ['error', null, 'success'], absences: [hidden, hidden, null] } }),
     lanes('tones/an-unknown-tone-word-adds-nothing', one, {
       tonesMarked: [[null, null]], noText: ['urgent'],

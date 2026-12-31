@@ -144,6 +144,9 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('a-hidden-title-has-no-link', { href: '/items/7' }, { absence: { reason: 'hidden' } }, {
       tabStops: [], pressTitle: null, noText: [title], saysHidden: true,
     }),
+    row('a-title-with-hidden-true-has-no-link', { href: '/items/7' }, { absence: { hidden: true } }, {
+      tabStops: [], pressTitle: null, noText: [title], saysHidden: true,
+    }),
     row('hidden-title-set-later', review, {}, {
       noText: [title], notTold: [title], saysHidden: true, actionShown: true,
     }, 800, { properties: { absence: { reason: 'hidden' } } }),

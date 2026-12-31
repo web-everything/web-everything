@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordLanesSuite } from '../record-lanes.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 import { runVector, samples, type Sample } from './record-lanes.fixture.js';
 import { eachOnItsOwnPage } from './refused-presses.js';
 
@@ -44,12 +45,9 @@ describe('record lanes on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
-  const hides = (entry: unknown): boolean => Array.isArray(entry)
-    ? entry.some(hides)
-    : entry !== null && typeof entry === 'object'
-      && (('reason' in entry && entry.reason === 'hidden') || ('hidden' in entry && entry.hidden === true));
+  const hidesAny = (entry: unknown): boolean => (Array.isArray(entry) ? entry.some((one) => hides(one as Absence)) : hides(entry as Absence));
   const hiddenCases = cases.filter((v) => v.steps.some((step) =>
-    (step.properties as { absences?: unknown[] } | undefined)?.absences?.some(hides)));
+    (step.properties as { absences?: unknown[] } | undefined)?.absences?.some(hidesAny)));
 
   describe.each([
     ['reason', { reason: 'hidden' }],
@@ -65,7 +63,7 @@ describe('record lanes on the model', () => {
           const absences = properties?.absences as unknown[] | undefined;
           return absences ? {
             ...step,
-            properties: { ...properties, absences: absences.map((entry) => hides(entry) ? absence : entry) },
+            properties: { ...properties, absences: absences.map((entry) => hidesAny(entry) ? absence : entry) },
           } : step;
         }),
       };

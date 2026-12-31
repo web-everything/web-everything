@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordListSuite } from '../record-list.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 import { limits, rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
 
 const short = (id: string) => id.replace('record-list/row/', '').replace('record-list/', '');
@@ -30,7 +31,7 @@ const lines = contract
 describe('note lines and the action of a record list row on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(75);
+    expect(cases).toHaveLength(76);
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
@@ -51,6 +52,15 @@ describe('note lines and the action of a record list row on the model', () => {
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  const hiddenBy = (step: unknown) => hides((step as { properties?: { absence?: Absence } }).properties?.absence);
+  it.each(cases.filter((v) => v.steps.some(hiddenBy)).map((v) => [short(v.id), v] as const))('hides a title said to be hidden in either way: %s', (_, v) => {
+    for (const absence of [{ reason: 'hidden' }, { hidden: true }]) {
+      const steps = v.steps.map((step) => (hiddenBy(step)
+        ? { ...step, properties: { ...(step.properties as Record<string, unknown>), absence } } : step));
+      expect(runVector({ ...v, steps })).toEqual(runVector(v));
+    }
   });
 
   describe.each(['action-href', 'actionLink'] as const)('URL schemes from %s', (source) => {
