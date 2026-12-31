@@ -396,12 +396,12 @@ function derive(text, { isReport = false } = {}) {
 
 function loadReport(relPath, file) {
   const p = join(ROOT, normalizeRelatedReport(relPath));
-  if (!existsSync(p)) return null;
   // A report that cannot be read stops the load on purpose: nothing that judges cards may pass while one is missing.
   try {
     const { content } = matter(readFileSync(p, 'utf8')); // reports have no frontmatter
     return derive(content, { isReport: true });
   } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null; // there is none
     throw new Error(`backlog/${file} shows ${relPath}, which cannot be read: ${err.reason || err.message}`, { cause: err });
   }
 }

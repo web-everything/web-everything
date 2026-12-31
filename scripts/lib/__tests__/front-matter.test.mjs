@@ -1,7 +1,7 @@
 // @vitest-environment node
 // @repo-scanning-test scope=full: finds every script that reads front matter (see scripts/lib/repo-scan-tests.mjs)
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -70,6 +70,22 @@ describe('front matter is text, never code', () => {
       expect(existsSync(ran)).toBe(false);
       writeFileSync(join(dir, 'report.txt'), '# A report\n\nIts first words.\n');
       expect(JSON.parse(load().stdout.trim().split('\n').at(-1))).toEqual([['001-shows', 'A report']]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('the backlog loader stops at a report that is there and cannot be opened, and goes on without one that is not there', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'we-front-matter-'));
+    const load = (name) => {
+      writeFileSync(join(dir, '001-shows.md'), `---\nkind: story\nsize: 1\nstatus: open\ndateOpened: "2026-01-01"\nrelatedReport: ${JSON.stringify(relative(root, join(dir, name)))}\n---\n`);
+      return spawnSync('node', ['-e', `console.log(JSON.stringify(require(${JSON.stringify(join(root, 'src/_data/backlog.js'))})().map((i) => [i.id, i.title])))`],
+        { encoding: 'utf8', env: { ...process.env, WE_BACKLOG_DIR: dir } });
+    };
+    try {
+      symlinkSync('loop.txt', join(dir, 'loop.txt')); // it leads to itself
+      const stopped = load('loop.txt');
+      expect(stopped.status).not.toBe(0);
+      expect(stopped.stderr).toContain(`backlog/001-shows.md shows ${relative(root, join(dir, 'loop.txt'))}, which cannot be read: `);
+      for (const none of ['none.txt', '001-shows.md/none.txt']) expect(JSON.parse(load(none).stdout.trim().split('\n').at(-1)).map(([id]) => id), none).toEqual(['001-shows']);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
