@@ -6,7 +6,7 @@ import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
 import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow, headRedTeamRows } from '../operations/review-extra-seats.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, projectedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
-import { conflictingBreakFlags, publishableEvidence, breakOnAnotherRow, wholeRedTeamPass } from './review-red-team-policy.mjs';
+import { conflictingBreakFlags, publishableEvidence, breakOnAnotherRow, wholeRedTeamPass, rowsRecordBreak } from './review-red-team-policy.mjs';
 import { scrubPublish } from './secret-scrub.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -92,7 +92,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       try {
         const all = rows(), own = wholeRedTeamPass(all);
         if (own && breakOnAnotherRow(all, own)) return true;
-        if (!shown && all.length < 2) return false;
+        if (!shown && all.length < 2 && !rowsRecordBreak(all)) return false;
         return breakOnAnotherRow(all, shown, projectedBreakKeys);
       } catch { return true; }
     };

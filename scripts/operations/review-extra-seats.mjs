@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence,recordedBreak } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence, recordedBreak, headRedTeamRows } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -1385,8 +1385,7 @@ export function priorRedTeamRow(records, pr, rev, repo) {
   return wholeRedTeamPass(headRedTeamRows(records, pr, rev, repo));
 }
 
-export const headRedTeamRows = (records, pr, rev, repo) => seatRows(records)
-  .filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev);
+export { headRedTeamRows } from '../lib/review-red-team-policy.mjs';
 
 /** The completed row whose result may be published: none while another row of the head records a break with no ruling. */
 export function resumableRedTeamRow(records, pr, rev, repo) {
@@ -1917,7 +1916,7 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
   if (redTeamForHead(comments, pr, head) && !ruled) return refuse('red-team result already on head', true);
   if (redTeamMode === 'fresh') {
     // Asked before the retry is spent.
-    if (!ruled && rowsRecordBreak(rows)) return refuse('a stored row of this head records a break with no ruling on it; not re-run');
+    if (!ruled && rowsRecordBreak(headRedTeamRows(records, pr, head, repo))) return refuse('a stored row of this head records a break with no ruling on it; not re-run');
     const retry = ruled || failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !finishedWholeRedTeamSeat(row)).length,
       completedRecorded: Boolean(wholeRedTeamPass(rows)) });
     // The status reader folds a surviving retry marker into retryCount. Check the admitted record too:

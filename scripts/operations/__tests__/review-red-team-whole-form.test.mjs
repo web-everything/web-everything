@@ -1,7 +1,7 @@
 // "No" counts only if a complete answer in one fixed form says it for every finding.
 import { describe, expect, it, vi } from 'vitest';
 import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
-import { applyRecheck, createRedTeamIo, parseSeatAnswer,priorRedTeamRow, RED_TEAM_SEAT, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
+import { applyRecheck, buildMissRows, createRedTeamIo, parseSeatAnswer,priorRedTeamRow, RED_TEAM_SEAT, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
 import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
 import { isRedTeamSubLine, isWholeRedTeamComment, isWriterRedTeamComment, parseRedTeamComment, redTeamHoldDecision,
@@ -12,7 +12,7 @@ import { planRedTeamRecovery } from '../../lib/review-red-team-on-skip.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
 import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
 import { readSealedStatus, sealedFromStatus } from '../../lib/red-team-sealed-status.mjs';
-import { recordRedTeamStatus } from '../../lib/drain-red-team-evidence.mjs';
+import { readRecoveryWitness, recordRedTeamStatus } from '../../lib/drain-red-team-evidence.mjs';
 import { resolveScorecardStorePath } from '../../conveyor/run-scorecard-store.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -670,6 +670,9 @@ describe('an honest row that does not say "no" is still published, never rerun',
 
 const broken = { ...rendered, confirmedByRecheck: true, recheckOutcome: 'confirmed', recheckReason: 'demonstrated break' };
 const broke = over => row({ findings: [broken], confirmedMissCount: 1, foldedVerdict: 'changes', callId: 'b', ...over });
+const misses = () => buildMissRows({ pr: PR, repo: REPO, rev: REV, runCallId: 'b', redTeamProvider: 'codex', redTeamModel: 'm',
+  builder: { provider: 'codex', model: 'm' }, confirmed: [broken] });
+const breakRecords = [['review-seat', () => broke()], ...misses().map(miss => [`red-team-miss ${miss.missRole}`, () => ({ ...miss })])];
 const rowOf = finding => (finding.confirmedByRecheck === true
   ? row({ findings: [finding], confirmedMissCount: 1, foldedVerdict: 'changes' }) : row({ findings: [finding] }));
 const resumes = [['the normal way', {}], ['the recovery way', { redTeamMode: 'resume' }]];
@@ -708,6 +711,38 @@ describe('resume asks the same check as the publisher', () => {
 });
 
 describe('a break on another row of the same head stops a clean row', () => {
+  describe.each(breakRecords)('%s records a break independently', (_kind, make) => {
+    it('the planner refuses recovery', () => {
+      expect(redTeamBrokePr([make()], PR, REPO)).toBe(true);
+      expect(world({ records: [make(), row()] }).plan().mode).toBe('skip');
+    });
+
+    it.each([...resumes, ['a fresh recovery', { redTeamMode: 'fresh' }]])('%s publishes nothing and launches nothing', async (_way, extra) => {
+      const w = world({ records: [make(), row()] });
+      expect((await w.run(extra)).status).not.toBe('resumed');
+      expect(w.posted).toEqual([]);
+      expect(w.asked).not.toHaveBeenCalled();
+    });
+
+    it('a lone break prevents a fresh pass after a failed writer', async () => {
+      const w = world({ records: [make()] });
+      w.io.redTeamStatus({ status: 'finished', result: 'failed' });
+      await w.run({ redTeamMode: 'fresh' });
+      expect(w.posted).toEqual([]);
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.plan().mode).toBe('skip');
+    });
+  });
+
+  it.each(misses())('a standalone $missRole miss prevents a normal fresh call', async miss => {
+    const w = world({ records: [miss] });
+    const out = await w.run();
+    expect(out.status).toBe('error');
+    expect(out.reason).toContain('records a break');
+    expect(w.posted).toEqual([]);
+    expect(w.asked).not.toHaveBeenCalled();
+  });
+
   it.each(resumes)('nothing is published, %s', async (_name, extra) => {
     const w = world({ records: [broke(), row()] });
     expect((await w.run(extra)).status).not.toBe('resumed');
@@ -752,31 +787,33 @@ describe('a break on another row of the same head stops a clean row', () => {
     expect(world({ records: [row()] }).plan().mode).toBe('resume');
   });
 
-  it.each([
-    ['bare ran', 'ran'],
-    ['withheld object', { status: 'ran', comment: 'withheld', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] }],
-    ['error object', { status: 'ran', comment: 'error', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] }],
-  ])('the older publishing way posts nothing, reading the real store: %s', (_name, result) => {
-    const root = mkdtempSync(join(tmpdir(), 'break-elsewhere-'));
-    try {
-      vi.stubEnv('CONVEYOR_STATE_ROOT', root);
-      mkdirSync(join(root, '.conveyor'), { recursive: true });
-      const path = resolveScorecardStorePath(process.env);
-      expect(path.startsWith(root)).toBe(true);
-      const write = records => writeFileSync(path, JSON.stringify({ records }));
-      write([broke(), row()]);
-      const held = publisher(undefined, result);
-      expect(held.run().status).not.toBe('posted');
-      expect(held.posted).not.toHaveBeenCalled();
-      expect(redTeamHoldDecision({ comments: [{ ...trusted, body: clean() }], pr: PR, head: REV, sealed: held.sealed() }).held).toBe(true);
-      writeFileSync(path, 'unreadable store');
-      const unreadable = publisher(undefined, result);
-      expect(unreadable.run()).toEqual({ status: 'held' });
-      expect(unreadable.posted).not.toHaveBeenCalled();
-      write([row()]);
-      const free = publisher(undefined, result);
-      expect(free.run()).toEqual({ status: 'posted' });
-    } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  describe.each(breakRecords)('stored %s', (_kind, make) => {
+    it.each([
+      ['bare ran', 'ran'],
+      ['withheld object', { status: 'ran', comment: 'withheld', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] }],
+      ['error object', { status: 'ran', comment: 'error', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] }],
+    ])('the older publishing way posts nothing, reading the real store: %s', (_name, result) => {
+      const root = mkdtempSync(join(tmpdir(), 'break-elsewhere-'));
+      try {
+        vi.stubEnv('CONVEYOR_STATE_ROOT', root);
+        mkdirSync(join(root, '.conveyor'), { recursive: true });
+        const path = resolveScorecardStorePath(process.env);
+        expect(path.startsWith(root)).toBe(true);
+        const write = records => writeFileSync(path, JSON.stringify({ records }));
+        write([make(), row()]);
+        const held = publisher(undefined, result);
+        expect(held.run().status).not.toBe('posted');
+        expect(held.posted).not.toHaveBeenCalled();
+        expect(redTeamHoldDecision({ comments: [{ ...trusted, body: clean() }], pr: PR, head: REV, sealed: held.sealed() }).held).toBe(true);
+        writeFileSync(path, 'unreadable store');
+        const unreadable = publisher(undefined, result);
+        expect(unreadable.run()).toEqual({ status: 'held' });
+        expect(unreadable.posted).not.toHaveBeenCalled();
+        write([row()]);
+        const free = publisher(undefined, result);
+        expect(free.run()).toEqual({ status: 'posted' });
+      } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+    });
   });
 
   const object = (comment, over = {}) => ({ status: 'ran', comment, foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered], ...over });
@@ -795,9 +832,60 @@ describe('a break on another row of the same head stops a clean row', () => {
   const table = shapes.flatMap(([name, result]) => [false, true].flatMap(up => [false, true].map(sealOnly =>
     [`${name}, comment ${up ? 'up' : 'not up'}${sealOnly ? ', seal only' : ''}`, { result, up, sealOnly }])));
 
+  it.each(resumes)('a confirmed seat and its matching miss rows still publish, %s', async (_way, extra) => {
+    const w = world({ records: [broke(), ...misses()] });
+    expect(w.plan().mode).toBe('resume');
+    expect((await w.run(extra)).status).toBe('resumed');
+    expect(w.posted).toHaveLength(1);
+    expect(w.asked).not.toHaveBeenCalled();
+  });
+
+  it.each(['ran', object('error', { foldedVerdict: 'changes', confirmedMissCount: 1, findings: [kept] })])(
+    'the publisher retains matching confirmed evidence: %j', result => {
+      const out = attempt({ result, rows: () => [broke(), ...misses()] });
+      expect(out.status).toBe('posted');
+      expect(out.posted).toHaveBeenCalledOnce();
+    });
+
+  it.each([{ repo: 'other/repo' }, { pr: PR + 1 }, { rev: 'b'.repeat(40) }])('a miss for another identity does not hold: %j', async identity => {
+    const w = world({ records: [...misses().map(miss => ({ ...miss, ...identity })), row()] });
+    expect((await w.run()).status).toBe('resumed');
+    expect(w.posted).toHaveLength(1);
+  });
+
+  it.each([
+    ['no list', { findings: undefined }], ['empty list', { findings: [] }], ['unreadable entry', { findings: [null] }],
+    ['wrong count', { missCount: 2 }], ['no count', { missCount: undefined }],
+  ])('a damaged standalone miss holds persistently: %s', (_name, over) => {
+    const out = attempt({ result: 'ran', rows: () => [{ ...misses()[0], ...over }] });
+    expect(out.status).toBe('held');
+    expect(out.posted).not.toHaveBeenCalled();
+    expect(out.held).toBe(true);
+  });
+
+  it('a miss with different stored impact is not covered by a milder seat row', () => {
+    const miss = misses()[0];
+    const out = attempt({ result: 'ran', rows: () => [
+      { ...miss, findings: miss.findings.map(f => ({ ...f, impactIfUnfixed: 'broken' })) }, broke(),
+    ] });
+    expect(out.status).toBe('held');
+    expect(out.posted).not.toHaveBeenCalled();
+    expect(out.held).toBe(true);
+  });
+
+  it.each([false, true])('a ruled rerun clears only earlier misses (miss after ruling: %s)', async after => {
+    const ruled = row({ ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' } });
+    const records = after ? [ruled, ...misses(), row()] : [...misses(), ruled, row()];
+    const w = world({ records });
+    expect((await w.run()).status).toBe(after ? 'error' : 'resumed');
+    expect(w.posted).toHaveLength(after ? 0 : 1);
+    expect(attempt({ result: object('error'), rows: () => records }).status).toBe(after ? 'held' : 'posted');
+  });
+
   describe.each(table)('%s', (_name, shape) => {
     it.each([
       ['a row with a break beside it', () => [broke(), row()]],
+      ['a miss whose seat row was lost', () => [...misses(), row()]],
       ['rows that cannot be read', () => { throw Error('unreadable'); }],
     ])('is held with %s', (_case, rows) => {
       const out = attempt({ ...shape, rows, before: { sealedBreaks: [] } });
@@ -819,19 +907,35 @@ describe('a break on another row of the same head stops a clean row', () => {
     expect(attempt({ result, up, rows: () => [broke()] }).status).toBe(status);
   });
 
-  it('a pass finished through the seat io reads the head from its store', async () => {
+  it.each(breakRecords)('a pass finished through the seat io reads %s from its store', async (_kind, make) => {
     const root = mkdtempSync(join(tmpdir(), 'finish-break-'));
     try {
       // No `gh` on this path: a post that is tried cannot reach GitHub.
       const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: 'false', PATH: '/nonexistent' };
       const storePath = join(root, 'records.json');
-      writeFileSync(storePath, JSON.stringify({ records: [broke(), row()] }));
+      writeFileSync(storePath, JSON.stringify({ records: [make(), row()] }));
       let out;
       const io = createRedTeamIo({ env, storePath, readCompleteComments: () => [],
         recordStatus: (input, { sealFinished }) => { recordRedTeamStatus(input, { env }); out = sealFinished({ repo: REPO, pr: PR, head: REV }); } });
       io.redTeamStatus({ repo: REPO, pr: PR, loopPayload: payload, status: 'finished', result: object('withheld') });
       expect(out).toEqual({ status: 'held' });
       expect(readSealedStatus({ repo: REPO, pr: PR, head: REV, env }).unreadable).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('the recovery witness keeps an orphan miss in its head evidence', () => {
+    const root = mkdtempSync(join(tmpdir(), 'miss-witness-'));
+    try {
+      const env = { WE_SHARED_RUNS_DIR: join(root, 'runs') };
+      const records = [...misses(), row()];
+      const witness = readRecoveryWitness({ repo: REPO, pr: PR, head: REV, env, list: () => [], readScorecards: () => records });
+      const plan = planRedTeamRecovery({ ...witness, newest: payload,
+        rawWriter: { parsed: { repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' }, sha256: 'a'.repeat(64) } },
+      { now: 1_000, env, probe: {}, comments: [], setting: { retryCooldownMin: 30 } });
+      expect(plan.mode).toBe('skip');
+      expect(plan.why).toContain('break');
+      const cleanWitness = readRecoveryWitness({ repo: REPO, pr: PR, head: REV, env, list: () => [], readScorecards: () => [records.at(-1)] });
+      expect(witness.evidenceSha256).not.toBe(cleanWitness.evidenceSha256);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

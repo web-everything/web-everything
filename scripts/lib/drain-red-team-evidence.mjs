@@ -29,7 +29,7 @@ export function pidExistence(pid, kill = (p, s) => process.kill(p, s)) {
     throw Error(`pid existence unknown: ${error?.code ?? 'unreadable'}`);
   }
 }
-import { redTeamEnabled, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass } from './review-red-team-policy.mjs';
+import { redTeamEnabled, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass, headRedTeamRows } from './review-red-team-policy.mjs';
 import { readRedTeamProbes, redTeamForHead, redTeamResultCommentForHead, readConfirmedBreaks, readRedTeamDisposition, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { readSealedStatus, verdictOfResult } from './red-team-sealed-status.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
@@ -726,8 +726,8 @@ export function readRecoveryWitness({ repo, pr, head, env = process.env, runsDir
   if (bytes !== null) { try { statusAt = statSync(path).mtimeMs; } catch { statusAt = undefined; } }
   if (bytes !== null && (!parsed || parsed.repo !== repo || Number(parsed.pr) !== Number(pr) || parsed.head !== head)) throw Error('recovery writer identity mismatch');
   const records = readScorecards();
-  const seats = records.filter(r => r.dispatchKind === 'review-seat' && r.seat === 'red-team'
-    && r.repo === repo && Number(r.pr) === Number(pr) && r.rev === head);
+  const headRows = headRedTeamRows(records, pr, head, repo);
+  const seats = headRows.filter(r => r.dispatchKind === 'review-seat');
   const lookup = reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak: 'id-desc', scanSettings, warn, now });
   // Preserve the existing policy-only carry surface; it never supplies a stale recovery payload.
   // The fallback reuses this scan (one parse budget and the same read window) but ranks equal
@@ -760,10 +760,10 @@ export function readRecoveryWitness({ repo, pr, head, env = process.env, runsDir
   }
   const newest = latest.run ? { id: latest.id, run: latest.run, at: latest.at } : null;
   const marker = optionalBytes(`${path}.stale-redispatch-1`);
-  return { ...key, statusAt, rawWriter: { bytes, parsed, sha256: digest(bytes) }, seats, newest: newest?.run ?? null,
+  return { ...key, statusAt, rawWriter: { bytes, parsed, sha256: digest(bytes) }, seats, headRows, newest: newest?.run ?? null,
     ...(unfinishedReviewException ? { unfinishedReviewException: true } : {}),
     ...(newest ? {} : { carryEvidence: carryEvidence ?? readCarryEvidence() }),
-    evidenceSha256: digest(JSON.stringify([seats, newest])),
+    evidenceSha256: digest(JSON.stringify([headRows, newest])),
     markers: { redispatch: marker === null ? null : JSON.parse(marker), retry: retryMarkerSpent(path) } };
 }
 
