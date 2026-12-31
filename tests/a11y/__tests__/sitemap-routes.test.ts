@@ -70,6 +70,11 @@ describe('deriveScopeCRoutes — scope-C filter over sitemap pathnames (#847/#77
     },
   );
 
+  it('checks one page of each template under /capabilities/', () => {
+    expect(deriveScopeCRoutes(['/capabilities/anchor/', '/capabilities/zoom/', '/capabilities/adapters/face/', '/capabilities/adapters/ui']))
+      .toEqual(['/capabilities/adapters/face/', '/capabilities/anchor/']);
+  });
+
   it('ignores non-absolute / empty entries', () => {
     expect(deriveScopeCRoutes(['', 'https://x.dev/y', '/ok/'])).toEqual(['/ok/']);
   });
@@ -90,10 +95,10 @@ it('the sitemap must list these 28 index surfaces', () => {
   ]);
 });
 
-it('the sitemap must have a detail page in these 16 groups', () => {
+it('the sitemap must have a detail page in these 17 groups', () => {
   expect([...ALWAYS_GROUPED].sort()).toEqual([
-    '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/cases/', '/demos/', '/governance/',
-    '/intents/', '/plugs/', '/projects/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
+    '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/capabilities/adapters/', '/cases/', '/demos/',
+    '/governance/', '/intents/', '/plugs/', '/projects/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
   ]);
 });
 
@@ -466,7 +471,7 @@ require('node:http').createServer((req, res) => {
     return res.end(wrap(listed.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('') + entry(1)));
   }
   if (kind === 'bare') {
-    const groups = ${JSON.stringify(ALWAYS_GROUPED)}.filter((g) => !['/adapters/', '/backlog/', '/plugs/'].includes(g));
+    const groups = ${JSON.stringify(ALWAYS_GROUPED)}.filter((g) => !['/adapters/', '/backlog/', '/capabilities/', '/plugs/'].includes(g));
     const listed = ${JSON.stringify(ALWAYS_LISTED)}.map((p) => (p === '/backlog/resolved/' ? '/backlog/resolved' : p))
       .concat('/adapters//', '/plugs/parity', groups.map((g) => g + 'z/'));
     return res.end(wrap(listed.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('')));
@@ -551,8 +556,9 @@ describe('reading the live sitemap', () => {
   });
 
   // Here /backlog/resolved and /plugs/parity stand without the slash at the end, and /adapters// has no name after it.
+  // /capabilities/adapters/z/ is there, and does not stand for a page right under /capabilities/.
   it('does not take an archive, a page with its own template or a bare slash for a detail page', () => {
-    expect(() => gatedRoutes(`${site}/bare`)).toThrow('has no detail page under /adapters/, /backlog/, /plugs/.');
+    expect(() => gatedRoutes(`${site}/bare`)).toThrow('has no detail page under /adapters/, /backlog/, /capabilities/, /plugs/.');
   });
 
   it('fails when a well-formed sitemap lacks an index surface that is always there', () => {
