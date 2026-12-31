@@ -9,9 +9,10 @@ export const samples = [
   // RE-1: the moment
   'takes only a T between the date and the time', 'takes only an offset with a colon', 'takes small letters',
   'ignores the offset', 'takes a moment without a zone', 'takes a day alone', 'takes a day that does not exist',
+  'takes a time that does not exist',
   'shows a dash for no moment', 'drops the words inside at no moment', 'writes NaN for no date',
   'does not tell of a text that is no moment', 'tells of every moment', 'says not known in English only',
-  'gives the time element the text as it stands', 'draws no time element', 'does not notice a datetime set later',
+  'gives the time element a text that is no moment', 'draws no time element', 'does not notice a datetime set later',
   'keeps the old words when datetime is taken away',
   // RE-2: the words
   'rounds to the nearest', 'shows seconds under a minute', 'goes to hours after ninety minutes',
@@ -52,7 +53,8 @@ export const samples = [
   'takes the press inside a link', 'judges the year by the clock although from is set',
   'judges today by the clock although from is set', 'stands still at a from that is no moment',
   'stands still for good once from was set', 'has no properties for its attributes',
-  'does not write the attribute at a property set',
+  'does not write the attribute at a property set', 'ignores a property that is set',
+  'keeps the attribute at a property set to false',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -67,9 +69,26 @@ type Drawn = {
 };
 type Time = Spec & {
   drawn: Drawn; told: Set<string>; kept: Attributes; due: number; full?: string; largest: number; seenElapsed: boolean;
+  /** Settings that a faulty part draws by without having written them to the attributes. */
+  unwritten: Attributes;
   /** The tip that a faulty part first worked out, and the zone it worked it out for. */
   firstTip?: { zone: string; tip: string };
 };
+
+/** The German words that this model's part has for itself; a right part may have others (see the contract). */
+export const germanWords = { underMinute: 'weniger als eine Minute', notKnown: 'nicht bekannt' };
+export type OwnWords = typeof germanWords;
+
+/** The keys whose text is missing or breaks a limit that the contract sets on a part's own words in another language. */
+export function unfitWords(given: Partial<Record<keyof OwnWords, unknown>>): (keyof OwnWords)[] {
+  const plain = (word: unknown) => (typeof word === 'string' ? word.trim().toLowerCase() : '');
+  const alike = plain(given.underMinute) === plain(given.notKnown);
+  return (['underMinute', 'notKnown'] as const).filter((key) => {
+    const word = plain(given[key]);
+    return word === '' || /^\p{Pd}+$/u.test(word) || ['under a minute', 'not known'].includes(word)
+      || /\p{Nd}|\bnan\b/u.test(word) || alike;
+  });
+}
 
 const S = 1000;
 const M = 60 * S;
@@ -115,7 +134,7 @@ function withoutMarkup(source: string): string {
   return text.join('') + (tag?.join('') ?? '');
 }
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+export function runVector(vector: ConformanceVector, fault?: Sample, german: OwnWords = germanWords): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   const steps = vector.steps as unknown as Step[];
   const page = steps[0]!;
@@ -138,6 +157,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const has = (t: Time, name: string) => t.attributes[name] !== undefined && t.attributes[name] !== null;
   /** The settings that count, with those that a faulty part keeps after they are taken away. */
   const setting = (t: Time, name: string): string | boolean | undefined => {
+    if (name in t.unwritten) return t.unwritten[name] ?? undefined;
     if (has(t, name)) return t.attributes[name] as string | boolean;
     if (name === 'full' && is('keeps full after it is taken away')) return t.kept.full ?? undefined;
     if (name === 'from' && is('keeps from after it is taken away')) return t.kept.from ?? undefined;
@@ -165,8 +185,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (/^\d{4}-\d\d-\d\d$/.test(text) && is('takes a day alone')) return moment(`${text}T00:00:00Z`);
       return null;
     }
-    const [, y = '', mo = '', d = '', h = '', mi = '', , zone] = found;
+    const [, y = '', mo = '', d = '', h = '', mi = '', s = '0', zone] = found;
     if (!zone && !is('takes a moment without a zone')) return null;
+    const [, sign, offHours = '0', offMinutes = '0'] = /([+-])(\d\d):(\d\d)$/.exec(zone ?? '') ?? [];
+    if ([h, offHours].some((n) => Number(n) > 23) || [mi, s, offMinutes].some((n) => Number(n) > 59)) {
+      if (!is('takes a time that does not exist')) return null;
+      const off = (sign === '-' ? -1 : 1) * (Number(offHours) * 60 + Number(offMinutes));
+      return Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi) - off, Number(s));
+    }
     const date = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi)));
     const exists = date.getUTCMonth() === Number(mo) - 1 && date.getUTCDate() === Number(d);
     if (!exists && !is('takes a day that does not exist')) return null;
@@ -223,13 +249,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         words = withoutMarkup(words);
       }
       if (words === '') {
-        words = lang === 'de' && !is('says not known in English only') ? 'nicht bekannt' : 'not known';
+        words = lang === 'de' && !is('says not known in English only') ? german.notKnown : 'not known';
         if (is('shows a dash for no moment')) words = '—';
       }
       if (given !== undefined && given === 'soon' && is('writes NaN for no date')) words = 'NaN';
       if (given === undefined && t.seenElapsed && is('keeps the old words when datetime is taken away')) words = before;
       let carried: string | null = null;
-      if (given !== undefined && is('gives the time element the text as it stands')) carried = given;
+      if (given !== undefined && is('gives the time element a text that is no moment')) carried = given;
       t.drawn = { words, tip: null, moment: carried, zoneSaid };
       return;
     }
@@ -290,7 +316,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let asDay = false;
     if (lengthOn && !is('gives a length in the words for ago')) {
       if (size < M) {
-        words = lang === 'de' && !is('says under a minute in English only') ? 'weniger als eine Minute' : 'under a minute';
+        words = lang === 'de' && !is('says under a minute in English only') ? german.underMinute : 'under a minute';
         if (is('says zero minutes under a minute')) words = numbers(lang, { style: 'unit', unit: 'minute', unitDisplay: 'long' }).format(0);
       } else if (size >= dayLimit && is('gives a day for a long length')) words = dateWords();
       else {
@@ -330,7 +356,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('keeps the full time it first worked out')) exact = t.full ??= exact;
       words = asDay && !is('writes the day twice') ? exact : `${words}, ${exact}`;
     }
-    if (badFrom) words = lang === 'de' ? 'nicht bekannt' : 'not known';
+    if (badFrom) words = lang === 'de' ? german.notKnown : 'not known';
 
     const tipZone = is('gives the tip in the zone of the reader') ? readerZone : zone;
     let tip = is('has no tip') ? null : dates(lang, {
@@ -342,7 +368,6 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     let carried: string | null = new Date(at).toISOString().replace('.000Z', 'Z');
     if (is('draws no time element')) carried = null;
-    else if (is('gives the time element the text as it stands')) carried = given!;
     t.seenElapsed = true;
     t.drawn = { words, tip, moment: carried, zoneSaid };
   };
@@ -412,6 +437,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     focused: () => focused,
     selected: () => selected,
     pressed: () => pressed,
+    attributes: () => times.map((t) => Object.fromEntries(['datetime', 'full', 'length', 'past', 'from', 'zone']
+      .filter((name) => has(t, name)).map((name) => [name, t.attributes[name]]))),
     properties: () => times.map((t) => (is('has no properties for its attributes') ? {} : Object.fromEntries(
       ([['dateTime', 'datetime'], ['full', 'full'], ['length', 'length'], ['past', 'past'], ['from', 'from'],
         ['zone', 'zone']] as const).filter(([, name]) => has(t, name)).map(([property, name]) => [property, t.attributes[name]]),
@@ -433,8 +460,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       look(t);
     } else if (s.do === 'set') {
       const t = times.find((x) => x.id === s.on);
-      if (!t || is('does not write the attribute at a property set')) return;
-      t.attributes[s.property === 'dateTime' ? 'datetime' : s.property!] = s.to === false ? null : s.to!;
+      if (!t || is('ignores a property that is set')) return;
+      const name = s.property === 'dateTime' ? 'datetime' : s.property!;
+      const to = s.to === false ? null : s.to!;
+      if (is('does not write the attribute at a property set')) t.unwritten[name] = to;
+      else if (to === null && is('keeps the attribute at a property set to false')) t.unwritten[name] = null;
+      else t.attributes[name] = to;
       look(t);
     } else if (s.do === 'language') {
       const lang = s.to === undefined ? undefined : String(s.to);
@@ -467,7 +498,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   for (const spec of page.times!) {
     const t: Time = {
-      ...spec, attributes: { ...spec.attributes }, kept: { ...spec.attributes }, told: new Set(), due: 0, largest: 0,
+      ...spec, attributes: { ...spec.attributes }, unwritten: {}, kept: { ...spec.attributes }, told: new Set(), due: 0, largest: 0,
       seenElapsed: false, drawn: { words: '', tip: null, moment: null, zoneSaid: { unknown: false, readers: false } },
     };
     times.push(t);

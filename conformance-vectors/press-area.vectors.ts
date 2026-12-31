@@ -18,6 +18,8 @@ const plain = (name: string, words: string, more: Record<string, unknown> = {}):
 const a = link('a', '14');
 const b = link('b', '7');
 const c = link('c', '3');
+/** `a` with one digit, so that less than 24 is left beside `b` in every typeface. */
+const slim = link('a', '1');
 
 const render = (things: Thing[], page: Record<string, unknown> = {}): ConformanceStep => ({
   do: 'render', part: 'press-area', things, ...page,
@@ -291,14 +293,14 @@ export const pressAreaSuite: ConformanceVectorSuite = {
 
     // PA-4: too close
     part('told-when-a-neighbour-comes', [
-      render([{ ...a, edge: 'left', in: 'box' }], { box: { kind: 'cut' } }), read('reports'),
+      render([{ ...slim, edge: 'left', in: 'box' }], { box: { kind: 'cut' } }), read('reports'),
       add({ ...b, after: 'a', gap: 6, in: 'box' }),
     ], { readings: [{ reports: [] }], reports: [noted('warning', 'a', 'b')] }),
-    part('less-than-twenty-four-wide', [squeezed(a, b)], { reports: [noted('warning', 'a', 'b')] }),
+    part('less-than-twenty-four-wide', [squeezed(slim, b)], { reports: [noted('warning', 'a', 'b')] }),
     part('less-than-twenty-four-high', [
-      render([{ ...a, edge: 'top', in: 'box' }, under(2, { ...b, in: 'box' })], { box: { kind: 'cut' } }),
+      render([{ ...slim, typeface: 'small', edge: 'top', in: 'box' }, under(2, { ...b, in: 'box' })], { box: { kind: 'cut' } }),
     ], { reports: [noted('warning', 'a', 'b')] }),
-    part('numbers-in-a-line-are-a-note', [squeezed({ ...a, ...sentence }, { ...b, ...sentence })], {
+    part('numbers-in-a-line-are-a-note', [squeezed({ ...slim, ...sentence }, { ...b, ...sentence })], {
       reports: [noted('note', 'a', 'b')], moved: [],
     }),
     part('the-middle-of-three-numbers-is-a-note', [render([
@@ -308,9 +310,9 @@ export const pressAreaSuite: ConformanceVectorSuite = {
     part('a-button-in-a-line-is-a-warning', [squeezed(button('a', '1', { ...sentence, bare: true }), { ...b, ...sentence })], {
       reports: [noted('warning', 'a', 'b')],
     }),
-    part('told-once-after-changes', [squeezed(a, b), read('reports'), reword('b', '8'), reword('b', '9')], {
+    part('told-once-after-changes', [squeezed(slim, b), read('reports'), reword('b', '8'), reword('b', '9')], {
       readings: [{ reports: [noted('warning', 'a', 'b')] }], reports: [noted('warning', 'a', 'b')],
-      placed: { a: '14, at the left edge', b: '9, beside a' },
+      placed: { a: '1, at the left edge', b: '9, beside a' },
     }),
     part('exactly-twenty-four-is-enough', [
       render([link('b', '1'), link('m', '1', { after: 'b', apart: 24 }), link('c', '1', { after: 'm', apart: 24 })]), measure('m'),
@@ -376,14 +378,16 @@ export const pressAreaSuite: ConformanceVectorSuite = {
       opens: { 'row end': 'a', 'outer row end': null },
     }),
     part('press-in-the-row-follows-once', [inRow(''), press('row end')], { followed: ['a'], clicks: ['a'], openedByScript: [] }),
-    part('the-row-is-the-link-itself', [inRow(''), probe('row end'), press('row end', 'middle')], {
+    part('the-row-is-the-link-itself', [
+      inRow('always', [], { pointer: 'mouse' }), probe('row end'), press('row end', 'middle'),
+    ], {
       offers: { 'row end': 'a' }, followed: ['a in a new tab'], openedByScript: [],
     }),
     part('mouse-keeps-the-ordinary-area', [inRow('', [], { pointer: 'mouse' }), probe(...ends), measure('a')], {
       opens: notCovered, area: { a: full }, warned: false,
     }),
     part('mouse-selects-the-text-of-the-row', [
-      inRow('', [], { pointer: 'mouse' }), drag('row text', 'row end'),
+      inRow('', [], { pointer: 'mouse' }), drag('row text start', 'row text end'),
     ], { selected: 'Sold in May', followed: [] }),
     part('always-covers-with-a-mouse', [inRow('always', [], { pointer: 'mouse' }), probe(...ends)], {
       opens: covered, warned: false,
@@ -509,33 +513,34 @@ export const pressAreaSuite: ConformanceVectorSuite = {
     // PA-9: at the press
     part('shown-on-hover-takes-the-press', [
       render([inItem, late('button', '+', 'hover')]), read('placed'), pointTo('words a'), read('placed'), press(onN),
-      press('left of a'),
-    ], { readings: [shownState('+, hidden'), shownState('+, beside a')], ...gaveWay }),
+      read('followed', 'linkClicks'), press('left of a'),
+    ], { readings: [shownState('+, hidden'), shownState('+, beside a'), nothing], ...gaveWay }),
     part('shown-on-focus-takes-the-press', [
       render([inItem, late('button', '+', 'focus')]), read('placed'), tabTo('a'), read('placed'), press(onN),
-      press('left of a'),
-    ], { readings: [shownState('+, hidden'), shownState('+, beside a')], ...gaveWay }),
+      read('followed', 'linkClicks'), press('left of a'),
+    ], { readings: [shownState('+, hidden'), shownState('+, beside a'), nothing], ...gaveWay }),
     part('still-moving-under-the-finger', [
       render([a, beside(200, { name: 'n', kind: 'field', words: 'Amount' })]), read('placed'),
-      holdMove({ n: { after: 'a', gap: 4 } }), read('placed'), press(onN), press('left of a'),
-    ], { readings: [shownState('Amount, far'), shownState('Amount, beside a')], ...gaveWay }),
+      holdMove({ n: { after: 'a', gap: 4 } }), read('placed'), press(onN), read('followed', 'linkClicks'), press('left of a'),
+    ], { readings: [shownState('Amount, far'), shownState('Amount, beside a'), nothing], ...gaveWay }),
     part('something-laid-over-the-area', [
       render([inItem, late('layer', 'Note', 'hover')]), read('placed'), pointTo('words a'), read('placed'), press(onN),
-      press('left of a'),
-    ], { readings: [shownState('Note, hidden'), shownState('Note, beside a')], ...gaveWay }),
+      read('followed', 'linkClicks'), press('left of a'),
+    ], { readings: [shownState('Note, hidden'), shownState('Note, beside a'), nothing], ...gaveWay }),
     part('under-a-scaled-box', [
       render([a, beside(8, button('n', '+', { part: false }))], { scale: 1.5 }), read('placed'), press(onN),
-      press('left of a'),
-    ], { readings: [shownState('+, beside a, scaled')], ...gaveWay }),
+      read('followed', 'linkClicks'), press('left of a'),
+    ], { readings: [shownState('+, beside a, scaled'), nothing], ...gaveWay }),
     part('row-with-a-thing-shown-on-hover', [
       inRow('always', [{ name: 'n', kind: 'button', words: '+', part: false, in: 'row', after: 'a', gap: 120, when: 'hover' }],
         { pointer: 'mouse' }),
-      read('placed'), pointTo('words a'), read('placed'), press(onN), press('row corner'),
-    ], { readings: [shownState('+, hidden'), shownState('+, far')], ...gaveWay }),
+      read('placed'), pointTo('words a'), read('placed'), press(onN), read('followed', 'linkClicks'), press('row corner'),
+    ], { readings: [shownState('+, hidden'), shownState('+, far'), nothing], ...gaveWay }),
     part('row-with-a-thing-still-moving', [
       inRow('', [{ name: 'n', kind: 'field', words: 'Amount', in: 'row', after: 'a', gap: 200 }]), read('placed'),
-      holdMove({ n: { after: 'a', gap: 20 } }), read('placed'), press(onN), press('row corner'),
-    ], { readings: [shownState('Amount, far'), shownState('Amount, beside a')], ...gaveWay }),
+      holdMove({ n: { after: 'a', gap: 20 } }), read('placed'), press(onN), read('followed', 'linkClicks'),
+      press('row corner'),
+    ], { readings: [shownState('Amount, far'), shownState('Amount, beside a'), nothing], ...gaveWay }),
 
     part('a-turned-off-button-in-the-row', [
       inRow('', [{ name: 'n', kind: 'button', words: 'Delete', part: false, disabled: true, in: 'row', after: 'a', gap: 120 }]),
@@ -560,8 +565,11 @@ export const pressAreaSuite: ConformanceVectorSuite = {
     ], { readings: [shownState('New, far, in a corner')], ...gaveWay }),
     part('a-badge-out-of-the-flow-beside-a-small-link', [
       render([inItem, { name: 'n', kind: 'badge', words: 'New', position: 'absolute', after: 'a', gap: 4, in: 'row' }]),
-      read('placed'), press(onN), press('left of a'),
-    ], { readings: [shownState('New, beside a, absolute')], ...gaveWay }),
+      read('placed'), press(onN), read('followed', 'linkClicks'), press('left of a'),
+    ], { readings: [shownState('New, beside a, absolute'), nothing], ...gaveWay }),
+    part('a-panel-in-the-row-beside-the-words', [
+      inRow('', [{ name: 'n', kind: 'layer', words: 'Note', in: 'row', after: 'a', gap: 120 }]), read('placed'), press('words n'),
+    ], { readings: [shownState('Note, far')], ...gaveWay }),
     part('something-in-the-row-over-the-words', [
       inRow('', [{ name: 'n', kind: 'layer', words: 'Note', covers: 'a', in: 'row' }]), read('placed'), press('right of a'),
       read('followed', 'linkClicks'), press('row end'),
@@ -570,6 +578,21 @@ export const pressAreaSuite: ConformanceVectorSuite = {
       inRow('', [{ name: 'n', kind: 'layer', words: 'Menu', over: 'row end' }]), read('placed'), press('row end'),
       read('followed', 'linkClicks'), press('row corner'),
     ], { readings: [shownState('Menu, far, over the row end'), nothing], ...gaveWay }),
+    // The same place, reached in other ways: from outside the row it keeps the press, from inside the row it does not.
+    ...([['in-the-same-grid-place', 'grid', 'by the grid'], ['moved-from-its-place', 'relative', 'moved from its place'],
+      ['moved-by-a-transform', 'transform', 'moved by a transform']] as const).flatMap(([name, by, placed]) => [
+      part(`something-from-outside-${name}`, [
+        inRow('', [{ name: 'n', kind: 'layer', words: 'Menu', over: 'row end', by }]), read('placed'), press('row end'),
+        read('followed', 'linkClicks'), press('row corner'),
+      ], { readings: [shownState(`Menu, far, over the row end, ${placed}`), nothing], ...gaveWay }),
+      part(`something-in-the-row-${name}`, [
+        inRow('', [{ name: 'n', kind: 'layer', words: 'Menu', over: 'row end', in: 'row', by }]), read('placed'),
+        press('row end'),
+      ], { readings: [shownState(`Menu, far, over the row end, ${placed}`)], ...gaveWay }),
+    ]),
+    part('something-in-the-row-out-of-the-flow-at-the-row-end', [
+      inRow('', [{ name: 'n', kind: 'layer', words: 'Menu', over: 'row end', in: 'row' }]), read('placed'), press('row end'),
+    ], { readings: [shownState('Menu, far, over the row end')], ...gaveWay }),
 
     part('a-hidden-button-in-the-row', [
       inRow('', [{ name: 'n', kind: 'button', words: '+', part: false, hidden: true, in: 'row', after: 'a', gap: 120 }]),

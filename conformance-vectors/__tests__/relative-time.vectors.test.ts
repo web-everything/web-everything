@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { relativeTimeSuite } from '../relative-time.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { conformanceSuites } from '../index.js';
-import { runVector, samples, type Sample } from './relative-time.fixture.js';
+import { germanWords, runVector, samples, unfitWords, type OwnWords, type Sample } from './relative-time.fixture.js';
 
 const short = (id: string) => id.replace('relative-time/time/', '');
 const cases = relativeTimeSuite.vectors;
@@ -17,8 +17,8 @@ type Value = {
   notKnown?: true; exact?: { at: string; shown: string }; tip?: string; lang?: string; zone?: string;
 };
 
-/** A word value of a case in words, as the contract says. */
-function words(value: unknown): unknown {
+/** A word value of a case in words, as the contract says; `german` is what the binding gives for German. */
+function words(value: unknown, german: OwnWords): unknown {
   if (value === null || typeof value !== 'object') return value;
   const v = value as Value;
   const lang = v.lang ?? 'en';
@@ -36,8 +36,8 @@ function words(value: unknown): unknown {
   if (v.length) {
     parts.push(new Intl.NumberFormat(lang, { style: 'unit', unit: v.length.unit, unitDisplay: 'long' }).format(v.length.n));
   }
-  if (v.underMinute) parts.push(lang === 'de' ? 'weniger als eine Minute' : 'under a minute');
-  if (v.notKnown) parts.push(lang === 'de' ? 'nicht bekannt' : 'not known');
+  if (v.underMinute) parts.push(lang === 'de' ? german.underMinute : 'under a minute');
+  if (v.notKnown) parts.push(lang === 'de' ? german.notKnown : 'not known');
   if (v.exact) {
     const { at, shown } = v.exact;
     parts.push(date(at, {
@@ -49,19 +49,19 @@ function words(value: unknown): unknown {
 }
 
 /** What a key of a case expects, with its word values in words. */
-function wanted(key: string, value: unknown): unknown {
-  if (key === 'seen' || key === 'tip') return (value as unknown[]).map(words);
+function wanted(key: string, value: unknown, german: OwnWords): unknown {
+  if (key === 'seen' || key === 'tip') return (value as unknown[]).map((one) => words(one, german));
   if (key === 'readings') {
     return (value as Record<string, unknown>[]).map((r) => Object.fromEntries(
-      Object.entries(r).map(([k, v]) => [k, wanted(k, v)]),
+      Object.entries(r).map(([k, v]) => [k, wanted(k, v, german)]),
     ));
   }
   return value;
 }
 
 /** The keys of the case that do not come out as expected. */
-function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
-  return v.observeVia.filter((key) => !same(got[key], wanted(key, (v.expect as Record<string, unknown>)[key])));
+function broken(v: (typeof cases)[number], got: Record<string, unknown>, german: OwnWords = germanWords) {
+  return v.observeVia.filter((key) => !same(got[key], wanted(key, (v.expect as Record<string, unknown>)[key], german)));
 }
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../relative-time-harness-contract.md');
@@ -87,6 +87,8 @@ describe('the relative time on the model', () => {
     ['nested script delimiters', '<scr<script>ipt>soon</scr<script>ipt>', 'iptsoonipt'],
     ['nested delimiters', 'before <i<i>>soon</i<i>> after', 'before soon after'],
     ['unfinished tags', 'before <marker', 'before marker'],
+    ['an unfinished tag with a quoted delimiter', 'before <a title="x>y', 'before a title="xy'],
+    ['an unfinished tag with a second opening delimiter', 'before <one <two', 'before one two'],
     ['a lone closing delimiter', 'soon > later', 'soon  later'],
     ['encoded delimiters', '&lt;i&gt;soon&lt;/i&gt;', '&lt;i&gt;soon&lt;/i&gt;'],
   ])('keeps %s as text and removes markup delimiters in the faulty sample', (_, inside, stripped) => {
@@ -107,11 +109,35 @@ describe('the relative time on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(relativeTimeSuite)).not.toThrow();
     expect(conformanceSuites).toContain(relativeTimeSuite);
-    expect(cases).toHaveLength(85);
+    expect(cases).toHaveLength(88);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it('a right part with other German words of its own passes every case', () => {
+    const other = { underMinute: 'keine Minute', notKnown: 'unbekannt' };
+    expect(cases.filter((v) => broken(v, runVector(v, undefined, other), other).length > 0).map((v) => short(v.id))).toEqual([]);
+  });
+
+  it.each([
+    ['the model has', germanWords, []],
+    ['another part has', { underMinute: 'keine Minute', notKnown: 'unbekannt' }, []],
+    ['hold those letters inside a word', { underMinute: 'Bananenminute', notKnown: 'unbekannt' }, []],
+    ['lack one', { underMinute: 'keine Minute' }, ['notKnown']],
+    ['are empty', { underMinute: '', notKnown: ' ' }, ['underMinute', 'notKnown']],
+    ['are no text', { underMinute: 0, notKnown: 'unbekannt' }, ['underMinute']],
+    ['are a dash', { underMinute: 'keine Minute', notKnown: '\u2014' }, ['notKnown']],
+    ['are a hyphen', { underMinute: 'keine Minute', notKnown: '-' }, ['notKnown']],
+    ['are the English for under a minute', { underMinute: 'Under a minute', notKnown: 'unbekannt' }, ['underMinute']],
+    ['are the English for not known', { underMinute: 'keine Minute', notKnown: 'not known' }, ['notKnown']],
+    ['are the English of the other', { underMinute: 'not known', notKnown: 'unbekannt' }, ['underMinute']],
+    ['do not differ', { underMinute: 'unbekannt', notKnown: 'unbekannt' }, ['underMinute', 'notKnown']],
+    ['hold a digit', { underMinute: 'unter 1 Minute', notKnown: 'unbekannt' }, ['underMinute']],
+    ['hold NaN', { underMinute: 'NaN Minuten', notKnown: 'unbekannt' }, ['underMinute']],
+  ] as const)('own German words that %s', (_, given, unfit) => {
+    expect(unfitWords(given)).toEqual(unfit);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

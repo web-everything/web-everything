@@ -18,7 +18,8 @@ const big = file('scan.pdf', 'application/pdf', 5000001);
 /** Exactly 5 MB. */
 const exact = file('exact.pdf', 'application/pdf', 5000000);
 const unknown = file('data.bin', '', 100);
-const marked = file('<b>bold</b>.txt', 'text/plain', 10);
+/** No slash: it stands between the parts of a path, so no name that the dialog gives holds one. */
+const marked = file('<b>bold.txt', 'text/plain', 10);
 const longFile = file(`${'annual-report-of-all-departments-'.repeat(5)}final.pdf`, 'application/pdf', 100);
 /** A name with two line breaks in it, and the same name as it is to be seen. */
 const broken = file('first\rsecond\nthird.txt', 'text/plain', 10);
@@ -240,8 +241,12 @@ export const fileFieldSuite: ConformanceVectorSuite = {
       invalid: true, wrongWords: ['scan.pdf', '5 MB'],
     }),
     field('size-is-rounded-down', [
+      render({ 'max-size': '5999999' }), choose(file('wide.pdf', 'application/pdf', 7000000)),
+    ], { wrongWords: ['5999999 B'], noText: ['6 MB'] }),
+    // One byte above a limit that is no round size: the limit itself is compared, not the size that is said.
+    field('one-byte-above-a-limit-that-is-not-round', [
       render({ 'max-size': '5999999' }), choose(file('wide.pdf', 'application/pdf', 6000000)),
-    ], { wrongWords: ['MB'], noText: ['6 MB'] }),
+    ], { invalid: true, valid: false }),
     field('size-in-thousands', [render({ 'max-size': '2000' }), choose(file('a.txt', 'text/plain', 2001))], {
       wrongWords: ['2 kB'],
     }),
@@ -250,7 +255,9 @@ export const fileFieldSuite: ConformanceVectorSuite = {
     }),
     field('max-size-of-zero', [render({ 'max-size': '0' }), choose(pdf)], { warned: true, invalid: false }),
     field('max-size-below-one', [render({ 'max-size': '0.5' }), choose(pdf)], { warned: true, invalid: false }),
-    field('max-size-of-one', [render({ 'max-size': '1' }), choose(pdf)], { warned: false, invalid: true }),
+    field('max-size-of-one', [render({ 'max-size': '1' }), choose(pdf)], {
+      warned: false, invalid: true, wrongWords: ['1 B'],
+    }),
     field('unknown-kind-with-endings-only', [render({ accept: '.pdf' }), choose(unknown)], {
       invalid: true, wrongWords: ['data.bin'],
     }),
@@ -331,6 +338,18 @@ export const fileFieldSuite: ConformanceVectorSuite = {
     field('right-file-sent-by-a-page-that-sends-on-input', [
       render({ accept: '.pdf' }, { sendsOnInput: true }), choose(pdf),
     ], { files: [pdf], submits: [{ attachment: ['report.pdf'] }], invalid: false, events: pair }),
+    field('refused-file-after-a-right-one-not-sent-on-input', [
+      render({ accept: '.pdf' }, { sendsOnInput: true }), choose(pdf), read('submits'), choose(notes),
+    ], {
+      readings: [{ submits: [{ attachment: ['report.pdf'] }] }], submits: [{ attachment: ['report.pdf'] }, null],
+      files: [notes], invalid: true, events: twice,
+    }),
+    field('right-file-after-a-refused-one-sent-on-input', [
+      render({ accept: '.pdf' }, { sendsOnInput: true }), choose(notes), read('submits'), choose(pdf),
+    ], {
+      readings: [{ submits: [null] }], submits: [null, { attachment: ['report.pdf'] }], files: [pdf], invalid: false,
+      events: twice,
+    }),
 
     // FF-5: take away
     field('button-to-take-away', [render(), read('buttons'), choose(pdf)], {

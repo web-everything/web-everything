@@ -13,11 +13,17 @@ clipboard can't take it. The **text** is what the part is to copy. The **source*
 The **part's own words** are the words that the part has for itself, in the page's language: the name of the button,
 the name of the field, and what it says for a copy that worked, for a refusal with a field, for a refusal without a
 field, and for nothing to copy. In `en` the button's own word is "Copy". The implementation tells the driver its own
-words for each language a case uses; they may be any words, and the four status words are all different. Where a key
-returns words, it returns the name of the part's own word when the words are exactly that one in the language that the
-case has set last (the page's language), and the words themselves otherwise. The names are `own` for the button and
-the field, and `copied`, `failed` (a refusal with a field), `not-copied` (a refusal without one) and `empty` for what
-is said.
+words for each language a case uses; they may be any words, and the four status words are all different. The names
+are `own` for the button and the field, and `copied`, `failed` (a refusal with a field), `not-copied` (a refusal
+without one) and `empty` for what is said.
+
+Where a key returns words of one of these things, look first at whether the page has set words for that thing at that
+moment, by an attribute or by script: `label` for the button, `field-label` for the field, `copied-label` for
+`copied`, `failed-label` for `failed` and `not-copied`, `empty-label` for `empty`. Where it has, the driver returns the
+words themselves, never a name, also when they happen to be the part's own. Where it has not, it returns the name of
+the part's own word when the words are exactly that one in the language that the case has set last (the page's
+language), and the words themselves otherwise. A text that a case sets must not be one of the implementation's own
+words for that thing: the driver checks this before the case, and where one is, reports the case as incomplete.
 
 ## Steps
 
@@ -26,7 +32,11 @@ After every step, and after `render`, the driver waits until the part is drawn a
 - `render`: build one part and wait until it is drawn. `part` is `copy-button`. `attributes` are its settings; a
   setting with no value of its own is `true`. Set them before the part is connected. Nothing is written inside the
   part. The page is in `en`, or in the language that `lang` names, and reads left to right. Something that can take the
-  focus stands before the part and something after it, and there is a place where nothing takes a press.
+  focus stands before the part and something after it, and there is a place where nothing takes a press. From before the
+  part is connected until the end of the case, also while it is out of the page, the driver listens for `copy-done` on
+  the part itself and on the document.
+  - `beside: "touching"`: what stands before the part and what stands after it are things to press that stand against the
+    part, on its line, with no room between them and the part.
   - `sources` are elements on the page, each with its `id`. `kind` says what it is: `element`, one element that holds
     `text` as text; `blocks`, one element with one paragraph for each of `lines`, with nothing written between them;
     `breaks`, one element with `lines` separated by line-break elements; `marked`, one element holding the first of
@@ -90,8 +100,8 @@ the row says. Prove the driver first: for each key, one sample that breaks that 
 | `name` | the accessible name of the button |
 | `buttonText` | the words that are seen on the button |
 | `focused` | `control` for the button, `field` for the field, `after` for what stands after the part, `null` for nothing of these |
-| `events` | the whole detail of each `copy-done` that reached the document, in order, since the start, one entry each |
-| `eventBubbles` | whether each `copy-done` reached a listener on the document |
+| `events` | the whole detail of each `copy-done` heard on the part itself or on the document, in order, since the start, one entry each; one event heard at both is one entry. It is heard on the part also while the part is out of the page |
+| `eventBubbles` | whether each `copy-done` heard on the part was also heard on the document |
 | `eventCancelable` | whether the page can cancel `copy-done` |
 | `atEvent` | what held while the first `copy-done` was being handled: `clipboard` |
 | `warned` | whether the developer has been given a warning about the part |
@@ -112,7 +122,7 @@ the row says. Prove the driver first: for each key, one sample that breaks that 
 | `oldWay` | how many times the part asked the platform's older copy command (web: `execCommand('copy')`) |
 | `sideways` | whether the page can be scrolled sideways |
 | `cutOff` | the words (of the button, the status or the field's name) that are not seen whole, and the field's text where it can't all be reached |
-| `smallTargets` | the names of the part's own things to press whose area that takes a press is smaller than 24 by 24 CSS pixels (or the platform's own unit) |
+| `smallTargets` | the names of the part's own things to press that do not meet WCAG 2.2, 2.5.8 (PP-4): the area that takes a press is smaller than 24 by 24 CSS pixels (or the platform's own unit) and none of the exceptions of 2.5.8 applies. For the spacing exception: a circle 24 across, centred on the thing's box, meets no other thing to press and no such circle of another small one |
 | `faint` | the words of the part whose contrast with what is behind them is below the one that WCAG 2.2 AA asks |
 | `ownColours` | the words of the part that are drawn in a colour that the theme did not name |
 | `parts` | which of the part names `button`, `status` and `field` the page can style the button, the status and the field by, from outside (on the web, `::part()`), in that order, for those that are shown |
@@ -1002,6 +1012,8 @@ line. The case names are short for `copy-button/part/<name>`.
 | tells the old words after the language changes | `the-words-told-follow-the-language` | `saidToAt` |
 | reads empty-label as markup | `words-with-markup-of-nothing-to-copy` | `saidSeen` `noElement` |
 | reads failed-label as markup without a field | `words-with-markup-after-a-refusal-without-a-field` | `saidSeen` `noElement` |
+| puts the text into the event | `a-password-field-is-copied` | `events` |
+| puts a password into the event of a copy that worked | `a-password-field-is-copied` | `events` |
 
 ## Running them against an implementation
 

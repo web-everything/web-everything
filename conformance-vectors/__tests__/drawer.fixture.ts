@@ -37,7 +37,7 @@ export const samples = [
   'does not close for a link among the actions', 'does not close for a link that was added later',
   'loses what was typed when a link closes it', 'lets only the closing by a link bubble',
   'does not warn about an unknown side set by the property', 'gives no side word without the attribute',
-  'reads an unknown side back as it was written',
+  'reads an unknown side back as it was written', 'loses what was ticked when a link closes it',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -106,6 +106,8 @@ export function runVector(
   let turnedFrom: 'sheet' | 'side' | undefined;
   let scrollPlace = '';
   let lostTyped = false;
+  let ticked = false;
+  let lostTicked = false;
   let reopened = false;
   let linkClosed = false;
   const clicks: string[] = [];
@@ -135,10 +137,17 @@ export function runVector(
   const touches = (): string[] => {
     const at = side();
     if (at === 'bottom') {
-      if (is('lets a sheet fill the window')) return ['left', 'top', 'right', 'bottom'];
+      if (is('lets a sheet fill the window')
+        || (turnedFrom === 'side' && is('keeps the height of a side when it turns into a sheet'))) {
+        return ['left', 'top', 'right', 'bottom'];
+      }
       return is('does not reach over the full width') ? ['left', 'bottom'] : ['left', 'right', 'bottom'];
     }
     if (window <= 320 && is('covers a narrow window from side to side')) return ['left', 'top', 'right', 'bottom'];
+    // A side as wide as the window, or a sheet as high as it, lies on all four edges.
+    if (turnedFrom === 'sheet' && is('keeps the width of a sheet when it turns to a side')) {
+      return ['left', 'top', 'right', 'bottom'];
+    }
     const onLeft = (at === 'start') !== (rtl && !is('does not follow the direction of writing'));
     const full = onLeft ? ['left', 'top', 'bottom'] : ['top', 'right', 'bottom'];
     return is('does not reach over the full height') ? full.filter((edge) => edge !== 'bottom') : full;
@@ -171,6 +180,8 @@ export function runVector(
     const sheet = up && side() === 'bottom';
     const inSight = base.inSight as string[] | null;
     const reachable = base.reachable as string[] | null;
+    const low = !is('lets a sheet fill the window')
+      && !(turnedFrom === 'side' && is('keeps the height of a side when it turns into a sheet'));
     return {
       ...base,
       events, reasons, cancelReasons,
@@ -181,9 +192,9 @@ export function runVector(
         || (knownGiven && is('warns about a side it knows')),
       touches: up ? touches() : null,
       strip: up ? strip() && !(turnedFrom === 'sheet' && is('keeps the width of a sheet when it turns to a side')) : null,
-      heightFollowsContent: sheet ? !is('gives a sheet a fixed height that short content fits into') : null,
-      withinNineTenths: sheet ? !is('lets a sheet fill the window')
-        && !(turnedFrom === 'side' && is('keeps the height of a side when it turns into a sheet')) : null,
+      heightFollowsContent: sheet ? low && !is('gives a sheet a fixed height that short content fits into') : null,
+      withinNineTenths: sheet ? low : null,
+      ticked: ticked && !lostTicked,
       sideProperty: sideWord(),
       bubbled: is('lets only the closing by a link bubble') ? linkEvents.map((n) => events[n]) : base.bubbled,
       sideAttribute: (is('does not put a side set by the page on the attribute')
@@ -205,6 +216,7 @@ export function runVector(
     const before = dialog();
     told.push({ do: 'set', to: false });
     if (is('loses what was typed when a link closes it')) lostTyped = true;
+    if (is('loses what was ticked when a link closes it')) lostTicked = true;
     const after = dialog();
     for (let n = (before.events as string[]).length; n < (after.events as string[]).length; n++) linkEvents.push(n);
     for (let n = (before.reasons as unknown[]).length; n < (after.reasons as unknown[]).length; n++) linkReasons.push(n);
@@ -266,6 +278,7 @@ export function runVector(
     }
     if (item?.kind === 'text') return;
     told.push(s);
+    if (item?.kind === 'tick') ticked = !ticked;
     if (item?.kind === 'link') link(item, s.held, false);
   };
 
