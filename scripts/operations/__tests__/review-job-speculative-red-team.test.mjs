@@ -3,7 +3,7 @@
  * and keeps it only when the review accepts. No real process, model, git or GitHub call: every effect is a fake.
  */
 import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,6 +24,8 @@ import { liveResultGateState, parseRedTeamComment, redTeamGateMarker, redTeamRes
 import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
 
 const REPO = 'web-everything/web-everything';
+// Which results count (edit history, author) is held by rebase-verdict-carry.test.mjs; here every fixture result counts.
+vi.mock('../../lib/red-team-result-counts.mjs', async original => ({ ...await original(), uncountedRedTeamResult: () => null }));
 const REV = 'a'.repeat(40);
 const NOW = Date.parse('2026-10-10T14:00:00Z');
 

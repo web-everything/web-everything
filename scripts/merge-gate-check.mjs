@@ -42,8 +42,10 @@ import { evaluatePrGates, evaluateGroup, groupMembership, prNumberOfSubject, for
 import { redTeamEnqueueHold, redTeamClearHoldReason, queueLabels, RED_TEAM_BREAK_HOLD } from './lib/drain-queue-safety.mjs';
 import { RED_TEAM_WAITING, RED_TEAM_UNREAD, RED_TEAM_NO_RESULT } from './lib/merge-gate-verdict.mjs';
 import { carriesAccount, isTrustedMarkerAuthor } from './lib/marker-authorship.mjs';
-import { accountFacts, ourAccount } from './lib/our-account.mjs';
-import { OUR_ACCOUNTS, readDeliveryIdentity } from './lib/github-app-identity.mjs';
+import { accountFacts } from './lib/our-account.mjs';
+import { redTeamResultAccount, uncountedRedTeamResult } from './lib/red-team-result-counts.mjs';
+export { redTeamResultAccount };
+import { OUR_ACCOUNTS } from './lib/github-app-identity.mjs';
 import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
 import { standingRulingScope, readStandingRuling, readOperatorIssues, headIsCardOnly, headBelongsToPr, readUneditedCommentIds } from './conveyor/standing-ruling-io.mjs';
 import { readHumanSurfaceNetFiles } from './lib/human-surface-net-diff.mjs';
@@ -187,14 +189,6 @@ function brokenResult(c, head) {
 }
 
 /**
- * The account number the red team posts its results under: the reviewer role's app, and today's app while that role
- * is unset. Both numbers are lines of `OUR_ACCOUNTS`; source only, like every number there.
- */
-export function redTeamResultAccount(identity = readDeliveryIdentity()) {
-  return identity?.roles?.reviewer ? 340758665 : 332649731;
-}
-
-/**
  * What the merge queue asks beyond the service's rule, only of a thread that rule passes. A break once recorded on this
  * head by any trusted account stays one until the rule itself releases it (a ruling, or a new head): each recorded break
  * is judged again without the results posted after it. Only the red team's own app can say "clean", and an edited result
@@ -220,11 +214,11 @@ function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedi
   const standing = recordedBreak(rows);
   if (standing) return { reason: standing, broke: standing === RED_TEAM_BREAK_HOLD };
   const unedited = new Set(readUnedited());
-  if (rows.some((r) => r.result && !unedited.has(r.c.id))) return { reason: 'a result comment for this head was edited, so it cannot be counted' };
+  const uncounted = (r) => (r.result ? uncountedRedTeamResult(r.c, { broke: r.broke, unedited, redTeamAccount }) : null);
+  if (rows.some((r) => uncounted(r) === 'edited')) return { reason: 'a result comment for this head was edited, so it cannot be counted' };
   const kept = blanked(rows, (r) => !unedited.has(r.c.id)).map((c, i) => ({ ...rows[i], c }));
   if (judge(kept.map((r) => r.c)) || recordedBreak(kept)) return { reason: 'a comment that releases a break on this head was edited, so it releases nothing' };
-  const own = (r) => ourAccount(accountFacts(r.c))?.id === redTeamAccount;
-  if (judge(blanked(rows, (r) => r.result && !r.broke && !own(r)))) return { reason: 'no result from the red team app counts this head as clean' };
+  if (judge(blanked(rows, (r) => uncounted(r) === 'not-red-team-app'))) return { reason: 'no result from the red team app counts this head as clean' };
   return null;
 }
 
@@ -257,10 +251,19 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
     const published = () => readHold().ok === true;
     let comments = readThread();
     const unpublished = () => unread('a result for this head is not published yet, or that hold is unreadable');
-    if (Array.isArray(comments)) {
+    // A writer may post a result and clear its hold between a reading and the look after it: the thread is read once
+    // more after the last look, and this head's records must be the ones about to be judged.
+    const records = (list) => JSON.stringify(redTeamHeadRecords(list, num, head).map((r) => [r.id, r.body]));
+    for (let tries = 0; Array.isArray(comments); tries++) {
+      if (tries === 3) return unread('the thread kept changing while it was read');
       if (!published()) return unpublished();
       comments = readThread();
-      if (Array.isArray(comments) && !published()) return unpublished();
+      if (!Array.isArray(comments)) break;
+      if (!published()) return unpublished();
+      const again = readThread();
+      const same = Array.isArray(again) && records(again) === records(comments);
+      comments = again;
+      if (same) break;
     }
     if (!Array.isArray(comments)) return unread('comment thread unreadable or incomplete after 3 tries');
     // Rulings can release a break without saying "red team". Require identity on all of our comments too.

@@ -24,7 +24,9 @@ import { buildExitRulingMark } from '../../conveyor/exit-ruling-mark.mjs';
 import { buildMqFailureRoute } from '../../lib/mq-failure-route.mjs';
 import { reviewRounds } from '../../conveyor/takeover-budget.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
-vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
+// Which results count (edit history, author) is held by rebase-verdict-carry.test.mjs; here every fixture result counts.
+vi.mock('../../lib/red-team-result-counts.mjs', async original => ({ ...await original(), uncountedRedTeamResult: () => null }));
+vi.mock('../../lib/github-app-identity.mjs',async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
 const { readFileSync: readRollbackBody } = await vi.importActual('node:fs');
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
 const checkApp = { id: 1 };

@@ -209,6 +209,19 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
       .toEqual({ ok: false, reason: 'red-team evidence unread: a comment that releases a break on this head was edited, so it releases nothing' });
   });
 
+  it('judges the thread as it is after the last look at the publication hold', () => {
+    // Each read gives the next thread; the last one repeats.
+    const reading = (...threads) => { let n = 0; return () => numbered(threads[Math.min(n++, threads.length - 1)]); };
+    const clean = [result()], broke = [result(), result([broken], HEAD, later)];
+    const read = (readComments) => threadFact([], { readComments, readUnedited: () => ['IC_0', 'IC_1', 'IC_2', 'IC_3'] });
+    // A break published and its hold cleared after the second reading of the comments.
+    expect(read(reading(clean, clean, broke))).toEqual({ ok: false, reason: 'post-accept red team confirmed a break requiring send-back' });
+    expect(read(reading(clean, clean, [...clean, result([], HEAD, later)]))).toMatchObject({ ok: true });
+    let n = 0;
+    expect(read(() => numbered(Array.from({ length: (n++ % 3) + 1 }, () => result()))))
+      .toMatchObject({ ok: false, reason: expect.stringMatching(/^red-team evidence unread: .*kept changing/) });
+  });
+
   it('holds an unreadable or incomplete thread after three tries, and passes after two failed reads and a good one', () => {
     let reads = 0;
     const dead = threadFact([], { readComments: () => { reads += 1; throw new Error('HTTP 502'); } });
@@ -419,6 +432,29 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
 
   it('an unknown resolved queue setting holds', () => {
     expect(evaluate(threadFact([]), { value: 'unknown' }).row.status).toBe('hold');
+  });
+
+  it('setting: a key written twice in one settings file means hold, never its last value', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'repeated-key-'));
+    const platform = join(dir, 'platform.txt');
+    const load = () => loadRedTeamInQueue({ env: { MERGE_GATE_RED_TEAM_IN_QUEUE: 'count' }, platformPath: platform, settingsAt: { dir, legacyPath: null } });
+    try {
+      writeFileSync(join(dir, 'gate.json'), '{"mergeGate":{"redTeamInQueue":"count"}}');
+      writeFileSync(platform, '{}');
+      expect(load()).toMatchObject({ value: 'count' });
+      for (const twice of ['{"mergeGate":{"redTeamInQueue":"hold","redTeamInQueue":"count"}}',
+        '{"mergeGate":{"redTeamInQueue":"hold"},"mergeGate":{"redTeamInQueue":"count"}}',
+        '{"mergeGate":{"redTeamInQueue":"hold","redTeamInQu\\u0065ue":"count"}}']) {
+        writeFileSync(join(dir, 'gate.json'), twice);
+        expect(load(), twice).toMatchObject({ value: 'hold' });
+        writeFileSync(join(dir, 'gate.json'), '{}');
+        writeFileSync(platform, twice);
+        expect(load(), twice).toMatchObject({ value: 'hold' });
+        writeFileSync(platform, '{}');
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    // The files as they are in this tree hold no repeated key.
+    expect(loadRedTeamInQueue({ env: {} }).invalid).toEqual([]);
   });
 
   it('setting: standard count; a wrong, duplicate or unreadable layer means hold', () => {

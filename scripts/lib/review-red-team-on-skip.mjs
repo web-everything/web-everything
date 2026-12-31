@@ -1,4 +1,4 @@
-import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { standingRulingScope, readUneditedCommentIds } from '../conveyor/standing-ruling-io.mjs';
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -825,7 +825,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, readStandingRuling = standingRulingScope, releaseSetting, operatorRulings, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
   headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
-  proveMergeOnlyMove = () => ({ ok: false }), mergeOnlyCarry, carryAcrossRebase }) {
+  proveMergeOnlyMove = () => ({ ok: false }), mergeOnlyCarry, carryAcrossRebase, readUnedited = () => [] }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
@@ -977,7 +977,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         if (!mergeOnlyCarryStateRefusal({ witness, evidence, journal, status: readStatus({ repo, pr, head }) })
           && isRealHead(accepted?.sha) && accepted.sha !== head) {
           const move = proveMergeOnlyMove({ fromSha: accepted.sha, toSha: head });
-          const prior = findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move });
+          let unedited = [];
+          try { unedited = readUnedited({ repo, number: pr }); } catch { /* unknown edit history: nothing is carried */ }
+          const prior = findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move, unedited });
           if (move?.ok === true && move.fromSha === accepted.sha && move.toSha === head && prior
             && isPublishableRedTeamResult(parseRedTeamComment(prior.advisoryBody?.replace(redTeamMarker(pr, prior.sha), redTeamMarker(pr, head)))))
             return dispatchDecision({ action: 'review', carryOnly: true, why: `merge-only head move ${prior.sha.slice(0, 12)}→${head.slice(0, 12)}; carry-only job` });
@@ -1335,7 +1337,10 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     return exec(file, args, { ...options, cwd: targetCwd, env });
   } }),
   mergeOnlyCarry, carryAcrossRebase,
-  readWitness = readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
+  readUnedited = isUnderTest() || isUnderTest(env)
+    ? ({ number }) => (rawPrs?.find(raw => Number(raw.number) === Number(number))?.comments ?? []).filter(c => c?.lastEditedAt === null).map(c => c.id)
+    : key => readUneditedCommentIds(key, { gh: args => runGhSync(args, { env, encoding: 'utf8', timeout: 60_000 }) }),
+  readWitness =readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
     ? key => readRecoveryWitness({ ...key, env }) : null,
   headNeverReviewed = key => headNeverReviewedFromRuns({ ...key, env }),
   settlePending = settlePendingFor({ provider, env }),
@@ -1423,7 +1428,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
-      proveMergeOnlyMove, mergeOnlyCarry: mergeCarry, carryAcrossRebase: rebaseCarry,
+      proveMergeOnlyMove, mergeOnlyCarry: mergeCarry, carryAcrossRebase: rebaseCarry, readUnedited,
       recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {

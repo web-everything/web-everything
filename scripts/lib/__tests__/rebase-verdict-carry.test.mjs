@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, parseVerdictCarriedMarker, resolveCarryAcrossRebase } from '../rebase-verdict-carry.mjs';
+import { contributionPatchId, decideRebaseVerdictCarry, buildVerdictCarriedMarker, parseVerdictCarriedMarker, resolveCarryAcrossRebase } from '../rebase-verdict-carry.mjs';
 import * as carry from '../rebase-verdict-carry.mjs';
 import { buildCarryRecordBody } from '../human-clearance-carry.mjs';
 import { normalizeDiffFingerprint } from '../review-escalation.mjs';
@@ -12,7 +12,14 @@ import { redTeamGateMarker } from '../red-team-gate.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import * as mechanicalCarrySetting from '../human-clearance-mechanical-carry-setting.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
-const comment = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
+const by = login => ({ login, ...gqlAccount(login) });
+// A result comment is written by the red team app, everything else here by the operator. None was edited.
+const unedited = [];
+const comment = body => {
+  unedited.push(`IC_t${unedited.length}`);
+  return { id: unedited.at(-1), author: by(body.includes('<!-- we:red-team-advisory') ? 'web-everything' : 'chalbert'), body };
+};
+const findCarriableVerdict = input => carry.findCarriableVerdict({ unedited, ...input });
 /** A red-team comment as its writer renders it. */
 const written = (rev, findings = []) => renderRedTeamComment({ pr: 1, rev, provider: 'codex', model: 'm', findings,
   recheckStatus: 'ok', foldedVerdict: 'accept' });
@@ -54,6 +61,23 @@ describe('verdict carry', () => {
     expect(find([broke, other])).toBeNull();
     expect(find([], [clean])?.advisoryBody).toBe(clean.body);
     expect(find([comment(written(b, [found('one')]))], [clean])?.advisoryBody).toBe(clean.body);
+  });
+  it('carries only a result the merge queue would count', () => {
+    const from = (login, body) => ({ id: 'IC_result', author: by(login), body });
+    const app = body => from('web-everything', body), worker = body => from('plateau-worker', body);
+    const accept = comment(`<!-- reviewed-sha: ${a} -->`), clean = written(a);
+    const find = (result, ids = ['IC_result']) => findCarriableVerdict({ comments: [accept, result], headSha: b, pr: 1, unedited: ids });
+    expect(find(app(clean))?.advisoryBody).toBe(clean);
+    // A break edited into "clean" reads as clean; only the edit history tells.
+    expect(find(app(clean), [])).toBeNull();
+    expect(find(app(clean), null)).toBeNull();
+    expect(find(worker(clean))).toBeNull();
+    expect(find(from('chalbert', clean))).toBeNull();
+    // A break counts whoever of ours wrote it, and goes with the carry.
+    const broke = written(a, [{ summary: 'one', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true }]);
+    expect(findCarriableVerdict({ comments: [from('chalbert', broke), accept], headSha: b, pr: 1, unedited: ['IC_result'] })?.advisoryBody).toBe(broke);
+    // With the red team on its own app, today's app is just another of ours.
+    expect(findCarriableVerdict({ comments: [accept, app(clean)], headSha: b, pr: 1, unedited: ['IC_result'], redTeamAccount: 340758665 })).toBeNull();
   });
   it('requires a trusted completed red-team record for the accepted PR and head', () => {
     const accept = comment(`<!-- reviewed-sha: ${a} -->`);
@@ -174,7 +198,7 @@ describe('cleared-head red-team carry (#7675)', () => {
   const thread = () => [accept(a), { ...comment(advisory()), id: 'IC_advisory' }, clear(a),
     { ...comment(buildCarryRecordBody({ fromSha: a, toSha: b, fingerprint, actor: 'chalbert', headDiffText: diff,
       sourceId: `IC_clear_${a}` })), id: 'IC_carrier', author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
-  const find = comments => carry.findClearedHeadCarriableVerdict({ comments, headSha: b, pr: 1 });
+  const find = comments => carry.findClearedHeadCarriableVerdict({ comments, headSha: b, pr: 1, unedited: [...unedited, 'IC_advisory', 'IC_carrier'] });
   const envelope = () => [buildVerdictCarriedMarker({ fromSha: a, toSha: b, patchId: p }),
     'Review verdict carried across an identical contribution.', advisory().replace(`rev=${a}`, `rev=${b}`)].join('\n');
   it.each(['carrier latest', 'lapse then re-clear', 'direct re-clear'])('F1: %s selects the direct source advisory', order => {

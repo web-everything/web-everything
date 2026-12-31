@@ -39,7 +39,7 @@ import { DRAIN_GATES } from './merge-gate-inventory.mjs';
 import { placementOf, PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
 import { workflowEditHold } from './merge-queue-enqueue.mjs';
 import { proveHumanClearanceCarry } from './human-clearance-carry.mjs';
-import { readDeclaredSettings } from './settings-files.mjs';
+import { readDeclaredSettingsStrict, hasRepeatedKey } from './settings-files.mjs';
 import { readFileSync, appendFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -496,7 +496,7 @@ export function loadCarryApproval(options = {}) {
   return resolveCarryApproval(loadGateSetting('carryApproval', CARRY_APPROVAL_ENV, options));
 }
 
-function loadGateSetting(key, envName, { env = process.env, platformPath = PLATFORM_PREFERENCES_PATH, readFile = readFileSync, readDeclared = readDeclaredSettings } = {}) {
+function loadGateSetting(key, envName, { env = process.env, platformPath = PLATFORM_PREFERENCES_PATH, readFile = readFileSync, readDeclared = readDeclaredSettingsStrict, settingsAt } = {}) {
   const readErrors = [];
   const valueOf = (block, name) => {
     if (block === undefined) return undefined;
@@ -504,11 +504,15 @@ function loadGateSetting(key, envName, { env = process.env, platformPath = PLATF
     return block[key];
   };
   let platform;
-  try { platform = valueOf(JSON.parse(readFile(platformPath, 'utf8'))?.mergeGate, 'platform'); }
+  try {
+    const text = String(readFile(platformPath, 'utf8'));
+    platform = valueOf(JSON.parse(text)?.mergeGate, 'platform');
+    if (hasRepeatedKey(text)) readErrors.push('platform file writes a key twice');
+  }
   catch (e) { if (e?.code !== 'ENOENT') readErrors.push(`platform file unreadable: ${String(e?.message ?? e).split('\n')[0]}`); }
   let repo;
   try {
-    const { settings, errors, duplicates } = readDeclared();
+    const { settings, errors, duplicates } = readDeclared(settingsAt);
     if (errors?.length) readErrors.push(`repo settings unreadable: ${errors.map((x) => `${x.source}: ${x.error}`).join('; ')}`);
     const dup = (duplicates || []).find((d) => /^mergeGate(\.|$)/.test(String(d?.path)));
     if (dup) readErrors.push(`mergeGate set by more than one settings file (${(dup.sources || []).join(', ')})`);
