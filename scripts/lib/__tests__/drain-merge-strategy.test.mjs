@@ -124,6 +124,109 @@ function harness({ stateUnreadable = false, perPr = null, statePath = '/x/state.
   return { s, calls, logs, state: () => stored, peerEnqueue, setState: (v) => { stored = v; } };
 }
 
+// Another service's turn: deferred, with no mutation, failure count or comment.
+describe('the merge owner command', () => {
+  it('another name defers the request and records nothing against it', () => {
+    const env = { ...process.env, WE_MERGE_OWNER_COMMAND: JSON.stringify([process.execPath, '-e', 'console.log("other")']) };
+    const h = harness({ env, strategy: 'github-merge-queue' });
+    expect(h.s.enqueue({ num: 99, hasManifest: false }, HEAD)).toMatchObject({ enqueued: false, deferred: true, kind: 'merge-owner' });
+    expect(h.calls.filter(c => c.some(a => String(a).includes('enqueuePullRequest') || a === 'comment'))).toEqual([]);
+    // The one label edit left is the red-team status mirror, which states a verdict and is not a merge step.
+    expect(h.calls.filter(c => c[2] === 'edit').map(c => c.at(-1))).toEqual(['red-team:clear']);
+    expect(h.state()?.failures ?? {}).toEqual({});
+  });
+});
+
+// A queue call that reached its time limit may have arrived: nothing is counted, and the next pass reads GitHub first.
+describe('a queue call the merge owner command was asked about, ended at its limit', () => {
+  const asked = () => ({ ...process.env, WE_MERGE_OWNER_COMMAND: JSON.stringify([process.execPath, '-e', 'console.log("drain")']) });
+  const timedOut = () => { throw Object.assign(new Error('made up time out'), { code: 'ETIMEDOUT' }); };
+
+  it('records no failure or backoff, and keeps the request for the follow-up read', () => {
+    const h = harness({ env: asked(), strategy: 'github-merge-queue', mutation: timedOut,
+      ghView: { 99: { state: 'MERGED', headRefOid: HEAD, labels: ['ready-to-merge'], mergedAt: '2030-01-01T00:00:00Z', mergeCommit: { oid: HEAD } } } });
+    expect(h.s.enqueue({ num: 99, hasManifest: false }, HEAD)).toMatchObject({ enqueued: false, deferred: true, kind: 'enqueue-unknown' });
+    expect(h.state()?.enqueueFailures ?? {}).toEqual({});
+    expect(h.state().pending).toMatchObject([{ num: 99, headSha: HEAD }]);
+    expect(h.state().pending[0]).not.toHaveProperty('clearanceHead');
+    // The next pass: GitHub says it merged, so the follow-up runs.
+    const merged = [];
+    h.s.collectQueueMerged({ merged, landedThisPass: new Set() });
+    expect(merged).toMatchObject([{ num: 99, mergedBy: 'github-merge-queue' }]);
+  });
+
+  it('the next pass reads the queue from GitHub before it sends anything', () => {
+    let calls = 0;
+    const h = harness({ env: asked(), strategy: 'github-merge-queue', queued: true, mutation: () => { calls++; return timedOut(); } });
+    expect(h.s.enqueue({ num: 99, hasManifest: false }, HEAD)).toMatchObject({ enqueued: true, already: true });
+    expect(calls).toBe(0);
+  });
+
+  // Several passes through the real strategy, the state file carried from one to the next.
+  let sent = 0;
+  const pass = (initial, at, extra = {}) => harness({ env: asked(), strategy: 'github-merge-queue', initial, now: () => at,
+    mutation: () => { sent++; return timedOut(); }, ...extra });
+  const run = (h, head = HEAD) => { try { return { out: h.s.enqueue({ num: 42 }, head) }; } catch (error) { return { error }; } };
+  const failureOf = (h) => h.state()?.enqueueFailures?.['cwd#42'];
+  const unknownCall = () => { sent = 0; const h = pass(null, 0); expect(run(h).out.kind).toBe('enqueue-unknown'); return h; };
+
+  it('counts each call that never arrived once, backs off, and reaches the health report', () => {
+    let h = unknownCall();
+    let at = 0;
+    for (const [count, wait] of [[1, 60_000], [2, 120_000], [3, 240_000]]) {
+      h = pass(h.state(), ++at);
+      const { error } = run(h);
+      expect(error?.enqueueFailure).toMatchObject({ headSha: HEAD, count, retryAt: at + wait, healthSmell: count === 3 });
+      expect(sent).toBe(count);
+      expect(h.state().pending[0]).not.toHaveProperty('unknownCall');
+      h = pass(h.state(), ++at);
+      expect(run(h).out).toMatchObject({ kind: 'enqueue-backoff', healthSmell: count === 3 });
+      if (count === 3) break;
+      at += wait;
+      h = pass(h.state(), at);
+      expect(run(h).out.kind).toBe('enqueue-unknown');
+      expect(failureOf(h).count).toBe(count);
+    }
+    expect(failureOf(h)).toMatchObject({ count: 3, healthSmell: true });
+  });
+
+  it('counts nothing for a call that did arrive, and drops the mark', () => {
+    const first = unknownCall();
+    expect(first.state().pending[0]).toMatchObject({ unknownCall: HEAD });
+    const next = pass(first.state(), 1, { queued: true });
+    expect(run(next).out).toMatchObject({ enqueued: true, already: true });
+    expect(sent).toBe(1);
+    expect(failureOf(next)).toBeUndefined();
+    expect(next.state().pending[0]).not.toHaveProperty('unknownCall');
+  });
+
+  it.each([
+    ['the queue state is unreadable', { queued: true, inQueue: 'unreadable' }],
+    ['the request merged meanwhile', { ghView: { 42: { state: 'MERGED', headRefOid: HEAD, labels: ['ready-to-merge'] } } }],
+    ['the request state is unreadable', { ghView: { 42: { headRefOid: HEAD, labels: ['ready-to-merge'] } } }],
+  ])('neither counts nor sends again when %s', (_name, extra) => {
+    const next = pass(unknownCall().state(), 1, extra);
+    expect(run(next).out).toMatchObject({ enqueued: false, deferred: true, kind: 'enqueue-unknown' });
+    expect(sent).toBe(1);
+    expect(failureOf(next)).toBeUndefined();
+    expect(next.state().pending[0]).toMatchObject({ unknownCall: HEAD });
+  });
+
+  it('starts at zero on a new head', () => {
+    const counted = pass(unknownCall().state(), 1);
+    expect(run(counted).error?.enqueueFailure.count).toBe(1);
+    const again = pass(counted.state(), 60_001);
+    expect(run(again).out.kind).toBe('enqueue-unknown');
+    const head = 'c'.repeat(40);
+    const moved = { perPr: { 42: head }, ghView: { 42: { state: 'OPEN', headRefOid: head, labels: ['ready-to-merge'] } } };
+    const next = pass(again.state(), 60_002, moved);
+    expect(run(next, head).out.kind).toBe('enqueue-unknown');
+    expect(sent).toBe(3);
+    const after = pass(next.state(), 60_003, moved);
+    expect(run(after, head).error?.enqueueFailure).toMatchObject({ headSha: head, count: 1 });
+  });
+});
+
 // Main-fix tests own their filesystem, time, candidate identities, policy inputs and all command IO.
 function mainFixFixture(check, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'mq-main-fix-'));

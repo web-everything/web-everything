@@ -182,6 +182,7 @@ import { scoreEscalation, parseDeviationDisclosure, diffHunksFrom, decideReviewG
 } from './lib/review-escalation.mjs';
 import { emptyBaselineState, parseBaselineState, serializeBaselineState, getBaseline, recordBaseline, diffBaseline } from './lib/review-baseline-state.mjs';
 import { mergePr, hasNonEmptyBody, scanTestTampering, retargetStackedPrs, describeStackedTestGamingOrigin } from './lib/pr-merge-gate.mjs';
+import { askMergeOwner, startMergeOwnerPass, reportMissingMergeOwner } from './lib/merge-owner-check.mjs';
 import { DERIVED_REGEN, DERIVED_OUTPUT_PATHS, numberPendingHashes, isPostLandTreeDirty, landedNumberFor, resolveLandedItem } from './lane-drain.mjs'; // #2899 A5 — `resolveLandedItem` shares lane-drain's ONE resolve-on-land home, exactly as `numberPendingHashes` shares its numbering (never a fork)
 import { isHash } from './backlog/id.mjs'; // #2393 — a stackParent hash's bornAs-on-main lookup is hash-only
 import { withNumberingLock, withLandWriteLock, acquireDrainLease, heartbeatDrainLease, releaseDrainLease, drainLeaseStatus, drainOwner, DRAIN_LOCK_ROOT, localRepoSlug } from './readiness/drain-lock.mjs'; // #2391 — numbering-critical-section mutex + (#2683) the merge-write mutex (withLandWriteLock, same lock key) + (#2395) whole-process drain lease a `--watch` monitor holds for its lifetime + (#3440) localRepoSlug keys that lease per-repo
@@ -5326,7 +5327,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   let passMainFix = new Set();
   const isMainFix = (c) => isLocalRepo(c?.repo) && passMainFix.has(Number(c?.num));
   const mainFixFrom = (sig) => new Set(sig?.red ? (sig.fixPrs || []).map(Number).filter(Number.isInteger) : []);
-  const mergeStrategy = createDrainMergeStrategy({ resolved: resolvedMergePolicy, dryRun: DRY_RUN, quiet: AS_JSON, isLocalRepo, localSlug, isMainFix,
+  const mergeStrategy = createDrainMergeStrategy({ resolved: resolvedMergePolicy, dryRun: DRY_RUN, quiet: AS_JSON, isLocalRepo, localSlug, isMainFix, env,
     withLock: (fn) => withLandWriteLock(fn, { runUnlockedOnContention: false }), primary: resolvePrimaryPath(process.cwd(), { flag: flags.primary, env: env.WE_PRIMARY }) }); // xtpxusq — logs strategy + source once per pass
   // Load after the drain graph evaluates: a static edge races pr-stack's deferred
   // claim-reader import and leaves concurrent Vite imports unresolved.
@@ -5898,6 +5899,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // emit/exit), so the watch loop can call it repeatedly. A gh-list failure still hard-fails (bad env).
   const drainHeavyCacheByRepo = new Map(); // Reuse heavy fields across --watch passes.
   const sweepOnce = async () => {
+    startMergeOwnerPass();
+    if (!DRY_RUN) reportMissingMergeOwner({ env });
     mqFailureRoutes.beginPass();
   const __t = createStepTimer();
   const __passStart = Date.now();
@@ -5998,11 +6001,13 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       enqueue: (c, sha, entry) => enqueueWithSameHeadGuard(c, sha, { prepared: entry.queueAdmission, comments: entry.queueAdmission.comments }, approvedHeadHold, asyncShadow),
       recordLanded: recordLandedLedgerFacts,
       requiredCheck: REQUIRED,
+      mayMerge: () => askMergeOwner({ env, repo: localSlug, num: Number(onlyPr) }).allowed,
     });
     if (!fast.fallback) {
       const result = { ok: true, prestaged: true, considered: 1, merged: [], failed: [], pendingRebased: [], deferred: [],
         enqueueOutcomes: [] };
-      recordEnqueue(result.enqueueOutcomes, localSlug,
+      // "Not our turn" is not an outcome of this request: nothing is recorded for it.
+      if (fast.kind !== 'merge-owner') recordEnqueue(result.enqueueOutcomes, localSlug,
         { num: Number(onlyPr), repo: localSlug, outcome: fast.enqueued ? 'enqueued' : 'not-enqueued', kind: fast.kind || 'prestage', ...fast });
       summarizeAsyncShadow(result.enqueueOutcomes, prestageShadowCandidate ? [prestageShadowCandidate] : []);
       return { result, merged: [], failedMerges: [], pendingRebased: [], deferred: [], duplicateIdsOnMain: [] };
@@ -7621,6 +7626,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // left `skip` so it keeps blocking its dependents and is re-read fresh next pass.
   const revalidationAborted = [];
   const requiredWorkflowsRefusals = [];
+  // Repositories for which the merge owner command named another service (or nobody): no further merge step for them.
+  const mergeOwnerRefused = new Set();
+  const ownerKey = (c) => String(c.repo ?? localSlug).toLowerCase();
   const pendingRebased = []; // #2198 — PRs rebuilt onto main this pass; CI re-running, land on a later pass
   // card xs1hdl7 — the merge-queue freshness hook. Settings from scripts/settings/merge-queue.json; off = today.
   if (MERGE_QUEUE.errors.length) process.stderr.write(`  ⚠ merge-queue settings: ${MERGE_QUEUE.errors.join('; ')} (fell back to defaults)\n`);
@@ -7838,12 +7846,50 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         },
         run: async (candidate) => {
         for (const c of [candidate]) { // preserve the existing serial path's continue semantics
-        if (heldThisIteration.has(candKey(c))) continue;
+        // fix-couple-split residual — the carrier did not land AFTER its impl half(s) did. Two repos cannot merge
+        // atomically, so this is reported loudly (JSON `coupleSplit` + stderr), never silently.
+        let carrierImplsLanded = null;
+        const noteSplit = (why) => {
+          // Review of #4619 — an impl half refused at its OWN turn after a sibling impl half of the same carrier already
+          // merged (a main move between the preflight below and this turn, past the pin) is a split too: report it loudly.
+          if (isImplHalf(c)) {
+            const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
+            const landedSibs = merged.filter((m) => candKey(m) !== candKey(c) && coupleStep.ordered.some((x) => candKey(x) === candKey(m) && isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === ck));
+            if (landedSibs.length && !coupleSplit.some((s) => s.unlandedImpl && s.unlandedImpl.num === c.num && s.unlandedImpl.repo === (c.repo ?? null))) {
+              coupleSplit.push({ carrier: { num: c.coupleCarrier.num, repo: c.coupleCarrier.repo ?? null }, landedImpls: landedSibs.map((x) => ({ num: x.num, repo: x.repo ?? null })), unlandedImpl: { num: c.num, repo: c.repo ?? null }, reason: why });
+              if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: impl half ${repoTag(c.repo)}${c.num} did not land after its sibling impl half ${landedSibs.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
+            }
+            return;
+          }
+          if (!carrierImplsLanded || !carrierImplsLanded.length) return;
+          if (coupleSplit.some((s) => !s.unlandedImpl && s.carrier.num === c.num && s.carrier.repo === (c.repo ?? null))) return;
+          coupleSplit.push({ carrier: { num: c.num, repo: c.repo ?? null }, landedImpls: carrierImplsLanded.map((x) => ({ num: x.num, repo: x.repo ?? null })), reason: why });
+          if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: ${repoTag(c.repo)}${c.num} (WE carrier) did not land after its impl half ${carrierImplsLanded.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
+        };
+        // Refused for this repository or held earlier in this pass: skipped. If its first half already landed in this
+        // pass, the couple is split, and that is reported like any other refusal.
+        if (mergeOwnerRefused.has(ownerKey(c)) || heldThisIteration.has(candKey(c))) {
+          if (isCoupleCarrier(c)) carrierImplsLanded = coupleStep.ordered.filter((x) => isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === candKey(c) && merged.some((m) => candKey(m) === candKey(x)));
+          noteSplit(mergeOwnerRefused.has(ownerKey(c)) ? 'not this service\'s turn to merge' : 'held earlier in this pass');
+          continue;
+        }
         // fix-couple-split — impl half: its carrier must still pass a FRESH pre-merge read right now, else hold both.
         if (isImplHalf(c)) {
           const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
           const carrierMerged = merged.some((m) => candKey(m) === ck);
           const carrier = coupleStep.ordered.find((x) => candKey(x) === ck) || null;
+          // The carrier lands after this half, maybe in another repository: ask the merge owner command for that
+          // repository now, before the half goes, so a refusal holds both instead of splitting the couple.
+          // A refusal already latched for the carrier's repository counts too: its turn would be skipped, whatever the
+          // command would answer now.
+          if (carrier && !carrierMerged && (mergeOwnerRefused.has(ownerKey(carrier)) || !askMergeOwner({ env, repo: carrier.repo ?? localSlug, num: carrier.num }).allowed)) {
+            mergeOwnerRefused.add(ownerKey(carrier));
+            const why = 'the service that may merge now is not confirmed for its WE carrier\'s repository';
+            noteSplit(why);
+            holdCouple(c, 'impl', why);
+            holdCouple(carrier, 'carrier', `its impl half ${repoTag(c.repo)}${c.num} was held with it (${why})`);
+            continue;
+          }
           const fresh = carrierMerged || !carrier ? null : await revalidateFresh(carrier.repo, carrier.num, {
             queueRequiredChecks: queueRequiredChecksOf(carrier.repo),
             requiredCheck: REQUIRED, allowPendingReview: (escalationRelief.prs || []).includes(Number(carrier.num)) || (!!escalationRelief.passWide && !!label),
@@ -7892,7 +7938,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           }
         }
         // fix-couple-split — carrier: every impl half ordered ahead of it in this group must have merged.
-        let carrierImplsLanded = null;
         if (isCoupleCarrier(c)) {
           const myImpls = coupleStep.ordered.filter((x) => isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === candKey(c));
           const missing = myImpls.filter((x) => !merged.some((m) => candKey(m) === candKey(x)));
@@ -7902,24 +7947,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           }
           carrierImplsLanded = myImpls;
         }
-        // fix-couple-split residual — the carrier did not land AFTER its impl half(s) did. Two repos cannot merge
-        // atomically, so this is reported loudly (JSON `coupleSplit` + stderr), never silently.
-        const noteSplit = (why) => {
-          // Review of #4619 — an impl half refused at its OWN turn after a sibling impl half of the same carrier already
-          // merged (a main move between the preflight above and this turn, past the pin) is a split too: report it loudly.
-          if (isImplHalf(c)) {
-            const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
-            const landedSibs = merged.filter((m) => candKey(m) !== candKey(c) && coupleStep.ordered.some((x) => candKey(x) === candKey(m) && isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === ck));
-            if (landedSibs.length) {
-              coupleSplit.push({ carrier: { num: c.coupleCarrier.num, repo: c.coupleCarrier.repo ?? null }, landedImpls: landedSibs.map((x) => ({ num: x.num, repo: x.repo ?? null })), unlandedImpl: { num: c.num, repo: c.repo ?? null }, reason: why });
-              if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: impl half ${repoTag(c.repo)}${c.num} did not land after its sibling impl half ${landedSibs.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
-            }
-            return;
-          }
-          if (!carrierImplsLanded || !carrierImplsLanded.length) return;
-          coupleSplit.push({ carrier: { num: c.num, repo: c.repo ?? null }, landedImpls: carrierImplsLanded.map((x) => ({ num: x.num, repo: x.repo ?? null })), reason: why });
-          if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: ${repoTag(c.repo)}${c.num} (WE carrier) did not land after its impl half ${carrierImplsLanded.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
-        };
         // xvzc4v4 advisory fix — declared OUTSIDE the `try` because the `catch` below calls it too: as a `const`
         // inside the `try` it was out of scope there, so the contended-write recovery path threw a ReferenceError
         // that killed the whole pass. Only ever CALLED on a confirmed merge (#xngv3vn), so it starts as a real
@@ -8019,6 +8046,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           // #3308 / #2412 — the PR's comments, read ONCE for all three stamps below. The land stamp needs
           // them for its dedupe; the coverage notice needs them to see which durable review records exist at
           // all; the merge-trace stamp needs them for its own dedupe.
+          // Ask before the pre-landing comments and retargets too, so a request that is not this service's to merge is
+          // left untouched. The call itself (`mergePr` / `enqueuePr`) asks again.
+          if (!askMergeOwner({ env, repo: c.repo ?? localSlug, num: c.num }).allowed) { mergeOwnerRefused.add(ownerKey(c)); noteSplit('not this service\'s turn to merge'); continue; }
           const preread = fetchPrComments(c.repo, c.num);
           if (c.hasManifest) {
             const posted = postDrainReasonComment(c.repo, c.num, 'land', LAND_REASON, auditLineFor(c), preread.comments);
@@ -8078,7 +8108,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             if (mergeStrategy.enqueues(c.repo)) return enqueueWithSameHeadGuard(c, traceHeadSha, { comments: preread.read ? preread.comments : null }, approvedHeadHold, undefined, mqFailureRoutes); // xtpxusq — never the merge API; throws on failure
             // x2e120n — the actual `gh pr merge` round-trip, timed on its own (a sub-component of the wider
             // "mergeCascade" step below, which also covers the pre-merge stamps/retarget for every candidate).
-            __t.time('mergeCall', () => mergePr({ pr: c.num, repo: c.repo, method: 'merge', matchHeadCommit: traceHeadSha, caller: 'drain' }));
+            __t.time('mergeCall', () => mergePr({ pr: c.num, repo: c.repo, method: 'merge', matchHeadCommit: traceHeadSha, caller: 'drain', ownerRepo: c.repo ?? localSlug, env }));
             return { merged: true };
           }, (mergeStrategy.enqueues(c.repo) || cardGrouping.mayHold()) ? { runUnlockedOnContention: false } : {}); // xtpxusq — the enqueue's state write must never run unserialized; xym8nt4 — nor may a direct merge's group re-check (a group claim holds this lock); a refused lock retries next pass
           if (landLock.ran === false) { recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: 'merge-lock-held', reason: `merge-write mutex held by ${landLock.heldBy || '?'}` }); if (!AS_JSON) process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} enqueue skipped: merge-write mutex held by ${landLock.heldBy || '?'} — retried next pass\n`); const cc = remaining.find((x) => sameCand(x, c)); if (cc) cc.decision = 'skip'; continue; }
@@ -8116,6 +8146,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             await recordLandedLedgerFacts(c, traceHeadSha); // PR #5195 — only a confirmed enqueue writes the clearing facts
             try { asyncShadow?.recordActual({ repo: c.repo || localSlug, num: c.num, headSha: traceHeadSha }); } catch { /* timing only */ }
           }
+          // Refused at the call itself: no record, no failure, no skip mark.
+          if (landLock.result?.kind === 'merge-owner') { mergeOwnerRefused.add(ownerKey(c)); noteSplit(landLock.result.reason); continue; }
           if (landLock.result?.enqueued === false) {
             recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: landLock.result.kind || 'batching-deferred', reason: landLock.result.reason, cause: landLock.result.cause, headSha: traceHeadSha, healthSmell: !!landLock.result.healthSmell });
             if (!AS_JSON) process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} not enqueued: ${landLock.result.kind || 'batching-deferred'}: ${landLock.result.reason || 'admission deferred'} — retried next pass\n`);
@@ -8134,6 +8166,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           for (const id of landedIdsForCandidate(c, { isLocalRepo, openPrNums: otherOpenPrNums(c.repo, c.num) })) landedThisPass.add(id);
           if (!AS_JSON) process.stderr.write(`  ✓ merged ${repoTag(c.repo)}${c.num}${c.item ? ` (#${c.item})` : ''}\n`);
         } catch (e) {
+          if (e.mergeOwnerHeld) { mergeOwnerRefused.add(ownerKey(c)); noteSplit(e.message); continue; } // nothing was sent: not a failed merge
           const detail = ghListErrText(e);
           if (e.enqueueFailure) { recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', ...e.enqueueFailure }); }
           // #2683 — CONTENDED-FALLBACK idempotency recovery. If the merge write raced past the mutex (the

@@ -12,6 +12,9 @@
  * non-drain merge is never silent.
  */
 import { execFileSync } from 'node:child_process';
+import { askMergeOwner, mergeOwnerHeldError, sendMergeCall, MERGE_OWNER_CALL_LIMIT_MS } from './merge-owner-check.mjs';
+
+export { MERGE_OWNER_CALL_LIMIT_MS };
 
 /** The `gh pr merge` method flag (default `--merge` = the --no-ff history the drain wants). Pure. */
 export function mergeMethodFlag(method) {
@@ -355,9 +358,16 @@ export function assertMayMerge({ caller, pr = null, repo = null, env = process.e
  * @param {{pr:(number|string), repo?:(string|null), method?:string, matchHeadCommit?:(string|null), deleteBranch?:boolean, caller:string,
  *          exec?:Function, env?:object, log?:{write:Function}}} o
  */
-export function mergePr({ pr, repo = null, method = 'merge', matchHeadCommit = null, deleteBranch = true, caller, exec = execFileSync, env = process.env, log = process.stderr } = {}) {
-  assertMayMerge({ caller, pr, repo, env, log });
-  return exec('gh', buildGateMergeArgs({ pr, repo, method, matchHeadCommit, deleteBranch }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+export function mergePr({ pr, repo = null, method = 'merge', matchHeadCommit = null, deleteBranch = true, caller, exec = execFileSync, env = process.env, log = process.stderr, ownerRepo, callLimitMs } = {}) {
+  const { breakGlass } = assertMayMerge({ caller, pr, repo, env, log });
+  // Directly before the call, on every request: only the service the merge owner command names may merge.
+  // `ownerRepo` is the full slug when `repo` is null (the local checkout); it changes nothing in the gh call.
+  // A call admitted above as the operator's break-glass is not bound; the drain's own calls never are admitted that way.
+  const owner = askMergeOwner({ env, log, repo: ownerRepo ?? repo, num: pr, operator: breakGlass });
+  if (!owner.allowed) throw mergeOwnerHeldError(owner);
+  // Where the command was asked, the call gets a time limit, so it cannot go out on an old answer.
+  return sendMergeCall({ owner, operator: breakGlass, exec, file: 'gh', limitMs: callLimitMs,
+    args: buildGateMergeArgs({ pr, repo, method, matchHeadCommit, deleteBranch }), options: { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] } });
 }
 
 // ── #3383 — retarget a stacked PR BEFORE its base branch is deleted ────────────────────────────────────

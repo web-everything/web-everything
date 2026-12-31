@@ -1,9 +1,10 @@
 import { beforeEach, afterEach, afterAll, expect, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FAKE_GH_DIR_ENV, lazyTmpPath, writeFakeGhShim } from './scripts/lib/test-tmp-root.mjs';
 import { HERMETIC_ENV, isHermetic } from './scripts/lib/hermetic-tests.mjs';
 import { setupHermeticTestFile } from './scripts/lib/hermetic-tests-vitest.mjs';
@@ -15,11 +16,16 @@ import { KEEPALIVE_ANCHOR_ENV, killKeepAlives } from './scripts/lib/test-keepali
 // explicitly or mocks node:os itself to opt into disk evidence.
 const realUserInfo = os.userInfo.bind(os);
 // Unique per test file (this setup runs once per file) and never pre-created; removed in afterAll below.
-const TEST_HOMEDIR = join(tmpdir(), `we-test-home-${process.pid}-${Math.random().toString(36).slice(2)}`);
+const TEST_HOMEDIR = join(tmpdir(), `we-test-home-${process.pid}-${randomUUID()}`);
 os.userInfo = ((...args: unknown[]) => ({ ...(realUserInfo as (...a: unknown[]) => object)(...args), homedir: TEST_HOMEDIR })) as typeof os.userInfo;
 syncBuiltinESMExports();
 
 const REPO_ROOT = dirname(fileURLToPath(import.meta.url));
+// The same for child processes a test starts (the drain run as its own process): the account database is read again
+// there, so each is preloaded to use this empty home too.
+process.env.TEST_ACCOUNT_HOME = TEST_HOMEDIR;
+const accountPreload = `--import=${pathToFileURL(join(REPO_ROOT, 'scripts/lib/test-account-home.mjs')).href}`;
+if (!process.env.NODE_OPTIONS?.includes(accountPreload)) process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, accountPreload].filter(Boolean).join(' ');
 // Captured BEFORE the sandbox strip below, so the hermetic guard also covers a state root the LAUNCHING shell
 // pinned (an operator's CONVEYOR_STATE_ROOT, a daemon's WE_DAEMON_STATE_DIR).
 const ambientEnv = { ...process.env };

@@ -81,7 +81,7 @@ export function prestageLiveHold(pr) {
  * `recordLanded(candidate, headSha)` writes the ledger facts the full cascade writes after a confirmed enqueue.
  * `requiredCheck` is this run's drain `--check`: it is re-checked even when preparation ran under another one.
  */
-export async function enqueuePrestage({ cache, repo, num, settings, readPr, enqueue, withLock, beforeEnqueue, fixClaimHeld, recordLanded, requiredCheck, blockOnCodeQL = loadDrainGateSettings().drainBlocksOnCodeQL }) {
+export async function enqueuePrestage({ cache, repo, num, settings, readPr, enqueue, withLock, beforeEnqueue, fixClaimHeld, recordLanded, requiredCheck, mayMerge, blockOnCodeQL = loadDrainGateSettings().drainBlocksOnCodeQL }) {
   if (!settings.value.prestageWhileCiRuns || [beforeEnqueue, fixClaimHeld, recordLanded].some(hook => typeof hook !== 'function')) return { fallback: true };
   const entry = cache.get(repo, num, settings.value.prestageTtlMin);
   if (!entry?.eligible) return { fallback: true };
@@ -109,6 +109,8 @@ export async function enqueuePrestage({ cache, repo, num, settings, readPr, enqu
   if (ci === 'red') { cache.drop(repo, num); return { enqueued: false, reason: 'required checks red' }; }
   if (ci === 'unknown') return { fallback: true };
   if (ci !== 'green') return { enqueued: false, reason: `required checks ${ci}` };
+  // Not this service's turn: stop before the pre-landing writes. The prepared entry stays for a later pass.
+  if (mayMerge && !mayMerge()) return { enqueued: false, kind: 'merge-owner', reason: 'not this service\'s turn to merge' };
   try {
     await beforeEnqueue(entry.candidate, entry.headSha, entry);
     const locked = await withLock(() => (fixClaimHeld() ? { fallback: true } : enqueue(entry.candidate, entry.headSha, entry)));
