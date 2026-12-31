@@ -66,7 +66,7 @@ Validation standard research (UX catalog, axis analysis, cross-cutting metas) �
 A standard often spans layers: an **intent** declares it, a **block** implements it (`implementsIntent`), an **adapter** bridges a library to it. Plan the whole set in step 4.
 
 ## Before implementing
-1. Check if it's documented in `src/_data/blocks.json` / `plugs.json` / `intents.json`.
+1. Check if it's documented in `src/_data/blocks/`, `src/_data/plugs/` or `src/_data/intents/` (one file each).
 2. Read the design in `src/_includes/{block|plug}-descriptions/{id}.njk`.
 3. Follow the documented API; consult the `designDecisions` field for rationale. If you disagree with a decision, **discuss with the user before changing it**.
 4. **Compose, don't hand-roll** (pre-flight before wiring *any* interaction). For every capability a
@@ -125,7 +125,7 @@ This keeps the standard lean, stable, and extensible. Implementations compete/va
 A **Protocol** is a conformance-only contract — interfaces, registry shapes, observable states/events, design decisions — that independent vendors implement. Protocols are **owned by a Project**, never by a Block. The Project page is the canonical home; `protocols.json` is just the discovery surface that backs the `/protocols/` tile index.
 
 1. Identify (or create) the **owning Project**. The owner is the cross-cutting domain whose mission the contract serves (e.g. Error Recovery → Web Reliability, Validation → Web Validation). If no existing project fits, create one — see "When to create a new project" above.
-2. Add an entry to `src/_data/protocols.json` with:
+2. Add a file `src/_data/protocols/<id>.json` with:
    - `id` (kebab-case), `name`, `summary` (one line), `status` (lifecycle).
    - `ownedByProject` — must resolve in `projects.json`.
    - `realizesIntent` — optional; if the protocol gives the technical contract for a UX intent, link it.
