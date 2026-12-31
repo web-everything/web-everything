@@ -12,7 +12,8 @@ import * as acceptCarryPolicy from '../accept-carry-forward.mjs';
 import * as careExemptPolicy from '../review-care-exempt-paths.mjs';
 import * as humanSurfacesPolicy from '../human-review-surfaces.mjs';
 import * as redTeamPolicy from '../red-team-check-run.mjs';
-import { deferCandidacyHoldsOnPrEvent } from '../merge-gate-hold-class.mjs';
+import { deferCandidacyHoldsOnPrEvent, excuseMergeGateRows } from '../merge-gate-hold-class.mjs';
+import { GATE_HOLD_CLASS } from '../review-hold-model.mjs';
 import { evaluatePrGates, evaluateGroup, groupPrNumbers, groupMembership, asQueuedPr, resolveMergeGateMode, loadMergeGateMode, applyGateMode, runGate, STANDARD_MERGE_GATE_MODE } from '../merge-gate-ci.mjs';
 import { DRAIN_GATES } from '../merge-gate-inventory.mjs';
 import { rulesetSuggestion } from '../merge-queue-enqueue.mjs';
@@ -232,6 +233,24 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     ['a run with no known event', null, { strategy: 'github-merge-queue' }, 'hold'],
   ])('hold: %s', (_name, mergeEvent, policy, status) => {
     expect(evaluate(threadFact([]), { mergeEvent, policy }).row.status).toBe(status);
+  });
+
+  it.each([
+    ['failing', 'red-team check run failed'],
+    ['publication-held', 'red-team round not confirmed published (GitHub-visible hold, pending); retry check publication before enqueue'],
+  ])('hold: a %s check keeps its own reason beside an unsettled thread, and stays a repair', (_name, reason) => {
+    const thread = threadFact([]);
+    expect(thread.ok).toBe(false);
+    const { results } = evaluatePrGates(facts({ redTeamThread: thread, duplicateIds: { main: [], group: [] }, redTeamCheck: { ok: false, reason } }),
+      { mergeEvent: 'merge_group', redTeamInQueue: { value: 'hold' }, write: () => {} });
+    const row = results.find((g) => g.id === 'red-team');
+    expect(row).toMatchObject({ status: 'hold', reason });
+    expect(results.filter((g) => g.status === 'hold' || g.status === 'fail-closed')).toEqual([row]);
+    expect(GATE_HOLD_CLASS['red-team'](row)).toBe('X');
+    const rows = [{ name: 'merge-gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/1/job/123' }];
+    const out = excuseMergeGateRows(rows, { prNumber: 7, headSha: HEAD, labels: ['review:accepted', 'ready-to-merge'], setting: 'on',
+      readVerdict: () => ({ num: 7, head_sha: HEAD, ok: false, results }) });
+    expect(out.rows).toEqual(rows);
   });
 
   it('an absent fact fails closed under hold, and a failed check run still holds whatever the setting says', () => {
