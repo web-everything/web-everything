@@ -7846,7 +7846,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         },
         run: async (candidate) => {
         for (const c of [candidate]) { // preserve the existing serial path's continue semantics
-        if (mergeOwnerRefused.has(ownerKey(c)) || heldThisIteration.has(candKey(c))) continue;
         // fix-couple-split residual — the carrier did not land AFTER its impl half(s) did. Two repos cannot merge
         // atomically, so this is reported loudly (JSON `coupleSplit` + stderr), never silently.
         let carrierImplsLanded = null;
@@ -7856,16 +7855,24 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           if (isImplHalf(c)) {
             const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
             const landedSibs = merged.filter((m) => candKey(m) !== candKey(c) && coupleStep.ordered.some((x) => candKey(x) === candKey(m) && isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === ck));
-            if (landedSibs.length) {
+            if (landedSibs.length && !coupleSplit.some((s) => s.unlandedImpl && s.unlandedImpl.num === c.num && s.unlandedImpl.repo === (c.repo ?? null))) {
               coupleSplit.push({ carrier: { num: c.coupleCarrier.num, repo: c.coupleCarrier.repo ?? null }, landedImpls: landedSibs.map((x) => ({ num: x.num, repo: x.repo ?? null })), unlandedImpl: { num: c.num, repo: c.repo ?? null }, reason: why });
               if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: impl half ${repoTag(c.repo)}${c.num} did not land after its sibling impl half ${landedSibs.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
             }
             return;
           }
           if (!carrierImplsLanded || !carrierImplsLanded.length) return;
+          if (coupleSplit.some((s) => !s.unlandedImpl && s.carrier.num === c.num && s.carrier.repo === (c.repo ?? null))) return;
           coupleSplit.push({ carrier: { num: c.num, repo: c.repo ?? null }, landedImpls: carrierImplsLanded.map((x) => ({ num: x.num, repo: x.repo ?? null })), reason: why });
           if (!AS_JSON) process.stderr.write(`  ‼ COUPLE SPLIT: ${repoTag(c.repo)}${c.num} (WE carrier) did not land after its impl half ${carrierImplsLanded.map((x) => repoTag(x.repo) + x.num).join(', ')} — ${why}\n`);
         };
+        // Refused for this repository or held earlier in this pass: skipped. If its first half already landed in this
+        // pass, the couple is split, and that is reported like any other refusal.
+        if (mergeOwnerRefused.has(ownerKey(c)) || heldThisIteration.has(candKey(c))) {
+          if (isCoupleCarrier(c)) carrierImplsLanded = coupleStep.ordered.filter((x) => isImplHalf(x) && `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` === candKey(c) && merged.some((m) => candKey(m) === candKey(x)));
+          noteSplit(mergeOwnerRefused.has(ownerKey(c)) ? 'not this service\'s turn to merge' : 'held earlier in this pass');
+          continue;
+        }
         // fix-couple-split — impl half: its carrier must still pass a FRESH pre-merge read right now, else hold both.
         if (isImplHalf(c)) {
           const ck = `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}`;
@@ -7873,7 +7880,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           const carrier = coupleStep.ordered.find((x) => candKey(x) === ck) || null;
           // The carrier lands after this half, maybe in another repository: ask the merge owner command for that
           // repository now, before the half goes, so a refusal holds both instead of splitting the couple.
-          if (carrier && !carrierMerged && !askMergeOwner({ env, repo: carrier.repo ?? localSlug, num: carrier.num }).allowed) {
+          // A refusal already latched for the carrier's repository counts too: its turn would be skipped, whatever the
+          // command would answer now.
+          if (carrier && !carrierMerged && (mergeOwnerRefused.has(ownerKey(carrier)) || !askMergeOwner({ env, repo: carrier.repo ?? localSlug, num: carrier.num }).allowed)) {
             mergeOwnerRefused.add(ownerKey(carrier));
             const why = 'the service that may merge now is not confirmed for its WE carrier\'s repository';
             noteSplit(why);

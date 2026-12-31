@@ -27,6 +27,8 @@ function dispatch(file, args = [], options = {}) {
       return { status: error.status || 1, stdout: '', stderr: `${error.stderr ?? ''}${error.message}\n` };
     }
   }
+  // A merge call asked about runs under the group runner: `run-in-group.mjs <limit> <callerPid> <file> [args…]`.
+  if (file === process.execPath && basename(args[0] || '') === 'run-in-group.mjs') return dispatch(args[3], args.slice(4), options);
   const port = active.ports[basename(file)];
   if (!port) {
     const error = new Error(`Unexpected CLI subprocess: ${file} ${args.join(' ')}`);

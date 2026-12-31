@@ -28,7 +28,8 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { canonicalizeSlug, CONSTELLATION_REPOS, PENDING_REPOS } from './constellation-repos.mjs';
 
 export const MERGE_OWNER_DEFAULT_NAME = 'drain';
@@ -44,7 +45,6 @@ const OPERATOR_LINE = 'another service may merge now; this is the operator\'s ow
 
 const said = new Set();
 let missingReported = false;
-let unknownRepoReported = false;
 
 /** A new pass: each plain line may be said once again. */
 export function startMergeOwnerPass() { said.clear(); }
@@ -105,6 +105,8 @@ export function resolveMergeOwnerSettings({ env = process.env, readFile = readFi
   if (!broken && name !== undefined && (typeof name !== 'string' || !name.trim() || /[\r\n]/.test(name) || name.trim().toLowerCase() === NOBODY)) broken = 'the own name in the setting is not usable';
   if (!broken && mode !== undefined && !MERGE_OWNER_MODES.includes(mode)) broken = 'the mode in the setting is not report or hold';
   if (!broken && repos !== undefined && !usableRepos) broken = 'the repository list in the setting is not a list of owner/name';
+  // A misspelt name would leave the repository meant unasked, so it holds like any other unusable value.
+  if (!broken && usableRepos && !usableRepos.every(r => KNOWN_REPOS.has(r))) broken = 'the repository list in the setting names a repository this service does not know';
   return {
     configured: true,
     required,
@@ -158,13 +160,6 @@ export function reportMissingMergeOwner({ env = process.env, log = process.stder
   return true;
 }
 
-/** Once per process: a listed name that is no repository this service knows covers nothing. */
-function reportUnknownRepo(repos, log) {
-  if (unknownRepoReported || !repos || repos.every(r => KNOWN_REPOS.has(r))) return;
-  unknownRepoReported = true;
-  write(log, '‼ MERGE OWNER CHECK: the repository list names a repository this service does not know. Check how it is written (owner/name).');
-}
-
 /**
  * May this service merge right now? Ask directly before every merge or enqueue call. Never throws.
  * `repo` is the call's owner/name and `num` its request number; `operator` marks a command the operator runs by hand.
@@ -179,8 +174,8 @@ export function askMergeOwner({ repo, num, operator = false, env = process.env, 
       reportMissingMergeOwner({ env, log, readFile });
       return { allowed: true, asked: false };
     }
-    reportUnknownRepo(setting.repos, log);
-    if (setting.repos && isSlug(repo) && !setting.repos.includes(slugKey(repo))) return { allowed: true, asked: false };
+    // Only a setting that can be used leaves a repository out: a broken one holds, listed or not.
+    if (!setting.broken && setting.repos && isSlug(repo) && !setting.repos.includes(slugKey(repo))) return { allowed: true, asked: false };
     mode = setting.mode;
     why = setting.broken ?? whyNotOurs(setting, { env, run, timeoutMs });
   } catch { why = 'the merge owner check failed'; }
@@ -195,6 +190,47 @@ export function askMergeOwner({ repo, num, operator = false, env = process.env, 
     : `merge held: the service that may merge now is not confirmed to be this one, because ${why}; the next pass asks again`;
   sayOnce(log, line);
   return { allowed: mode === 'report', asked: true, reason: why, line };
+}
+
+/** A direct merge asked about must have gone out and ended this long after it was started. */
+export const MERGE_OWNER_CALL_LIMIT_MS = 30_000;
+
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+
+/**
+ * `execFileSync` for a call with a time limit, run so that the limit ends the whole process group: `gh` may be a
+ * wrapper, and ending only the wrapper would leave the process below it waiting to send the merge. The group ends
+ * with this process too. A signal listener cannot run while this process waits here, so it is set aside for the
+ * call: the signal then ends this process at once, and the runner sees that and ends the group.
+ */
+export function execMergeCall(file, args, opts = {}) {
+  if (!opts.timeout) return execFileSync(file, args, opts);
+  const runner = join(dirname(fileURLToPath(import.meta.url)), 'run-in-group.mjs');
+  const aside = STOP_SIGNALS.map(signal => [signal, process.rawListeners(signal)]).filter(([, list]) => list.length);
+  for (const [signal] of aside) process.removeAllListeners(signal);
+  try {
+    // The runner keeps the limit itself; the outer one is only for a runner that hangs, and TERM lets it end the group.
+    return execFileSync(process.execPath, [runner, String(opts.timeout), String(process.pid), file, ...args],
+      { ...opts, timeout: opts.timeout + 5_000, killSignal: 'SIGTERM' });
+  } finally {
+    for (const [signal, list] of aside) for (const listener of list) process.on(signal, listener);
+  }
+}
+
+/**
+ * THE one way to send a merge call after `askMergeOwner`. A call the command was asked about, and is bound by, gets a
+ * time limit that ends everything it started; its error says `endedAtLimit` when that is why it failed: it may have
+ * arrived, so read the request's state before anything else. Any other call goes out exactly as given.
+ */
+export function sendMergeCall({ owner, operator = false, exec = execFileSync, file, args, options, limitMs }) {
+  if (!owner.asked || operator) return exec(file, args, options);
+  const limited = { ...options, timeout: limitMs ?? options.timeout ?? MERGE_OWNER_CALL_LIMIT_MS, killSignal: 'SIGKILL' };
+  try {
+    return (exec === execFileSync ? execMergeCall : exec)(file, args, limited);
+  } catch (e) {
+    if (e?.code === 'ETIMEDOUT' || e?.status === 124) e.endedAtLimit = true;
+    throw e;
+  }
 }
 
 /** The error a merge call throws when it may not be sent. `mergeOwnerHeld` marks it as "not our turn", not a failure. */

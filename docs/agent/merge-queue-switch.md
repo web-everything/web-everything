@@ -11,8 +11,10 @@ Off by default: with nothing set, no command is run. Set it on the host, never i
 
 Put the setting in `~/.claude/conveyor/merge-owner.json` (the account's home folder, not `$HOME`). Every merge pass
 and every merge call finds it there, however it was started. A variable reaches only the processes that carry it.
-In `report` mode each line names the repository and request number. A direct merge that was asked about has 30 s to
-go out and end. The operator's local git fallback is not held, and prints the answer.
+In `report` mode each line names the repository and request number. A merge call that was asked about has a time limit
+(direct merge 30 s, merge queue 60 s), and the limit, or a stop of the service, ends everything the call started. After
+the limit a queue call is not counted as failed: the next pass reads the request's state from GitHub first. The
+operator's local git fallback is not held, and prints the answer.
 
 Right before every merge or enqueue call, the command is run without a shell (5 s, 1 KB of output; only `PATH`,
 `HOME` and `TMPDIR` from the environment). A call for a repository that is not in the list is not asked; a call
@@ -31,9 +33,9 @@ its merge steps and the next pass asks again.
 | `WE_MERGE_OWNER_SETTINGS_FILE` | (names the file) | Another JSON file instead of the one above. A variable wins over its key. |
 
 A setting that is there but cannot be used holds, unless the mode can be told to be `report`. That includes a file with
-no command, a `required` that is not true or false (`1` and `0` count), and a variable that is there but blank. A
-listed repository this service does not know is reported once. To switch it off, remove the file and the variables
-and restart the service.
+no command, a `required` that is not true or false (`1` and `0` count), and a variable that is there but blank.
+A broken setting holds a repository that is not in the list too. A name in the list that is not a repository this
+service knows makes the setting broken. To switch it off, remove the file and the variables and restart the service.
 
 ## Files
 

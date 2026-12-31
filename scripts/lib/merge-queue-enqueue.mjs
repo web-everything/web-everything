@@ -25,7 +25,7 @@ import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { reserve, releaseLockDirIf } from '../readiness/file-locks.mjs';
 import { writeJsonAtomic } from './atomic-json-file.mjs';
-import { askMergeOwner } from './merge-owner-check.mjs';
+import { askMergeOwner, sendMergeCall } from './merge-owner-check.mjs';
 
 export const REQUIRED_WORKFLOWS_UNSATISFIED = 'required-workflows-unsatisfied';
 
@@ -353,6 +353,10 @@ function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, hu
  * mutation carries `expectedHeadOid: headSha`, so GitHub refuses the entry if the head moves after the read. The
  * refusal and the queue entry therefore always describe the same commit.
  * @param {{repo:string, num:number, headSha:string, cwd:string, exec?:Function, humanOnlyLicense?:Function}} o
+ *   A mutation the command was asked about that ends at its time limit comes back `{ok:false, endedAtLimit:true}`: it
+ *   may have arrived, so it is not tried again in this call and the caller reads GitHub before counting it.
+ *   `unknownEarlier:true` is that later read: queued on `headSha` is `already`; open and not queued comes back
+ *   `{ok:false, notArrived:true}`; anything else, unreadable too, `{ok:false, stillUnknown:true}`. Neither sends.
  *   `cwd`: a clone of `repo`. `humanOnlyLicense(hold)` may authorize a human-only hold with a proven tier;
  *   absent, unreadable or unlicensed evidence retains the hold. Successful results carry `licensedBy`.
  *   `sameHeadAdmission()` revalidates the drain's timeline admission immediately before a fresh mutation;
@@ -363,13 +367,21 @@ function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, hu
  *   The merge owner command (`./merge-owner-check.mjs`) is asked directly before EACH mutation, the fallback too;
  *   "not this service" comes back `{ok:false, held:true, mergeOwnerHeld:true}` and nothing is sent.
  */
-export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false, env = process.env, log = process.stderr, operator = false }) {
+export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false, env = process.env, log = process.stderr, operator = false, callLimitMs, unknownEarlier = false }) {
   const readSurface = () => readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense });
   const surface = readSurface();
   if (!surface.ok) return surface;
   let { nodeId, licenseResult } = surface;
   const queueState = () => readMergeQueueState({ repo, pr: num, readJson: args => JSON.parse(exec('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 }) || '{}') });
   const existing = queueState();
+  // An earlier call for this head ended at its limit: nothing is sent until GitHub says what became of it. Queued on
+  // this head falls through to `already`; open and not queued is that call's failure; anything else stays unknown.
+  if (unknownEarlier && !(existing.inQueue === true && existing.head === headSha)) {
+    let state = null;
+    try { state = JSON.parse(exec('gh', ['pr', 'view', String(num), '--repo', repo, '--json', 'state'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }))?.state; } catch { /* unreadable stays unknown */ }
+    if (existing.inQueue === false && existing.head === headSha && state === 'OPEN') return { ok: false, notArrived: true, error: 'the earlier queue call ended at its time limit and did not arrive' };
+    return { ok: false, held: true, stillUnknown: true, error: 'outcome of the earlier queue call still unknown: GitHub state unreadable or changed' };
+  }
   if (jump === true && (typeof existing.inQueue !== 'boolean' || existing.head !== headSha)) return { ok: false, held: true, reason: 'unreadable', error: 'jump refused: queue membership or head unreadable/moved — re-judge before retrying' };
   if (existing.inQueue === true && existing.head === headSha) return { ok: true, already: true, ...licenseResult };
   // A prior already-queued observation must never license a new mutation after a concurrent removal.
@@ -390,7 +402,8 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   const owner = askMergeOwner({ repo, num, operator, env, log });
   if (!owner.allowed) return { ok: false, held: true, mergeOwnerHeld: true, reason: 'merge-owner', error: owner.line };
   try {
-    const out = JSON.parse(exec('gh', buildEnqueueArgs({ nodeId, headSha, jump }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 }) || '{}');
+    const out = JSON.parse(sendMergeCall({ owner, operator, exec, file: 'gh', args: buildEnqueueArgs({ nodeId, headSha, jump }), limitMs: callLimitMs,
+      options: { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 } }) || '{}');
     const errs = out?.errors;
     if (Array.isArray(errs) && errs.length) {
       refused = true;
@@ -409,6 +422,7 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   } catch (e) {
     refused = true;
     const t = String(e?.stderr || e?.message || e).trim();
+    if (e?.endedAtLimit) return { ok: false, endedAtLimit: true, error: t };
     if (isRequiredWorkflowsUnsatisfiedError(String(e?.stderr || e?.message || e))) return { ok: false, reason: REQUIRED_WORKFLOWS_UNSATISFIED, error: t };
     if (isMergeGateExpectedRefusal(String(e?.stderr || e?.message || e))) return { ok: false, reason: REQUIRED_WORKFLOWS_UNSATISFIED, gateExpected: true, error: t };
     return { ok: false, error: t };
@@ -417,7 +431,7 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   const result = send(jump === true);
   if (jump !== true) return result;
   if (result.ok) return { ...result, jump: { requested: true, applied: true } };
-  if (!refused || result.reason === REQUIRED_WORKFLOWS_UNSATISFIED) return result;
+  if (!refused || result.endedAtLimit || result.reason === REQUIRED_WORKFLOWS_UNSATISFIED) return result;
   const queue = queueState();
   if (typeof queue.inQueue !== 'boolean') return { ok: false, error: 'jump outcome unknown: merge queue state unreadable' };
   if (queue.head !== headSha) return { ok: false, held: true, reason: 'head-moved', error: 'jump outcome head does not match judged head — re-judge before retrying' };

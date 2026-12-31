@@ -71,6 +71,7 @@ describe('criticalWorkVerdict + isCriticalMiss — the never-spot-check proxy, e
 describe('criticalWorkVerdict — the merge owner check is a gate path', () => {
   it('work on it is critical', () => {
     expect(criticalWorkVerdict({ taskType: 'bugfix', filesTouched: ['scripts/lib/merge-owner-check.mjs'] }).critical).toBe(true);
+    expect(criticalWorkVerdict({ taskType: 'bugfix', filesTouched: ['scripts/lib/run-in-group.mjs'] }).critical).toBe(true);
   });
 });
 

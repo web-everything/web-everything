@@ -194,6 +194,9 @@ function anyClearanceMarkerFor(comments, headSha) {
 
 const isEntry = (p) => !!p && typeof p === 'object' && p.num != null;
 
+/** One request on the follow-up list. */
+const pendingEntry = (c, headSha) => ({ num: c.num, repo: c.repo ?? null, headSha, item: c.item ?? null, hasManifest: !!c.hasManifest, headRef: c.headRef ?? null, title: c.title ?? null, enqueuedAt: new Date().toISOString() });
+
 /**
  * Read the follow-up state. A MISSING file (ENOENT) is a normal empty state; any other read/parse failure is
  * `unreadable:true` — callers must NOT write over it (an empty write would erase every pending follow-up).
@@ -689,7 +692,8 @@ export function createDrainMergeStrategy({
       let jump = false;
       try { jump = mainFixJump.value === 'on' && typeof c.hasManifest === 'boolean' && !isImplHalf(c) && !isCoupleCarrier(c) && isMainFix(c) === true; }
       catch (e) { say(`  merge-queue: #${c.num} main-fix signal unreadable (${firstLine(e)}) — enqueue without jump`); }
-      const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission, jump, env, log,
+      const unknownEarlier = before.pending.some((p) => keyOf(p.repo, p.num) === key && p.unknownCall === headSha);
+      const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission, jump, env, log, unknownEarlier,
         humanOnlyLicense: () => {
           const setting = resolveApprovalLicensesEnqueue({ env, readFile });
           say(`  human-only approvalLicensesEnqueue=${setting.value} (${setting.source})`);
@@ -700,6 +704,22 @@ export function createDrainMergeStrategy({
         ...(preparedAdmission ? { preparedSurface: prepared.preparedSurface } : {}) });
       // Not this service's turn: no failure count, backoff, label or comment. The next pass asks again.
       if (r.mergeOwnerHeld) return { enqueued: false, deferred: true, kind: 'merge-owner', reason: r.error };
+      if (r.stillUnknown) return { enqueued: false, deferred: true, kind: 'enqueue-unknown', reason: r.error };
+      // The call ended at its limit and may have arrived: no failure count or backoff yet. The request goes on the
+      // follow-up list, so the next pass reads its state from GitHub first, merged in the meantime or not. The mark
+      // (`unknownCall`, the head sent) makes a call that did not arrive count then, as any failure does.
+      if (r.endedAtLimit) {
+        const state = readQueueState(statePath, readFile);
+        if (state.unreadable) log.write(`  ⚠ ${key} queue call of unknown outcome not recorded: follow-up state unreadable\n`);
+        else {
+          let entry = state.pending.find((p) => keyOf(p.repo, p.num) === key);
+          if (!entry) state.pending.push(entry = pendingEntry(c, headSha));
+          Object.assign(entry, { headSha, unknownCall: headSha });
+          writeState(statePath, state);
+        }
+        say(`  merge-queue: #${c.num} the queue call ended at its time limit; outcome unknown, GitHub is read first at the next pass`);
+        return { enqueued: false, deferred: true, kind: 'enqueue-unknown', reason: r.error };
+      }
       if (r.jump?.applied === true) say(`  merge-queue: #${c.num} main-fix jumped to position ${r.entry.position}`);
       if (r.jump?.applied === false) say(`  merge-queue: #${c.num} main-fix jump refused (${r.jump.error})${r.ok ? ' — enqueued in arrival order' : `; fallback enqueue failed (${firstLine(r.error).replace(/[\x00-\x1f\x7f-\x9f]/g, '')})`}`);
       if (!r.ok) {
@@ -717,7 +737,8 @@ export function createDrainMergeStrategy({
         // retry backoff here: it would hide the refusal from that cascade's recovery catch.
         // The "merge-gate is expected" refusal carries its class on the candidate so the cascade's recovery can route it to the verified path.
         if (r.gateExpected === true) c.mergeGateExpected = true;
-        if (preparedAdmission) throw Object.assign(new Error(`github-merge-queue prepared enqueue FAILED (${r.error})`), {
+        // A call found not to have arrived is counted here on either path: its mark is dropped below.
+        if (preparedAdmission && !r.notArrived) throw Object.assign(new Error(`github-merge-queue prepared enqueue FAILED (${r.error})`), {
           githubMessage: r.error,
           ...(r.reason === REQUIRED_WORKFLOWS_UNSATISFIED ? { code: REQUIRED_WORKFLOWS_UNSATISFIED, headSha } : {}),
         });
@@ -732,6 +753,7 @@ export function createDrainMergeStrategy({
           retryAt: now() + Math.min(3600, policy.enqueueRetrySeconds * 2 ** Math.min(count - 1, 10)) * 1000 };
         if (conflict && previous?.headSha === headSha && previous.conflictRouted) failure.conflictRouted = true;
         state.enqueueFailures[key] = failure;
+        if (r.notArrived) for (const p of state.pending) if (keyOf(p.repo, p.num) === key) delete p.unknownCall;
         try { writeState(statePath, state); }
         catch (e) { log.write(`  enqueue failure state write failed ${key}: ${firstLine(e)}\n`); }
         if (healthSmell && !quiet) log.write(`  health smell: ${key} enqueue failed ${count} times (enqueueFailureSmellAfter=${policy.enqueueFailureSmellAfter}, ${policy.sources?.enqueueFailureSmellAfter || 'standard'})\n`);
@@ -775,10 +797,11 @@ export function createDrainMergeStrategy({
         catch (e) { say(`  ⚠ ${keyOf(c.repo, c.num)} enqueue clearance stamp failed (${firstLine(e)}) — merge-gate's couple/blockedBy gates will fail closed for it`); }
       }
       if (!state.pending.some((p) => keyOf(p.repo, p.num) === keyOf(c.repo, c.num))) {
-        state.pending.push({ num: c.num, repo: c.repo ?? null, headSha, item: c.item ?? null, hasManifest: !!c.hasManifest, headRef: c.headRef ?? null, title: c.title ?? null, enqueuedAt: new Date().toISOString() });
+        state.pending.push(pendingEntry(c, headSha));
       }
       const pending = state.pending.find(p => keyOf(p.repo, p.num) === key);
       Object.assign(pending, { headSha, ...(stamped ? { clearanceHead: headSha } : {}) });
+      delete pending.unknownCall;
       writeState(statePath, state);
       say(`  ⇢ ${keyOf(c.repo, c.num)} ${r.already ? 'already in' : 'ENQUEUED on'} GitHub's merge queue at ${String(headSha).slice(0, 9)}${r.entry?.position != null ? ` (position ${r.entry.position})` : ''} — GitHub merges it; the drain follows up after`);
       return { enqueued: true, already: !!r.already };

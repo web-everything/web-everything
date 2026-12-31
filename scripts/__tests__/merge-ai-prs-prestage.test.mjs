@@ -234,7 +234,7 @@ describe('real drain pre-stage path', () => {
     let asked = 0;
     prestagePorts['merge-owner'] = () => { asked++; return { status: 0, stdout: 'other\n', stderr: '' }; };
     vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
-    vi.stubEnv('WE_MERGE_OWNER_REPOS', '["someone/else"]');
+    vi.stubEnv('WE_MERGE_OWNER_REPOS', '["frontier-ui/frontierui"]');
     try {
       const next = await run();
       expect([next.calls.some(a => a.some(x => x.includes('enqueuePullRequest'))), asked]).toEqual([true, 0]);

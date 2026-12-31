@@ -265,7 +265,7 @@ describe('land-human-only — the sink', () => {
     const said = () => written.mock.calls.map(([line]) => String(line)).join('').includes('another service may merge now');
     const land = () => createLandHumanOnlySinks({ exec: scriptedExec().exec, credential: cred, interactive: () => true })[LAND_HUMAN_ONLY_EFFECT]({ verdict: verdict() });
     try {
-      vi.stubEnv('WE_MERGE_OWNER_REPOS', '["someone/else"]');
+      vi.stubEnv('WE_MERGE_OWNER_REPOS', '["frontier-ui/frontierui"]');
       await land();
       expect(said()).toBe(false);
       vi.stubEnv('WE_MERGE_OWNER_REPOS', JSON.stringify([repo]));
