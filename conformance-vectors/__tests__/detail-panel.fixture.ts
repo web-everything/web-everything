@@ -46,7 +46,8 @@ export type Fault =
   | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore' | 'closeWithoutId'
   | 'eightAhead' | 'eightAtOpen' | 'readsUnderPointer' | 'readsAfterClose' | 'readsUnderFocus'
   | 'toldTooEarly' | 'aheadWhileFiltered' | 'readsLaterRows' | 'allOnLateLoad' | 'aheadOfUnlisted' | 'countsFromTheTop'
-  | 'clearsOnMark' | 'clearsOnClose' | 'dropsShared' | 'oneForEachRecord' | 'noteTaken' | 'actionTaken';
+  | 'clearsOnMark' | 'clearsOnClose' | 'dropsShared' | 'oneForEachRecord' | 'noteTaken' | 'actionTaken'
+  | 'firstOwnsOnly' | 'hostMark';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -196,8 +197,8 @@ function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
     own[panel] = null;
     if (row !== null && (f('dropsShared') || !own.includes(row))) marks.delete(row);
   };
-  const seen = () => (f('noCurrent') || f('currentEmpty') ? []
-    : list.filter((_, i) => marks.has(i)).map((row) => row.title));
+  const told = !(f('noCurrent') || f('currentEmpty'));
+  const seen = () => (told ? list.filter((_, i) => marks.has(i)).map((row) => row.title) : []);
   let before: string[] = [];
   let showsBefore: Array<string | null> = [];
   for (const step of later) {
@@ -212,6 +213,8 @@ function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
       if (f('clearsOnMark')) marks.clear();
       const row = rowOf(`${prefixes[panel]}${step.id}`);
       if (row < 0) continue;
+      // A part that notes as its own only a mark that was not there before.
+      if (f('firstOwnsOnly') && marks.has(row)) continue;
       own[panel] = row;
       marks.add(row);
     } else if (step.call === 'close') {
@@ -222,7 +225,13 @@ function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
       if (f('clearsOnClose')) marks.clear();
     } else throw new Error(`no call ${step.call}`);
   }
-  return { markedRows: seen(), markedRowsBefore: before, panelShows: shows, panelShowsBefore: showsBefore };
+  /** Where each row is told as current: on the link of its title, or for a part that marks the row, on the row. */
+  const currentAt = list.map((_, i) => (told && marks.has(i) ? [f('hostMark') ? 'row' : 'title'] : []));
+  return {
+    markedRows: seen(), markedRowsBefore: before, panelShows: shows, panelShowsBefore: showsBefore, currentAt,
+    currentValues: currentAt.flat().map(() => (f('currentAsPage') ? 'page' : 'true')),
+    currentProperty: list.map((_, i) => !f('noCurrent') && !f('currentEmpty') && !f('hostMark') && marks.has(i)),
+  };
 }
 
 /** What a driver would return for the case, or `'not-run'` where the contract says the case has not been run. */
@@ -1402,6 +1411,8 @@ export const samples: Record<string, Fault> = {
   'a panel that closes takes every mark off the list': 'clearsOnClose',
   'a panel that leaves a record takes its row\'s mark although another panel shows the record': 'dropsShared',
   'a panel does not open on a record that another panel shows': 'oneForEachRecord',
+  'a panel notes as its own only a mark that it was the first to add': 'firstOwnsOnly',
+  'the mark is written on the row itself and `current` is never set': 'hostMark',
   'a link in a row\'s note is taken for its row': 'noteTaken',
   'a link in a row\'s action is taken for its row': 'actionTaken',
   'the trail entry and the link to the record\'s page lead to each other\'s address': 'linksSwapped',

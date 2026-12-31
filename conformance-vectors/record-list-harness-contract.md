@@ -51,11 +51,17 @@ never asks for class names or a markup shape.
   `room: "short"` the list stands in a place of its own that shows its first two rows only and scrolls.
 - `set-rows`: the page makes each of the `changes`, in order, in one turn of the script: on the row at `row`, counted
   from zero, it sets the `attributes` (`null` takes one off) and `properties`. A property `current` is `true` or `false`
-  and is set on the row itself. Then wait until the list is drawn.
+  and is set on the row itself. After a change that refuses a row's link or hides its title, first read in that same
+  turn, without waiting, `noText`, `notTold`, `pressTitle`, `pressAction` and `followed` of that row, those that the case
+  asks. Then wait until the list is drawn and read every key, these again; a key that was read twice holds only if both
+  readings do. After anything else wait until it is drawn. In a `render-rows` case these five keys are of the one row
+  that a change refuses or hides.
 - `focus-row`: put the keyboard focus on the link of the title of the row at `row`, counted from zero. The driver scrolls
   nothing.
 - A `render` with `line` has no `width`; the driver sets the width of the list by what is drawn. `"title-state-end"`:
-  title, state and `end` stand on one line with room to spare. `"title-end"`: the same row without its state has `end`
+  the widths of title, state and `end`, each measured whole on one line by itself, and the spaces between them add up to
+  less than the row has, with room to spare. The driver does not ask where the part has put the three for this: that is
+  what the keys of the case grade. `"title-end"`: the same row without its state has `end`
   on the title's line, and there is no room for the state between them: the widths of title, state and `end` and the
   space between them add up to more than the row has. A driver that cannot make sure of this reports the case as
   incomplete, naming `line`.
@@ -147,14 +153,15 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `toldAs` | `list` or `group`: as what assistive technology gets the list or the tile set |
 | `toldName` | the name it gets for it |
 | `tabStopsBefore` | `tabStops` as read before the last `set` |
-| `pressValue` | the one path followed, and nothing else, when the middle of the value's words is pressed, or of the words in its place; `null` when the press follows nothing |
+| `pressValue` | the one path followed, and nothing else, when the middle of the value's words is pressed, or of the words in its place; `null` when the press follows nothing. Addresses are compared by where they lead: the driver resolves the expected text and the address followed against the page's address (RV-6), and where the two are then the same in every part (scheme, user name, password, host, port, path, query and fragment) it returns the expected text, else the address followed |
 | `linkBigEnough` | whether the press area of the value's link is at least 24 by 24 CSS pixels |
 | `pressTileSafe` | whether a press on each of these, one after another, follows the address of the tile's link or nothing: the middle of the label's words, the middle of each other piece outside the value's words, the middle of each gap between pieces, and just inside each of the four corners of the tile (top left, top right, bottom right, bottom left), all outside the page's own links and buttons |
 | `tilePressIsLink` | whether, wherever such a press follows the tile's link, what lies under it is that link, so that it opens in a new tab too |
 | `saysWarning` | whether visible words beside the value say that the link's text names another address |
-| `nameLead` | what stands before the first colon followed by a blank in the name of the tile's link: `label` when it is the label, `none` when it is the very words that the tile shows in the label's place to say that it has no label, else `other` (also when there is no such colon) |
+| `nameLead` | what stands before the first colon followed by a blank in the name of the tile's link: `label` when it is the label, `none` when it says that the label is missing (the very words that the tile shows in the label's place, or other words that somebody who reads the page's language confirms say the same; without that reader, a case with other words is incomplete), else `other` (also when there is no such colon) |
 | `nameTail` | the rest of that name, from that colon on; empty when the name has no such colon |
-| `looksOpen` | for each tile of the set, in order, whether, with no pointer over the set and no focus in it, it is drawn differently from the very same tile with no link, in a second build of the set where no tile has one |
+| `nameWithTone` | for each thing that the keyboard stops on in the tile set, in order, its name cut in two at its last word: first what stands before that word, without the blanks and punctuation marks `, ; : . - ( )` and dashes next to it, then the word, a run of letters and digits; such marks after the word are left out |
+| `looksOpen` | for each tile of the set, in order, whether, with no pointer over the set and no focus in it, the tile's value is drawn with a cue that it opens: what is drawn of the value, and any mark, line, edge or fill drawn for it, differs from what is drawn for the value of the very same tile with no link, in a second build of the set where no tile has one. The size of a tile, the space inside and around it and where things stand are not compared |
 | `looksOpenUncoloured` | the same with every colour set to one text colour on one background colour |
 | `looksOpenBefore` | `looksOpen` as read before the last `set` |
 | `buttonPressed` | whether the button of the page gets the press when its middle is pressed |
@@ -180,7 +187,8 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `said` | each text written into a live region, from the start of the case, in order |
 | `events` | the name of each event that the list or anything in it sends of its own, from the start of the case, in order; what the platform sends by itself for drawing, focus and input does not count |
 | `scrolled` | whether the place that the list stands in, or the page, is no longer at its start; the driver scrolls nothing |
-| `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows` |
+| `nodesKept` | whether each row is the very one that stood there before the last `set-rows`, and, where the keyboard focus was then on a link that the part drew, whether that link is the very one too |
+| `textBefore` | `text` as read before the last `set`: the expected texts that the visible text of the tile contained then |
 
 **Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`, `currentAttribute`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
@@ -388,6 +396,7 @@ a button that leads nowhere.
 | keeps the link of a hidden title | `a-hidden-title-has-no-link` | `tabStops` `pressTitle` |
 | keeps the link of a hidden title | `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` |
 | keeps the link of a hidden title until the redraw | `a-title-hidden-later-loses-its-link` | `pressTitle` |
+| keeps the link of a hidden title until the redraw | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `pressTitle` |
 | shows the title without its link | `title-link-and-action` | `tabStops` `pressTitle` |
 | shows the title without its link | `narrow-screen-keeps-the-action` | `tabStops` |
 | shows the title without its link | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
@@ -534,6 +543,7 @@ a button that leads nowhere.
 | links a script address | `tile/a-script-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
 | links a script address | `tile/a-mail-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
 | links a script address | `tile/a-data-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| links a script address | `tile/a-link-object-with-a-script-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
 | leads away without showing where | `tile/another-origin-is-seen-and-read` | `text` `toldInOrder` |
 | leads away without showing where | `tile/a-flagged-link-says-so` | `text` |
 | refuses another site | `tile/another-origin-is-seen-and-read` | `tabStops` `pressValue` `text` `toldInOrder` |
@@ -548,6 +558,8 @@ a button that leads nowhere.
 | leaves a refused address clickable | `tile/an-address-with-a-user-name-is-refused` | `pressValue` |
 | leaves a refused address clickable | `tile/a-refusal-set-later` | `pressValue` |
 | leaves a refused address clickable | `tile/a-link-of-false-set-later` | `pressValue` |
+| leaves a refused address clickable | `tile/a-link-object-with-a-script-address-is-refused` | `pressValue` |
+| leaves a refused address clickable | `tile/a-link-object-with-a-user-name-is-refused` | `pressValue` |
 | blocks script addresses only | `tile/a-mail-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
 | blocks script addresses only | `tile/a-data-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
 | does not know the attribute that refuses | `tile/link-refused-comes-before-href` | `tabStops` `pressValue` `saysRefused` |
@@ -565,6 +577,8 @@ a button that leads nowhere.
 | takes away what is refused or hidden only with the redraw | `tile/a-refusal-set-later` | `pressValue` |
 | takes away what is refused or hidden only with the redraw | `tile/a-link-of-false-set-later` | `pressValue` |
 | takes away what is refused or hidden only with the redraw | `tile/a-value-hidden-later` | `pressValue` `noText` `notTold` |
+| takes away what is refused or hidden only with the redraw | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `pressTitle` |
+| takes away what is refused or hidden only with the redraw | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` `pressTitle` |
 | copies a badge into its place | `tile/an-element-in-the-note` | `elementsKept` |
 | copies a badge into its place | `tile/a-hidden-value-leaves-the-note-element` | `elementsKept` |
 | shows the text beside the element | `tile/an-element-in-the-note` | `noText` |
@@ -573,6 +587,7 @@ a button that leads nowhere.
 | leaves an element with nothing to say as it is | `tile/a-note-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
 | says only of a title that it is missing | `tile/a-note-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
 | links an address with a user name | `tile/an-address-with-a-user-name-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| links an address with a user name | `tile/a-link-object-with-a-user-name-is-refused` | `tabStops` `pressValue` `saysRefused` |
 | makes no link in a tile | `tile/a-tile-opens-by-href` | `tabStops` `pressValue` |
 | makes no link in a tile | `tile/a-link-object-opens` | `tabStops` `pressValue` |
 | makes no link in a tile | `tile/a-link-as-a-text-opens` | `tabStops` `pressValue` |
@@ -581,7 +596,7 @@ a button that leads nowhere.
 | makes no link in a tile | `tile/a-flagged-link-says-so` | `tabStops` |
 | makes no link in a tile | `tile/the-name-takes-the-whole-value` | `tabStops` |
 | makes no link in a tile | `tile/a-value-with-a-unit` | `tabStops` |
-| makes no link in a tile | `tile/the-tone-word-comes-last` | `tabStops` |
+| makes no link in a tile | `tile/the-tone-word-comes-last` | `nameWithTone` |
 | makes no link in a tile | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
 | makes no link in a tile | `tile/a-zero-opens-when-the-page-gives-a-link` | `tabStops` `pressValue` |
 | makes no link in a tile | `tile/presses-on-a-tile-follow-its-link-or-nothing` | `pressValue` |
@@ -604,7 +619,7 @@ a button that leads nowhere.
 | names the link of a tile by its value alone | `tile/a-flagged-link-says-so` | `tabStops` |
 | names the link of a tile by its value alone | `tile/the-name-takes-the-whole-value` | `tabStops` |
 | names the link of a tile by its value alone | `tile/a-value-with-a-unit` | `tabStops` |
-| names the link of a tile by its value alone | `tile/the-tone-word-comes-last` | `tabStops` |
+| names the link of a tile by its value alone | `tile/the-tone-word-comes-last` | `nameWithTone` |
 | names the link of a tile by its value alone | `tile/a-missing-label-is-said-in-the-name` | `nameLead` `nameTail` |
 | names the link of a tile by its value alone | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
 | names the link of a tile by its value alone | `tile/a-zero-opens-when-the-page-gives-a-link` | `tabStops` |
@@ -626,7 +641,7 @@ a button that leads nowhere.
 | names the link of a tile by its label alone | `tile/a-flagged-link-says-so` | `tabStops` |
 | names the link of a tile by its label alone | `tile/the-name-takes-the-whole-value` | `tabStops` |
 | names the link of a tile by its label alone | `tile/a-value-with-a-unit` | `tabStops` |
-| names the link of a tile by its label alone | `tile/the-tone-word-comes-last` | `tabStops` |
+| names the link of a tile by its label alone | `tile/the-tone-word-comes-last` | `nameWithTone` |
 | names the link of a tile by its label alone | `tile/a-missing-label-is-said-in-the-name` | `nameLead` `nameTail` |
 | names the link of a tile by its label alone | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
 | names the link of a tile by its label alone | `tile/a-zero-opens-when-the-page-gives-a-link` | `tabStops` |
@@ -642,8 +657,8 @@ a button that leads nowhere.
 | names the link of a tile by its label alone | `tile/markup-in-label-and-value-stays-text` | `tabStops` |
 | takes the partial count and the note into the name of the link | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
 | takes the partial count and the note into the name of the link | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` |
-| leaves the tone word out of the name of the link | `tile/the-tone-word-comes-last` | `tabStops` |
-| puts the tone word before the label | `tile/the-tone-word-comes-last` | `tabStops` |
+| leaves the tone word out of the name of the link | `tile/the-tone-word-comes-last` | `nameWithTone` |
+| puts the tone word before the label | `tile/the-tone-word-comes-last` | `nameWithTone` |
 | leaves a missing label out of the name of the link | `tile/a-missing-label-is-said-in-the-name` | `nameLead` `nameTail` |
 | links a missing value | `tile/a-missing-value-has-no-link` | `tabStops` `pressValue` |
 | links a missing value | `tile/an-unknown-value-has-no-link` | `tabStops` `pressValue` |
@@ -706,6 +721,8 @@ a button that leads nowhere.
 | takes the value away where a tile does not open | `tile/a-value-hidden-later` | `saysHidden` |
 | takes the value away where a tile does not open | `tile/an-element-in-the-note` | `textInOrder` |
 | takes the value away where a tile does not open | `tile/a-hidden-value-leaves-the-note-element` | `saysHidden` |
+| takes the value away where a tile does not open | `tile/a-link-object-with-a-script-address-is-refused` | `text` |
+| takes the value away where a tile does not open | `tile/a-link-object-with-a-user-name-is-refused` | `text` |
 | shows a hidden value | `tile/a-hidden-value-has-no-link` | `noText` `notTold` |
 | shows a hidden value | `tile/a-value-hidden-later` | `noText` `notTold` |
 | shows a hidden value | `tile/a-hidden-value-leaves-the-note-element` | `noText` |
@@ -713,7 +730,7 @@ a button that leads nowhere.
 | leaves the place of a hidden value blank | `tile/a-value-hidden-later` | `saysHidden` |
 | leaves the place of a hidden value blank | `tile/a-hidden-value-leaves-the-note-element` | `saysHidden` |
 | links a zero that has no address | `tile/a-zero-without-a-link` | `tabStops` `pressValue` |
-| leaves out the element in the note | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` `followed` |
+| leaves out the element in the note | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` `followed` `elementsKept` |
 | leaves out the element in the note | `tile/an-element-in-the-note` | `elementsShown` `elementsKept` `noText` `textInOrder` |
 | leaves out the element in the note | `tile/two-elements-in-the-note-in-order` | `elementsShown` `textInOrder` |
 | leaves out the element in the note | `tile/a-hidden-value-leaves-the-note-element` | `elementsShown` `elementsKept` |
@@ -724,19 +741,19 @@ a button that leads nowhere.
 | keeps a link in the note out where the value has no link | `tile/a-link-in-the-note-where-the-value-opens-nothing` | `followed` `tabStops` |
 | puts a link around the tile to where its note leads | `tile/a-link-in-the-note-where-the-value-opens-nothing` | `pressValue` `tabStops` `nested` |
 | does not know the attribute that refuses | `current/a-refused-title-link-marks-the-row` | `currentAt` |
-| does not know the attribute that refuses | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` |
+| does not know the attribute that refuses | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `pressTitle` |
 | keeps its first drawing when something is set later | `current/current-given-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | keeps its first drawing when something is set later | `current/current-taken-away-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | keeps its first drawing when something is set later | `current/current-moved-to-another-row` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
 | keeps its first drawing when something is set later | `current/a-link-that-comes-later-takes-the-mark` | `currentAt` |
 | keeps its first drawing when something is set later | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAt` |
-| keeps its first drawing when something is set later | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` |
-| keeps its first drawing when something is set later | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `saysHidden` |
+| keeps its first drawing when something is set later | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `pressTitle` |
+| keeps its first drawing when something is set later | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `saysHidden` `noText` `notTold` `pressTitle` |
 | keeps its first drawing when something is set later | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `warned` |
 | leaves the place of a hidden title blank | `current/a-current-row-with-a-hidden-title` | `saysHidden` |
 | leaves the place of a hidden title blank | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `saysHidden` |
 | keeps the link of a hidden title | `current/a-current-row-with-a-hidden-title` | `currentAt` |
-| keeps the link of a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` |
+| keeps the link of a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `pressTitle` |
 | shows the title without its link | `current/a-current-row-is-marked-on-its-link` | `currentAt` |
 | shows the title without its link | `current/the-action-link-is-not-marked` | `currentAt` |
 | shows the title without its link | `current/current-given-later` | `currentAt` |
@@ -919,9 +936,11 @@ a button that leads nowhere.
 | marks the first row while none is current | `current/current-taken-away-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | takes the page's title element out of the current row | `current/a-title-element-is-left-as-it-is` | `elementsShown` `elementsKept` |
 | draws a button that leads nowhere | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-link-object-with-a-script-address-is-refused` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-link-object-with-a-user-name-is-refused` | `tabStops` |
 | keeps its first drawing when something is set later | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` `tabStops` |
 | keeps its first drawing when something is set later | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `tabStops` |
-| shows only the first element of a place | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
+| shows only the first element of a place | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` `elementsKept` |
 | makes no link in a tile | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
 | makes no link in a tile | `tile/a-tile-without-a-link-looks-like-none` | `looksOpen` `looksOpenUncoloured` `tabStops` |
 | makes no link in a tile | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusBefore` `tabStops` |
@@ -935,6 +954,7 @@ a button that leads nowhere.
 | names the link of a tile by its label alone | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
 | names the link of a tile by its label alone | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `tabStops` |
 | takes the partial count and the note into the name of the link | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| takes the partial count and the note into the name of the link | `tile/a-value-hidden-later` | `tabStopsBefore` |
 | marks a tile that opens by colour alone | `tile/a-tile-without-a-link-looks-like-none` | `looksOpenUncoloured` |
 | marks a tile that opens by colour alone | `tile/an-address-taken-away-later` | `looksOpenUncoloured` |
 | marks every tile once one of the set opens | `tile/a-tile-that-opens-is-told-apart` | `looksOpen` `looksOpenUncoloured` |
@@ -947,15 +967,16 @@ a button that leads nowhere.
 | removes an element that the page takes out of the note's place | `tile/an-element-that-leaves-the-note-stays-in-the-document` | `elementsStay` |
 | keeps the note text away once the element has left | `tile/an-element-that-leaves-the-note-stays-in-the-document` | `text` |
 | puts the link around the whole tile | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| puts the link around the whole tile | `tile/a-value-hidden-later` | `tabStopsBefore` |
 | covers the page's link with the tile's link | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `elementsClear` |
 | reaches the note's controls before the value's link | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
 | moves the focus to another link when the link goes | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` |
 | loses the focus to the top of the page when the link goes | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` |
 | loses the focus when a tile draws again | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `focusOn` |
-| leaves out the element in the note | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
-| leaves out the element in the note | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
+| leaves out the element in the note | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` `elementsKept` |
+| leaves out the element in the note | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` `elementsKept` |
 | leaves out the element in the note | `tile/an-element-that-leaves-the-note-stays-in-the-document` | `elementsShownBefore` |
-| keeps a link in the note out where the value has no link | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
+| keeps a link in the note out where the value has no link | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` `elementsKept` |
 | puts a link around the tile to where its note leads | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` `tabStops` |
 | marks every tile alike, or none of them | `tile/a-tile-that-opens-is-told-apart` | `looksOpen` `looksOpenUncoloured` |
 | marks every tile alike, or none of them | `tile/a-tile-without-a-link-looks-like-none` | `looksOpen` `looksOpenUncoloured` |
@@ -1224,6 +1245,7 @@ a button that leads nowhere.
 | drops the tone of state words beside a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | shows a hidden title | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
+| shows a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` |
 | keeps the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
 | says the tone of a hidden title to assistive technology | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `nowhere` |
 | draws the shape of the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
@@ -1233,6 +1255,15 @@ a button that leads nowhere.
 | says no tone beside a silent state element | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` |
 | does not take the name of a state element for state words | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `looksToned` |
 | keeps a hidden title's tone beside any words of the page | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
+| trusts the address of a resolved link object | `tile/a-link-object-with-a-script-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| trusts the address of a resolved link object | `tile/a-link-object-with-a-user-name-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| gives the partial count of a hidden figure | `tile/a-value-hidden-later` | `noText` `notTold` |
+| draws no partial count on a tile | `tile/partial-count-and-note-stand-outside-the-link` | `textInOrder` `toldInOrder` |
+| draws no partial count on a tile | `tile/a-value-hidden-later` | `textBefore` |
+| copies a link or a button of the note into its place | `tile/a-link-in-the-note-is-pressed-as-itself` | `elementsKept` |
+| copies a link or a button of the note into its place | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `elementsKept` |
+| copies a link or a button of the note into its place | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `elementsKept` |
+| builds the links and buttons of the note anew when a tile draws again | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `elementsKept` |
 
 The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
 `record-list/current/<name>`.
@@ -1273,7 +1304,7 @@ addresses, names, sizes and colours is asked of the page.
 | RL-13 | the state word, or the page's element in its place, stands on the title's line between the title and `end`, and counts for what fits there | `state-and-end-stay-on-the-title-line` `an-end-that-does-not-fit-beside-the-state-goes-below` `an-end-that-does-not-fit-beside-the-pages-state-goes-below` |
 | RL-2 | a tile reads label, value, partial count, then note, and `link` comes before `link-refused` before `href` | `tile/partial-count-and-note-stand-outside-the-link` `tile/link-comes-before-link-refused-and-href` `tile/link-refused-comes-before-href` |
 | RL-15 | a tile takes `link`, `href` and `link-refused` | `tile/a-tile-opens-by-href` `tile/a-link-object-opens` `tile/a-link-as-a-text-opens` `tile/a-link-of-false-is-refused` `tile/an-absent-link-is-no-link` |
-| RL-15 | addresses that may not be linked, where a link leads and a flag (RV-6 to RV-8) | `tile/a-script-address-is-refused` `tile/a-mail-address-is-refused` `tile/a-data-address-is-refused` `tile/an-address-with-a-user-name-is-refused` `tile/another-origin-is-seen-and-read` `tile/a-flagged-link-says-so` |
+| RL-15 | addresses that may not be linked, where a link leads and a flag (RV-6 to RV-8) | `tile/a-script-address-is-refused` `tile/a-mail-address-is-refused` `tile/a-data-address-is-refused` `tile/an-address-with-a-user-name-is-refused` `tile/a-link-object-with-a-script-address-is-refused` `tile/a-link-object-with-a-user-name-is-refused` `tile/another-origin-is-seen-and-read` `tile/a-flagged-link-says-so` |
 | RL-15 | the name: label, colon, value as shown, tone word last | `tile/the-name-takes-the-whole-value` `tile/a-value-with-a-unit` `tile/the-tone-word-comes-last` `tile/markup-in-label-and-value-stays-text` |
 | RL-15 | a missing label is said in the name | `tile/a-missing-label-is-said-in-the-name` |
 | RL-15 | partial count and note outside the link, read after it | `tile/partial-count-and-note-stand-outside-the-link` |
@@ -1284,6 +1315,9 @@ addresses, names, sizes and colours is asked of the page.
 | RL-15, RV-16 | set, taken away or refused later, in place | `tile/an-address-set-later` `tile/an-address-taken-away-later` `tile/a-refusal-set-later` `tile/a-link-of-false-set-later` `tile/a-value-hidden-later` |
 | RL-15, RV-16 | the focus stays on the same tile's link, and goes to the part when the link goes | `tile/the-focus-stays-on-the-same-link-over-a-redraw` `tile/the-focus-leaves-a-refused-link` `tile/the-focus-leaves-a-link-taken-away` |
 | RL-16 | a child with `slot="note"` is the page's element, several in their order | `tile/an-element-in-the-note` `tile/two-elements-in-the-note-in-order` `tile/a-note-element-with-nothing-to-say-is-missing` |
+| RL-16, RV-18 | a link or a button of the page in the note is the page's very element, also after a redraw | `tile/a-link-in-the-note-is-pressed-as-itself` `tile/a-button-in-an-element-without-a-box-gets-its-press` `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` |
+| RV-4 | a hidden value gives no partial count, also one that was in sight before | `tile/a-value-hidden-later` |
+| RV-16 | a refused link and a hidden title of a row take effect at once | `current/a-link-refused-later-leaves-the-mark-on-the-row` `current/a-title-hidden-later-leaves-the-mark-on-the-row` |
 | RL-16 | a hidden or refused value leaves the note element `tile/an-element-that-leaves-the-note-stays-in-the-document` | `tile/a-hidden-value-leaves-the-note-element` `tile/a-refused-value-link-leaves-a-link-in-the-note` `tile/a-link-in-the-note-where-the-value-opens-nothing` |
 | RL-15 | the part sends no event of its own | Not graded: that no event is sent under any name cannot be observed |
 | RL-17 | the current row is told so on the title's link, and never on the action's | `current/a-current-row-is-marked-on-its-link` `current/the-action-link-is-not-marked` |

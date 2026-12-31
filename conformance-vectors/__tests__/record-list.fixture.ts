@@ -97,6 +97,10 @@ export const samples = [
   'leaves the place of a hidden value blank', 'links a zero that has no address', 'leaves out the element in the note',
   'warns about an element beside a hidden value', 'keeps a link in the note out where the value has no link',
   'puts a link around the tile to where its note leads',
+  'trusts the address of a resolved link object', 'gives the partial count of a hidden figure',
+  'draws no partial count on a tile',
+  'copies a link or a button of the note into its place',
+  'builds the links and buttons of the note anew when a tile draws again',
   // The row that is open (RL-17).
   'does not read current', 'does not follow a current that comes later', 'keeps the mark when current is taken away',
   'marks every row as current', 'marks only the first of two current rows', "marks the row instead of the title's link",
@@ -364,7 +368,11 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
 }
 
 /** A right part that is built another way. It must pass every case too. */
-export const rightKinds = ['a rounded action under a stretched title link', 'a compact row that ends in its action'] as const;
+export const rightKinds = [
+  'a rounded action under a stretched title link', 'a compact row that ends in its action',
+  'a tile whose name sets the tone word off by a blank alone', 'a tile that says a missing label in other words in the name',
+  'a driver that reads a followed address in full',
+] as const;
 export type RightKind = (typeof rightKinds)[number];
 
 /** What a right list, or one with a named fault, says when it holds no record (RL-5). */
@@ -429,7 +437,10 @@ interface TileStep {
 }
 
 /** One tile as a right part, or a part with one named fault, draws it. */
-function drawTile(attributes: Record<string, string>, properties: TileStep['properties'], elements: Element[], fault?: Sample) {
+function drawTile(
+  attributes: Record<string, string>, properties: TileStep['properties'], elements: Element[], fault?: Sample,
+  kind?: RightKind,
+) {
   const is = (sample: Sample) => fault === sample;
   const a = attributes;
   const markup = (text: string) => (is('reads a text of the page as markup') ? withoutTags(text) : text);
@@ -478,9 +489,10 @@ function drawTile(attributes: Record<string, string>, properties: TileStep['prop
   const facts = address === undefined ? undefined : addressFacts(address, object, fault);
   const barred = refused && !is('links a refused address') && !fallsBack;
   const valueAllows = hasValue || (hidden && is('links a hidden value')) || (missing && !zeroLost && is('links a missing value'));
-  const linked = Boolean(facts?.linkable) && !barred && valueAllows;
+  const trusted = typeof given === 'object' && given.state === 'resolved' && is('trusts the address of a resolved link object');
+  const linked = (Boolean(facts?.linkable) || trusted) && !barred && valueAllows;
   // A text address that may not be linked is a refused one (RV-8).
-  const unfit = !refused && facts !== undefined && !facts.linkable;
+  const unfit = !refused && !trusted && facts !== undefined && !facts.linkable;
   const refusedSaid = hasValue && ((barred && !is('drops a refused action without a word')) || unfit);
   if (!linked && is('takes the value away where a tile does not open')) value = '';
   const origin = linked && facts!.away && !is('leads away without showing where') ? facts!.origin : '';
@@ -488,7 +500,9 @@ function drawTile(attributes: Record<string, string>, properties: TileStep['prop
 
   const tone = ['neutral', 'info', 'success', 'warning', 'error'].includes(a.tone ?? '') ? a.tone ?? '' : '';
   const count = properties.coverage;
-  const partial = count && count.missing > 0 && !hidden ? `${count.used} of ${count.of}` : '';
+  const partial = count && count.missing > 0 && !is('draws no partial count on a tile')
+    && (!hidden || is('gives the partial count of a hidden figure'))
+    ? `${count.used} of ${count.of}` : '';
 
   const keptOut = (one: Element) => refused && one.kind === 'link' && is('keeps a link in the note out where the value is refused');
   let shown = elements.filter((one) => !keptOut(one) && !(hidden && is('hides the note element with a hidden value'))
@@ -502,8 +516,10 @@ function drawTile(attributes: Record<string, string>, properties: TileStep['prop
   const silent = elements.length > 0 && elements.every((one) => !one.words && !one.name)
     && !is('leaves an element with nothing to say as it is') && !is('says only of a title that it is missing');
 
-  const whole = `${label}: ${value}`;
-  let name = tone && !is('leaves the tone word out of the name of the link') ? `${whole}, ${tone}` : whole;
+  const otherWords = a.label === undefined && label !== '' && kind === 'a tile that says a missing label in other words in the name';
+  const whole = `${otherWords ? 'Missing label' : label}: ${value}`;
+  const before = kind === 'a tile whose name sets the tone word off by a blank alone' ? ' ' : ', ';
+  let name = tone && !is('leaves the tone word out of the name of the link') ? `${whole}${before}${tone}` : whole;
   if (tone && is('puts the tone word before the label')) name = `${tone} ${whole}`;
   if (is('names the link of a tile by its value alone')) name = value;
   if (is('names the link of a tile by its label alone')) name = label;
@@ -529,7 +545,7 @@ function drawTile(attributes: Record<string, string>, properties: TileStep['prop
 }
 
 /** What a right tile, or one with a named fault, lets a driver observe (RL-15, RL-16). */
-function runTile(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+function runTile(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   const [first, ...later] = vector.steps as unknown as [TileStep, ...TileStep[]];
   const sets = later.filter((one) => one.do === 'set');
@@ -542,7 +558,7 @@ function runTile(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   const unslotted = later.flatMap((one) => (one.do === 'unslot' ? [(one as { element?: string }).element] : []));
   const elements = first.elements;
   const draw = (step: TileStep, inNote = elements) => {
-    const drawn = drawTile(step.attributes as Record<string, string>, step.properties, inNote, fault);
+    const drawn = drawTile(step.attributes as Record<string, string>, step.properties, inNote, fault, kind);
     // A part that draws a button wherever it draws no link.
     return is('draws a button that leads nowhere') && !drawn.linked ? { ...drawn, stop: [drawn.name] } : drawn;
   };
@@ -568,9 +584,14 @@ function runTile(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     && tile.shown.some((one) => one.kind === 'boxless');
   const pageLink = tile.shown.find((one) => one.kind === 'link');
   const followed = covered ? tile.address : pageLink?.href ?? null;
-  const pressValue = tile.linked && !is('does not follow a press on the value') ? tile.address
+  const heard = tile.linked && !is('does not follow a press on the value') ? tile.address
     : is('leaves a refused address clickable') && (tile.barred || tile.unfit) && tile.address !== undefined
       ? tile.address : null;
+  // An address is compared by where it leads from the page, not by how it is written.
+  const full = (address: string) => new URL(address, 'https://app.example/').href;
+  const followedValue = heard && kind === 'a driver that reads a followed address in full' ? full(heard) : heard;
+  const wanted = (vector.expect as { pressValue?: string | null }).pressValue;
+  const pressValue = followedValue && wanted && full(followedValue) === full(wanted) ? wanted : followedValue;
 
   const place = ahead.length;
   const inNoteControl = tile.controls.length > 0;
@@ -584,8 +605,16 @@ function runTile(vector: ConformanceVector, fault?: Sample): Record<string, unkn
 
   const lead = tile.name.includes(': ') ? tile.name.slice(0, tile.name.indexOf(': ')) : tile.name;
   const nameLead = !tile.name.includes(': ') ? 'other'
-    : state.attributes.label === undefined && lead === tile.label ? (lead ? 'none' : 'other')
+    : state.attributes.label === undefined && (lead === tile.label || lead === 'Missing label') ? (lead ? 'none' : 'other')
       : lead === state.attributes.label ? 'label' : 'other';
+  /** A name cut in two at its last word: what stands before, without the marks that set the word off, and the word. */
+  const cutAtLastWord = (one: string) => {
+    const marks = /[\s,;:.()\u2013\u2014-]+$/u;
+    const trimmed = one.replace(marks, '');
+    const word = /[\p{L}\p{N}]+$/u.exec(trimmed)?.[0] ?? '';
+    return [trimmed.slice(0, trimmed.length - word.length).replace(marks, ''), word];
+  };
+  const interactive = (one: Element) => ['link', 'button', 'boxless'].includes(one.kind);
 
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
@@ -610,6 +639,8 @@ function runTile(vector: ConformanceVector, fault?: Sample): Record<string, unkn
 
   return {
     tabStops,
+    nameWithTone: tabStops.map(cutAtLastWord),
+    textBefore: list('textBefore').filter((part) => before.seen.includes(part)),
     tabStopsBefore: stops(before),
     pressValue,
     linkBigEnough: limits.pressAreaBigEnough(24, is('makes a small link in a tile') ? 16 : 24),
@@ -639,7 +670,10 @@ function runTile(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     elementsStay: elements.filter((one) => !(unslotted.includes(one.id)
       && is("removes an element that the page takes out of the note's place"))).map((one) => one.id),
     elementsShown: tile.shown.map((one) => one.id),
-    elementsKept: tile.shown.filter((one) => !(is('copies a badge into its place') && one.kind === 'badge')).map((one) => one.id),
+    elementsKept: tile.shown.filter((one) => !(is('copies a badge into its place') && one.kind === 'badge')
+      && !(interactive(one) && (is('copies a link or a button of the note into its place')
+        || (sets.length > 0 && is('builds the links and buttons of the note anew when a tile draws again')))))
+      .map((one) => one.id),
     looksOpen: looks(tile),
     looksOpenBefore: looks(before),
     looksOpenUncoloured: is('marks a tile that opens by colour alone') ? looks(tile).map(() => false) : looks(tile),
@@ -651,24 +685,30 @@ function runTile(vector: ConformanceVector, fault?: Sample): Record<string, unkn
 /** What the contract has a driver read in the turn of a refusal or a hidden entry, without waiting. */
 const AT_ONCE = ['noText', 'notTold', 'pressTitle', 'pressAction', 'pressValue', 'followed'];
 
-/** Whether a step refuses a link or hides an entry. */
-function takesAway(step: unknown) {
-  const { do: what, attributes = {}, properties = {} } = step as {
-    do: string; attributes?: Record<string, string>;
+/** Whether a step refuses a link or hides an entry; with `hiddenOnly`, whether a `set-rows` hides one. */
+function takesAway(step: unknown, hiddenOnly = false): boolean {
+  const { do: what, attributes = {}, properties = {}, changes = [] } = step as {
+    do: string; attributes?: Record<string, string>; changes?: object[];
     properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: Absence };
   };
+  if (what === 'set-rows') return changes.some((change) => takesAway({ ...change, do: 'set' }, hiddenOnly));
   const refused = (link?: false | { state?: string } | null) => link === false || link?.state === 'refused';
-  return what === 'set' && ('action-refused' in attributes || 'link-refused' in attributes
-    || refused(properties.actionLink) || refused(properties.link) || hides(properties.absence));
+  if (what !== 'set') return false;
+  if (hiddenOnly) return hides(properties.absence);
+  return 'action-refused' in attributes || 'link-refused' in attributes
+    || refused(properties.actionLink) || refused(properties.link) || hides(properties.absence);
 }
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const observed = runSteps(vector, fault, kind);
   const late = fault === 'takes away what is refused or hidden only with the redraw' ? AT_ONCE
     : fault === 'keeps the link of a hidden title until the redraw' ? ['pressTitle'] : [];
-  if (!late.length || !vector.steps.some(takesAway)) return observed;
+  // The part that is late for a hidden title alone is not late for a row's refused link.
+  const taken = (step: unknown) => takesAway(step, fault === 'keeps the link of a hidden title until the redraw'
+    && (step as { do: string }).do === 'set-rows');
+  if (!late.length || !vector.steps.some(taken)) return observed;
   // At once such a part still has what it drew before.
-  const before = runSteps({ ...vector, steps: vector.steps.filter((step) => !takesAway(step)) }, fault, kind);
+  const before = runSteps({ ...vector, steps: vector.steps.filter((step) => !taken(step)) }, fault, kind);
   const stale = late.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(observed[key]));
   return { ...observed, ...Object.fromEntries(stale.map((key) => [key, before[key]])) };
 }
@@ -937,12 +977,20 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
   const titleWritten = (one: RowGiven) => !hides(one.properties?.absence, is('hides a title only where the reason is the word hidden'))
     || is('shows a hidden title');
   const toneWritten = JSON.stringify([tones, rows.map((one) => (titleWritten(one) ? one.attributes.title ?? '' : ''))]);
+  const takenRow = later.flatMap((step) => step.changes ?? [])
+    .find((change) => takesAway({ ...change, do: 'set' }))?.row ?? 0;
+  const withheld = (key: string) => (((vector.expect as Record<string, unknown>)[key] as string[] | undefined) ?? [])
+    .filter((text) => !(titleWritten(rows[takenRow] as RowGiven) && (rows[takenRow] as RowGiven).attributes.title === text));
   return {
     tonesMarked: tones.map((one) => one.marked),
     toneSaid: tones.map((one) => one.said),
     looksToned: tones.map((one) => one.looks),
     nowhere: (((vector.expect as Record<string, unknown>).nowhere as string[] | undefined) ?? [])
       .filter((text) => !toneWritten.includes(text)),
+    // Of the row that a `set-rows` refuses or hides.
+    noText: withheld('noText'),
+    notTold: withheld('notTold'),
+    pressTitle: all[takenRow]?.linked ? (rows[takenRow] as RowGiven).attributes.href ?? null : null,
     wordsMoved: movedNow(),
     wordsMovedBefore: movedBefore,
     signWhole: looks.map((one, n) => (isCurrent(n) ? one && !cutPart : null)),
@@ -997,7 +1045,7 @@ function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): R
   const vector = widened(given, fault);
   if (vector.steps[0]?.do === 'render-rows') return runCurrent(vector, fault, kind);
   if (vector.steps[0].do === 'render-list') return runList(vector, fault);
-  if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault);
+  if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault, kind);
   if (!('elements' in vector.steps[0])) return runRow(vector, fault, kind).observed;
   const observed = runElements(vector, fault, kind);
   // A `read` step notes what stands there before anything is changed.

@@ -168,6 +168,14 @@ const tileVectors = [
   tile('a-mail-address-is-refused', open, refused, { properties: { link: 'mailto:review@example.invalid' } }),
   tile('a-data-address-is-refused', { ...open, href: 'data:text/plain,review' }, refused),
   tile('an-address-with-a-user-name-is-refused', { ...open, href: 'https://someone@other.example/tasks' }, refused),
+  tile('a-link-object-with-a-script-address-is-refused', open, refused, {
+    properties: { link: { ...record, href: 'javascript:void(0)' } },
+  }),
+  tile('a-link-object-with-a-user-name-is-refused', open, refused, {
+    properties: {
+      link: { kind: 'address', state: 'resolved', href: 'https://someone@other.example/tasks', origin: 'https://other.example' },
+    },
+  }),
   tile('another-origin-is-seen-and-read', { ...open, href: '//other.example/tasks' }, {
     tabStops: ['Open: 12'], pressValue: '//other.example/tasks', text: ['https://other.example'],
     toldInOrder: ['12', 'https://other.example'],
@@ -184,7 +192,7 @@ const tileVectors = [
   // The name of the link.
   tile('the-name-takes-the-whole-value', { ...opens, value: '3 of 12' }, { tabStops: ['Open: 3 of 12'] }),
   tile('a-value-with-a-unit', { ...opens, value: '12 ms' }, { tabStops: ['Open: 12 ms'] }),
-  tile('the-tone-word-comes-last', { ...opens, tone: 'warning' }, { tabStops: ['Open: 12, warning'] }),
+  tile('the-tone-word-comes-last', { ...opens, tone: 'warning' }, { nameWithTone: [['Open: 12', 'warning']] }),
   tile('a-missing-label-is-said-in-the-name', { value: '12', href: at }, {
     nameLead: 'none', nameTail: ': 12', saysMissing: true,
   }),
@@ -213,10 +221,11 @@ const tileVectors = [
   }),
   tile('a-link-in-the-note-is-pressed-as-itself', opens, {
     tabStops: ['Open: 12', 'How it is counted'], nested: false, followed: '/help/counting', elementsClear: true,
-    pressTileSafe: true,
+    pressTileSafe: true, elementsKept: ['h'],
   }, { elements: [how] }),
   tile('a-button-in-an-element-without-a-box-gets-its-press', opens, {
     tabStops: ['Open: 12', 'Count again'], elementsClear: true, buttonPressed: true, pressButtonFollows: false,
+    elementsKept: ['w'],
   }, { elements: [boxless] }),
 
   // Seen without colour and without pointing.
@@ -240,8 +249,12 @@ const tileVectors = [
     properties: { link: at }, after: [set({ properties: { link: false } })],
   }),
   tile('a-value-hidden-later', { ...opens, value: '7731' }, {
-    tabStopsBefore: ['Open: 7731'], ...unlinked, noText: ['7731'], notTold: ['7731'], saysHidden: true,
-  }, { after: [set({ properties: { absence: { reason: 'hidden' } } })] }),
+    textBefore: ['9 of 12'], tabStopsBefore: ['Open: 7731'], ...unlinked, noText: ['7731', '9 of 12'],
+    notTold: ['7731', '9 of 12'], saysHidden: true,
+  }, {
+    properties: { coverage: { used: 9, of: 12, missing: 3 } },
+    after: [set({ properties: { absence: { reason: 'hidden' } } })],
+  }),
   tile('the-focus-stays-on-the-same-link-over-a-redraw', opens, {
     focusBefore: ['link', 1], focusOn: ['link', 1], text: ['Released'],
   }, { ahead: [neighbour(1)], behind: [neighbour(2)], after: [focus, set({ attributes: { note: 'Released' } })] }),
@@ -253,6 +266,7 @@ const tileVectors = [
   ] }, { ahead: [neighbour(1)], behind: [neighbour(2)], after: [focus, set({ attributes: { href: null } })] }),
   tile('the-focus-leaves-a-link-that-goes-and-not-for-the-note', opens, {
     focusBefore: ['link', 1], focusOn: 'part', tabStops: ['Waiting: 1', 'How it is counted', 'Count again'],
+    elementsKept: ['h', 'b'],
   }, { ahead: [neighbour(1)], elements: [how, again], after: [focus, set({ attributes: { href: null } })] }),
   tile('the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page', opens, {
     focusBefore: ['link', 0], focusOn: ['link', 0], tabStops: ['Open: 13'],
@@ -403,10 +417,11 @@ const currentVectors = [
     currentAtBefore: [['title'], []], ...marked([['row'], []], [true, false]), ...quiet, warned: false,
   }, [setRows(change(0, { href: null }))]),
   current('a-link-refused-later-leaves-the-mark-on-the-row', [chosen(plainRow), otherRow], {
-    currentAtBefore: [['title'], []], ...marked([['row'], []], [true, false]), warned: false,
+    currentAtBefore: [['title'], []], ...marked([['row'], []], [true, false]), pressTitle: null, warned: false,
   }, [setRows(change(0, { 'link-refused': '' }))]),
   current('a-title-hidden-later-leaves-the-mark-on-the-row', [chosen(plainRow), otherRow], {
     currentAtBefore: [['title'], []], ...marked([['row'], []], [true, false]), saysHidden: true, warned: false,
+    noText: [title], notTold: [title], pressTitle: null,
   }, [setRows(change(0, {}, { absence: { reason: 'hidden' } }))]),
   current('two-current-rows-are-both-shown', [chosen(plainRow), chosen(otherRow), thirdRow], {
     ...marked([['title'], ['title'], []], [true, true, false]), warned: true,

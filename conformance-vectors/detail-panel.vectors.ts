@@ -720,6 +720,12 @@ const closes = (panel: number) => ({ do: 'call', call: 'close', panel });
 const ONE = ['item-'];
 const TWO = ['item-', 'note-'];
 const TWO_KINDS = ['item-1', 'item-2', 'item-3', 'note-1', 'note-2'].map((title) => ({ title }));
+/** What a list of `rows` record rows shows when the rows at `at`, counted from zero, are current (RL-17). */
+const onTitles = (rows: number, at: number[]) => ({
+  currentAt: Array.from({ length: rows }, (_, i) => (at.includes(i) ? ['title'] : [])),
+  currentValues: at.map(() => 'true'),
+  currentProperty: Array.from({ length: rows }, (_, i) => at.includes(i)),
+});
 
 const layout = [
   boundary('narrow-room-in-a-wide-window', 'DP-1', open2(390, { window: 1400 }), { form: 'sheet' }),
@@ -770,24 +776,35 @@ const layout = [
   names('no-current-row-after-closing', 'DP-10', [...open2(390), close('Close')], { currentRows: 0 }),
   names('close-named-in-a-pane', 'DP-10', open2(1400), { closeNamed: true }),
   names('two-panels-mark-their-own', 'DP-10', [marksPage(TWO, TWO_KINDS), opens(1, '2'), opens(2, '1')],
-    { markedRowsBefore: ['item-2'], markedRows: ['item-2', 'note-1'], panelShows: ['2', '1'] }),
+    { markedRowsBefore: ['item-2'], markedRows: ['item-2', 'note-1'], panelShows: ['2', '1'],
+      ...onTitles(5, [1, 3]) }),
   names('one-of-two-panels-closes', 'DP-10', [marksPage(TWO, TWO_KINDS), opens(1, '2'), opens(2, '1'), closes(1)],
-    { markedRowsBefore: ['item-2', 'note-1'], markedRows: ['note-1'], panelShows: [null, '1'] }),
+    { markedRowsBefore: ['item-2', 'note-1'], markedRows: ['note-1'], panelShows: [null, '1'], ...onTitles(5, [3]) }),
   names('one-of-two-panels-moves-on', 'DP-10', [marksPage(TWO, TWO_KINDS), opens(1, '2'), opens(2, '1'), opens(1, '3')],
-    { markedRowsBefore: ['item-2', 'note-1'], markedRows: ['item-3', 'note-1'], panelShows: ['3', '1'] }),
+    { markedRowsBefore: ['item-2', 'note-1'], markedRows: ['item-3', 'note-1'], panelShows: ['3', '1'],
+      ...onTitles(5, [2, 3]) }),
   names('two-panels-on-one-record-and-one-closes', 'DP-10',
     [marksPage(['item-', 'item-'], TWO_KINDS), opens(1, '2'), opens(2, '2'), closes(2)],
-    { markedRowsBefore: ['item-2'], panelShowsBefore: ['2', '2'], markedRows: ['item-2'], panelShows: ['2', null] }),
+    { markedRowsBefore: ['item-2'], panelShowsBefore: ['2', '2'], markedRows: ['item-2'], panelShows: ['2', null],
+      ...onTitles(5, [1]) }),
+  names('two-panels-on-one-record-and-the-first-closes', 'DP-10',
+    [marksPage(['item-', 'item-'], TWO_KINDS), opens(1, '2'), opens(2, '2'), closes(1)],
+    { markedRowsBefore: ['item-2'], panelShowsBefore: ['2', '2'], markedRows: ['item-2'], panelShows: [null, '2'],
+      ...onTitles(5, [1]) }),
+  names('two-panels-on-one-record-and-the-first-moves-on', 'DP-10',
+    [marksPage(['item-', 'item-'], TWO_KINDS), opens(1, '2'), opens(2, '2'), opens(1, '3')],
+    { markedRowsBefore: ['item-2'], panelShowsBefore: ['2', '2'], markedRows: ['item-2', 'item-3'],
+      panelShows: ['3', '2'], ...onTitles(5, [1, 2]) }),
   names('a-link-in-a-note-is-not-the-row', 'DP-10',
     [marksPage(ONE, [{ title: 'item-5', note: 'item-3' }, { title: 'item-3' }]), opens(1, '3')],
-    { markedRows: ['item-3'], panelShows: ['3'] }),
+    { markedRows: ['item-3'], panelShows: ['3'], ...onTitles(2, [1]) }),
   names('a-link-in-an-action-is-not-the-row', 'DP-10',
     [marksPage(ONE, [{ title: 'item-5', action: 'item-3' }, { title: 'item-3' }]), opens(1, '3')],
-    { markedRows: ['item-3'], panelShows: ['3'] }),
+    { markedRows: ['item-3'], panelShows: ['3'], ...onTitles(2, [1]) }),
   names('a-record-with-no-row-has-no-mark', 'DP-10',
     [marksPage(ONE, [{ title: 'item-5', note: 'item-3', action: 'item-3' }, { title: 'item-7' }]),
       opens(1, '5'), opens(1, '3')],
-    { markedRowsBefore: ['item-5'], markedRows: [], panelShows: ['3'] }),
+    { markedRowsBefore: ['item-5'], markedRows: [], panelShows: ['3'], ...onTitles(2, []) }),
 
   small('narrow-full-record', 'DP-12', [narrow({ record: 'full' })], fits),
   small('narrow-after-a-link', 'DP-12', [narrow(), choose('4'), follow], fits),
