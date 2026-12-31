@@ -30,7 +30,7 @@ const lines = contract
 describe('note lines and the action of a record list row on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(72);
+    expect(cases).toHaveLength(73);
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
@@ -40,6 +40,13 @@ describe('note lines and the action of a record list row on the model', () => {
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
     expect(cases.flatMap((v) => broken(v, runVector(v, undefined, kind)).map((key) => `${short(v.id)} ${key}`))).toEqual([]);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
+    const before = JSON.stringify(v);
+    const first = runVector(v);
+    expect(runVector(v)).toEqual(first);
+    expect(JSON.stringify(v)).toBe(before);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

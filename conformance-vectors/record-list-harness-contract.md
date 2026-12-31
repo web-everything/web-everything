@@ -383,6 +383,11 @@ a button that leads nowhere.
 | drops the word of an address it will not link | `a-script-address-keeps-the-word-and-says-so` | `text` `saysRefused` |
 | drops the word of an address it will not link | `an-address-with-a-user-name-is-no-link` | `text` `saysRefused` |
 | links an address with a user name | `an-address-with-a-user-name-is-no-link` | `tabStops` `saysRefused` `pressAction` |
+| draws a button that leads nowhere | `an-address-with-a-password-alone-is-no-link` | `tabStops` |
+| leaves a refused address clickable | `an-address-with-a-password-alone-is-no-link` | `pressAction` |
+| drops the word of an address it will not link | `an-address-with-a-password-alone-is-no-link` | `text` `saysRefused` |
+| links an address with a user name | `an-address-with-a-password-alone-is-no-link` | `tabStops` `saysRefused` `pressAction` |
+| links an address with a password alone | `an-address-with-a-password-alone-is-no-link` | `tabStops` `saysRefused` `pressAction` |
 | shows no origin for an address object on the same site | `an-address-object-shows-its-origin-on-the-same-site` | `text` |
 
 The case names are short for `record-list/row/<name>`, and `list/<name>` for `record-list/list/<name>`.
@@ -392,7 +397,7 @@ The case names are short for `record-list/row/<name>`, and `list/<name>` for `re
 Whether the words for an unreadable line and a refused action mean the right thing: a person reads them. Also not
 graded: the size of the title's link (RL-13), as what a group and a list of texts with no record is told (RL-5 names the list and
 the tile set), the name of the action on a row without a title, a link flagged
-`text-names-another-address`, an address with a password alone, a link object whose address may not be linked, what the
+`text-names-another-address`, a link object whose address may not be linked, what the
 followed page is told about this one, and that a search leaves the action out.
 
 No case yet: a tile or a group on which something is set later, and where the focus goes then (RV-16).

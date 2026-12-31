@@ -30,7 +30,14 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record table on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTableSuite)).not.toThrow();
-    expect(cases).toHaveLength(80);
+    expect(cases).toHaveLength(81);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
+    const before = JSON.stringify(v);
+    const first = runVector(v);
+    expect(runVector(v)).toEqual(first);
+    expect(JSON.stringify(v)).toBe(before);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

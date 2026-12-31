@@ -390,7 +390,13 @@ export const recordTableSuite: ConformanceVectorSuite = {
     ], [el('d', 'drawing', { name: 'Rising' }, ['trend', 0])], {
       elementsIn: [[0, 'trend', 'd']], textRead: ['Rising', 'Since Monday'], whyNot: [], cellTones: [[null, 'warning']],
     }),
-    withElements('a-button-works', [names(['Ada']), column('act', 'Act', [null])], [
+    // RT-9: beside a trend line the element's own name is what is told, and the line stays decoration.
+    withElements('a-trend-cell-that-is-an-element-is-told-by-its-name', [
+      names(['Ada']), column('trend', 'Trend', [null], { trends: [[1, 2, 3]] }),
+    ], [el('d', 'drawing', { name: 'Rising' }, ['trend', 0])], {
+      textRead: ['Rising'], strokes: [[0, 1, 2]], images: 0,
+    }),
+    withElements('a-button-works',[names(['Ada']), column('act', 'Act', [null])], [
       el('b', 'button', { words: 'Copy' }, ['act', 0]),
     ], { elementsIn: [[0, 'act', 'b']], tabStops: ['Copy'], pressed: ['b'] }, [{ do: 'press', element: 'b' }]),
     withElements('a-described-element-and-one-in-another-format-are-unreadable', [

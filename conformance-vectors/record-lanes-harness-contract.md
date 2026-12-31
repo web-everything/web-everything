@@ -37,6 +37,7 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 | `countsSaid` | the same numbers without their kinds, in the order said; an empty list when nothing is said |
 | `rowPlaces` | the `data-record` of each row |
 | `markPlaces` | the `data-record` of each mark, from the lowest to the highest |
+| `marksAlike` | whether the marks of the records at places 0 and 1 look the same to a sighted reader without opening the rows. Take a picture of each mark, with all that is drawn on or beside it for that record; the two marks of such a case have one length in one lane. The pictures are the same in shape, colour, pattern, outline and words, leaving aside words that give the record's times. `false` where one of the two has no mark |
 | `laneNames` | per lane, its name, or `null` where it is said to have none |
 | `emptyLanes` | per lane, `null` when it has a record; `period` when visible words say it has nothing in this period; `record` when they say it has no record and speak of no period |
 | `rowLanes` | per row, the name of its lane, or `null` where it has none |
@@ -176,6 +177,13 @@ pass every case for which it has no line.
 | shows a tone by colour alone on the mark | `tones/a-record-without-a-label-keeps-its-tone` | `toneSeen` |
 | drops the tone of a record without a label | `tones/a-record-without-a-label-keeps-its-tone` | `toneSaid` `tonesMarked` |
 | reads a text as markup in the drawing | `text/host-text-is-never-markup` | `noElement` |
+| says only the first count of the host | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| reads a time without an offset in the reader zone | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| shows only the count of the host for unreadable records | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| draws the marks without a table row for the last | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` |
+| leaves the tone word out of the row | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` |
+| keeps the tone of a hidden label | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` `marksAlike` |
+| draws the shape of a hidden record's tone | `tones/a-record-with-a-hidden-label-has-no-tone` | `marksAlike` |
 
 The case names are short for `record-lanes/<name>`.
 
@@ -203,11 +211,11 @@ those cases as not run.
 | RN-5 | `lanes/*` | the order of first appearance without `laneKeys`; a lane with no name in `lanes`; a lane that has nothing when the drawing is left out |
 | RN-6 | `drawn/marks-that-overlap-are-all-drawn`, `time/a-span-over-an-edge-keeps-its-times-and-says-so`, `time/the-clips-of-the-host-win` | that marks which overlap do not cover each other whole |
 | RN-7 | `said/*` | rows reached by the keyboard when they are folded; a detail shown on a mark, by touch or keyboard |
-| RN-8 | `left-out/*`, `lanes/a-record-of-an-unknown-lane-is-counted`, `time/a-time-without-an-offset-is-unreadable` | a count of unreadable records that the host and the part both have |
-| RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows`, `tones/a-record-without-a-label-keeps-its-tone` | |
+| RN-8 | `left-out/*`, `lanes/a-record-of-an-unknown-lane-is-counted`, `time/a-time-without-an-offset-is-unreadable` | `hidden-count` added to a count of the part's own: the lanes leave no record out as hidden (a hidden label hides only the label), so the part has none |
+| RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone` | |
 | RN-10 | `structure/empty-says-so-and-keeps-the-counts`, `names/what-is-drawn-carries-its-name` | the part's own words without `empty` |
 | RV-1 | `hidden/a-hidden-label-is-nowhere`, `hidden/a-hidden-entry-after-another-hides-too`, `hidden/an-entry-with-hidden-true-hides-too`, `values/each-reason-a-label-is-missing-is-said` | a lane name, which has no input for why it is missing |
-| RV-2 | `hidden/a-hidden-label-is-nowhere`, `tones/a-record-without-a-label-keeps-its-tone` | |
+| RV-2 | `hidden/a-hidden-label-is-nowhere`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone` | |
 | RV-3 | `values/each-reason-a-label-is-missing-is-said`, `time/a-time-without-an-offset-is-unreadable` | a tone, text or lane name of the wrong kind |
 | RV-4 | | the lanes take no partial count |
 | RV-5 | `tones/*` | |

@@ -72,6 +72,7 @@ export const samples = [
   'hides the words of a reason beside a decoration',
   'keeps an element with a link out although its link is not refused', 'says nothing for an element that it keeps out',
   'leaves the focus on the part whenever a record goes', 'keeps the place of the row by its distance from the end',
+  'tells nothing of an element beside a trend line',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -229,7 +230,9 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
     insideLooks,
     elementsIn: stands.map((one) => [one.record, one.key, one.element.id]),
     elementsKept: stands.map((one) => one.element.id).filter((id) => !rebuilt.includes(id)),
-    textRead: list('textRead').filter((part) => `${table.read} ${fromElements}`.includes(part)),
+    textRead: list('textRead').filter((part) => `${table.read} ${fromElements}`.includes(part)
+      && !(is('tells nothing of an element beside a trend line') && stands.some((one) => readable(one.element) === part
+        && columns.some((c) => c.attributes.key === one.key && c.properties.trends)))),
     nowhere: list('nowhere').filter((part) => !`${table.everything} ${fromElements}`.includes(part)),
     whyNot: table.records.flatMap((r) => r.cells.flatMap((c) => (
       c.missing && !built.some((one) => one.key === c.key && one.record === r.place) ? [c.missing] : []))),
@@ -532,8 +535,9 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
   attributes.push(...cells.map((c) => c.target ?? ''));
   const everything = [seenText, ...onlyRead, ...attributes].join(' ');
 
-  const trend = shownColumns[0]?.properties.trends?.[0] ?? undefined;
-  const firstMissing = records[0]?.cells[0]?.missing;
+  const trendAt = Math.max(shownColumns.findIndex((c) => c.properties.trends), 0);
+  const trend = shownColumns[trendAt]?.properties.trends?.[0] ?? undefined;
+  const firstMissing = records[0]?.cells[trendAt]?.missing;
   const strokes: number[][] = [];
   if (trend && (!firstMissing || is('draws a trend line for a missing value'))) {
     let stroke: number[] = [];
@@ -557,7 +561,7 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     if (is('marks an older reading where the newest cannot be read') && readings[at] !== null) while (at > 0 && !drawn(at)) at -= 1;
     return at >= 0 && drawn(at) ? [at] : [];
   };
-  const trendBefore = (step.columns as ColumnInput[])[0]?.properties.trends?.[0] ?? undefined;
+  const trendBefore = (step.columns as ColumnInput[])[trendAt]?.properties.trends?.[0] ?? undefined;
   const gapGiven = Boolean(trend?.some((reading) => reading !== null && !Number.isFinite(reading)));
 
   const pieces = ['caption', 'table', 'header', 'records', 'row', 'cell'];

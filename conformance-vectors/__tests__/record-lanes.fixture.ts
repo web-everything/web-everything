@@ -35,6 +35,8 @@ export const samples = [
   'gives the focus to the record now at that place when its key is gone', 'draws after each change', 'writes the key on the mark',
   'reads only the first entry of a list of entries',
   'shows only the count of the host', 'drops the tone of a record without a label', 'reads a text as markup in the drawing',
+  'shows only the count of the host for unreadable records', 'keeps the tone of a hidden label',
+  "draws the shape of a hidden record's tone",
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -166,7 +168,9 @@ export function runVector(
     const label = missing ? null : (given as string);
 
     const tone = p.tones?.[r.place] ?? null;
+    // A hidden label takes the tone with it (RN-9); a label missing for another reason leaves it.
     const known = tone !== null && (TONES.includes(tone) || is('marks an unknown tone word'))
+      && (!hidden || is('keeps the tone of a hidden label'))
       && !(missing !== null && is('drops the tone of a record without a label')) ? tone : null;
 
     let target: string | null = null;
@@ -202,7 +206,9 @@ export function runVector(
 
     const at = (moment: number) => (is('cuts the times at the window') && usable ? Math.min(Math.max(moment, from!), to!) : moment);
     const times = [write(at(r.start)), ...(r.end === null ? [] : [write(at(r.end))])];
-    return { ...r, missing, label, tone: known, target, origin, refused, barred, edge, times, text: p.texts?.[r.place] ?? null };
+    // What a sighted reader gets of a tone on the mark itself, also where the part says nothing of one.
+    const look = known ?? (hidden && is("draws the shape of a hidden record's tone") ? tone : null);
+    return { ...r, missing, label, tone: known, look, target, origin, refused, barred, edge, times, text: p.texts?.[r.place] ?? null };
   });
 
   let rows = records;
@@ -232,7 +238,8 @@ export function runVector(
   const counts: Record<string, number> = {};
   const outside = is('shows only the count of the host') && attributes.outside !== undefined
     ? host('outside') : host('outside') + ownOutside;
-  const unreadable = host('unreadable') + ownUnreadable;
+  const unreadable = is('shows only the count of the host for unreadable records') && attributes.unreadable !== undefined
+    ? host('unreadable') : host('unreadable') + ownUnreadable;
   const hiddenCount = host('hidden-count');
   const zero = is('says a count of zero');
   for (const [kind, n, given] of [['outside', outside, 'outside'], ['unreadable', unreadable, 'unreadable'], ['hidden', hiddenCount, 'hidden-count']] as const) {
@@ -297,6 +304,7 @@ export function runVector(
     countsSaid: Object.values(counts),
     rowPlaces: rows.map((r) => r.place),
     markPlaces: marks.map((m) => m.place),
+    marksAlike: marks.length > 1 && marks[0]!.look === marks[1]!.look,
     laneNames: listed.map((l) => l.name),
     emptyLanes: listed.map((l) => (l.marks.length ? null : drawing ? 'period' : 'record')),
     rowLanes,

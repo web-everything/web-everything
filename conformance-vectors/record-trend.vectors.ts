@@ -184,7 +184,7 @@ export const recordTrendSuite: ConformanceVectorSuite = {
 
     // Host text and names for styling.
     trend('text/host-text-is-never-markup', { values: [4, 10] }, {
-      noElement: ['u', 'i', 's', 'ellipse'], nameHas: ['<u>Calls</u>', '<i>steady</i>'], text: ['<s>ms</s>'],
+      noElement: ['u', 'i', 's', 'ellipse'], nameHas: ['<u>Calls</u>', '<i>steady</i><ellipse></ellipse>'], text: ['<s>ms</s>'],
     }, { attributes: { label: '<u>Calls</u>', unit: '<s>ms</s>', summary: '<i>steady</i><ellipse></ellipse>' } }),
     trend('text/the-empty-text-is-never-markup', { values: [] }, { noElement: ['s'], text: ['<s>None yet</s>'] }, {
       attributes: { empty: '<s>None yet</s>' },

@@ -376,6 +376,9 @@ The case names are short for `record-table/<name>`.
 | says nothing for an element that it keeps out | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `textRead` |
 | says nothing for an element that it keeps out | `element/a-refused-link-does-not-come-back-in-an-element` | `textRead` |
 | says nothing for an element that it keeps out | `element/a-refusal-that-comes-later-takes-the-elements-out` | `textRead` |
+| offers the trend line as an image | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `images` |
+| takes an element without visible words for no value | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `strokes` |
+| tells nothing of an element beside a trend line | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `textRead` |
 
 ## Not graded
 
@@ -416,7 +419,7 @@ reads them. Each rule below says what has no case.
 | RT-6 | `values/*`, `figures/*`, `tones/the-shape-stands-in-the-state-word` | an unknown `format` word, ready text in a number column |
 | RT-7 | `structure/empty-keeps-the-headers`, `structure/empty-with-no-column` | `empty-hidden`, and the part's own words without `empty` |
 | RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |
-| RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value` | hidden trend text beside a link or a state word |
+| RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value`, `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | hidden trend text beside a link or a state word |
 | RT-10 | `trend/a-gap-stays-a-gap`, `trend/the-last-mark-is-for-the-newest-reading-only`, `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | |
 | RT-11 | `element/*` | a partial count beside an element; a column with `format` `date-time` or `status`; a search that reads the element's words |
 

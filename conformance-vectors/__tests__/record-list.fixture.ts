@@ -68,6 +68,7 @@ export const samples = [
   'calls an image with an empty alt missing',
   'keeps the keyboard off a field', 'loses the focus when the row draws again',
   'drops the word of an address it will not link', 'links an address with a user name',
+  'links an address with a password alone',
   'shows no origin for an address object on the same site',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -393,7 +394,8 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const away = web && (resolved.origin !== page.origin || object);
   const user = web && (resolved.username !== '' || resolved.password !== '');
   const linked = word !== '' && address !== undefined && (!refused || fallsBack)
-    && (!user || is('links an address with a user name'))
+    && (!user || is('links an address with a user name')
+      || (resolved!.username === '' && is('links an address with a password alone')))
     && (web || is('links a script address')
       || (is('blocks script addresses only') && SCHEME_FAULT_ADDRESSES.has(address)))
     && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))

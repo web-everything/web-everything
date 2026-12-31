@@ -172,7 +172,10 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('an-address-with-a-user-name-is-no-link', { action: 'Review', 'action-href': 'https://someone@other.example/reviews/7' }, {}, {
       tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
     }),
-    row('an-address-object-shows-its-origin-on-the-same-site', { action: 'Review' }, {
+    row('an-address-with-a-password-alone-is-no-link', { action: 'Review', 'action-href': 'https://:secret@other.example/reviews/7' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
+    }),
+    row('an-address-object-shows-its-origin-on-the-same-site',{ action: 'Review' }, {
       actionLink: { kind: 'address', state: 'resolved', href: '/reviews/7', origin: 'https://app.example' },
     }, { tabStops: [own], text: ['https://app.example'] }),
     row('another-site-shows-its-origin', { action: 'Review', 'action-href': '//other.example/reviews/7' }, {}, {

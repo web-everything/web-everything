@@ -443,7 +443,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       notes: [null, '<b>late</b><ellipse></ellipse>'],
     }, {
       noElement: ['u', 'i', 'b', 's', 'em', 'ellipse'],
-      text: ['<u>Hours</u>', '<i>Search</i>', '<em>All</em>', '<b>setup</b>', '<s>h</s>', '<b>late</b>'],
+      text: ['<u>Hours</u>', '<i>Search</i>', '<em>All</em>', '<b>setup</b>', '<s>h</s>', '<b>late</b><ellipse></ellipse>'],
     }, {
       attributes: {
         label: '<u>Hours</u>', 'root-label': '<em>All</em>', 'own-label': '<b>setup</b>', unit: '<s>h</s>', level: 'zq-a',
