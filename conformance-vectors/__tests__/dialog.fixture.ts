@@ -39,6 +39,7 @@ export const samples = [
   'does not close on the back gesture', 'calls a closing by the back gesture a press beside',
   'leaves the focus nowhere after the back gesture', 'takes the value of the first button of the form',
   'closes first only those that stand inside the one the page closes',
+  'reaches the actions before the content',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -108,8 +109,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const stops = (d: Dialog) => [
     ...(is('shows no Close control') ? [] : ['close']),
-    ...d.content.filter((i) => i.kind !== 'text').map((i) => i.id),
-    ...d.actions.map((i) => i.id),
+    ...(is('reaches the actions before the content') ? [...d.actions, ...d.content] : [...d.content, ...d.actions])
+      .filter((i) => i.kind !== 'text').map((i) => i.id),
     ...(is('lets Tab leave the dialog') ? ['opener', 'behind'] : []),
   ];
 
@@ -256,6 +257,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     focused: () => focused,
     tabReached: () => tabbed.slice(0, 3).map(String).sort(),
     tabAgain: () => tabbed.length > 3 && tabbed[0] === tabbed[3],
+    contentFirst: () => tabbed.includes('note') && (!tabbed.includes('done') || tabbed.indexOf('note') < tabbed.indexOf('done')),
     events: () => [...events],
     reasons: () => [...reasons],
     cancelReasons: () => [...cancelReasons],
