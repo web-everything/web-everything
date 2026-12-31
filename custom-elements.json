@@ -1998,6 +1998,151 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/color-key/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "ColourKey",
+          "description": "A named list that says which sign in the picture beside it means what, for a picture that has no key of its own. No two entries differ by colour alone, and a missing figure is not a zero. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-color-key",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the list. Required."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The words of each entry, in the order shown. There is one entry per label."
+            },
+            {
+              "kind": "field",
+              "name": "marks",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The shape of each sign: fill (default), line, dashed, dotted, band, point, glyph or gap."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "neutral, info, success, warning or error."
+            },
+            {
+              "kind": "field",
+              "name": "series",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "The colour of an entry without a tone: a whole number from 1."
+            },
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "Optional. A figure after the words of each entry."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The host's own wording of a figure. It states the same number."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a figure is missing, and for a gap the reason that its sign shows."
+            },
+            {
+              "kind": "field",
+              "name": "labelAbsences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a label is missing."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The used, of and missing counts of a figure."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. Where the words of an entry lead."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "useOfColor": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.4.1 Use of Color and 1.3.1 Info and Relationships",
+                "usage": "The signs differ by more than colour, and the entries are a named list whose words are told",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "ColourKey",
+          "declaration": {
+            "name": "ColourKey",
+            "module": "@frontierui/blocks/color-key/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/component/index.ts",
       "declarations": [
         {
@@ -4065,6 +4210,244 @@
           "declaration": {
             "name": "Droplist",
             "module": "@frontierui/blocks/droplist/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/empty-state/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "EmptyStateElement",
+          "description": "What stands in the place of a whole page or panel that has nothing to draw: a title, the reason in words, and the page's own action (not built yet). The page's rules EP-1 to EP-8 hold. It never speaks by itself; the page says a failure once, by a status line.",
+          "customElement": true,
+          "tagName": "we-empty-state",
+          "attributes": [
+            {
+              "name": "reason",
+              "type": {
+                "text": "'none' | 'no-match' | 'part' | 'unread' | 'withheld' | 'reading' | 'not-connected' | 'not-chosen'"
+              },
+              "description": "Why there is nothing to draw. Unknown, empty or missing counts as unread and is told to the developer."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is meant, such as Orders. It is the heading; without it, or with only blanks or characters that nobody can see, there is none, and the developer is told."
+            },
+            {
+              "name": "text",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own sentence, shown as text beside the part's words for the reason."
+            },
+            {
+              "name": "heading-level",
+              "type": {
+                "text": "number"
+              },
+              "description": "2 to 6, default 3."
+            },
+            {
+              "name": "none-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words in place of the part's words for the reason none. Empty, or only blanks or characters that nobody can see, the part's own words are used; the same holds for each of these words."
+            },
+            {
+              "name": "no-match-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason no-match."
+            },
+            {
+              "name": "part-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason part."
+            },
+            {
+              "name": "unread-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason unread, also where the reason is unknown, empty or missing."
+            },
+            {
+              "name": "withheld-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason withheld."
+            },
+            {
+              "name": "reading-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason reading."
+            },
+            {
+              "name": "not-connected-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason not-connected."
+            },
+            {
+              "name": "not-chosen-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason not-chosen."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "reason",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute reason."
+            },
+            {
+              "kind": "field",
+              "name": "label",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute label."
+            },
+            {
+              "kind": "field",
+              "name": "text",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute text."
+            },
+            {
+              "kind": "field",
+              "name": "headingLevel",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute heading-level."
+            },
+            {
+              "kind": "field",
+              "name": "noneLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute none-label."
+            },
+            {
+              "kind": "field",
+              "name": "noMatchLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute no-match-label."
+            },
+            {
+              "kind": "field",
+              "name": "partLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute part-label."
+            },
+            {
+              "kind": "field",
+              "name": "unreadLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute unread-label."
+            },
+            {
+              "kind": "field",
+              "name": "withheldLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute withheld-label."
+            },
+            {
+              "kind": "field",
+              "name": "readingLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute reading-label."
+            },
+            {
+              "kind": "field",
+              "name": "notConnectedLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute not-connected-label."
+            },
+            {
+              "kind": "field",
+              "name": "notChosenLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute not-chosen-label."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The page's own elements, such as a button or a link. Bare text is for the time before the script; a blank between two elements stays a gap."
+            }
+          ],
+          "x-webeverything": {
+            "composesIntents": [
+              "status-indicator"
+            ],
+            "webStandards": {
+              "heading": {
+                "usage": "The title is a heading at the level that the page gives.",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#heading"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "EmptyStateElement",
+          "declaration": {
+            "name": "EmptyStateElement",
+            "module": "@frontierui/blocks/empty-state/index.ts"
           }
         }
       ]
@@ -8129,6 +8512,255 @@
           "declaration": {
             "name": "registerRecordList",
             "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-range/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordRange",
+          "description": "A read-only figure of ranges on one scale, one row for each record: low to high, with an optional middle and one mark for all rows. Every value it draws can also be read as text. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-range",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the figure. Required."
+            },
+            {
+              "name": "kind",
+              "type": {
+                "text": "string"
+              },
+              "description": "number (default), date or time."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "The unit written after numbers."
+            },
+            {
+              "name": "duration",
+              "type": {
+                "text": "string"
+              },
+              "description": "Values are seconds, written as largest, two or clock."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "The IANA time zone of dates and times. Without it the reader's zone."
+            },
+            {
+              "name": "scale",
+              "type": {
+                "text": "string"
+              },
+              "description": "log for numbers and durations above zero. Without it the scale is even."
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "string"
+              },
+              "description": "Where the scale starts. With dates and times also now."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "string"
+              },
+              "description": "Where the scale ends. With dates and times also now."
+            },
+            {
+              "name": "mark",
+              "type": {
+                "text": "string"
+              },
+              "description": "One line through all rows. With dates and times also now."
+            },
+            {
+              "name": "mark-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the mark."
+            },
+            {
+              "name": "low-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the low end is called. Without it the part uses its own words."
+            },
+            {
+              "name": "middle-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the middle is called."
+            },
+            {
+              "name": "high-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the high end is called."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no record. Without it the part uses its own words."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "One name per record, in the order shown."
+            },
+            {
+              "kind": "field",
+              "name": "lows",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "The low end of each record, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "highs",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "The high end of each record."
+            },
+            {
+              "kind": "field",
+              "name": "middles",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "Optional. The middle of each record."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "neutral, info, success, warning or error."
+            },
+            {
+              "kind": "field",
+              "name": "notes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A short note per record."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a value is missing: one entry per record, or a list of three. An entry may carry words in text."
+            },
+            {
+              "kind": "field",
+              "name": "labelAbsences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a label is missing."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The used, of and missing counts of a record."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The link of each record, carried by its name."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "nonTextContent": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+                "usage": "The drawing is hidden from assistive technology and the same figures are written in each row",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              },
+              "reflow": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.4.10 Reflow",
+                "usage": "In a narrow box the words of a row stand over its band and nothing scrolls sideways",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordRange",
+          "declaration": {
+            "name": "RecordRange",
+            "module": "@frontierui/blocks/record-range/index.ts"
           }
         }
       ]

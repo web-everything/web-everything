@@ -1,0 +1,54 @@
+{
+  "id": "record-range",
+  "name": "Record Range",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only figure of ranges on one scale, one row for each record: low to high, with an optional middle and one mark for all rows. Every value it draws can also be read as text. The shared record value rules are on the Record Table page.",
+  "tagName": "we-record-range",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the figure. Required." },
+    { "name": "kind", "type": "string", "description": "number (default), date or time." },
+    { "name": "unit", "type": "string", "description": "The unit written after numbers." },
+    { "name": "duration", "type": "string", "description": "Values are seconds, written as largest, two or clock." },
+    { "name": "zone", "type": "string", "description": "The IANA time zone of dates and times. Without it the reader's zone." },
+    { "name": "scale", "type": "string", "description": "log for numbers and durations above zero. Without it the scale is even." },
+    { "name": "min", "type": "string", "description": "Where the scale starts. With dates and times also now." },
+    { "name": "max", "type": "string", "description": "Where the scale ends. With dates and times also now." },
+    { "name": "mark", "type": "string", "description": "One line through all rows. With dates and times also now." },
+    { "name": "mark-label", "type": "string", "description": "The name of the mark." },
+    { "name": "low-label", "type": "string", "description": "What the low end is called. Without it the part uses its own words." },
+    { "name": "middle-label", "type": "string", "description": "What the middle is called." },
+    { "name": "high-label", "type": "string", "description": "What the high end is called." },
+    { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only." },
+    { "name": "empty", "type": "string", "description": "What to say when there is no record. Without it the part uses its own words." }
+  ],
+  "properties": [
+    { "name": "labels", "type": "readonly (string | null)[]", "description": "One name per record, in the order shown." },
+    { "name": "lows", "type": "readonly (number | string | null)[]", "description": "The low end of each record, at the same places." },
+    { "name": "highs", "type": "readonly (number | string | null)[]", "description": "The high end of each record." },
+    { "name": "middles", "type": "readonly (number | string | null)[]", "description": "Optional. The middle of each record." },
+    { "name": "tones", "type": "readonly (string | null)[]", "description": "neutral, info, success, warning or error." },
+    { "name": "notes", "type": "readonly (string | null)[]", "description": "A short note per record." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why a value is missing: one entry per record, or a list of three. An entry may carry words in text." },
+    { "name": "labelAbsences", "type": "readonly unknown[]", "description": "Why a label is missing." },
+    { "name": "coverage", "type": "readonly unknown[]", "description": "The used, of and missing counts of a record." },
+    { "name": "links", "type": "readonly unknown[]", "description": "Optional. The link of each record, carried by its name." },
+    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
+  ],
+  "webStandards": {
+    "nonTextContent": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+      "usage": "The drawing is hidden from assistive technology and the same figures are written in each row",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    },
+    "reflow": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.4.10 Reflow",
+      "usage": "In a narrow box the words of a row stand over its band and nothing scrolls sideways",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}
