@@ -12,6 +12,7 @@ export const samples = [
   // SN-2: content
   'draws the sections in reverse order', 'puts the sections without a head first', 'draws a head for a section without a label',
   'draws no head at all', 'does not tell a head as a button', 'does not tell whether a section is open', 'says nothing about a section being closed',
+  'stops telling the state of a head that a key closed',
   'draws a section without links', 'keeps the links of a section that lost them', 'starts a section without open as open',
   'does not take open', 'draws both sections of one id', 'takes the last of two sections with one id',
   'does not warn about one id twice', 'cuts an id at a blank', 'drops the notes', 'does not tell the notes',
@@ -367,6 +368,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     firstThing();
   };
 
+  /* The heads that a key closed, for the sample that stops telling their state. */
+  const closedByKey = new Set<Block['key']>();
+
   const toggle = (part: Part, block: Block) => {
     const before = isOpen(block);
     const next = !before;
@@ -433,6 +437,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (name === 'Space' && is('ignores Space on a head')) return;
     toggle(part, block);
     if (name === 'Space' && is('turns over twice at Space')) toggle(part, block);
+    if (!isOpen(block) && is('stops telling the state of a head that a key closed')) closedByKey.add(block.key);
   };
 
   const names = (items: Item[]) => items.map((i) => i.name);
@@ -479,7 +484,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'expanded': return stateOfPart(part).expanded;
       case 'toldClosed':
         if (is('does not tell whether a section is open') || is('says nothing about a section being closed')) return [];
-        return headedBlocks(part).filter((b) => !isOpen(b)).map((b) => b.id);
+        return headedBlocks(part).filter((b) => !isOpen(b) && !closedByKey.has(b.key)).map((b) => b.id);
       case 'headWords': return headedBlocks(part).map((b) => b.headWords);
       case 'headSays': {
         const present = drawn.blocks.find((b) => b.key === drawn.present);
