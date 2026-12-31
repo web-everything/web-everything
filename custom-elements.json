@@ -6519,7 +6519,7 @@
         {
           "kind": "class",
           "name": "PressAreaElement",
-          "description": "A larger area to press round the page's own small link or button, such as a number in a sentence, a table cell or a row. Nothing moves for it, it never lies over anything else that can be pressed, and the link stays the link (not built yet). The page's rules PA-1 to PA-9 hold.",
+          "description": "A larger area to press round the page's own small link or button, such as a number in a sentence, a table cell or a row. Nothing moves for it, it never lies over anything else that can be pressed, and the link stays the link. The page's rules PA-1 to PA-9 hold.",
           "customElement": true,
           "tagName": "we-press-area",
           "attributes": [
@@ -6582,9 +6582,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "PressArea",
+          "name": "PressAreaElement",
           "declaration": {
-            "name": "PressArea",
+            "name": "PressAreaElement",
+            "module": "@frontierui/blocks/press-area/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerPressArea",
+          "declaration": {
+            "name": "registerPressArea",
             "module": "@frontierui/blocks/press-area/index.ts"
           }
         }

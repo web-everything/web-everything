@@ -16,9 +16,14 @@
   ],
   "events": [],
   "name": "Press Area",
+  "implementedBy": "@frontierui/blocks/press-area/index.ts",
+  "exports": [
+    "PressAreaElement",
+    "registerPressArea"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "A larger area to press round the page's own small link or button, such as a number in a sentence, a table cell or a row. Nothing moves for it, it never lies over anything else that can be pressed, and the link stays the link (not built yet). The page's rules PA-1 to PA-9 hold.",
+  "summary": "A larger area to press round the page's own small link or button, such as a number in a sentence, a table cell or a row. Nothing moves for it, it never lies over anything else that can be pressed, and the link stays the link. The page's rules PA-1 to PA-9 hold.",
   "designDecisions": [
     "The area is the link's own, not a script that passes a press on: a new tab, the menu of the right button, a long press and dragging stay the browser's.",
     "The part lays areas, not things: where two stand too close the developer is told, and the page's things stay where they are.",
