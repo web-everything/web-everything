@@ -105,9 +105,9 @@ describe('spec tier detect interlock', () => {
 
 describe('the answer of the deciding script', () => {
   // The script's answer, with the tiers this step allowed: git stub exit 0 = deciding files untouched.
-  const written = (said, { untouched = true, event = 'pull_request' } = {}) => fixture(({ root, env, program, shell }) => {
+  const written = (said, { untouched = true, group = true, event = 'pull_request' } = {}) => fixture(({ root, env, program, shell }) => {
     Object.assign(env, { SPEC_TIER: 'pr', EVENT_NAME: event, BASE_REF: 'main', MG_BASE_REF: 'refs/heads/main', SAID: said });
-    program('git', ['case "$*" in', `  rev-parse*|merge-base*) printf "%s\\n" ${'c'.repeat(40)} ;;`, `  *"diff --quiet"*) exit ${untouched ? 0 : 1} ;;`, 'esac'].join('\n'));
+    program('git', ['case "$*" in', `  rev-parse*|merge-base*) printf "%s\\n" ${'c'.repeat(40)} ;;`, `  *"diff --quiet"*HEAD^1*) exit ${untouched ? 0 : 1} ;;`, `  *"diff --quiet"*) exit ${untouched && group ? 0 : 1} ;;`, 'esac'].join('\n'));
     program('timeout', 'shift\nexec "$@"');
     program('sh', 'exit 0');
     program('node', '[ -z "${GITHUB_OUTPUT+set}" ] || exit 9\nprintf "%s\\n" "$SAID"');
@@ -129,6 +129,11 @@ describe('the answer of the deciding script', () => {
     ['no answer', '', {}],
   ])('%s means the full suite', (_name, said, options) => {
     expect(written(said, options)).toBe('light=false\n');
+  });
+
+  it('plain light=true in the queue needs the whole group to leave the deciding files alone', () => {
+    expect(written('light=true', { event: 'merge_group', group: false })).toBe('light=false\n');
+    expect(written('light=true', { group: false })).toBe('light=true\n');
   });
 
   describe.each(['pull_request', 'merge_group'])('on %s', event => {

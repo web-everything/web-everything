@@ -446,6 +446,20 @@ describe('spec tier (opt-in)', () => {
     expect(first).not.toBe(scripts);
   }));
 
+  it('standards tier: AGENTS.md rides along with new counts only', () => fixture(({ git, write, commit, cli: run, withStandardsTier }) => {
+    const on = withStandardsTier(true);
+    const page = (count, rule = 'Rules.') => `${rule}\n<!-- AUTO-GENERATED:inventory — x -->\n- ${count}\n<!-- /AUTO-GENERATED:inventory -->\nEnd.\n`;
+    write('AGENTS.md', page(98)); const main = commit();
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const answer = (event) => run(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], event, main, on);
+    write('custom-elements.json', '{}'); write('AGENTS.md', page(99)); commit();
+    for (const event of ['pull_request', 'merge_group']) expect(answer(event)).toBe('light=true\ntier=standards\n');
+    write('AGENTS.md', page(99, 'Other rules.')); commit();
+    for (const event of ['pull_request', 'merge_group']) expect(answer(event)).toBe('light=false\n');
+    git('rm', '-q', 'AGENTS.md'); commit();
+    for (const event of ['pull_request', 'merge_group']) expect(answer(event)).toBe('light=false\n');
+  }));
+
   it('standards tier: with its one constant set to false, the same change gets the full run', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
     const main = git('rev-parse', 'HEAD');
     git('update-ref', 'refs/remotes/origin/main', main);

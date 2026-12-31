@@ -51,6 +51,7 @@ export function isSpecOnlyRawDiff(raw) {
     if (!header || header[0] !== fields[i] || header[3].length !== header[4].length
       || header[1] !== (header[5] === 'A' ? '000000' : '100644')) return false;
     const path = fields[i + 1];
+    if (isAgentDocsPath(path)) return false;
     const spec = isSpecDataPath(path);
     if (!spec && !isCardPath(path) && !isDocsPath(path)) return false;
     hasSpec ||= spec;
@@ -73,8 +74,8 @@ export const STANDARDS_PATHS = Object.freeze([
   { why: 'the element manifest', match: (p) => p === 'custom-elements.json' },
   { why: 'conformance vectors, their harness contracts and their own tests', match: (p) => /^conformance-vectors\/(?:[^/]+\/)*[^/]+\.(?:ts|json|md)$/.test(p) },
   { why: 'tests of blocks (not block code)', match: (p) => /^blocks\/(?:[^/]+\/)*__tests__\/(?:[^/]+\/)*[^/]+\.tsx?$/.test(p) },
-  // Not every template: the shared ones (backlog lists, toolbars) are held by tests in scripts/ that this tier leaves out.
-  { why: 'description templates, checked by the docs build', match: (p) => /^src\/_includes\/(?:[a-z-]+-descriptions\/(?:[^/]+\/)*[^/]+|project-[a-z-]+)\.njk$/.test(p) },
+  // Not every template: the shared ones (backlog lists, toolbars, project-status) are held by tests in scripts/ that this tier leaves out.
+  { why: 'description templates, checked by the docs build', match: (p) => /^src\/_includes\/(?:[a-z-]+-descriptions\/(?:[^/]+\/)*[^/]+|project-web[a-z]+)\.njk$/.test(p) },
   { why: 'the router example, run by its interaction test', match: (p) => /^src\/_includes\/block-descriptions\/router-example\/[^/]+\.mjs$/.test(p) },
   { why: 'interaction tests', match: (p) => /^tests\/interaction\/[^/]+\.spec\.ts$/.test(p) },
   { why: 'interaction test pages and their helpers', match: (p) => /^tests\/interaction\/fixtures\/[^/]+\.(?:html|mjs|ts)$/.test(p) },
@@ -89,15 +90,24 @@ export function isStandardsPath(path) {
   const parts = path.split('/');
   // Plain names only: no dot names, no "..", no spaces, quotes, backslashes or line breaks.
   if (parts.some((part) => !/^[A-Za-z0-9_][A-Za-z0-9._-]*(?![\s\S])/.test(part) || part === 'node_modules')) return false;
-  if (SETTINGS_NAME.test(parts.at(-1))) return false;
+  if (SETTINGS_NAME.test(parts.at(-1)) || isAgentDocsPath(path)) return false;
   return STANDARDS_PATHS.some((rule) => rule.match(path));
 }
 
 /**
- * Pages that our tools and agents work from: docs, but never beside a standards change. AGENTS.md is not here: it holds
- * the count of blocks that a new page changes, and check:standards compares it before landing.
+ * Pages that our tools and agents work from: docs, but never beside a standards change. The AGENTS.md at the top is not
+ * here: it holds the counts that a new page changes. Only those may differ (`onlyInventoryChanged`).
  */
-const isAgentDocsPath = (p) => /^(?:docs\/agent\/|CLAUDE\.md$)/i.test(p);
+const isAgentDocsPath = (p) => p !== 'AGENTS.md' && /^docs\/agent\/|(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$/i.test(p);
+
+/** Whether two versions of AGENTS.md differ in nothing but the generated counts between the two markers. */
+export function onlyInventoryChanged(before, after) {
+  const rest = (text) => {
+    const parts = String(text).split(/^(<!-- \/?AUTO-GENERATED:inventory\b.*-->)$/m);
+    return parts.length === 5 && !parts[1].startsWith('<!-- /') && parts[3].startsWith('<!-- /') ? JSON.stringify(parts.toSpliced(2, 1)) : null;
+  };
+  return rest(before) !== null && rest(before) === rest(after);
+}
 
 /**
  * Parse --raw -z --no-renames --no-abbrev output (a rename is a delete plus an add, so both names are judged).
@@ -114,6 +124,8 @@ export function isStandardsOnlyRawDiff(raw) {
     const header = /^:(\d{6} \d{6}) ([a-f0-9]{40}|[a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64}) ([AMD])(?![\s\S])/.exec(fields[i]);
     if (!header || header[2].length !== header[3].length || header[1] !== modes[header[4]]) return false;
     const path = fields[i + 1];
+    // A deleted block or vector source can take coverage with it, and the coverage bar does not run in this tier.
+    if (header[4] === 'D' && /^(?:blocks|conformance-vectors)\/.*\.tsx?$/.test(path)) return false;
     const standards = isStandardsPath(path);
     if (!standards && !isCardPath(path) && (!isDocsPath(path) || isAgentDocsPath(path))) return false;
     hasStandards ||= standards;
@@ -246,7 +258,7 @@ function main() {
       if (diffBase === null) throw new Error(`no trusted diff basis: ${note}`);
       // --no-renames lists BOTH sides of a rename, so a move out of backlog/ is never hidden.
       const passes = [];
-      const strictPass = (tier, from, accepts, accepted) => ({ tier, accepts, accepted,
+      const strictPass = (tier, from, accepts, accepted) => ({ tier, from, accepts, accepted,
         rest: ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', from, head, '--'],
         limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
       if (flags['spec-tier'] === '1' && flags.event === 'pull_request') {
@@ -261,11 +273,12 @@ function main() {
         else process.stderr.write('ci-card-only: no fresh-main basis for the standards tier\n');
       }
       passes.push({ rest: ['--name-only', '--no-renames', '-z', diffBase, head, '--'] });
-      for (const { tier, accepts, accepted, rest, limits } of passes) {
+      for (const { tier, from, accepts, accepted, rest, limits } of passes) {
         try {
           const output = exec('git', ['diff', ...rest], limits);
           if (tier) {
-            if (accepts(output)) {
+            const agents = (rev) => exec('git', ['cat-file', 'blob', `${rev}:AGENTS.md`], { timeout: 20_000, maxBuffer: SPEC_DIFF_MAX_BYTES });
+            if (accepts(output) && (!output.includes('\0AGENTS.md\0') || onlyInventoryChanged(agents(from), agents(head)))) {
               process.stderr.write(`ci-card-only: ${accepted}\n`);
               process.stdout.write(`light=true\ntier=${tier}\n`);
               return;
