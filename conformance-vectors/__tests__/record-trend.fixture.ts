@@ -33,7 +33,7 @@ export const samples = [
   'says nothing of the last reading when there is no line', 'writes seconds as plain numbers',
   'writes every duration with two units', 'draws a reading below zero in a duration form', 'draws a line with no reading',
   'keeps the old line after the readings are gone', 'announces new readings', 'moves whatever the reader asks',
-  'keeps the old line after new readings', 'reads a host text as markup', 'gives the pieces names of its own',
+  'keeps the old line after new readings', 'reads a host text as markup', 'reads a text as markup in the drawing', 'gives the pieces names of its own',
   'looks only at the first of several entries', 'calls a reading that is not known no value',
   'writes numbers in the form of another language', 'rounds a small reading to zero',
   'does not say where a range below zero ends', 'lets a summary swallow the last reading',
@@ -272,7 +272,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       text: list('text').filter((part) => words.includes(part) && !(markup && part.startsWith('<s>'))),
       saysSomething: emptyWords !== '',
       emptySaid: attributes.empty !== undefined && words.includes(attributes.empty),
-      noElement: list('noElement').filter((tag) => !(markup && (tag === 'u' || tag === 's'))),
+      noElement: list('noElement').filter((tag) => !(markup && (tag === 'u' || tag === 's'))
+        && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
       piecesHeld: list('piecesHeld').filter((piece) => stylable.includes(piece)),
       foreignPieces: is('gives the pieces names of its own') ? ['line'] : [],
     };

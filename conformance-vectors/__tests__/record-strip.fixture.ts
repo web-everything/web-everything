@@ -25,7 +25,7 @@ export const samples = [
   'cuts cells off in a narrow place', 'shrinks equal cells below four pixels', 'goes to a second line before shrinking',
   'starts at the left in a right-to-left page', 'draws a strip with no cell', 'ignores the empty text',
   'says nothing when there is no cell and no empty text', 'makes each cell a stop for the tab key', 'makes a cell a button',
-  'reads a label as markup', 'draws after each change', 'keeps the first lists after a change',
+  'reads a label as markup', 'reads a text as markup in the drawing', 'draws after each change', 'keeps the first lists after a change',
   'keeps the first attributes after a change', 'writes the key on the cell',
   'shows the tone of a hidden cell', 'says the tone of a hidden cell', 'shows the tone of a cell without a value',
   'says the tone of a cell without a value', 'writes what is left of the whole in an attribute of its own',
@@ -234,7 +234,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
     text: list('text').filter((part) => seen.includes(part)),
     saysSomething: seen !== '',
-    noElement: list('noElement').filter((tag) => !(markup && tag === 'u')),
+    noElement: list('noElement').filter((tag) => !(markup && tag === 'u')
+      && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     places,
     cellsDrawn,
     piecesHeld: list('piecesHeld').filter((piece) => (piece === 'cell' && places.length > 0)

@@ -105,7 +105,7 @@ record numbers written as text.
 | `warned` | whether the developer gets a warning while the case runs |
 | `nowhere` | the expected texts found nowhere in the part, what it shows on hover or focus at the end of the case included: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; the attributes that the page itself set on the part do not count |
 | `sameWhateverHidden` | whether the boxes, their areas, every written number, also in what it shows on hover or focus, and every name of the part are the same as in a second build, taken through the same steps, in which each amount that an entry hides is 7 |
-| `noElement` | the expected element names of which the part has no element made from a host text, what it shows on hover or focus at the end of the case included |
+| `noElement` | the expected element names of which the part has no element made from a host text, in the page or inside a drawing (SVG), what it shows on hover or focus at the end of the case included |
 | `spills` | whether any word drawn for a box stands partly or wholly outside that box |
 | `edgesSeen` | whether between every two boxes that touch an edge is seen, in a second build in which the driver sets every `--tone-*` and `--series-*` colour, and the colour of each box for several records, to one colour |
 | `cutOff` | whether a box, a row or a name of the trail is partly or wholly out of sight without scrolling, or the page scrolls sideways |
@@ -497,6 +497,7 @@ pass every case for which it has no line.
 | ignores caption-hidden | `name/hidden-from-sight-only` | `captionShown` |
 | hides the name from assistive technology too | `name/hidden-from-sight-only` | `partName` |
 | gives the pieces names of its own | `pieces/carry-their-names` | `piecesHeld` `foreignPieces` |
+| reads a text as markup in the drawing | `text/host-text-is-never-markup` | `noElement` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
 | reads a label as markup | `text/the-empty-text-is-never-markup` | `noElement` `text` |
 | reads a label as markup | `words/the-text-on-hover-is-never-markup` | `tip` `noElement` |

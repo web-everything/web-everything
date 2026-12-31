@@ -144,6 +144,9 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('a-hidden-title-has-no-link', { href: '/items/7' }, { absence: { reason: 'hidden' } }, {
       tabStops: [], pressTitle: null, noText: [title], saysHidden: true,
     }),
+    row('a-title-with-hidden-true-has-no-link', { href: '/items/7' }, { absence: { hidden: true } }, {
+      tabStops: [], pressTitle: null, noText: [title], saysHidden: true,
+    }),
     row('hidden-title-set-later', review, {}, {
       noText: [title], notTold: [title], saysHidden: true, actionShown: true,
     }, 800, { properties: { absence: { reason: 'hidden' } } }),
@@ -165,6 +168,25 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('data-address-is-no-link', { action: 'Review', 'action-href': 'data:text/plain,review' }, {}, {
       tabStops: [], pressAction: null,
     }),
+    // An address that may not be linked is a refused one, so the word stays (RV-8).
+    row('a-script-address-keeps-the-word-and-says-so', { action: 'Review', 'action-href': 'JavaScript:void(0)' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
+    }),
+    row('an-address-with-a-user-name-is-no-link', { action: 'Review', 'action-href': 'https://someone@other.example/reviews/7' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
+    }),
+    row('an-address-with-a-password-alone-is-no-link', { action: 'Review', 'action-href': 'https://:secret@other.example/reviews/7' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
+    }),
+    row('user-name-link-object-is-no-link', { action: 'Review' }, {
+      actionLink: { kind: 'address', state: 'resolved', href: 'https://someone@other.example/reviews/7' },
+    }, { tabStops: [], pressAction: null }),
+    row('password-only-link-object-is-no-link', { action: 'Review' }, {
+      actionLink: { kind: 'address', state: 'resolved', href: 'https://:secret@other.example/reviews/7' },
+    }, { tabStops: [], pressAction: null }),
+    row('an-address-object-shows-its-origin-on-the-same-site',{ action: 'Review' }, {
+      actionLink: { kind: 'address', state: 'resolved', href: '/reviews/7', origin: 'https://app.example' },
+    }, { tabStops: [own], text: ['https://app.example'] }),
     row('another-site-shows-its-origin', { action: 'Review', 'action-href': '//other.example/reviews/7' }, {}, {
       tabStops: [own], text: ['https://other.example'],
     }),
@@ -197,6 +219,14 @@ export const recordListSuite: ConformanceVectorSuite = {
       el('t', 'title', 'badge', { words: title, name: title }),
     ], { tabStops: [own] }),
     // The action keeps its own rules beside an element: which address may be followed does not depend on it.
+    // A field of the page is reached between the title's link and the action (RL-12).
+    withElements('the-keyboard-reaches-a-field', { ...both, title }, [
+      el('f', 'note', 'field', { name: 'Reason' }),
+    ], { tabStops: [title, 'Reason', own], elementsClear: true }),
+    // The same element is the same record, so the focus stays where it is (RV-16).
+    withElements('the-focus-stays-on-the-same-row-over-a-redraw', { ...both, title, note: 'In checkout' }, [], {
+      text: ['Released'], focusKept: true,
+    }, [{ do: 'focus' }, { do: 'set', attributes: { note: 'Released' }, properties: {} }]),
     withElements('a-script-address-beside-an-element-is-no-link', {
       action: 'Review', 'action-href': 'JavaScript:void(0)',
     }, [titleBadge], { tabStops: [], pressAction: null }),

@@ -4,6 +4,7 @@
  * driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 
 /** A browser's measures are not exact, so a length is rounded before it meets a limit. */
 const toHundredth = (pixels: number) => Math.round(pixels * 100) / 100;
@@ -46,7 +47,7 @@ export const samples = [
   'names the action after a title that is hidden',
   'drops the action with a hidden title', 'takes away what is refused or hidden only with the redraw',
   'keeps the link of a hidden title until the redraw', 'shows the title without its link',
-  // The page's own elements (RL-14, RV-18). Each of these fails one case and no other.
+  // The page's own elements (RL-14, RV-18).
   'copies a badge into its place', 'shows the text beside the element', 'places the elements as the page added them',
   'shows only the first element of a place', 'reads a text of the page as markup', 'puts its link around the element',
   'drops the link beside an element without a warning', 'reaches the elements after the action',
@@ -64,13 +65,15 @@ export const samples = [
   'keeps quiet when the mark of decoration goes', 'says only of a title that it is missing',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
   'takes null for a refused link', 'does not take false for a refused link beside an element',
+  'hides a title only where the reason is the word hidden',
   'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
   'calls an image with an empty alt missing',
+  'keeps the keyboard off a field', 'loses the focus when the row draws again',
+  'drops the word of an address it will not link', 'links an address with a user name',
+  'links an address with a password alone',
+  'shows no origin for an address object on the same site',
 ] as const;
 export type Sample = (typeof samples)[number];
-
-/** The samples of the cases with the page's own elements: those from this one on. */
-export const elementSamples = samples.slice(samples.indexOf('copies a badge into its place'));
 
 type Element = {
   id: string; slot: 'title' | 'note' | 'state' | 'end'; kind: string; words?: string; name?: string; href?: string;
@@ -88,7 +91,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const marked = (one: Element) => one.decoration === true || (one.kind === 'image' && fault !== 'calls an image with an empty alt missing');
   const [drawn, ...later] = vector.steps as unknown as Array<{
     do: string; element?: string; words?: string; attributes: Record<string, string>;
-    properties: { absence?: { reason?: string }; link?: false | null | { state?: string } }; elements: Element[];
+    properties: { absence?: Absence; link?: false | null | { state?: string } }; elements: Element[];
   }>;
   const is = (sample: Sample) => fault === sample;
   // What is set later is added to what was given first, as in the ordinary row.
@@ -111,7 +114,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
       takenOut = true;
     }
   }
-  const hidden = first.properties.absence?.reason === 'hidden';
+  const hidden = hides(first.properties.absence, is('hides a title only where the reason is the word hidden'));
   const order = ['title', 'note', 'state', 'end'] as const;
   let placed = is('places the elements as the page added them')
     ? given : order.flatMap((slot) => given.filter((one) => one.slot === slot));
@@ -209,7 +212,8 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const told = inRow(true);
 
   const around = is('puts its link around the element') && a.href !== undefined && titles.length > 0;
-  const controls = shown.filter((one) => ['link', 'holder', 'button', 'field'].includes(one.kind)).map((one) => says(one) as string);
+  const controls = shown.filter((one) => ['link', 'holder', 'button', 'field'].includes(one.kind)
+    && !(one.kind === 'field' && is('keeps the keyboard off a field'))).map((one) => says(one) as string);
   const [ownLink, actionStop] = [plain.titleStop, plain.actionStop];
   let tabStops = [...ownLink, ...controls, ...actionStop];
   if (is('reaches the elements after the action')) tabStops = [...ownLink, ...actionStop, ...controls];
@@ -254,6 +258,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     warned,
     saysMissing: missing,
     saysHidden: hidden && place('title', false).some(Boolean),
+    focusKept: !is('loses the focus when the row draws again'),
   };
 }
 
@@ -302,11 +307,11 @@ const AT_ONCE = ['noText', 'notTold', 'pressTitle', 'pressAction', 'followed'];
 function takesAway(step: unknown) {
   const { do: what, attributes = {}, properties = {} } = step as {
     do: string; attributes?: Record<string, string>;
-    properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: { reason?: string } };
+    properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: Absence };
   };
   const refused = (link?: false | { state?: string } | null) => link === false || link?.state === 'refused';
   return what === 'set' && ('action-refused' in attributes || 'link-refused' in attributes
-    || refused(properties.actionLink) || refused(properties.link) || properties.absence?.reason === 'hidden');
+    || refused(properties.actionLink) || refused(properties.link) || hides(properties.absence));
 }
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
@@ -330,7 +335,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   interface Step {
     width: number;
     attributes: Record<string, string>;
-    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string }; absence?: { reason?: string } };
+    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string }; absence?: Absence };
   }
   const is = (sample: Sample) => fault === sample;
   const [first, ...later] = vector.steps as unknown as Step[];
@@ -348,7 +353,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const actionLink = given === false || refusedBy
     ? (given === false && is('takes false for no link given') ? undefined : { state: 'refused', href: undefined })
     : given;
-  const titleHidden = step.properties.absence?.reason === 'hidden';
+  const titleHidden = hides(step.properties.absence, is('hides a title only where the reason is the word hidden'));
   const hiddenWord = titleHidden && !is('leaves the place of a hidden title blank') ? 'Hidden' : '';
   const titleShown = titleHidden && !is('shows a hidden title') ? hiddenWord : a.title;
   const p = { notes: step.properties.notes, actionLink };
@@ -375,6 +380,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
 
   const word = titleHidden && is('drops the action with a hidden title') ? '' : a.action ?? '';
   const refused = p.actionLink?.state === 'refused' && !is('links a refused address');
+  const page = new URL('https://app.example/list');
   // A refused link comes without its address; the stand-in is what a part that links it anyway would use.
   const fromObject = p.actionLink?.state === 'absent' ? undefined
     : p.actionLink?.href ?? (p.actionLink?.state === 'refused' ? '/reviews/7'
@@ -382,11 +388,16 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const fallsBack = refused && is('falls back to the other address when one is refused');
   let address = p.actionLink && !fallsBack ? fromObject : a['action-href'];
   if (p.actionLink && is('takes action-href over actionLink')) address = a['action-href'] ?? address;
-  const page = new URL('https://app.example/list');
   const resolved = address === undefined ? undefined : new URL(address, page);
   const web = resolved !== undefined && (resolved.protocol === 'http:' || resolved.protocol === 'https:');
-  const away = web && resolved.origin !== page.origin;
+  // An address object says where it leads, also on the page's own site (RV-7).
+  const object = (p.actionLink as { kind?: string } | undefined)?.kind === 'address'
+    && !is('shows no origin for an address object on the same site');
+  const away = web && (resolved.origin !== page.origin || object);
+  const user = web && (resolved.username !== '' || resolved.password !== '');
   const linked = word !== '' && address !== undefined && (!refused || fallsBack)
+    && (!user || is('links an address with a user name')
+      || (resolved!.username === '' && is('links an address with a password alone')))
     && (web || is('links a script address')
       || (is('blocks script addresses only') && SCHEME_FAULT_ADDRESSES.has(address)))
     && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))
@@ -399,7 +410,10 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? named}`;
   const shown = is('shows the long name instead of the word') ? stop : word;
   const droppedRefusal = refused && is('drops a refused action without a word');
-  const wordShown = linked || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
+  // A text address that may not be linked is a refused one (RV-8).
+  const barred = !p.actionLink && word !== '' && address !== undefined && !linked && (!web || user);
+  const barredSaid = barred && !is('drops the word of an address it will not link');
+  const wordShown = linked || barredSaid || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
 
   const titleStop = a.href && !is('shows the title without its link') && (!titleHidden || is('keeps the link of a hidden title')) ? [titleShown] : [];
   const actionStop = (linked && !hidden) || dead ? [stop] : [];
@@ -409,7 +423,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const parts = [titleShown, ...lines, a.state ?? '', a.end ?? '', wordShown && !hidden ? shown : ''];
   if (is('puts the action before the title')) parts.unshift(parts.pop() as string);
   if (is('puts the action before the state word')) parts.splice(1, 0, parts.pop() as string);
-  const refusedNote = refused && !fallsBack && !droppedRefusal ? 'link not allowed' : '';
+  const refusedNote = (refused && !fallsBack && !droppedRefusal) || barredSaid ? 'link not allowed' : '';
   const origin = away && linked && !is('leads away without showing where') ? resolved!.origin : '';
   const text = [...parts, refusedNote, origin].filter(Boolean).join(' ');
 

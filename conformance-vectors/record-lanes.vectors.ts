@@ -99,6 +99,11 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     lanes('left-out/a-count-of-zero-is-not-said', one, {
       countsSaid: [],
     }, { attributes: { outside: '0', unreadable: '0', 'hidden-count': '0' } }),
+    lanes('left-out/the-counts-of-the-host-and-the-part-are-added', [
+      ['Ada', on(12), on(13), 'Later'], ['Ada', '2026-03-02T09:00:00', on(4), 'Loose'], ...one,
+    ], {
+      leftOut: { outside: 4, unreadable: 3 },
+    }, { attributes: { outside: '3', unreadable: '2' } }),
     lanes('lanes/the-order-of-the-keys-with-a-lane-that-has-nothing', [['b', on(2), on(4), 'Cover']], {
       laneNames: ['Ada', 'Ben'], emptyLanes: ['period', null],
     }, { properties: { laneKeys: ['a', 'b'], laneLabels: ['Ada', 'Ben'] } }),
@@ -193,6 +198,16 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     lanes('tones/a-tone-is-said-and-seen-without-opening-the-rows', [
       ['Ada', on(2), on(4), 'Cover'], ['Ada', on(5), on(7), 'Relief'],
     ], { toneSaid: ['error', 'success'], toneSeen: true }, { properties: { tones: ['error', 'success'] } }),
+    lanes('tones/a-record-without-a-label-keeps-its-tone', [['Ada', on(2), on(4), null]], {
+      toneSaid: ['error'], toneSeen: true, tonesMarked: [['error', 'error']],
+    }, { properties: { tones: ['error'], absences: [unknown] } }),
+    // A hidden label takes the tone with it. The third record shows that tones are drawn and said here.
+    lanes('tones/a-record-with-a-hidden-label-has-no-tone', [
+      ['Ada', on(2), on(3), 'Zed clinic'], ['Ada', on(5), on(6), 'Yew ward'], ['Ada', on(8), on(9), 'Cover'],
+    ], {
+      toneSaid: [null, null, 'success'], tonesMarked: [[null, null], [null, null], ['success', 'success']], marksAlike: true,
+      nowhere: ['error'],
+    }, { properties: { tones: ['error', null, 'success'], absences: [hidden, hidden, null] } }),
     lanes('tones/an-unknown-tone-word-adds-nothing', one, {
       tonesMarked: [[null, null]], noText: ['urgent'],
     }, { properties: { tones: ['urgent'] } }),
@@ -214,8 +229,8 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     lanes('links/an-address-with-a-password-alone-is-not-followed', [['Ada', on(2), on(4), 'With a password']], {
       linkTargets: [], rowLabels: ['With a password'], originsShown: [null], refusedSaid: [true],
     }, { properties: { links: ['https://:secret@other.example/shifts/7'] } }),
-    lanes('text/host-text-is-never-markup', [['<b>Ada</b>', on(2), on(4), '<i>Cover</i>']], {
-      noElement: ['u', 'b', 'i'], text: ['<u>Shifts</u>', '<b>Ada</b>', '<i>Cover</i>'],
+    lanes('text/host-text-is-never-markup', [['<b>Ada</b>', on(2), on(4), '<i>Cover</i><ellipse></ellipse>']], {
+      noElement: ['u', 'b', 'i', 'ellipse'], text: ['<u>Shifts</u>', '<b>Ada</b>', '<i>Cover</i><ellipse></ellipse>'],
     }, { attributes: { label: '<u>Shifts</u>' } }),
 
     // Names for styling.

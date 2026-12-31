@@ -23,7 +23,9 @@ and a driver name it. **Told** means given to assistive technology. **Seen** mea
 - `focus`: make the page long enough, above and below the part, to scroll in both directions; scroll the entry `row` to
   the middle of the window; then move the focus to the link of its title.
 - `add`: the page adds these rows after the last one (`at` is `end`) or before the first (`at` is `start`), all in one
-  turn of the script, and waits until they are drawn.
+  turn of the script, and waits until they are drawn. Where the step has `attributes`, the page sets them on the story
+  in that same turn (`null` takes one away). Where it has `focus`, the page then, still in that turn, makes that row
+  able to take the focus and moves the focus to it, as RL-9 of the Record List asks of it.
 
 A step that a driver cannot take makes the case incomplete.
 
@@ -69,6 +71,7 @@ driver reads them out of the words the part wrote, in whatever form the words ha
 | `warned` | whether the developer was given a warning about this part |
 | `emptySaid` | what says that there is no entry: the words of `empty` when they are seen, `own` for other words that say that nothing is recorded, `null` when nothing says so |
 | `focused` | the entry whose title link has the focus; `null`: none |
+| `entryFocused` | the entry that has the focus itself, not on its title link or anything else in it; `null`: none |
 | `placeKept` | whether the entry that was given the focus is, after the last step, within one CSS pixel of where it was in the window |
 | `announced` | what was announced to assistive technology after the part was first drawn, each announcement listed, in order, equal ones too |
 | `pieces` | for each of `day`, `gap` and `time`, how many things the page can reach by that name |
@@ -453,6 +456,32 @@ The case names are short for `record-story/entries/<name>`.
 | reads a row's name as markup | `words-with-markup-in-them-stay-words` | `who` `text` `noElement` |
 | reads a title as markup | `words-with-markup-in-them-stay-words` | `text` `noElement` |
 | reads the words for empty as markup | `the-words-for-empty-with-markup-stay-words` | `emptySaid` `noElement` |
+| draws no list | `earlier-entries-shown-stand-above-in-their-order` | `readings` `lists` |
+| draws no list | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `readings` `lists` |
+| warns about every part | `earlier-entries-shown-stand-above-in-their-order` | `warned` |
+| warns about every part | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `warned` |
+| sorts the entries oldest first | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `readings` `lists` `warned` |
+| turns the entries round for newest first | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `readings` `lists` `warned` |
+| takes newest first when no order is given | `earlier-entries-shown-stand-above-in-their-order` | `readings` `warned` |
+| says nothing of entries left out | `earlier-entries-shown-stand-above-in-their-order` | `readings` |
+| says nothing of entries left out | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `readings` `cuts` |
+| swaps the two ends | `earlier-entries-shown-stand-above-in-their-order` | `readings` |
+| swaps the two ends | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `readings` `cuts` |
+| puts the older end above when newest comes first | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `readings` `cuts` |
+| counts the words about a cut as an entry | `earlier-entries-shown-stand-above-in-their-order` | `readings` |
+| counts the words about a cut as an entry | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `readings` `lists` |
+| does not draw entries added later | `earlier-entries-shown-stand-above-in-their-order` | `lists` `cuts` `entryFocused` |
+| does not draw entries added later | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `lists` `cuts` `entryFocused` |
+| draws anew and loses the focus | `earlier-entries-shown-stand-above-in-their-order` | `entryFocused` |
+| draws anew and loses the focus | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `entryFocused` |
+| draws entries added later after those shown | `entries-added-above-the-focus` | `lists` `headings` |
+| draws entries added later after those shown | `earlier-entries-shown-stand-above-in-their-order` | `lists` `warned` |
+| turns the entries added at once round | `earlier-entries-shown-stand-above-in-their-order` | `lists` `warned` |
+| turns the entries added at once round | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `lists` `warned` |
+| keeps the count of a cut that the page has changed | `earlier-entries-shown-stand-above-in-their-order` | `cuts` |
+| keeps the count of a cut that the page has changed | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `cuts` |
+| warns about entries added later | `earlier-entries-shown-stand-above-in-their-order` | `warned` |
+| warns about entries added later | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `warned` |
 
 ## Rules and their cases
 
@@ -464,7 +493,7 @@ The case names are short for `record-story/entries/<name>`.
 | RO-4 | `oldest-first-when-no-order-is-given` `newest-first-as-the-page-gives-it` `an-entry-against-the-order-stays` `two-entries-at-one-time` | Which entry is against the order where more than one reading is possible; the order of dates alone |
 | RO-5 | `two-days-stand-under-their-headings` `one-day-has-no-heading` `days-off-takes-the-headings-away` `the-level-of-the-day-headings` `midnight-of-the-parts-zone-divides-the-days` `an-entry-without-a-time-stays-under-the-day-before-it` `a-date-alone-under-its-day` `days-newest-first` `a-first-entry-without-a-readable-time-stands-under-the-first-day` | A day that comes twice because an entry is against the order; an unreadable `heading-level` |
 | RO-6 | `a-stretch-of-exactly-gap-over-is-not-said` `a-stretch-just-over-gap-over-is-said` `without-gap-over-no-gap-is-said` `an-unreadable-gap-over-counts-as-not-given` `a-gap-over-a-change-of-day` `a-gap-newest-first` `a-gap-after-an-entry-inside-a-longer-one` `no-gap-beside-a-missing-time` `an-end-counts-though-its-start-is-missing` `no-gap-beside-a-date-alone` `no-gap-after-the-start-of-an-ongoing-entry` `no-gap-after-an-end-that-cannot-be-read` `no-gap-until-the-day-of-an-end-is-over` | That the part says nothing about completeness: a person reads its words |
-| RO-7 | `earlier-entries-left-out` `newer-entries-left-out` `both-ends-left-out-newest-first` `a-count-that-cannot-be-read` | The control for more: it is Record List's (RL-8, RL-9), and the page places it outside the part |
+| RO-7 | `earlier-entries-left-out` `newer-entries-left-out` `both-ends-left-out-newest-first` `a-count-that-cannot-be-read` `earlier-entries-shown-stand-above-in-their-order` `earlier-entries-shown-stand-below-in-their-order-newest-first` | The control for more: it is Record List's (RL-8, RL-9), and the page places it outside the part. The move of the focus to the first one added is the page's (RL-9): the cases ask only that the part leaves it there |
 | RO-8 | `who-stands-before-the-title-each-time` `a-hidden-who-is-said-to-be-hidden` | |
 | RO-9 | `empty-says-the-pages-words` `empty-without-words-says-that-nothing-is-recorded` `entries-added-keep-the-focus-and-the-place` `entries-added-above-the-focus` `the-words-for-empty-with-markup-stay-words` | Entries taken away or changed (RV-16 says where the focus goes) |
 | RO-10 | `a-narrow-window` `names-for-styling` `the-state-is-said-in-a-word` `an-unknown-zone-is-said` `words-with-markup-in-them-stay-words` | PP-3 to PP-5 and the custom properties; the other shared rules where no case above meets them |

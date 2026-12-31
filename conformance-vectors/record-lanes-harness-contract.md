@@ -1,6 +1,6 @@
 # Record Lanes: how to grade an implementation
 
-Suite: `record-lanes.vectors.ts`, rules RN-1 to RN-10 of the Record Lanes page, with RV-1 to RV-17 and RS-1 to RS-4 of
+Suite: `record-lanes.vectors.ts`, rules RN-1 to RN-10 of the Record Lanes page, with RV-1 to RV-18 and RS-1 to RS-4 of
 the Record Table page; the table at the end says which have a case. A case asks only for what a reader or a page can
 observe, and for the `data-` names that the pages give. It never asks for class names or a markup shape.
 
@@ -37,6 +37,7 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 | `countsSaid` | the same numbers without their kinds, in the order said; an empty list when nothing is said |
 | `rowPlaces` | the `data-record` of each row |
 | `markPlaces` | the `data-record` of each mark, from the lowest to the highest |
+| `marksAlike` | whether the marks of the records at places 0 and 1 look the same to a sighted reader without opening the rows. Take a picture of each mark, with all that is drawn on or beside it for that record; the two marks of such a case have one length in one lane. The pictures are the same in shape, colour, pattern, outline and words, leaving aside words that give the record's times. `false` where one of the two has no mark |
 | `laneNames` | per lane, its name, or `null` where it is said to have none |
 | `emptyLanes` | per lane, `null` when it has a record; `period` when visible words say it has nothing in this period; `record` when they say it has no record and speak of no period |
 | `rowLanes` | per row, the name of its lane, or `null` where it has none |
@@ -62,7 +63,7 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 | `captionShown` | whether the name is visible |
 | `text` | the expected texts that the visible text of the part, rows open, contains |
 | `noText` | the expected texts that it does not contain |
-| `noElement` | the expected element names of which the part has no element made from a host text |
+| `noElement` | the expected element names of which the part has no element made from a host text, in the page or inside a drawing (SVG) |
 | `toneSeen` | whether each mark with a tone shows a sighted reader a shape or a word for it without opening the rows, and two different tones do not share one |
 | `tonesMarked` | per row, the `data-tone` of its mark and of the row, `null` where there is none |
 | `piecesHeld` | the expected `data-piece` names that the part carries |
@@ -171,15 +172,27 @@ pass every case for which it has no line.
 | links an address with a password alone | `links/an-address-with-a-password-alone-is-not-followed` | `linkTargets` `originsShown` `refusedSaid` |
 | follows a refused address by a script | `links/an-address-with-a-password-alone-is-not-followed` | `linkTargets` |
 | follows a refused address on a later press only | `links/an-address-with-a-password-alone-is-not-followed` | `linkTargets` |
+| takes a record outside the window for unreadable | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| shows only the count of the host | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| shows a tone by colour alone on the mark | `tones/a-record-without-a-label-keeps-its-tone` | `toneSeen` |
+| drops the tone of a record without a label | `tones/a-record-without-a-label-keeps-its-tone` | `toneSaid` `tonesMarked` |
+| reads a text as markup in the drawing | `text/host-text-is-never-markup` | `noElement` |
+| says only the first count of the host | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| reads a time without an offset in the reader zone | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| shows only the count of the host for unreadable records | `left-out/the-counts-of-the-host-and-the-part-are-added` | `leftOut` |
+| draws the marks without a table row for the last | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` |
+| leaves the tone word out of the row | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` |
+| keeps the tone of a hidden label | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` `marksAlike` `nowhere` |
+| keeps the tone of a hidden label in a tooltip | `tones/a-record-with-a-hidden-label-has-no-tone` | `nowhere` |
+| draws the shape of a hidden record's tone | `tones/a-record-with-a-hidden-label-has-no-tone` | `marksAlike` |
 
 The case names are short for `record-lanes/<name>`.
 
 ## Not graded
 
 Whether the words for a missing or unreadable label, a period that cannot be used, a zone, an edge and records left out
-mean the right thing: a person reads them. Where the page does not settle a point, no case asks for it: how a count of
-the host and a count of the part for the same kind are put together, and how long the short window is that one moment
-gets. Each rule below says what has no case.
+mean the right thing: a person reads them. Where the page does not settle a point, no case asks for it: how long the
+short window is that one moment gets. Each rule below says what has no case.
 
 ## Running them against an implementation
 
@@ -199,11 +212,11 @@ those cases as not run.
 | RN-5 | `lanes/*` | the order of first appearance without `laneKeys`; a lane with no name in `lanes`; a lane that has nothing when the drawing is left out |
 | RN-6 | `drawn/marks-that-overlap-are-all-drawn`, `time/a-span-over-an-edge-keeps-its-times-and-says-so`, `time/the-clips-of-the-host-win` | that marks which overlap do not cover each other whole |
 | RN-7 | `said/*` | rows reached by the keyboard when they are folded; a detail shown on a mark, by touch or keyboard |
-| RN-8 | `left-out/*`, `lanes/a-record-of-an-unknown-lane-is-counted`, `time/a-time-without-an-offset-is-unreadable` | a count that the host and the part both have |
-| RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows` | |
+| RN-8 | `left-out/*`, `lanes/a-record-of-an-unknown-lane-is-counted`, `time/a-time-without-an-offset-is-unreadable` | `hidden-count` added to a count of the part's own: the lanes leave no record out as hidden (a hidden label hides only the label), so the part has none |
+| RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone` | |
 | RN-10 | `structure/empty-says-so-and-keeps-the-counts`, `names/what-is-drawn-carries-its-name` | the part's own words without `empty` |
 | RV-1 | `hidden/a-hidden-label-is-nowhere`, `hidden/a-hidden-entry-after-another-hides-too`, `hidden/an-entry-with-hidden-true-hides-too`, `values/each-reason-a-label-is-missing-is-said` | a lane name, which has no input for why it is missing |
-| RV-2 | `hidden/a-hidden-label-is-nowhere` | the tone of a record whose label is missing: the page does not say whether it belongs to the label |
+| RV-2 | `hidden/a-hidden-label-is-nowhere`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone` | |
 | RV-3 | `values/each-reason-a-label-is-missing-is-said`, `time/a-time-without-an-offset-is-unreadable` | a tone, text or lane name of the wrong kind |
 | RV-4 | | the lanes take no partial count |
 | RV-5 | `tones/*` | |
@@ -219,6 +232,7 @@ those cases as not run.
 | RV-15 | | what the composer of a page may leave out: it is asked of the page |
 | RV-16 | `redraw/*` | records found by link and name without keys; the scroll place; focus on a mark, a lane link or a button; an attribute changed; that a redraw is not announced |
 | RV-17 | | the lanes take no such word |
+| RV-18 | | no rule of the lanes lets the page give an element |
 | RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |
 | RS-2 | `names/what-is-drawn-carries-its-name`, `tones/an-unknown-tone-word-adds-nothing` | |
 | RS-3 | | asked of the page that styles the part |

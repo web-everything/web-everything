@@ -29,7 +29,7 @@ export const samples = [
   'slides whatever the reader asks', 'shows the whole again after new amounts', 'loses the focus on new amounts',
   'draws after each change', 'shows the whole when the open box is gone', 'ignores the empty text',
   'says nothing when there is no record and no empty text', 'draws boxes for a sum of zero', 'ignores caption-hidden',
-  'hides the name from assistive technology too', 'gives the pieces names of its own', 'reads a label as markup',
+  'hides the name from assistive technology too', 'gives the pieces names of its own', 'reads a label as markup', 'reads a text as markup in the drawing',
   'writes the key on the box', 'forgets the level when other is opened', 'lets the keyboard reach only the first row',
   'hides the name from sight unasked',
   'ignores table-hidden',
@@ -800,7 +800,8 @@ export function runVector(
     sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || givenAway.length > 0 || is('counts the hidden amount in the sums')
       || is('shares the level as if the hidden amount counted')
       || (is('works out the share beside the map with the hidden amount') && Object.values(beside).some((share) => share !== null))),
-    noElement: list('noElement').filter((tag) => !(markup && tag === 'i') && !madeByTip().includes(tag)),
+    noElement: list('noElement').filter((tag) => !(markup && tag === 'i') && !madeByTip().includes(tag)
+      && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),
     saysSomething: emptyWords !== '' || zeroWords !== '',
     spills: is('lets a long name run out of its box') && alone.some((item) => fit(item.r) === 'none'),
