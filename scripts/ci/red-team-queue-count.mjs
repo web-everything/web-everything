@@ -49,17 +49,8 @@ export function tally(merged, seen) {
   };
 }
 
-function main(argv) {
-  const flag = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
-  const repo = flag('repo');
-  const limit = Number(flag('limit') ?? 80);
-  if (!repo || !Number.isSafeInteger(limit) || limit < 1) {
-    process.stderr.write('usage: --repo=<owner/name> [--limit=<n>]\n');
-    return 3;
-  }
-  const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-  const merged = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', 'main', '--limit', String(limit), '--json', 'number,mergedAt']));
-  if (!merged.length) { process.stdout.write('no merged PRs read\n'); return 1; }
+/** Read queue attempts, including reruns and PRs that never merged. `gh` is the GitHub runner. */
+export function collectQueueAttempts({ repo, merged, gh }) {
   const oldest = Math.min(...merged.map((p) => Date.parse(p.mergedAt)));
   const seen = [];
   let unread = 0;
@@ -72,12 +63,22 @@ function main(argv) {
         // filter=all: a rerun is its own attempt.
         const { jobs, total_count: total } = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`]));
         if (!(jobs.length >= total)) throw new Error('not every job was listed');
-        const found = [];
-        for (const job of jobs.filter((j) => j.name === 'merge-gate' && j.status === 'completed' && j.conclusion !== 'cancelled')) {
-          const log = gh(ciJobLogApiArgs(`repos/${repo}/actions/jobs/${job.id}/logs`));
-          found.push(...attemptsOf(log, num).map((l) => ({ ...l, at: job.completed_at })));
+        const gateJobs = jobs.filter((j) => j.name === 'merge-gate');
+        if (!gateJobs.length) throw new Error('merge-gate job not listed');
+        let runUnread = false;
+        for (const job of gateJobs) {
+          const at = job.completed_at ?? run.updated_at ?? run.created_at;
+          try {
+            if (job.status !== 'completed') throw new Error('merge-gate job not completed');
+            // Cancelled jobs may already have printed a verdict; missing logs still end the streak.
+            const log = gh(ciJobLogApiArgs(`repos/${repo}/actions/jobs/${job.id}/logs`));
+            seen.push(...attemptsOf(log, num).map((l) => ({ ...l, at })));
+          } catch {
+            runUnread = true;
+            seen.push({ num, pass: null, at });
+          }
         }
-        seen.push(...found);
+        if (runUnread) unread += 1;
       } catch {
         unread += 1;
         seen.push({ num, pass: null, at: run.updated_at ?? run.created_at });
@@ -86,6 +87,21 @@ function main(argv) {
     // A queue run can be hours older than its merge; one extra day covers that.
     if (runs.length < 100 || Date.parse(runs.at(-1).created_at) < oldest - 86_400_000) break;
   }
+  return { seen, unread };
+}
+
+function main(argv) {
+  const flag = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const repo = flag('repo');
+  const limit = Number(flag('limit') ?? 80);
+  if (!repo || !Number.isSafeInteger(limit) || limit < 1) {
+    process.stderr.write('usage: --repo=<owner/name> [--limit=<n>]\n');
+    return 3;
+  }
+  const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  const merged = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', 'main', '--limit', String(limit), '--json', 'number,mergedAt']));
+  if (!merged.length) { process.stdout.write('no merged PRs read\n'); return 1; }
+  const { seen, unread } = collectQueueAttempts({ repo, merged, gh });
   const result = tally(merged, seen);
   process.stdout.write(`merged PRs read: ${merged.length}; queue runs unread: ${unread}\n`);
   process.stdout.write(`queue attempts counted: ${result.attempts}\n`);

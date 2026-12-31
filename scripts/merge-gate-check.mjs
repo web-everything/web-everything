@@ -208,11 +208,14 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
     }
     const gh = exec === execFileSync ? undefined : (args) => exec('gh', args, { encoding: 'utf8' });
     const via = gh ? { gh } : {};
-    const standingRuling = scope({ repo, pr: { number: num, headRefOid: head, comments } }, gh ? {
-      readRuling: (slug) => readStandingRuling(slug, { readIssues: (target) => readOperatorIssues(target, via) }),
-      cardOnly: (target) => headIsCardOnly(target, { belongs: (identity) => headBelongsToPr(identity, via) }),
-      unedited: (target) => readUneditedCommentIds(target, via),
-    } : undefined);
+    const standingRuling = scope({ repo, pr: { number: num, headRefOid: head, comments } }, {
+      readRuling: (slug) => readStandingRuling(slug, { log: () => {},
+        ...(gh ? { readIssues: (target) => readOperatorIssues(target, via) } : {}) }),
+      ...(gh ? {
+        cardOnly: (target) => headIsCardOnly(target, { belongs: (identity) => headBelongsToPr(identity, via) }),
+        unedited: (target) => readUneditedCommentIds(target, via),
+      } : {}),
+    });
     const reason = redTeamEnqueueHold({ comments, pr: num, head, repo, standingRuling, env: {} });
     if (reason) return reason === RED_TEAM_BREAK_HOLD ? { ok: false, reason } : waiting(reason);
     return { ok: true, reason: `settled for this head${queueLabels(labels).includes('red-team:pending') ? ' (label red-team:pending is set)' : ''}` };
