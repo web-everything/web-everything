@@ -243,6 +243,10 @@ export const fileFieldSuite: ConformanceVectorSuite = {
     field('size-is-rounded-down', [
       render({ 'max-size': '5999999' }), choose(file('wide.pdf', 'application/pdf', 7000000)),
     ], { wrongWords: ['5999999 B'], noText: ['6 MB'] }),
+    // One byte above a limit that is no round size: the limit itself is compared, not the size that is said.
+    field('one-byte-above-a-limit-that-is-not-round', [
+      render({ 'max-size': '5999999' }), choose(file('wide.pdf', 'application/pdf', 6000000)),
+    ], { invalid: true, valid: false }),
     field('size-in-thousands', [render({ 'max-size': '2000' }), choose(file('a.txt', 'text/plain', 2001))], {
       wrongWords: ['2 kB'],
     }),

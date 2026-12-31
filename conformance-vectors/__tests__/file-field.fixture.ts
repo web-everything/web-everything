@@ -40,6 +40,7 @@ export const samples = [
   'does not check accept', 'matches endings with their case', 'does not take image/* as any image',
   'reads only the first entry of accept', 'does not take a file by its type', 'refuses an unknown kind whatever accept names',
   'lets every unknown kind through', 'refuses every unknown kind', 'refuses a file of exactly the largest size', 'lets one byte too many through',
+  'compares with the limit rounded up',
   'does not check the size', 'checks only the first file', 'names only the first bad file',
   'does not name the bad file', 'drops the bad file', 'says a field with a bad file is valid',
   'says that the check passes', 'sends the form with a bad file', 'sends a bad file when the page gives the words', 'does not say which kinds are allowed',
@@ -208,6 +209,10 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     if (has('skips the size where accept names */*') && text('accept').includes('*/*')) return true;
     if (has('refuses a file of exactly the largest size')) return file.size < most;
     if (has('lets one byte too many through')) return file.size <= most + 1;
+    if (has('compares with the limit rounded up')) {
+      const unit = most >= 1e6 ? 1e6 : most >= 1000 ? 1000 : 1;
+      return file.size <= Math.ceil(most / unit) * unit;
+    }
     return file.size <= most;
   };
   const badFiles = (): File[] => {
