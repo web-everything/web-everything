@@ -923,4 +923,22 @@ describe('a queue run that merge-gate held only while waiting for the red team l
     expect(holds([redGate(waitLog()), ...shards])).toBe(false);
     expect(holds([redGate(waitLog()), ...shards, shard(15, 'failure')])).toBe(true);
   });
+  it('releases beside more than ten cancelled shards and a proven failed aggregate, not an unproven one', () => {
+    const checks = () => [redGate(waitLog()), ...Array.from({ length: 14 }, (_, i) => shard(i + 1)), aggregate];
+    aggregateRun(summaryJob());
+    expect(holds(checks())).toBe(false);
+    aggregateRun(summaryJob({ name: 'Enforce coverage thresholds', conclusion: 'failure' }));
+    expect(holds(checks())).toBe(true);
+    aggregateRun(summaryJob(), 'success');
+    expect(holds(checks())).toBe(true);
+  });
+  // The reason and the freeze row are both acceptable here: only the missing piece can hold these.
+  it.each([
+    ['with one gate row missing', { drop: ['codeql'] }],
+    ['without its final line', { final: false }],
+  ])('keeps the hold for a wait log %s', (_name, cut) => {
+    const rows = { 'red-main-freeze': passRow, 'red-team': redRow(NO_RESULT) };
+    expect(holds([redGate(fullLog({ rows }))])).toBe(false);
+    expect(holds([redGate(fullLog({ rows, ...cut }))])).toBe(true);
+  });
 });
