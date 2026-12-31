@@ -9,7 +9,8 @@ observe, and for the `data-` names that the pages give. It never asks for class 
 - `render`: build one grid with `attributes` (attribute name to text) and `properties` (the lists). Set everything
   before the element is connected, and wait until the grid is drawn. The page's language is `en`. `width` is the width
   of the box in CSS pixels. Add no styles of your own. Give each build its own copy of the lists.
-- `focus`: put the keyboard focus on what scrolls sideways in the grid (`on` is `region`).
+- `focus`: put the keyboard focus on what scrolls sideways in the grid (`on` is `region`). Where nothing does, as with
+  a grid that fits by wrapping, put it on the named region that RH-1 asks for, which the keyboard stops on.
 - `scroll`: scroll what scrolls sideways in the grid as far as it goes; where nothing does, do nothing.
 - `set`: set `properties` of the grid, all in the same turn of the page's script, with the part in place. Then wait
   until it is drawn again.
@@ -48,8 +49,8 @@ in a row column by column, in the order shown.
 | `piecesHeld` | the expected `data-piece` names that the part carries |
 | `foreignPieces` | the `data-piece` names on the part that are neither in the list of RS-1 nor start with `x-` |
 | `missingOn` | for each `absence` piece, in order, its `data-missing` and that of the cell that holds it |
-| `focusOn` | where the focus is: `region` for what scrolls, `part` when the part itself has it, or `other` |
-| `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
+| `focusOn` | where the focus is: `region` for what a `focus` step would put it on now, `part` when the part itself has it, or `other` |
+| `scrollKept` | whether what scrolls sideways stands where it stood before the last `set`; `true` where nothing scrolls |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
 
 **Web only:** `noElement`, `places`, `piecesHeld`, `foreignPieces`, `missingOn`. A case with a key that a driver on another
@@ -107,6 +108,7 @@ NOT fail any case for which it has no line.
 | writes the key on the cell | `redraw/a-key-is-never-shown` | `nowhere` |
 | gives every cell the darkest shade when no value is above zero | `shade/no-darkest-shade-without-a-value-above-zero` | `fills` |
 | gives zero a fill | `shade/no-darkest-shade-without-a-value-above-zero` | `fills` |
+| sorts the headers by name | `redraw/the-region-keeps-focus-and-scroll-place` | `cells` |
 
 The case names are short for `record-heat/<name>`.
 

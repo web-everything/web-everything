@@ -1203,9 +1203,6 @@ a button that leads nowhere.
 | lets the open row's press area reach over what the page lays over it | `current/a-heading-that-stays-lies-over-the-open-row` | `overTakesPress` |
 | draws the open row's edge over what the page lays over it | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `overSeenWhole` |
 | draws the open row's edge over what the page lays over it | `current/a-heading-that-stays-lies-over-the-open-row` | `overSeenWhole` |
-
-The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
-`record-list/current/<name>`.
 | shows an element with a link where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
 | drops the words of an element whose link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `text` |
 | does not say that the link beside an element is refused | `an-element-that-gets-a-link-later-is-kept-out` | `saysRefused` |
@@ -1213,8 +1210,8 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 | looks for a link only at the element itself | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
 | does not look again into an element that was changed | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
 | keeps an element without a link out where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `readings` |
-| leaves the place of a hidden title blank | `only-a-hidden-title-takes-the-row-tone` | `nowhere` |
-| leaves the place of a hidden title blank | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
+| shows a hidden title | `only-a-hidden-title-takes-the-row-tone` | `nowhere` |
+| shows a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
 | keeps the tone of a row with a hidden title | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
 | keeps the tone of a row with a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` `nowhere` |
 | says the tone of a hidden title to assistive technology | `only-a-hidden-title-takes-the-row-tone` | `toneSaid` `nowhere` |
@@ -1227,6 +1224,9 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 | drops the tone of state words beside a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | keeps a hidden title's tone beside any words of the page | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
+
+The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
+`record-list/current/<name>`.
 
 ## Not graded
 

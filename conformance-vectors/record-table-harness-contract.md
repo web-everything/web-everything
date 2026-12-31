@@ -348,8 +348,6 @@ pass every case for which it has no line.
 | stops the press on a link | `element/the-first-columns-element-names-the-row` | `linkTargets` |
 | opens another address after the right one | `element/the-first-columns-element-names-the-row` | `linkTargets` |
 | opens a link to another site as it draws and stops its press | `links/another-origin-is-shown` | `linkTargets` |
-
-The case names are short for `record-table/<name>`.
 | lets the record with the focus move away | `redraw/records-that-come-and-go-above-and-below-at-once` | `rowStays` |
 | lets the record with the focus move away | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `rowStays` |
 | keeps the place only when records come | `redraw/records-that-come-and-go-above-and-below-at-once` | `rowStays` |
@@ -411,6 +409,10 @@ The case names are short for `record-table/<name>`.
 | draws the shape of the tone of a hidden value | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellLooksToned` |
 | keeps the tone of a hidden value in a tooltip | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `nowhere` |
 | takes the tone from every cell of a row with a hidden name | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` |
+| draws no row for a record that comes later | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `text` |
+| keeps the row of a record that has gone | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `nowhere` |
+
+The case names are short for `record-table/<name>`.
 
 ## Not graded
 

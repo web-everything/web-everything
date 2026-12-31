@@ -926,7 +926,10 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
   const lifted = onTop && is('lifts the open row above what the page lays over it');
   const otherWarnings = warned || all.some((one) => one.warned);
   const tones = rows.map((one) => rowTone(one, fault));
-  const toneWritten = JSON.stringify([tones, rows.map((one, n) => (all[n]?.hidden ? '' : one.attributes.title ?? ''))]);
+  // A hidden title is written nowhere, also where a part leaves its place blank.
+  const titleWritten = (one: RowGiven) => !hides(one.properties?.absence, is('hides a title only where the reason is the word hidden'))
+    || is('shows a hidden title');
+  const toneWritten = JSON.stringify([tones, rows.map((one) => (titleWritten(one) ? one.attributes.title ?? '' : ''))]);
   return {
     tonesMarked: tones.map((one) => one.marked),
     toneSaid: tones.map((one) => one.said),
