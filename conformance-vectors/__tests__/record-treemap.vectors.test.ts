@@ -30,7 +30,7 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record treemap on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTreemapSuite)).not.toThrow();
-    expect(cases).toHaveLength(109);
+    expect(cases).toHaveLength(110);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {

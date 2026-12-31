@@ -43,7 +43,9 @@ After every step, and after `render`, the driver waits until the part is drawn a
   thing that is not seen is still tried, and then nothing happens.
 - `focusOn`: the reader moves the focus to the head or entry `on`, without pressing it.
 - `key`: press that key once where the focus is: `Enter`, `Space` or `Escape`.
-- `tabThrough`: the reader puts the focus before the part and presses `Tab` until it is after the part.
+- `tabThrough`: the reader puts the focus before the part and presses `Tab` until it is after the part. It also ends
+  after 50 presses, or when something has the focus for the second time; `reached` then holds what was met, with `stuck`
+  at the end.
 - `mark`: the driver keeps hold of the elements that draw the heads and entries now.
 - `read`: note now, for `readings`, the keys named in `of`.
 
@@ -63,7 +65,7 @@ row says more. Lists stand in the order drawn.
 | `landmark` | the accessible name of the navigation landmark of the part; empty: a landmark with no name; `null`: no landmark |
 | `landmarkCount` | how many navigation landmarks the part is told as, or holds |
 | `warned` | whether the developer has been given a warning about a navigation of the case since it was built |
-| `inWarnings` | the addresses of the case's links, and the user names and passwords in them as they stand in the address, that some warning holds |
+| `inWarnings` | the addresses of the case's links, and the user names and passwords in them, both as they stand in the address and decoded (each `%20` a blank, and so on), that some warning holds |
 | `shown` | the names of the heads and entries that are seen, in the order seen |
 | `told` | the names of the heads and entries that assistive technology is given, in order |
 | `linked` | for each entry that is seen and is a link, its name to the full address that following it would use |
@@ -84,11 +86,11 @@ row says more. Lists stand in the order drawn.
 | `cancelledBefore` | the names of the entries of the clicks that were already cancelled when the page's handler got them |
 | `followed` | each link that was followed, in order: its name, with ` in a new tab` after it when it opened in one |
 | `focused` | what has the focus: the name of a head or entry, `before`, `after`, or `null` for nothing |
-| `reached` | the names of what took the focus in the last `tabThrough`, in order, between before and after |
+| `reached` | the names of what took the focus in the last `tabThrough`, in order, between before and after; `stuck` last when it did not get to after |
 | `keysLeft` | for each `Escape` pressed, in order, whether the part left it to the browser: it neither cancelled it nor acted on it |
 | `pageHeard` | the keys that reached the page's listener of `around`, in order |
 | `outerOpen` | whether the thing that the part stands in is still open |
-| `stillThere` | the names, in the expected order, of the heads and entries shown now and drawn by the very same element that drew the same thing at the last `mark` (a head: of the same section; an entry: of the same section, words and address) |
+| `stillThere` | the names, in the order seen now, of all the heads and entries shown now and drawn by the very same element that drew the same thing at the last `mark` (a head: of the same section; an entry: of the same section, words and address) |
 | `second` | `expanded` and `shown` of the second navigation |
 | `sideways` | whether the page can be scrolled sideways |
 | `inPlace` | whether everything that the part draws is within the left and right edges of the place that the page gives it |
@@ -143,12 +145,11 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws the sections in reverse order | `the-present-page-moves-into-a-section` | `expanded` |
 | draws the sections in reverse order | `the-present-page-moves-into-a-section-the-reader-closed` | `expanded` |
 | draws the sections in reverse order | `sections-in-a-new-order` | `expanded` `shown` |
-| draws the sections in reverse order | `a-new-section-between-two` | `shown` |
-| draws the sections in reverse order | `the-same-sections-set-again` | `shown` |
-| draws the sections in reverse order | `one-link-of-two-reworded` | `shown` |
+| draws the sections in reverse order | `a-new-section-between-two` | `shown` `stillThere` |
+| draws the sections in reverse order | `the-same-sections-set-again` | `shown` `stillThere` |
+| draws the sections in reverse order | `one-link-of-two-reworded` | `shown` `stillThere` |
 | draws the sections in reverse order | `a-focused-link-goes` | `shown` |
 | draws the sections in reverse order | `a-focused-link-goes-from-a-section-without-a-head` | `shown` `focused` |
-| draws the sections in reverse order | `a-focused-link-is-refused` | `linked` |
 | draws the sections in reverse order | `focus-stays-on-a-head` | `shown` |
 | draws the sections in reverse order | `the-focused-head-goes` | `shown` `focused` |
 | draws the sections in reverse order | `the-section-of-the-focused-link-goes` | `shown` `focused` |
@@ -276,9 +277,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | starts a section without open as open | `a-closed-head-says-that-the-page-is-inside` | `expanded` |
 | starts a section without open as open | `open-counts-only-at-the-start` | `expanded` `shown` |
 | starts a section without open as open | `sections-in-a-new-order` | `expanded` `shown` `events` |
-| starts a section without open as open | `a-new-section-between-two` | `shown` `expanded` |
-| starts a section without open as open | `the-same-sections-set-again` | `shown` `expanded` |
-| starts a section without open as open | `one-link-of-two-reworded` | `shown` |
+| starts a section without open as open | `a-new-section-between-two` | `shown` `expanded` `stillThere` |
+| starts a section without open as open | `the-same-sections-set-again` | `shown` `expanded` `stillThere` |
+| starts a section without open as open | `one-link-of-two-reworded` | `shown` `stillThere` |
 | starts a section without open as open | `focus-stays-on-a-head` | `shown` |
 | starts a section without open as open | `the-focused-head-goes` | `shown` |
 | starts a section without open as open | `large-enough-to-press` | `shown` |
@@ -310,9 +311,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | does not take open | `the-present-page-moves-into-a-section-the-reader-closed` | `readings` `events` |
 | does not take open | `closed-by-the-reader-and-the-page-says-open` | `expanded` `shown` `events` |
 | does not take open | `sections-in-a-new-order` | `expanded` `shown` |
-| does not take open | `a-new-section-between-two` | `shown` `expanded` |
-| does not take open | `the-same-sections-set-again` | `shown` `expanded` |
-| does not take open | `one-link-of-two-reworded` | `shown` |
+| does not take open | `a-new-section-between-two` | `shown` `expanded` `stillThere` |
+| does not take open | `the-same-sections-set-again` | `shown` `expanded` `stillThere` |
+| does not take open | `one-link-of-two-reworded` | `shown` `stillThere` |
 | does not take open | `focus-stays-on-its-link` | `shown` `focused` |
 | does not take open | `focus-follows-the-address` | `focused` |
 | does not take open | `focus-follows-the-words-when-the-address-changes` | `linked` `focused` |
@@ -541,9 +542,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | keeps the links of a closed section in sight | `closed-by-the-reader-and-the-page-says-open` | `shown` |
 | keeps the links of a closed section in sight | `open-counts-only-at-the-start` | `shown` |
 | keeps the links of a closed section in sight | `sections-in-a-new-order` | `shown` |
-| keeps the links of a closed section in sight | `a-new-section-between-two` | `shown` |
-| keeps the links of a closed section in sight | `the-same-sections-set-again` | `shown` |
-| keeps the links of a closed section in sight | `one-link-of-two-reworded` | `shown` |
+| keeps the links of a closed section in sight | `a-new-section-between-two` | `shown` `stillThere` |
+| keeps the links of a closed section in sight | `the-same-sections-set-again` | `shown` `stillThere` |
+| keeps the links of a closed section in sight | `one-link-of-two-reworded` | `shown` `stillThere` |
 | keeps the links of a closed section in sight | `focus-stays-on-a-head` | `shown` |
 | keeps the links of a closed section in sight | `the-focused-head-goes` | `shown` |
 | keeps the links of a closed section in sight | `large-enough-to-press` | `shown` |
@@ -668,7 +669,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | does not follow sections set anew | `open-counts-only-at-the-start` | `headWords` |
 | does not follow sections set anew | `sections-in-a-new-order` | `expanded` `shown` |
 | does not follow sections set anew | `a-new-section-between-two` | `shown` |
-| does not follow sections set anew | `one-link-of-two-reworded` | `shown` |
+| does not follow sections set anew | `one-link-of-two-reworded` | `shown` `stillThere` |
 | does not follow sections set anew | `focus-stays-on-its-link` | `shown` |
 | does not follow sections set anew | `focus-follows-the-address` | `focused` |
 | does not follow sections set anew | `focus-follows-the-words-when-the-address-changes` | `linked` `focused` |
@@ -801,6 +802,14 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | keeps the links of a section that a key closed | `space-closes-a-section` | `shown` `told` `reached` |
 | skips the heads with Tab | `enter-closes-a-section` | `reached` |
 | skips the heads with Tab | `space-closes-a-section` | `reached` |
+| holds the focus when Tab is pressed | `a-section-without-a-head` | `reached` |
+| holds the focus when Tab is pressed | `an-address-with-a-script-scheme` | `reached` |
+| holds the focus when Tab is pressed | `a-link-without-an-address` | `reached` |
+| holds the focus when Tab is pressed | `a-press-closes-a-section` | `reached` |
+| holds the focus when Tab is pressed | `enter-closes-a-section` | `reached` |
+| holds the focus when Tab is pressed | `space-closes-a-section` | `reached` |
+| holds the focus when Tab is pressed | `links-of-a-closed-section` | `reached` |
+| writes the decoded password into the warning | `an-address-with-a-password` | `inWarnings` |
 
 ## Running them against an implementation
 

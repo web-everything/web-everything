@@ -62,6 +62,7 @@ export const samples = [
   'leaves the mark of the present page where it was',
   'leaves a closed section shut when the present page comes from nowhere', 'takes open only at the first drawing',
   'knows a head by its words', 'keeps the first name when the label changes', 'cuts a long note off',
+  'holds the focus when Tab is pressed', 'writes the decoded password into the warning',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -140,6 +141,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (url.password && !is('links an address with a password')) refused = true;
     if (relative && is('refuses a relative address')) refused = true;
     if (!refused) return url.href;
+    if (url.password && is('writes the decoded password into the warning')) warn(`refused ${decodeURIComponent(url.password)}`);
     if (!is('does not warn about a refused address')) {
       const login = `${url.username}:${url.password}`;
       if (is('writes the refused address into the warning')) warn(`refused address ${link.href}`);
@@ -478,7 +480,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'inWarnings': {
         const secrets = addresses.flatMap((href) => {
           const url = new URL(href, page);
-          return [href, url.username, url.password].filter(Boolean);
+          const login = [url.username, url.password];
+          return [...new Set([href, ...login, ...login.map((part_) => decodeURIComponent(part_))])].filter(Boolean);
         });
         return secrets.filter((secret) => warnings.some((words) => words.includes(secret)));
       }
@@ -522,12 +525,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'keysLeft': return [...keysLeft];
       case 'pageHeard': return [...pageHeard];
       case 'outerOpen': return outerOpen;
-      case 'stillThere': return (vector.expect as Record<string, string[]>)[key].filter((entry) => {
-        const head = headedBlocks(part).find((b) => `head:${b.id}` === entry);
-        if (head) return marked.get(entry) === head.element;
-        const item = drawn.blocks.flatMap((b) => b.items).find((i) => i.name === entry);
-        return item !== undefined && marked.get(item.thing) === item.element;
-      });
+      case 'stillThere': return drawn.blocks.flatMap((block) => [
+        ...(block.headed && marked.get(`head:${block.id}`) === block.element ? [block.headName] : []),
+        ...(linksSeen(block) ? kept(block).filter((i) => marked.get(i.thing) === i.element).map((i) => i.name) : []),
+      ]);
       case 'second': return stateOfPart(parts[1]);
       case 'sideways': return longWords().length > 0 && is('lets a long word push the page sideways');
       case 'inPlace': return !(longWords().length > 0 && is('lets a long word leave its place'));
@@ -577,10 +578,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         break;
       }
       case 'key': pressKey(step.key!); break;
-      case 'tabThrough':
-        reached = tabStops(part).map((s) => s.name);
-        focused = 'after';
+      case 'tabThrough': {
+        const stops = tabStops(part);
+        reached = stops.map((s) => s.name);
+        if (is('holds the focus when Tab is pressed') && stops.length) {
+          reached = [...reached, 'stuck'];
+          focused = focusOfStop(stops[0]);
+        } else focused = 'after';
         break;
+      }
       case 'mark': {
         marked = new Map();
         part.drawn.blocks.forEach((b) => {

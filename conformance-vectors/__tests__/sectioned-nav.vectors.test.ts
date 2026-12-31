@@ -9,7 +9,11 @@ import { runVector, samples, type Sample } from './sectioned-nav.fixture.js';
 
 const short = (id: string) => id.replace('sectioned-nav/sections/', '');
 const cases = sectionedNavSuite.vectors;
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** A value written out with the keys of each object sorted: the order of keys says nothing. */
+const written = (value: unknown) => JSON.stringify(value, (_, one: unknown) => (
+  one !== null && typeof one === 'object' && !Array.isArray(one)
+    ? Object.fromEntries(Object.entries(one).sort(([a], [b]) => (a < b ? -1 : 1))) : one));
+const same = (a: unknown, b: unknown) => written(a) === written(b);
 
 /** The keys of the case that do not come out as expected. */
 function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
@@ -58,7 +62,7 @@ describe('the sectioned navigation on the model', () => {
   });
 
   it('no two samples give the same result everywhere', () => {
-    const results = samples.map((words) => JSON.stringify(cases.map((v) => runVector(v, words))));
+    const results = samples.map((words) => written(cases.map((v) => runVector(v, words))));
     expect(new Set(results).size).toBe(samples.length);
   });
 

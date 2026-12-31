@@ -44,6 +44,8 @@ of a case sets `suggestions` only at `render` and at `offer`: it never answers a
   stand in the field as unfinished. A following `key` is pressed while composing; `Enter` then ends the composing, as the
   platform does.
 - `offer`: the page sets the property `suggestions` to those suggestions.
+- `offerAgain`: the page sets the property `suggestions` once more to the very list that it set last, at `render` or at
+  `offer`: the same object, not a copy of it. Where a platform knows no such sameness, it sets the same suggestions.
 - `set`: the page sets `value` to that text.
 - `change`: the page changes those settings; `null` takes one away.
 - `point`: the pointer moves over the suggestion with the words `on`, without pressing.
@@ -110,7 +112,7 @@ the key holds.
 | `outerOpen` | whether the thing that the field stands in is still open |
 | `escapes` | how many presses of `Escape` reached what stands around the field |
 | `moreThanColour` | whether a suggestion has the mark and is still told apart by sight from the others when colours are taken away |
-| `smallTargets` | the words of the suggestions, and `field` for the input, whose area that takes a press is smaller than 24 by 24 CSS pixels (or the platform's own unit) |
+| `smallTargets` | the words of the suggestions, and `field` for the input, whose area that takes a press is smaller than 24 by 24 CSS pixels (or the platform's own unit) and that no exception of WCAG 2.5.8 allows |
 | `sideways` | whether the page can be scrolled sideways |
 | `cutOff` | the words (suggestion, note, group or status) that are not seen whole |
 | `faint` | the words seen in the field, under it or in the list whose contrast with what is behind them is below the one that WCAG 2.2 AA asks |
@@ -237,6 +239,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | filters the suggestions by the text | `count-once-across-answers` | `announced` |
 | filters the suggestions by the text | `count-said-at-each-pause` | `announced` |
 | filters the suggestions by the text | `typing-opens-again-after-picking` | `shown` `expanded` |
+| filters the suggestions by the text | `the-same-list-set-again-ends-the-waiting` | `picked` `formSends` |
 | sorts the suggestions | `order-kept-and-nothing-filtered` | `list` |
 | sorts the suggestions | `groups-in-one-piece` | `list` |
 | sorts the suggestions | `group-in-two-pieces` | `list` |
@@ -472,6 +475,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | marks the first at once always | `none-marked-in-a-closed-list` | `readings` |
 | marks the first at once always | `home-and-end-with-one-marked` | `readings` `marked` `seenMarked` |
 | marks the first at once always | `marked-that-moves-is-brought-into-sight` | `marked` `seenMarked` |
+| marks the first at once always | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | never marks at once | `enter-while-composing` | `readings` |
 | never marks at once | `arrow-while-composing` | `readings` `marked` `seenMarked` |
 | never marks at once | `mark-first-marks-at-once` | `marked` `seenMarked` |
@@ -515,6 +519,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | ignores the arrow down | `marked-stays-with-mark-first` | `marked` `seenMarked` |
 | ignores the arrow down | `marked-turns-off-with-mark-first` | `readings` |
 | ignores the arrow down | `marked-that-moves-is-brought-into-sight` | `marked` `seenMarked` `markedInSight` |
+| ignores the arrow down | `the-same-list-set-again-ends-the-waiting` | `picked` `formSends` |
 | ignores the arrow up | `arrow-up-opens-again` | `shown` `expanded` |
 | ignores the arrow up | `arrow-up-goes-back` | `marked` `seenMarked` |
 | ignores the arrow up | `arrow-up-from-none-marks-the-last` | `marked` `seenMarked` |
@@ -577,9 +582,11 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | moves the focus into the list | `marked-that-moves-is-brought-into-sight` | `marked` `seenMarked` `markedInSight` |
 | moves the focus into the list | `marked-in-sight-going-up` | `marked` `seenMarked` `markedInSight` |
 | moves the focus into the list | `colours-come-from-named-values` | `shown` `expanded` |
+| moves the focus into the list | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | sends the form at a pick by Enter | `enter-picks-the-marked-one` | `formSends` |
 | sends the form at a pick by Enter | `mark-first-enter-picks` | `formSends` |
 | sends the form at a pick by Enter | `same-ones-end-the-waiting` | `formSends` |
+| sends the form at a pick by Enter | `the-same-list-set-again-ends-the-waiting` | `formSends` |
 | keeps Enter though none is marked | `required-empty-is-not-sent` | `readings` |
 | keeps Enter though none is marked | `enter-with-none-marked-sends` | `formSends` |
 | keeps Enter though none is marked | `pointer-over-marks-nothing` | `formSends` |
@@ -636,6 +643,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends the form at Enter while waiting with mark-first | `mark-first-enter-before-the-answer` | `formSends` |
 | sends the form at Enter while waiting with mark-first | `erasing-waits-too` | `formSends` |
 | marks with an arrow while waiting | `arrows-while-waiting` | `readings` `marked` `seenMarked` |
+| marks with an arrow while waiting | `the-same-list-set-again-ends-the-waiting` | `readings` |
 | does not wait after erasing | `erasing-waits-too` | `formSends` |
 | still waits when the same ones are set | `enter-while-composing` | `readings` |
 | still waits when the same ones are set | `arrow-while-composing` | `readings` `marked` `seenMarked` |
@@ -644,6 +652,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | still waits when the same ones are set | `after-typing-the-list-is-at-its-top` | `inSight` |
 | still waits when the same ones are set | `arrow-up-while-composing` | `readings` `marked` `seenMarked` |
 | still waits when the same ones are set | `an-empty-answer-ends-the-waiting` | `formSends` |
+| still waits when the same ones are set | `the-same-list-set-again-ends-the-waiting` | `picked` `formSends` |
 | does not mark the first at the answer | `enter-while-composing` | `readings` |
 | does not mark the first at the answer | `arrow-while-composing` | `readings` `marked` `seenMarked` |
 | does not mark the first at the answer | `mark-first-answer-marks-again` | `readings` `picked` |
@@ -660,6 +669,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | puts the id into the field | `picking-by-press` | `picked` `inField` `value` `sent` |
 | puts the id into the field | `change-after-picking-and-typing-on` | `inField` |
 | puts the id into the field | `no-change-when-picking-brings-the-text-back` | `inField` `events` |
+| puts the id into the field | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | sends no pick event | `enter-picks-the-marked-one` | `picked` |
 | sends no pick event | `pointer-over-another-keeps-the-mark` | `picked` |
 | sends no pick event | `press-keeps-the-focus` | `picked` |
@@ -673,6 +683,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends no pick event | `change-on-leaving-after-picking` | `readings` `events` |
 | sends no pick event | `change-after-picking-and-typing-on` | `events` |
 | sends no pick event | `no-change-when-picking-brings-the-text-back` | `events` |
+| sends no pick event | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | sends the pick event twice | `enter-picks-the-marked-one` | `picked` |
 | sends the pick event twice | `pointer-over-another-keeps-the-mark` | `picked` |
 | sends the pick event twice | `press-keeps-the-focus` | `picked` |
@@ -686,6 +697,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends the pick event twice | `change-on-leaving-after-picking` | `readings` `events` |
 | sends the pick event twice | `change-after-picking-and-typing-on` | `events` |
 | sends the pick event twice | `no-change-when-picking-brings-the-text-back` | `events` |
+| sends the pick event twice | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | leaves the id out of the pick | `enter-picks-the-marked-one` | `picked` |
 | leaves the id out of the pick | `pointer-over-another-keeps-the-mark` | `picked` |
 | leaves the id out of the pick | `press-keeps-the-focus` | `picked` |
@@ -695,6 +707,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | leaves the id out of the pick | `press-on-an-old-one-counts` | `picked` |
 | leaves the id out of the pick | `picking-by-enter` | `picked` |
 | leaves the id out of the pick | `picking-by-press` | `picked` |
+| leaves the id out of the pick | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | leaves the label out of the pick | `enter-picks-the-marked-one` | `picked` |
 | leaves the label out of the pick | `pointer-over-another-keeps-the-mark` | `picked` |
 | leaves the label out of the pick | `press-keeps-the-focus` | `picked` |
@@ -704,6 +717,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | leaves the label out of the pick | `press-on-an-old-one-counts` | `picked` |
 | leaves the label out of the pick | `picking-by-enter` | `picked` |
 | leaves the label out of the pick | `picking-by-press` | `picked` |
+| leaves the label out of the pick | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | sends the pick before the text is in the field | `enter-picks-the-marked-one` | `picked` |
 | sends the pick before the text is in the field | `pointer-over-another-keeps-the-mark` | `picked` |
 | sends the pick before the text is in the field | `press-keeps-the-focus` | `picked` |
@@ -713,6 +727,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends the pick before the text is in the field | `press-on-an-old-one-counts` | `picked` |
 | sends the pick before the text is in the field | `picking-by-enter` | `picked` |
 | sends the pick before the text is in the field | `picking-by-press` | `picked` |
+| sends the pick before the text is in the field | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | sends a pick that does not bubble | `enter-picks-the-marked-one` | `picked` |
 | sends a pick that does not bubble | `pointer-over-another-keeps-the-mark` | `picked` |
 | sends a pick that does not bubble | `press-keeps-the-focus` | `picked` |
@@ -722,6 +737,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends a pick that does not bubble | `press-on-an-old-one-counts` | `picked` |
 | sends a pick that does not bubble | `picking-by-enter` | `picked` |
 | sends a pick that does not bubble | `picking-by-press` | `picked` |
+| sends a pick that does not bubble | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | sends a pick that can be cancelled | `enter-picks-the-marked-one` | `picked` |
 | sends a pick that can be cancelled | `pointer-over-another-keeps-the-mark` | `picked` |
 | sends a pick that can be cancelled | `press-keeps-the-focus` | `picked` |
@@ -731,6 +747,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | sends a pick that can be cancelled | `press-on-an-old-one-counts` | `picked` |
 | sends a pick that can be cancelled | `picking-by-enter` | `picked` |
 | sends a pick that can be cancelled | `picking-by-press` | `picked` |
+| sends a pick that can be cancelled | `the-same-list-set-again-ends-the-waiting` | `picked` |
 | sends input at a pick | `picking-by-enter` | `events` |
 | sends input at a pick | `picking-by-press` | `events` |
 | sends input at a pick | `picking-sends-no-input` | `events` |
@@ -865,6 +882,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | keeps the old suggestions | `marked-that-moves-is-brought-into-sight` | `marked` `seenMarked` `markedInSight` |
 | keeps the old suggestions | `marked-in-sight-going-up` | `marked` `seenMarked` `markedInSight` |
 | keeps the old suggestions | `colours-come-from-named-values` | `shown` `expanded` |
+| keeps the old suggestions | `the-same-list-set-again-ends-the-waiting` | `picked` `formSends` |
 | does not tell that there is a list | `says-that-it-has-a-list` | `readings` `hasList` |
 | does not tell that there is a list | `status-with-no-suggestions` | `hasList` |
 | does not tell which is marked | `arrow-down-marks-the-first` | `marked` |
@@ -1047,6 +1065,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws the help in a colour of its own | `colours-come-from-named-values` | `ownColours` |
 | draws the status in a colour of its own | `colours-come-from-named-values` | `ownColours` |
 | draws the list on a colour of its own | `colours-come-from-named-values` | `ownColours` |
+| still waits when the very same list is set | `the-same-list-set-again-ends-the-waiting` | `picked` `formSends` |
 
 ## Rules, their cases and what is not graded
 
@@ -1064,7 +1083,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | AC-2 | `order-kept-and-nothing-filtered` `a-note` `groups-in-one-piece` `group-in-two-pieces` `one-that-is-off` `two-with-one-id` `markup-stays-words` `markup-in-the-words-around-the-field` | a `note` or `group` that is an empty text |
 | AC-3 | `opens-with-the-focus` `opens-when-the-page-moves-the-focus` `suggestions-come-while-in-the-field` `suggestions-come-while-elsewhere` `no-suggestions-no-box` `suggestions-taken-away` `typing-opens-again` `arrow-down-opens-again` `arrow-up-opens-again` `picking-closes` `picked-stays-closed-when-set-anew` `escape-closes` `escaped-stays-closed-when-set-anew` `leaving-closes` `left-stays-closed-when-set-anew` `first-escape-keeps-the-text` `first-escape-in-a-search-field` `first-escape-inside-a-dialog` `second-escape-closes-the-dialog` `second-escape-reaches-the-page` `escape-without-a-list-reaches-the-page` `no-box-after-typing-or-an-arrow` `picked-by-enter-stays-closed-when-set-anew` `typing-opens-again-after-picking` `coming-back-opens-again` | |
 | AC-4 | `none-marked-at-the-start` `arrow-down-marks-the-first` `arrow-down-goes-on` `arrow-up-goes-back` `arrow-up-from-none-marks-the-last` `arrow-down-over-the-end` `arrow-up-over-the-start` `arrow-down-passes-one-that-is-off` `arrow-up-passes-one-that-is-off` `enter-picks-the-marked-one` `enter-with-none-marked-sends` `enter-after-escape-sends` `left-and-home-move-in-the-text` `right-and-end-move-in-the-text` `tab-picks-nothing` `enter-while-composing` `arrow-while-composing` `enter-while-composing-does-not-send` `pointer-over-marks-nothing` `pointer-over-another-keeps-the-mark` `press-keeps-the-focus` `press-on-one-that-is-off` `finger-scroll-picks-nothing` `mark-first-marks-at-once` `mark-first-passes-one-that-is-off` `mark-first-enter-picks` `arrow-down-over-the-end-past-one-that-is-off` `arrow-up-over-the-start-past-one-that-is-off` `none-marked-in-a-closed-list` `home-and-end-with-one-marked` `arrow-up-while-composing` `mark-first-marks-suggestions-that-come` | which one is marked right after an arrow opens a closed list; keys held with a modifier |
-| AC-5 | `enter-before-the-answer` `mark-first-enter-before-the-answer` `arrows-while-waiting` `erasing-waits-too` `same-ones-end-the-waiting` `mark-first-answer-marks-again` `press-on-an-old-one-counts` `an-empty-answer-ends-the-waiting` | |
+| AC-5 | `enter-before-the-answer` `mark-first-enter-before-the-answer` `arrows-while-waiting` `erasing-waits-too` `same-ones-end-the-waiting` `the-same-list-set-again-ends-the-waiting` `mark-first-answer-marks-again` `press-on-an-old-one-counts` `an-empty-answer-ends-the-waiting` | |
 | AC-6 | `picking-by-enter` `picking-by-press` `picking-sends-no-input` `change-on-leaving-after-picking` `change-after-picking-and-typing-on` `no-change-when-the-text-is-back` `no-change-when-picking-brings-the-text-back` `one-change-over-two-visits` | whether leaving sends `change` after a text that only the page has set |
 | AC-7 | `marked-stays-at-another-place` `marked-gone` `marked-gone-with-mark-first` `marked-turns-off` `list-stays-where-it-was-scrolled` `after-typing-the-list-is-at-its-top` `marked-stays-with-mark-first` `marked-turns-off-with-mark-first` `marked-that-moves-is-brought-into-sight` | |
 | AC-8 | `says-that-it-has-a-list` `marked-told-with-note-and-group` `count-said-after-a-pause` `count-of-one` `count-once-across-answers` `status-seen-and-said-instead-of-the-count` `status-with-no-suggestions` `count-said-at-each-pause` `status-changed-and-then-taken-away` | the field's own words for the count; when the count is said without typing; what is said for no suggestions without `status` |

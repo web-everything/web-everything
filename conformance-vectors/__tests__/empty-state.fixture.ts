@@ -31,6 +31,11 @@ export const samples = [
   'draws no heading for a label that comes later', 'always draws level 3', 'takes any heading level',
   'cuts the heading level to a whole number', 'keeps the first heading level', 'makes an id from the label',
   'draws one heading for two parts with one label', 'draws a button of its own',
+  // EP-4: a reference instead of a label
+  'does not read a reference', 'takes any reference for words', 'takes an element without words for one',
+  'reads only the first id of a reference', 'looks for a reference in the document only',
+  'looks for a reference in every tree', 'reads a reference only once', 'draws a heading from a reference',
+  'lets a reference stand before the label', 'keeps the heading where a reference stands in for the label',
   // EP-2: the reason
   'takes an unknown reason for none', 'takes an empty reason for none', 'takes a missing reason for none',
   'does not tell of a reason it cannot read', 'tells of a bad reason at every drawing',
@@ -67,8 +72,10 @@ export type Sample = (typeof samples)[number];
 type Attributes = Record<string, string | null>;
 type Thing = { kind: string; id?: string; words: string };
 type Spec = { id: string; attributes: Attributes; content?: Thing[] };
+type Other = { id: string; words: string; in?: 'document' };
 type Step = {
-  do: string; parts?: Spec[]; lang?: string; room?: string; script?: string; on?: string; attributes?: Attributes;
+  do: string; others?: Other[]; other?: Other; tree?: 'shadow';
+  parts?: Spec[]; lang?: string; room?: string; script?: string; on?: string; attributes?: Attributes;
   steps?: Step[]; property?: string; to?: string | number | null; of?: string[]; thing?: Thing;
 };
 type Piece = { own: string } | { page: string } | { child: string };
@@ -83,6 +90,7 @@ type Part = {
   firstWords: Map<string, string>; kept: Map<string, string>; keptLabel?: string; oldWords?: string;
   noLabelAtFirst?: boolean; firstTone?: string; hadWarning: boolean;
   toldReason: boolean; toldLabel: boolean;
+  firstReference?: string | null;
 };
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
@@ -97,11 +105,32 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let scripted = true;
   let narrow = false;
   let focused: string | null = null;
+  const others: Other[] = [];
+  let shadow = false;
 
   const value = (p: Part, name: string): string | undefined => {
     const given = p.attributes[name];
     return typeof given === 'string' ? given : undefined;
   };
+
+  /** The words that `aria-labelledby` leads to, or `null`. */
+  const referred = (p: Part): string | null => {
+    const reference = value(p, 'aria-labelledby');
+    if (reference === undefined || is('does not read a reference')) return null;
+    if (is('takes any reference for words')) return reference;
+    let ids = reference.split(' ').filter(Boolean);
+    if (is('reads only the first id of a reference')) ids = ids.slice(0, 1);
+    const own = others.filter((o) => !shadow || o.in !== 'document');
+    const outside = shadow ? others.filter((o) => o.in === 'document') : [];
+    const where = is('looks for a reference in the document only') ? (shadow ? outside : own)
+      : is('looks for a reference in every tree') ? [...own, ...outside] : own;
+    const found = ids.flatMap((id) => where.find((o) => o.id === id) ?? []);
+    if (is('takes an element without words for one') && found.length) return found.map((o) => o.words.trim()).join(' ').trim();
+    const words = found.map((o) => o.words.trim()).filter(Boolean).join(' ');
+    return words === '' ? null : words;
+  };
+  const referenceOf = (p: Part): string | null => (
+    is('reads a reference only once') && p.firstReference !== undefined ? p.firstReference : referred(p));
 
   /** The reason that counts, and whether it is one that the part can read. */
   const reasonOf = (p: Part): { reason: string; bad: boolean; given: string | undefined } => {
@@ -183,6 +212,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const headingOf = (p: Part): Heading => {
     if (!p.drawn || is('draws no heading') || is('draws nothing of its own')) return null;
     let words = labelOf(p);
+    if (is('draws a heading from a reference')) words ??= referenceOf(p) ?? undefined;
+    if (is('lets a reference stand before the label')) words = referenceOf(p) ?? words;
+    if (is('keeps the heading where a reference stands in for the label') && referenceOf(p) !== null) words ??= p.keptLabel;
     if (is('draws no heading for a label that comes later') && p.noLabelAtFirst) words = undefined;
     if (words === undefined) return is('draws an empty heading without a label') ? { level: 3, words: '' } : null;
     if (is('draws one heading for two parts with one label')
@@ -271,7 +303,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       warnings.push({ part: p.id, setting: 'reason' });
       p.toldReason = true;
     }
-    if (labelOf(p) === undefined && !p.toldLabel && !is('does not tell of a missing label')) {
+    const referring = referenceOf(p) !== null;
+    if (p.firstReference === undefined) p.firstReference = referred(p);
+    if (labelOf(p) === undefined && !referring && !p.toldLabel && !is('does not tell of a missing label')) {
       warnings.push({ part: p.id, setting: 'label' });
       p.toldLabel = true;
     }
@@ -361,6 +395,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       lang = s.lang ?? 'en';
       scripted = s.script !== 'not run';
       narrow = s.room === 'narrow';
+      shadow = s.tree === 'shadow';
+      others.push(...(s.others ?? []));
       for (const spec of s.parts!) {
         const p: Part = {
           id: spec.id, attributes: { ...spec.attributes },
@@ -372,6 +408,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         parts.push(p);
       }
       early();
+    } else if (s.do === 'put') {
+      others.push(s.other!);
     } else if (s.do === 'change') {
       const p = find(s.on);
       if (p) assign(p, Object.entries(s.attributes!));

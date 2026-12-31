@@ -4,11 +4,17 @@
   "status": "draft",
   "type": "Component",
   "summary": "A named list that says which sign in the picture beside it means what, for a picture that has no key of its own. No two entries differ by colour alone, and a missing figure is not a zero. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/color-key/index.ts",
+  "exports": [
+    "ColorKeyElement",
+    "registerColorKey"
+  ],
   "tagName": "we-color-key",
   "relatedProject": "webblocks",
   "dependsOn": [],
   "attributes": [
-    { "name": "label", "type": "string", "description": "The name of the list. Required." }
+    { "name": "label", "type": "string", "description": "The name of the list. Required unless aria-labelledby names an element with words." },
+    { "name": "aria-labelledby", "type": "string", "description": "Without label, the ids of elements in the part's own tree whose words are the name." }
   ],
   "properties": [
     { "name": "labels", "type": "readonly (string | null)[]", "description": "The words of each entry, in the order shown. There is one entry per label." },
@@ -21,7 +27,8 @@
     { "name": "labelAbsences", "type": "readonly unknown[]", "description": "Why a label is missing." },
     { "name": "coverage", "type": "readonly unknown[]", "description": "The used, of and missing counts of a figure." },
     { "name": "links", "type": "readonly unknown[]", "description": "Optional. Where the words of an entry lead." },
-    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
+    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." },
+    { "name": "signs", "type": "readonly (string | null)[]", "description": "Optional. A sign of the page's own for an entry of fill or band: one or two characters." }
   ],
   "webStandards": {
     "useOfColor": {

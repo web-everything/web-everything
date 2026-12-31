@@ -110,6 +110,7 @@ export const samples = [
   'gives the origin of a linked box only on hover and focus',
   'gives the warning of a linked box only on hover and focus', 'gives a link only the name of its record',
   'gives a link the whole text as its name where not all words fit',
+  'gives a link the whole text as its name where only some words fit',
   'gives a hidden amount in the text on hover and focus',
   'reads the text on hover as markup',
   'reads the text on focus as markup',
@@ -149,7 +150,7 @@ export function runVector(
   let width = first.width ?? 800;
   const windowWidth = first.window ?? width;
   /** How much of the words of a record's box there is room for. */
-  const fit = (r: number) => first.fit?.[r] ?? 'all';
+  const fitOf = (r: number) => first.fit?.[r] ?? 'all';
   let warned = false;
   const warn = () => { if (!is('does not warn the developer')) warned = true; };
 
@@ -373,7 +374,7 @@ export function runVector(
     if (how === 'press' && on[0] !== 'trail' && is('does not open by a press')) return;
     if (how === 'Enter' && is('does not open by Enter')) return;
     if (how === ' ' && is('does not open by a blank')) return;
-    if (on[0] === 'box' && fit(on[1] as number) === 'none' && is('does not open a box without words')) return;
+    if (on[0] === 'box' && fitOf(on[1] as number) === 'none' && is('does not open a box without words')) return;
     if (on[0] === 'box') {
       const now = view();
       const item = now.alone.find((one) => one.r === on[1]);
@@ -432,7 +433,7 @@ export function runVector(
 
   /** The link that the box of an item is. */
   const boxLink = (tree: ReturnType<typeof read>, item: { r: number; opens: boolean }) => (
-    is('makes no link of a box') || (fit(item.r) === 'none' && is('takes the link from a box without words'))
+    is('makes no link of a box') || (fitOf(item.r) === 'none' && is('takes the link from a box without words'))
     || (item.opens && !is('makes a box that opens a link instead'))
       ? null : linkOf(tree, item.r));
 
@@ -459,7 +460,7 @@ export function runVector(
 
   /** The words shown in the box of a record, whole. */
   const wordsIn = (r: number) => {
-    const room = fit(r);
+    const room = fitOf(r);
     if (room === 'all') return is('leaves the amount out though everything fits') ? ['name', 'share'] : ['name', 'amount', 'share'];
     if (room === 'none') {
       if (is('keeps the amount where the name does not fit')) return ['amount'];
@@ -713,9 +714,9 @@ export function runVector(
     boxNames: alone.map(name),
     boxWords: perBox((item) => wordsIn(item.r)),
     boxWordsBefore,
-    boxPartWords: alone.filter((item) => (fit(item.r) === 'none' && is('ends a name with dots in its box'))
-      || ((fit(item.r) === 'name' || fit(item.r) === 'name-and-share') && is('cuts off the amount that does not fit'))
-      || (fit(item.r) === 'none' && name(item).includes(' ') && is('shows only the first words of a long name')))
+    boxPartWords: alone.filter((item) => (fitOf(item.r) === 'none' && is('ends a name with dots in its box'))
+      || ((fitOf(item.r) === 'name' || fitOf(item.r) === 'name-and-share') && is('cuts off the amount that does not fit'))
+      || (fitOf(item.r) === 'none' &&name(item).includes(' ') && is('shows only the first words of a long name')))
       .map((item) => item.r),
     boxSays: perBox((item) => {
       if (is('gives a box only the words it shows as its name')) return wordsIn(item.r);
@@ -723,7 +724,7 @@ export function runVector(
       const link = boxLink(tree, item);
       if (link && is('gives a link only the name of its record')) return ['name'];
       const origin = link?.saysOrigin && !is('does not say where a box leads')
-        && !(fit(item.r) === 'none' && is('does not say where a box without words leads'))
+        && !(fitOf(item.r) === 'none' && is('does not say where a box without words leads'))
         && !is('gives the origin of a linked box only on hover and focus');
       const warning = link?.otherText && !is('says nothing of a text that names another address')
         && !is('gives the warning of a linked box only on hover and focus');
@@ -745,11 +746,13 @@ export function runVector(
     boxLinkNames: byBox((one) => {
       if (is('gives a linked box no name')) return '';
       // The name and the description together stay the same, so only the name itself tells.
-      return is('gives a link the whole text as its name where not all words fit') && fit(one.item.r) !== 'all'
-        ? [name(one.item), ...fullText(one.item.r).slice(1), one.link.origin].join(', ') : name(one.item);
+      const room = fitOf(one.item.r);
+      const whole = (is('gives a link the whole text as its name where not all words fit') && room !== 'all')
+        || (is('gives a link the whole text as its name where only some words fit') && room !== 'all' && room !== 'none');
+      return whole ? [name(one.item), ...fullText(one.item.r).slice(1), one.link.origin].join(', ') : name(one.item);
     }),
     boxOrigins: is('does not say where a box leads') ? {} : Object.fromEntries(links
-      .filter((one) => one.link.saysOrigin && !(fit(one.item.r) === 'none' && is('does not say where a box without words leads')))
+      .filter((one) => one.link.saysOrigin && !(fitOf(one.item.r) === 'none' && is('does not say where a box without words leads')))
       .map((one) => [one.item.r, one.link.origin])),
     boxWarnings: is('says nothing of a text that names another address') ? []
       : links.filter((one) => one.link.otherText).map((one) => one.item.r).sort((a, b) => a - b),
@@ -810,9 +813,9 @@ export function runVector(
       && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),
     saysSomething: emptyWords !== '' || zeroWords !== '',
-    spills: is('lets a long name run out of its box') && alone.some((item) => fit(item.r) === 'none'),
+    spills: is('lets a long name run out of its box') && alone.some((item) => fitOf(item.r) === 'none'),
     edgesSeen: !(is('tells boxes apart by colour alone') && boxes.length > 1)
-      && !(is('takes the edge from a box without words') && alone.some((item) => fit(item.r) === 'none')),
+      && !(is('takes the edge from a box without words') && alone.some((item) => fitOf(item.r) === 'none')),
     cutOff: (is('cuts boxes off in a narrow place') && narrow) || (is('cuts large text off') && (first.textSize ?? 100) > 100),
     stacked: stackedNow,
     stackedBefore,

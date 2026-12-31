@@ -374,7 +374,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | keeps a tall header | `a-tall-header-scrolls-away` | `headerStays` `rootPadding` |
 | keeps a tall header | `a-header-that-grows-goes` | `headerStays` |
 | keeps a tall header | `a-header-that-shrinks-stays-again` | `readings` |
-| keeps a tall header | `the-window-shrinks-and-the-header-settles` | `headerStays` `switches` |
+| keeps a tall header | `the-window-shrinks-and-the-header-settles` | `headerStays` `switches` `rootPadding` |
 | scrolls a low header away | `a-low-header-stays` | `headerStays` |
 | scrolls a low header away | `a-header-that-grows-goes` | `readings` |
 | scrolls a low header away | `a-header-that-shrinks-stays-again` | `headerStays` |
@@ -610,6 +610,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | lets the header cover the focus when it comes later | `the-focus-is-not-under-a-header-that-comes-later` | `underHeader` |
 | lets the header cover the focus when it comes later beside a padding of the page | `the-page-gets-its-scroll-padding-back` | `readings` |
 | lets the header cover the focus when it stays again beside a padding of the page | `the-scroll-padding-follows-the-header` | `underHeader` |
+| sets scroll padding although the header scrolls | `the-window-shrinks-and-the-header-settles` | `rootPadding` |
+| keeps its scroll padding when the header starts to scroll | `the-window-shrinks-and-the-header-settles` | `rootPadding` |
+| keeps its scroll padding when the window shrinks | `the-window-shrinks-and-the-header-settles` | `rootPadding` |
 
 ## Running them
 

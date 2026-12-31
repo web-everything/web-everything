@@ -35,7 +35,7 @@ describe('the status line on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(statusLineSuite)).not.toThrow();
     expect(conformanceSuites).toContain(statusLineSuite);
-    expect(cases).toHaveLength(125);
+    expect(cases).toHaveLength(126);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
@@ -44,6 +44,10 @@ describe('the status line on the model', () => {
 
   it.each(cases.map((v) => [short(v.id), v] as const))('so does one that had heard the reader before its first line: %s', (_, v) => {
     expect(broken(v, runVector(v, undefined, true))).toEqual([]);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('so does one where the last line in the page speaks first: %s', (_, v) => {
+    expect(broken(v, runVector(v, undefined, false, true))).toEqual([]);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

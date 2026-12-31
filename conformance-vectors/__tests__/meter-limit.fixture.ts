@@ -387,7 +387,8 @@ function build(
   let valueText: string | null = a.valuetext ?? null;
   if (is('writes the sentence over the value text') && sentence) valueText = sentence;
 
-  let name = is('puts the sentence in the name') ? `${label} ${sentence}` : label;
+  // A name has no blank at its ends, so where there is no sentence it is the label alone.
+  let name = is('puts the sentence in the name') ? `${label} ${sentence}`.trim() : label;
   if (saidBeside && !there && is('keeps the bar but drops its name')) name = '';
   // A part that ties the sentence to the meter as its description has it heard a second time.
   const description = hasBar && is('says the sentence twice') ? written : '';

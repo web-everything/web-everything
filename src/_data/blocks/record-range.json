@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A read-only figure of ranges on one scale, one row for each record: low to high, with an optional middle and one mark for all rows. Every value it draws can also be read as text. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-range/index.ts",
+  "exports": [
+    "RecordRangeElement",
+    "registerRecordRange"
+  ],
   "tagName": "we-record-range",
   "relatedProject": "webblocks",
   "dependsOn": [],

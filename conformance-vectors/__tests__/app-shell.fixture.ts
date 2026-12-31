@@ -69,6 +69,7 @@ export const samples = [
   'lets the header cover the focus when it comes later', 'lets the header cover the focus where the page has a padding',
   'takes the last thing in sight for the focus',
   'does not measure when the window grows',
+  'keeps its scroll padding when the window shrinks',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -221,10 +222,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (is('keeps its scroll padding when the header starts to scroll') && everStayed && tall()) return 'header';
     if (stays() || (is('sets scroll padding although the header scrolls') && attached && scripted)) return 'header';
     if (removed && is('keeps its scroll padding when it goes')) return 'header';
+    if (shrunkWhileStaying && is('keeps its scroll padding when the window shrinks')) return 'header';
     if (!page) return 'none';
     return removed && is('takes away the scroll padding of the page') ? 'none' : 'page';
   };
   let removed = false;
+  /** Whether the window has been made smaller while the header stayed, for the part that leaves its padding then. */
+  let shrunkWhileStaying = false;
 
   const navAt = (): 'side' | 'header' | null => {
     if (!hasNav() && !navKept) return null;
@@ -431,6 +435,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const resize = (step: Step) => {
     const wasNarrow = narrowNow();
     const grows = (step.width ?? width) > width && (step.height ?? height) > height;
+    if (!grows && lastMeasure) shrunkWhileStaying = true;
     width = step.width ?? width;
     height = step.height ?? height;
     if (!(grows && is('does not measure when the window grows'))) remeasure('window');

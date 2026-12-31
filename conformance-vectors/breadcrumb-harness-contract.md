@@ -769,6 +769,7 @@ The case names are short for `breadcrumb/trail/<name>`.
 | does not fold | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` `drawn` |
 | folds everything that may fold at once | `a-focused-link-that-folds-into-a-button-already-there` | `readings` `focused` |
 | folds the first item first | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `focused` |
+| folds the first item first | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` `drawn` |
 | folds from the side of the current item | `a-focused-link-that-folds-into-a-button-already-there` | `readings` `focused` |
 | never folds the first item | `a-focused-link-that-folds-into-a-button-already-there` | `drawn` |
 | never folds the first item | `the-last-link-is-folded-and-the-button-gets-the-focus` | `drawn` |

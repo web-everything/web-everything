@@ -39,6 +39,11 @@ step inside it, also not after a `render`.
     not fit in one line of it).
   - `script: "not run"`: the page is drawn with the parts and what stands inside them, and the code that makes a part
     work has not run.
+  - `others` are elements of the page outside the parts, each with its `id` and its `words`, seen, and there before the
+    parts are connected. With `tree: "shadow"` the parts stand in a tree of their own inside the document (on the web a
+    shadow root): each of the `others` stands in that tree, except one with `in: "document"`, which stands in the
+    document outside it.
+- `put`: the page adds the element `other`, one like those of `others`, outside the parts.
 - `run`: that code runs.
 - `change`: the page changes those settings of the part `on`; `null` takes one away.
 - `set`: the page sets the property `property` of the part `on` to `to`: a text, a number, or `null`. The names are those
@@ -718,6 +723,65 @@ The case names are short for `empty-state/part/<name>`.
 | has no properties for its labels | `the-properties-are-the-attributes` | `properties` |
 | has no properties for its labels | `the-words-set-by-their-properties` | `seen` |
 | keeps the reason at a property set to null | `the-reason-property-set-to-null-is-unread` | `seen` `warnings` |
+| draws nothing of its own | `a-reference-instead-of-a-label` | `seen` |
+| draws nothing of its own | `a-referenced-heading-that-comes-in-the-same-turn` | `seen` |
+| draws nothing of its own | `a-label-taken-away-leaves-the-reference` | `readings` `seen` |
+| draws nothing of its own | `a-label-beside-a-reference-is-the-heading` | `seen` `heading` |
+| puts the reason before the title | `a-label-beside-a-reference-is-the-heading` | `seen` |
+| draws no heading | `a-label-taken-away-leaves-the-reference` | `readings` |
+| draws no heading | `a-label-beside-a-reference-is-the-heading` | `heading` |
+| draws an empty heading without a label | `a-reference-instead-of-a-label` | `heading` |
+| draws an empty heading without a label | `a-reference-to-no-element-is-told` | `heading` |
+| draws an empty heading without a label | `a-reference-to-an-element-without-words-is-told` | `heading` |
+| draws an empty heading without a label | `one-of-several-references-is-enough` | `heading` |
+| draws an empty heading without a label | `a-reference-in-the-parts-own-tree` | `heading` |
+| draws an empty heading without a label | `a-reference-into-another-tree-is-told` | `heading` |
+| draws an empty heading without a label | `a-referenced-heading-that-comes-in-the-same-turn` | `heading` |
+| draws an empty heading without a label | `a-reference-that-comes-to-lead-nowhere-is-told` | `heading` |
+| draws an empty heading without a label | `a-reference-taken-away-is-told` | `heading` |
+| draws an empty heading without a label | `a-label-taken-away-leaves-the-reference` | `heading` |
+| does not tell of a missing label | `a-reference-to-no-element-is-told` | `warnings` |
+| does not tell of a missing label | `a-reference-to-an-element-without-words-is-told` | `warnings` |
+| does not tell of a missing label | `a-reference-into-another-tree-is-told` | `warnings` |
+| does not tell of a missing label | `a-reference-that-comes-to-lead-nowhere-is-told` | `warnings` |
+| does not tell of a missing label | `a-reference-taken-away-is-told` | `warnings` |
+| keeps the heading after the label is taken away | `a-label-taken-away-leaves-the-reference` | `seen` `heading` |
+| does not read a reference | `a-reference-instead-of-a-label` | `warnings` |
+| does not read a reference | `one-of-several-references-is-enough` | `warnings` |
+| does not read a reference | `a-reference-in-the-parts-own-tree` | `warnings` |
+| does not read a reference | `a-referenced-heading-that-comes-in-the-same-turn` | `warnings` |
+| does not read a reference | `a-reference-that-comes-to-lead-nowhere-is-told` | `readings` |
+| does not read a reference | `a-reference-taken-away-is-told` | `readings` |
+| does not read a reference | `a-label-taken-away-leaves-the-reference` | `warnings` |
+| takes any reference for words | `a-reference-to-no-element-is-told` | `warnings` |
+| takes any reference for words | `a-reference-to-an-element-without-words-is-told` | `warnings` |
+| takes any reference for words | `a-reference-into-another-tree-is-told` | `warnings` |
+| takes any reference for words | `a-reference-that-comes-to-lead-nowhere-is-told` | `warnings` |
+| takes an element without words for one | `a-reference-to-an-element-without-words-is-told` | `warnings` |
+| reads only the first id of a reference | `one-of-several-references-is-enough` | `warnings` |
+| looks for a reference in the document only | `a-reference-in-the-parts-own-tree` | `warnings` |
+| looks for a reference in the document only | `a-reference-into-another-tree-is-told` | `warnings` |
+| looks for a reference in every tree | `a-reference-into-another-tree-is-told` | `warnings` |
+| reads a reference only once | `a-reference-that-comes-to-lead-nowhere-is-told` | `warnings` |
+| reads a reference only once | `a-reference-taken-away-is-told` | `warnings` |
+| draws a heading from a reference | `a-reference-instead-of-a-label` | `seen` `heading` |
+| draws a heading from a reference | `one-of-several-references-is-enough` | `heading` |
+| draws a heading from a reference | `a-reference-in-the-parts-own-tree` | `heading` |
+| draws a heading from a reference | `a-referenced-heading-that-comes-in-the-same-turn` | `seen` `heading` |
+| draws a heading from a reference | `a-label-taken-away-leaves-the-reference` | `seen` `heading` |
+| lets a reference stand before the label | `a-reference-instead-of-a-label` | `seen` `heading` |
+| lets a reference stand before the label | `one-of-several-references-is-enough` | `heading` |
+| lets a reference stand before the label | `a-reference-in-the-parts-own-tree` | `heading` |
+| lets a reference stand before the label | `a-referenced-heading-that-comes-in-the-same-turn` | `seen` `heading` |
+| lets a reference stand before the label | `a-label-taken-away-leaves-the-reference` | `seen` `heading` |
+| lets a reference stand before the label | `a-label-beside-a-reference-is-the-heading` | `seen` `heading` |
+| keeps the heading where a reference stands in for the label | `a-label-taken-away-leaves-the-reference` | `seen` `heading` |
+| draws before the turn has ended | `a-referenced-heading-that-comes-in-the-same-turn` | `warnings` |
+| warns before the turn has ended | `a-referenced-heading-that-comes-in-the-same-turn` | `warnings` |
+| writes a zero for none | `a-reference-instead-of-a-label` | `seen` |
+| writes a zero for none | `a-referenced-heading-that-comes-in-the-same-turn` | `seen` |
+| writes a zero for none | `a-label-taken-away-leaves-the-reference` | `seen` |
+| writes a zero for none | `a-label-beside-a-reference-is-the-heading` | `seen` |
 
 ## Running them against an implementation
 
@@ -729,7 +793,7 @@ The implementation writes one binding: `render` maps to its tags or factory, the
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| EP-1, EP-4 | `title-reason-sentence-and-children-in-order` `without-text-there-is-no-sentence` `without-a-label-the-reason-comes-first` `text-without-a-label` `an-empty-label-gives-no-heading` `a-label-of-blanks-gives-no-heading` `a-label-that-nobody-can-see-gives-no-heading` `a-label-with-unseen-characters-between-letters-is-kept` `a-label-taken-away-takes-the-heading` `a-label-that-comes-later-draws-the-heading` `a-label-set-in-the-same-turn-is-not-missed` `heading-level-2` `heading-level-6` `heading-level-below-2-is-3` `heading-level-above-6-is-3` `heading-level-that-is-no-number-is-3` `heading-level-that-is-not-whole-is-3` `a-heading-level-that-changes` `two-parts-with-one-label` `two-children-keep-their-order` `the-part-draws-no-control` `the-action-is-the-control-of-the-page` | that the part stands in place of the list, table or chart, and that the page gives it one main action at most: the page decides both |
+| EP-1, EP-4 | `title-reason-sentence-and-children-in-order` `without-text-there-is-no-sentence` `without-a-label-the-reason-comes-first` `text-without-a-label` `an-empty-label-gives-no-heading` `a-label-of-blanks-gives-no-heading` `a-label-that-nobody-can-see-gives-no-heading` `a-label-with-unseen-characters-between-letters-is-kept` `a-label-taken-away-takes-the-heading` `a-label-that-comes-later-draws-the-heading` `a-label-set-in-the-same-turn-is-not-missed` `heading-level-2` `heading-level-6` `heading-level-below-2-is-3` `heading-level-above-6-is-3` `heading-level-that-is-no-number-is-3` `heading-level-that-is-not-whole-is-3` `a-heading-level-that-changes` `two-parts-with-one-label` `two-children-keep-their-order` `the-part-draws-no-control` `the-action-is-the-control-of-the-page` `a-reference-instead-of-a-label` `a-reference-to-no-element-is-told` `a-reference-to-an-element-without-words-is-told` `one-of-several-references-is-enough` `a-reference-in-the-parts-own-tree` `a-reference-into-another-tree-is-told` `a-referenced-heading-that-comes-in-the-same-turn` `a-reference-that-comes-to-lead-nowhere-is-told` `a-reference-taken-away-is-told` `a-label-taken-away-leaves-the-reference` `a-label-beside-a-reference-is-the-heading` | that the part stands in place of the list, table or chart, and that the page gives it one main action at most: the page decides both. That words which change later in the element of a reference need not be followed, and an element that comes in a later turn without a change of the attribute: not asked of the part |
 | EP-2 | `the-reason-none` `the-reason-no-match` `the-reason-part` `the-reason-unread` `the-reason-withheld` `the-reason-reading` `the-reason-not-connected` `the-reason-not-chosen` `an-unknown-reason-is-unread` `an-empty-reason-is-unread` `no-reason-is-unread` `a-reason-is-told-once` `a-reason-taken-away-is-unread` `a-reason-set-in-the-same-turn` `a-bad-reason-set-right-in-the-same-turn` `a-reason-set-after-the-turn` `a-reason-that-changes` | whether the page chose the right reason: the page decides that |
 | EP-3, RV-10 | `eight-reasons-worded-differently` `the-words-in-german` `text-never-replaces-the-reason` `the-page-words-for-none` `the-page-words-for-no-match` `the-page-words-for-part` `the-page-words-for-unread` `the-page-words-for-withheld` `the-page-words-for-reading` `the-page-words-for-not-connected` `the-page-words-for-not-chosen` `words-for-another-reason-are-not-shown` `reading-takes-no-words-for-nothing` `unread-label-with-an-unknown-reason` `unread-label-with-an-empty-reason` `unread-label-with-no-reason` `emptied-words-give-the-parts-own` `blank-words-give-the-parts-own` `words-that-nobody-can-see-give-the-parts-own` `words-taken-away-give-the-parts-own` `the-old-words-go-with-the-old-reason` `the-words-of-the-new-reason` `words-that-change` `a-language-without-words` `page-words-on-a-language-without-words` `the-language-changes` `markup-is-text` | that the own words of a reason mean what the reason means, in each language: a person reads them |
 | EP-5 | `unread-warns` `unread-warns-with-words-of-the-page` `the-other-reasons-are-neutral` `the-warning-ends-with-the-reason` `the-warning-comes-with-the-reason` | that a picture the page adds is decoration: the page does that |

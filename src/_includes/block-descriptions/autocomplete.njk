@@ -30,17 +30,19 @@
   find.addEventListener('input', async () => {
     const asked = ++latest;
     const words = find.value;
-    let results = [];
+    let suggestions = [];
     let status = '';
     try {
-      results = await search(words); // the page's own function
-      if (!results.length) status = 'Nothing found';
+      const results = await search(words); // the page's own function
+      suggestions = results.map((r) => ({ id: r.url, label: r.title, note: r.summary })); // a wrong answer throws here
+      if (!suggestions.length) status = 'Nothing found';
     } catch {
       status = 'The search failed. Try again.';
     }
     if (asked !== latest || words !== find.value) return; // a newer input has its own answer, and a pick needs none
-    find.suggestions = results.map((r) => ({ id: r.url, label: r.title, note: r.summary }));
-    find.status = status;
+    find.suggestions = suggestions;
+    if (status) find.setAttribute('status', status);
+    else find.removeAttribute('status'); // the field says the count again
   });
   find.addEventListener('suggestion-pick', (event) => {
     const to = new URL(event.detail.id, location.href);

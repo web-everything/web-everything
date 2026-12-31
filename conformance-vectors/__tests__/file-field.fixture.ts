@@ -39,7 +39,8 @@ export const samples = [
   // FF-4
   'does not check accept', 'matches endings with their case', 'does not take image/* as any image',
   'reads only the first entry of accept', 'does not take a file by its type', 'refuses an unknown kind whatever accept names',
-  'lets every unknown kind through', 'refuses every unknown kind', 'refuses a file of exactly the largest size', 'lets one byte too many through',
+  'lets every unknown kind through', 'refuses every unknown kind', 'refuses another name of a kind',
+  'takes any ending for a kind it does not know', 'goes by the ending alone', 'refuses a file of exactly the largest size', 'lets one byte too many through',
   'compares with the limit rounded up',
   'does not check the size', 'checks only the first file', 'names only the first bad file',
   'does not name the bad file', 'drops the bad file', 'says a field with a bad file is valid',
@@ -89,6 +90,8 @@ export const samples = [
   'keeps the old name of the button to take away', 'takes away the first file only',
   'keeps the words after an empty value on the one button', 'keeps the words after a reset on the one button',
   'drops the error of the page at a clear', 'lets a disabled one button take files',
+  // the size before the page hears input, and one announcement at one politeness
+  'checks the size only at change', 'says an error politely and again as an alert',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -190,6 +193,11 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
   };
   const badLimit = () => on('max-size') && !(Number(text('max-size')) >= 1);
 
+  /** The kinds that the model knows, each with its usual endings. The browser may report another name for one of them. */
+  const known: Record<string, string[]> = {
+    'application/pdf': ['.pdf'], 'text/plain': ['.txt'], 'image/png': ['.png'], 'audio/mp4': ['.m4a', '.mp4'],
+  };
+  const usualEnding = (file: File, entry: string) => (known[entry] ?? []).some((end) => file.name.toLowerCase().endsWith(end));
   const fitsKind = (file: File): boolean => {
     let entries = text('accept').split(',').map((entry) => entry.trim()).filter(Boolean);
     if (!entries.length || has('does not check accept')) return true;
@@ -201,7 +209,10 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       if (entry === '*/*' && !has('does not take */* as any kind')
         && !(has('takes */* only as the whole of accept') && text('accept') !== '*/*')) return true;
       if (entry.endsWith('/*') && !has('does not take image/* as any image')) return file.type.startsWith(entry.slice(0, -1));
-      return file.type === entry;
+      if (file.type === entry) return true;
+      if (file.type === '' || has('refuses another name of a kind')) return false;
+      if (has('goes by the ending alone')) return usualEnding(file, entry);
+      return known[file.type] === undefined && (usualEnding(file, entry) || has('takes any ending for a kind it does not know'));
     });
     if (file.type === '' && has('refuses every unknown kind')) return false;
     if (file.type === '' && entries.includes('*/*') && has('refuses an unknown kind though accept names */*')) return false;
@@ -395,8 +406,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       case 'wrongShown': return wrongSeen() !== '';
       case 'announced': return [...announced];
       case 'politely': return entries.filter((entry) => {
-        const written = announced.filter((one) => one.politeness === 'polite' && holds(one.words, entry, true));
-        return written.length === 1 && holds(written[0]!.words, entry);
+        /* Every announcement of it counts, whatever its politeness; the only one is polite. */
+        const written = announced.filter((one) => holds(one.words, entry, true));
+        return written.length === 1 && written[0]!.politeness === 'polite' && holds(written[0]!.words, entry);
       });
       case 'requiredTold': return required() && !has('does not tell that it is required');
       case 'requiredSeen': return required() && !has('shows no sign of required');
@@ -447,6 +459,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     const politeness = has('says an error that comes as an alert') ? 'assertive' : 'polite';
     announced.push({ words, politeness });
     if (has('says an error that comes twice')) announced.push({ words, politeness });
+    if (has('says an error politely and again as an alert')) announced.push({ words, politeness: 'assertive' });
   };
 
   /**
@@ -498,7 +511,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     if (!has('sends no input event for a choice')) {
       events.push('input');
       if (page.sendsOnInput) {
-        send(has('tells that the field is wrong only after the page has heard input'),
+        send(has('tells that the field is wrong only after the page has heard input')
+          || (has('checks the size only at change') && files.every(fitsKind) && !files.every(fitsSize)),
           has('tells a page that sends on input of the choice before') ? validBefore : undefined);
       }
     }

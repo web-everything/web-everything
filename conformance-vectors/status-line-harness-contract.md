@@ -48,7 +48,8 @@ page's turn end, so that what a part does at the end of a turn is done. A line i
   page takes the line `on` out and puts the new `line` in its place; with `order: new-first` it puts the new one in
   first.
 - `otherKeys`: the page adds and takes out, one after another, `count` lines, each with a `key` of its own that no other
-  step uses.
+  step uses and no other setting. The page's turn ends after each of these lines is put in and again after it is taken
+  out, before the next one comes.
 - `openDialog`: the page opens its dialog, `modal: true` as a modal dialog, else beside the page. With `from: "part"`
   the code of another part of the page opens it, from inside that part's own tree. `closeDialog` closes it.
 - `other`: another source on the page sends `statuschange` with that `kind` and `words`, and a `tag` of its own.
@@ -74,9 +75,10 @@ that key MUST fail.
 | `seen` | for each line, in page order, all the words that a reader sees of it; empty: none |
 | `takesRoom` | for each line, in page order, whether it takes any height in the page |
 | `said` | each time words were written into a live region, from the start of the case, in order: the `words`, and `from`, `shared` for the shared region and `own` for a region that the lines made |
+| `saidByWords` | the entries of `said`, ordered by their `words` (by code points), entries with the same words by `from`, `own` before `shared`; every entry is there as often as it was said. Asked where no rule says which of two lines speaks first |
 | `politeness` | for each entry of `said`, in order, `polite` or `assertive` (interrupting), as assistive technology is told |
 | `saidIn` | for each entry of `said`, in order, the language that assistive technology is given for those words: the nearest `lang` of where they stand in the region; `null`: none |
-| `sent` | each `statuschange` that the page heard from a line, in order: its `kind`, its `message` as `words`, its `tag` as a number (1 for the first tag heard, 2 for the next one that differs, and so on), and whether it `bubbles` and is `cancelable`; and its `lang` as it was sent, a member that is absent when the detail has none (on a page in `en`, a line with no other language gives `en`; a driver on a platform that names no language leaves it absent) |
+| `sent` | each `statuschange` that the page heard from a line, in order: its `kind`, its `message` as `words`, its `tag` as a number (1 for the first tag heard, 2 for the next one that differs, and so on), and whether it `bubbles` and is `cancelable`; and its `lang` as it was sent, a member that is absent when the detail has none (on a page in `en`, a line with no other language gives `en`) |
 | `lineLive` | whether any line, or anything that holds the words seen of it, is itself a live region |
 | `regions` | how many live regions the lines made in the page, inside and outside dialogs |
 | `emptyFirst` | for each region of the lines that got words, in the order made: whether it had been in the page, empty, for at least 150 ms before its first words |
@@ -93,6 +95,11 @@ that key MUST fail.
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
 Inside `readings`, each key means what it means above.
+
+A driver on a platform that can't name the language of words can't read `saidIn`, or the `lang` in `sent`. It reports
+`saidIn` as incomplete, so that it neither passes nor fails. It still compares everything else in `sent`: where that
+differs, the key has failed, and where only the language is left to judge, `sent` is incomplete. A `sent` with no entry
+has no language in it and is judged as it stands.
 
 `takesRoom`, `emptyFirst`, `unheard`, `sideways`, `inPlace`, `cutOff`, `sign` and `signsApart` need a real browser or a screen. A case with a
 key that a driver cannot read is reported as incomplete, with the name of each such key, and never as passed. The same
@@ -245,7 +252,7 @@ The case names are short for `status-line/line/<name>`.
 | says nothing without a shared region | `a-first-line-that-says-first-waits-for-a-reader-who-was-busy-before` | `said` |
 | says nothing without a shared region | `a-first-line-that-changes-at-once-waits-for-a-reader-who-was-busy-before` | `said` |
 | says nothing without a shared region | `words-about-an-error-are-polite` | `said` `politeness` |
-| says nothing without a shared region | `two-lines-at-one-time` | `said` `politeness` `regions` |
+| says nothing without a shared region | `two-lines-at-one-time` | `saidByWords` `politeness` `regions` |
 | says nothing without a shared region | `in-a-modal-dialog-it-is-said-inside-it` | `said` |
 | says nothing without a shared region | `in-a-modal-dialog-the-region-outside-is-not-used` | `said` |
 | says nothing without a shared region | `behind-a-modal-dialog-the-latest-words-wait` | `said` |
@@ -317,7 +324,7 @@ The case names are short for `status-line/line/<name>`.
 | says everything twice | `a-first-line-that-changes-at-once-waits-for-a-reader-who-was-busy-before` | `said` |
 | says everything twice | `words-about-an-error-are-polite` | `said` `politeness` |
 | says everything twice | `polite-while-another-source-speaks` | `said` `politeness` |
-| says everything twice | `two-lines-at-one-time` | `said` `politeness` |
+| says everything twice | `two-lines-at-one-time` | `saidByWords` `politeness` |
 | says everything twice | `in-a-modal-dialog-it-is-said-inside-it` | `said` |
 | says everything twice | `in-a-modal-dialog-the-region-outside-is-not-used` | `said` |
 | says everything twice | `behind-a-modal-dialog-the-latest-words-wait` | `said` |
@@ -545,9 +552,9 @@ The case names are short for `status-line/line/<name>`.
 | does not read a changed key | `rows-that-change-places-say-nothing-when-the-keys-are-written-first` | `said` |
 | does not read a changed key | `a-row-with-new-words-among-rows-that-change-places` | `said` `sent` |
 | takes a changed key one write at a time | `emptied-and-back-within-one-turn-says-nothing` | `said` |
-| takes a changed key one write at a time | `rows-that-change-places-say-nothing` | `said` `warned` |
+| takes a changed key one write at a time | `rows-that-change-places-say-nothing` | `warned` |
 | takes a changed key one write at a time | `rows-that-change-places-say-nothing-when-the-keys-are-written-first` | `warned` |
-| takes a changed key one write at a time | `a-row-with-new-words-among-rows-that-change-places` | `sent` `warned` |
+| takes a changed key one write at a time | `a-row-with-new-words-among-rows-that-change-places` | `said` `sent` `warned` |
 | tells of two lines while rows change places | `rows-that-change-places-say-nothing` | `warned` |
 | tells of two lines while rows change places | `rows-that-change-places-say-nothing-when-the-keys-are-written-first` | `warned` |
 | tells of two lines while rows change places | `a-row-with-new-words-among-rows-that-change-places` | `warned` |
@@ -673,7 +680,7 @@ The case names are short for `status-line/line/<name>`.
 | speaks at once | `two-lines-at-one-time` | `politeness` |
 | speaks at once while something else is said | `polite-while-another-source-speaks` | `politeness` |
 | speaks at once while something else is said | `two-lines-at-one-time` | `politeness` |
-| lets the words of one line replace another | `two-lines-at-one-time` | `said` `politeness` |
+| lets the words of one line replace another | `two-lines-at-one-time` | `saidByWords` `politeness` |
 | hides the words inside without script | `without-script-the-words-inside-are-seen` | `seen` `takesRoom` |
 | hides the words inside without script | `without-script-the-words-inside-are-seen-beside-a-text` | `seen` |
 | shows the text without script | `without-script-the-words-inside-are-seen-beside-a-text` | `seen` |
@@ -946,6 +953,13 @@ The case names are short for `status-line/line/<name>`.
 | says waiting words at once at a changed tone | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
 | says the words of a new line with another tone | `a-line-built-anew-with-another-tone-says-nothing` | `said` |
 | warns about the first unknown tone word only | `a-second-unknown-word-gives-no-sign-either` | `tonesTold` |
+| does not show the text | `a-new-line-that-brings-back-what-was-said-drops-what-waits` | `readings` `seen` |
+| says the first text | `a-new-line-that-brings-back-what-was-said-drops-what-waits` | `readings` `said` |
+| says the same text again | `a-new-line-that-brings-back-what-was-said-drops-what-waits` | `said` |
+| takes the waiting words of the old line for said | `a-new-line-that-brings-back-what-was-said-drops-what-waits` | `said` |
+| does not wait for rest | `a-new-line-that-brings-back-what-was-said-drops-what-waits` | `said` |
+| does not count a key | `a-new-line-that-brings-back-what-was-said-drops-what-waits` | `said` |
+| keeps the waiting words when a new line brings back what was said | `a-new-line-that-brings-back-what-was-said-drops-what-waits` | `said` |
 
 
 ## Running them against an implementation
@@ -962,7 +976,7 @@ imports `statusLineSuite` from `@webeverything/conformance-vectors`.
 | LS-2 | `said-through-the-shared-region` `said-by-a-region-of-the-lines-without-a-shared-one` `said-once` `heard-but-not-taken` `two-lines-use-one-region` `said-in-the-language-of-the-line` `said-in-the-language-of-what-stands-round-the-line` `the-shared-region-gets-the-language` `the-words-of-say-are-in-the-language-of-the-line` `without-a-language-none-is-named` `the-language-of-one-line-does-not-stay-for-the-next` `a-changed-language-alone-says-nothing` | that a screen reader speaks the words, and in which voice; how a shared region marks them (the driver's own region stands for it); a language changed while words wait |
 | LS-3 | `the-first-text-is-not-said` `say-first-says-it` `say-first-says-the-words-of-say` `the-same-text-again-is-not-said` `the-first-text-set-again-is-not-said` `earlier-words-that-come-back-are-said` `an-empty-text-takes-back-what-waits` `an-empty-text-takes-back-from-the-shared-region` `an-empty-text-with-nothing-waiting-says-nothing` `of-quick-changes-in-one-turn-the-latest` `of-quick-changes-the-shared-region-says-the-latest` `words-that-come-back-in-one-turn-are-not-said` `words-that-come-back-in-one-turn-are-not-sent` `words-that-come-back-while-the-reader-is-busy-are-not-said` `the-words-said-last-that-come-back-are-not-said-again` `words-that-come-back-in-the-background-are-not-said` `words-that-come-back-behind-a-dialog-are-not-said` `words-that-come-back-after-the-shared-region-got-others-are-said` `words-said-before-the-line-was-emptied-are-said-again` `words-taken-back-before-they-were-written-are-said-again` `emptied-and-back-within-one-turn-says-nothing` `say-first-set-by-script` `the-same-say-again-is-not-said` `an-empty-say-takes-back-what-waits` `an-empty-say-takes-back-from-the-shared-region` `the-first-words-are-said-after-the-line-was-emptied` | none |
 | LS-4 | `a-changed-text-under-say-is-not-said` `a-changed-say-is-said` `an-empty-say-is-never-said` `an-empty-say-is-not-said-first` `say-taken-away` `say-given-later` `say-set-and-taken-away-by-script` `say-taken-away-over-the-same-words-says-nothing` | none |
-| LS-5 | `a-line-built-anew-with-the-same-words-says-nothing` `a-line-built-anew-with-other-words-says-them` `a-line-built-anew-without-a-key-says-nothing` `the-new-line-comes-before-the-old-one-goes` `waiting-words-are-taken-over` `waiting-words-give-way-to-those-of-the-new-line` `waiting-words-are-kept-until-the-new-line-comes` `say-first-says-nothing-again-for-a-known-key` `a-key-long-gone-still-counts` `the-last-hundred-keys-are-kept` `an-older-key-is-forgotten` `two-lines-with-one-key` `rows-that-change-places-say-nothing` `rows-that-change-places-say-nothing-when-the-keys-are-written-first` `a-row-with-new-words-among-rows-that-change-places` `the-key-set-by-script` `a-line-given-a-new-key-says-nothing` | waiting words of a line that goes and is not built anew; what the second of two lines with one key says; a line losing its key: the rule speaks of a key that is changed to another |
+| LS-5 | `a-line-built-anew-with-the-same-words-says-nothing` `a-line-built-anew-with-other-words-says-them` `a-line-built-anew-without-a-key-says-nothing` `the-new-line-comes-before-the-old-one-goes` `waiting-words-are-taken-over` `waiting-words-give-way-to-those-of-the-new-line` `a-new-line-that-brings-back-what-was-said-drops-what-waits` `waiting-words-are-kept-until-the-new-line-comes` `say-first-says-nothing-again-for-a-known-key` `a-key-long-gone-still-counts` `the-last-hundred-keys-are-kept` `an-older-key-is-forgotten` `two-lines-with-one-key` `rows-that-change-places-say-nothing` `rows-that-change-places-say-nothing-when-the-keys-are-written-first` `a-row-with-new-words-among-rows-that-change-places` `the-key-set-by-script` `a-line-given-a-new-key-says-nothing` | waiting words of a line that goes and is not built anew; what the second of two lines with one key says; a line losing its key: the rule speaks of a key that is changed to another |
 | LS-6 | `after-a-key-it-waits-a-second` `after-a-press-it-waits-a-second` `after-scrolling-it-waits-a-second` `the-shared-region-gets-it-after-the-rest` `a-mouse-that-only-moves-does-not-count` `a-reader-at-rest-is-not-waited-for` `the-second-counts-from-the-last-use` `later-words-replace-the-waiting-ones` `after-thirty-seconds-it-is-said-all-the-same` `new-words-do-not-start-the-thirty-seconds-again` `without-wait-the-reader-is-not-waited-for` `in-the-background-the-words-wait` `a-first-line-that-says-first-waits-for-a-reader-who-was-busy-before` `a-first-line-that-changes-at-once-waits-for-a-reader-who-was-busy-before` `wait-set-by-script` `a-later-line-waits-for-a-use-before-it-came` | a line without `wait` in the background; `wait` changed while words wait; input by other means, such as voice or a switch; what a reader did longer than a second before the first line |
 | LS-7 | `words-about-an-error-are-polite` `polite-while-another-source-speaks` `two-lines-at-one-time` | that a page takes a notification for what must be heard at once: a person looks |
 | LS-8 | `without-script-the-words-inside-are-seen` `without-script-the-words-inside-are-seen-beside-a-text` | none |

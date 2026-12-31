@@ -244,6 +244,22 @@ export const dataStateSuite: ConformanceVectorSuite = {
     one('a-day-alone-is-no-moment', [solo({ state: 'unread', 'as-of': '2026-12-29' })], {
       seen: [[unread, unknown]], digits: [''], warned: true,
     }),
+    // A day or a time that does not exist is no moment, also where the platform would roll it over (RE-1).
+    one('a-day-that-does-not-exist-is-no-moment', [solo({ 'as-of': '2026-02-30T11:00:00Z', 'late-after': '300' })], {
+      seen: [[unknown]], tone: ['warning'], events: [], warned: true,
+    }),
+    one('a-29th-of-february-of-a-leap-year-is-a-moment', [
+      solo({ 'as-of': '2024-02-29T11:00:00Z', from: '2024-02-29T12:00:00Z' }),
+    ], { seen: [[asOf(1, 'hour')]], tone: ['neutral'], warned: false }),
+    one('a-month-that-does-not-exist-is-no-moment', [solo({ 'as-of': '2025-13-01T11:00:00Z' })], {
+      seen: [[unknown]], tone: ['warning'], warned: true,
+    }),
+    one('a-minute-or-an-offset-that-does-not-exist-is-no-moment', [render([
+      line({ 'as-of': '2026-12-30T10:60:00Z' }), line({ 'as-of': '2026-12-29T10:00:00+24:00' }, 'two'),
+    ])], { seen: [[unknown], [unknown]], tone: ['warning', 'warning'], warned: true }),
+    one('a-heard-at-at-a-time-that-does-not-exist', [
+      solo({ 'as-of': before(7300), 'heard-at': '2026-12-30T11:60:00Z', 'late-after': '600' }),
+    ], { seen: [[late, asOf(2, 'hour')]], events: [event()], warned: true }),
 
     one('an-empty-as-of', [solo({ 'as-of': '' })], {
       seen: [[unknown]], tone: ['warning'], toneWithoutColour: ['warning'], warned: true,
@@ -955,6 +971,9 @@ export const dataStateSuite: ConformanceVectorSuite = {
     one('part-with-an-empty-why', [counts({ why: '' })], { seen: [[part]], warned: true }),
     one('part-with-a-why-of-blanks', [counts({ why: '   ' })], { seen: [[part]], warned: true }),
     one('part-with-used-alone-and-why', [counts({ used: '18', why })], { seen: [[part, page(why)]], warned: true }),
+    one('part-with-a-count-of-0-alone-and-why', [counts({ used: '0', why })], {
+      seen: [[part, page(why)]], warned: true,
+    }),
     one('part-with-of-alone-and-why', [counts({ of: '36', why })], { seen: [[part, page(why)]], warned: true }),
     one('part-with-a-count-that-cannot-be-read-and-why', [counts({ used: 'many', of: '36', why })], {
       seen: [[part, page(why)]], warned: true,
@@ -970,8 +989,10 @@ export const dataStateSuite: ConformanceVectorSuite = {
     }),
 
     // DS-2: the exact time beside the age.
-    one('full-today-says-the-time', [solo({ 'as-of': before(7200), full: true })], {
-      seen: [[asOf(2, 'hour'), exact(before(7200))]], warned: false,
+    one('full-today-says-the-time', [
+      render([line({ 'as-of': before(7200), full: true }), line({ 'as-of': before(30), full: true }, 'two')]),
+    ], {
+      seen: [[asOf(2, 'hour'), exact(before(7200))], [asOfNow, exact(before(30))]], warned: false,
     }),
     one('full-on-another-day-says-the-day', [solo({ 'as-of': before(90000), full: true })], {
       seen: [[asOf(1, 'day'), exact(before(90000), 'day')]],
@@ -992,12 +1013,16 @@ export const dataStateSuite: ConformanceVectorSuite = {
       seen: [[count(18, 36), asOf(4, 'minute'), exact(before(242)), page(why)]],
     }),
     one('full-moves-with-a-new-as-of', [
-      solo({ 'as-of': before(242), full: true }), read('seen'), change({ 'as-of': before(7200) }),
+      solo({ 'as-of': before(242), full: true }), read('seen'), change({ 'as-of': before(7200) }), read('seen'),
+      change({ 'as-of': 'unknown' }),
     ], {
-      readings: [{ seen: [[asOf(4, 'minute'), exact(before(242))]] }], seen: [[asOf(2, 'hour'), exact(before(7200))]],
+      readings: [
+        { seen: [[asOf(4, 'minute'), exact(before(242))]] }, { seen: [[asOf(2, 'hour'), exact(before(7200))]] },
+      ],
+      seen: [[unknown]], warned: false,
     }),
     one('full-gets-the-day-when-midnight-passes', [
-      solo({ 'as-of': before(240), full: true }, { zone: 'Pacific/Guadalcanal' }), read('seen'), pass(3600000),
+      solo({ 'as-of': before(240), full: true }, { zone: 'Pacific/Guadalcanal' }), read('seen'), pass(3601000),
     ], {
       readings: [{ seen: [[asOf(4, 'minute'), exact(before(240))]] }],
       seen: [[asOf(1, 'hour'), exact(before(240), 'day')]],
@@ -1043,8 +1068,11 @@ export const dataStateSuite: ConformanceVectorSuite = {
     }),
 
     // DS-2: the source gives no time.
-    one('unknown-says-that-the-age-is-not-known', [solo({ 'as-of': 'unknown' })], {
-      seen: [[unknown]], tone: ['warning'], toneWithoutColour: ['warning'], takesRoom: [true], warned: false,
+    one('unknown-says-that-the-age-is-not-known', [
+      render([line({ 'as-of': 'unknown' }), line({ 'as-of': 'unknown', short: true }, 'two')]),
+    ], {
+      seen: [[unknown], [unknown]], told: [[unknown], [unknown]], mark: [0, 1], tone: ['warning', 'warning'],
+      toneWithoutColour: ['warning', 'warning'], takesRoom: [true, true], warned: false,
     }),
     one('unknown-beside-part-empty-and-unsettled', [render([
       line({ state: 'part', used: '18', of: '36', 'as-of': 'unknown' }), line({ state: 'empty', 'as-of': 'unknown' }, 'two'),

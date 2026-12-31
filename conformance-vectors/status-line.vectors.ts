@@ -311,6 +311,10 @@ export const statusLineSuite: ConformanceVectorSuite = {
     one('waiting-words-give-way-to-those-of-the-new-line', [
       keyed({ wait: 'idle' }), settled, key, text('Saving'), rebuild(again({ text: 'Saved', wait: 'idle' })), pass(2000),
     ], { seen: ['Saved'], said: own('Saved') }),
+    one('a-new-line-that-brings-back-what-was-said-drops-what-waits', [
+      keyed({ wait: 'idle' }), settled, key, text('Saving'), read('said', 'seen'),
+      rebuild(again({ text: 'Paused', wait: 'idle' })), pass(2000),
+    ], { readings: [{ said: [], seen: ['Saving'] }], seen: ['Paused'], said: [] }),
     one('waiting-words-are-kept-until-the-new-line-comes', [
       keyed({ wait: 'idle' }), settled, key, text('Saving'), remove(), pass(200), add(again({ text: 'Saving', wait: 'idle' })), pass(2000),
     ], { said: own('Saving') }),
@@ -415,7 +419,7 @@ export const statusLineSuite: ConformanceVectorSuite = {
     }),
     one('two-lines-at-one-time', [
       render([line(), line({ text: 'Queued' }, { id: 'two' })]), together(text('Saving'), text('Running', 'two')), pass(2000),
-    ], { said: own('Saving', 'Running'), politeness: ['polite', 'polite'], regions: 1 }),
+    ], { saidByWords: own('Running', 'Saving'), politeness: ['polite', 'polite'], regions: 1 }),
 
     // LS-8 Without script.
     one('without-script-the-words-inside-are-seen', [

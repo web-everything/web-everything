@@ -47,6 +47,7 @@ const escape = key('Escape');
 const type = (words: string): ConformanceStep => ({ do: 'type', words });
 const compose = (words: string): ConformanceStep => ({ do: 'compose', words });
 const offer = (...suggestions: Suggestion[]): ConformanceStep => ({ do: 'offer', suggestions });
+const offerAgain: ConformanceStep = { do: 'offerAgain' };
 const set = (value: string): ConformanceStep => ({ do: 'set', value });
 const change = (attributes: Attributes): ConformanceStep => ({ do: 'change', attributes });
 const point = (on: string): ConformanceStep => ({ do: 'point', on });
@@ -305,6 +306,9 @@ export const autocompleteSuite: ConformanceVectorSuite = {
     field('same-ones-end-the-waiting', [field_(), tab, type('x'), offer(...cities), down, enter], {
       picked: [pick(paris)], formSends: 0,
     }),
+    field('the-same-list-set-again-ends-the-waiting', [
+      field_(), tab, type('x'), down, read('marked'), offerAgain, down, enter,
+    ], { readings: [{ marked: [] }], picked: [pick(paris)], formSends: 0 }),
     field('mark-first-answer-marks-again', [
       firstMarked(), tab, type('x'), read('marked'), offer(...cities), read('marked'), enter,
     ], { readings: [{ marked: [] }, { marked: ['Paris'] }], picked: [pick(paris)] }),

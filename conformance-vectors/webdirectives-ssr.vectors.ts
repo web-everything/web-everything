@@ -422,32 +422,35 @@ const isSpellingSuite = {
       input:
         '<template is="if" condition="show"><a href="{{a}}">go</a><a href="{{b}}">go</a><a ' +
         'href="{{c}}">go</a><a href="{{d}}">go</a><a href="{{e}}">go</a><a href="{{f}}">go</a><a ' +
-        'href="{{g}}">go</a><a href="{{h}}">go</a></template>',
-      data: { show: true, a: 'https://a.example/?a=1&b=2', b: 'HTTP://a.example/', c: 'mailto:a@b.example', d: 'tel:+1', e: '/path', f: '?q=a:b', g: '#a:b', h: 'a/b:c' },
+        'href="{{g}}">go</a><a href="{{h}}">go</a><a href="{{i}}">go</a></template>',
+      data: { show: true, a: 'https://a.example/?a=1&b=2', b: 'HTTP://a.example/', c: 'mailto:a@b.example', d: 'tel:+1', e: '/path', f: '?q=a:b', g: '#a:b', h: 'a/b:c', i: '//sam&commat;other.example/' },
       expectedHtml:
         '<!-- control:if condition="show" -->\n' +
         '<a href="https://a.example/?a=1&amp;b=2">go</a><a href="HTTP://a.example/">go</a><a ' +
         'href="mailto:a@b.example">go</a><a href="tel:+1">go</a><a href="/path">go</a><a ' +
-        'href="?q=a:b">go</a><a href="#a:b">go</a><a href="a/b:c">go</a>' +
+        'href="?q=a:b">go</a><a href="#a:b">go</a><a href="a/b:c">go</a><a ' +
+        'href="//sam&amp;commat;other.example/">go</a>' +
         '\n<!-- /control:if -->',
     },
     {
       id: 'webdirectives-ssr/if/address-login-refused',
       description:
-        'An address with a login loses its attribute, with a scheme or without one, however many `/` or `\\` stand ' +
-        'before it; a tab between them, capitals and an empty login do not hide it.',
+        'An address with a login loses its attribute. With the scheme `http` or `https` this holds however many `/` or ' +
+        '`\\` follow the `:`, none too; without a scheme it holds when the address starts with two or more of them, in ' +
+        'any mix. A tab between them, capitals and an empty login do not hide it.',
       input:
         '<template is="if" condition="show"><a href="{{a}}">1</a><a href="{{b}}">2</a><a href="{{c}}">3</a><a ' +
         'href="{{d}}">4</a><a href="{{e}}">5</a><a href="{{f}}">6</a><a href="{{g}}">7</a><a href="{{h}}">8</a><a ' +
-        'href="{{i}}">9</a></template>',
+        'href="{{i}}">9</a><a href="{{j}}">10</a><a href="{{k}}">11</a><a href="{{l}}">12</a><a href="{{m}}">13</a></template>',
       data: {
         show: true, a: 'https://shop.example@other.example/', b: 'HTTP://sam:word@other.example', c: '//sam@other.example/',
         d: 'https:sam@other.example', e: 'https:/\\sam@other.example', f: '\\\\sam@other.example/', g: '/\t/sam@other.example/',
-        h: 'https://@other.example/', i: '///sam@other.example?a=1',
+        h: 'https://@other.example/', i: '///sam@other.example?a=1', j: '/\\sam@other.example/', k: '\\/sam@other.example/',
+        l: 'https:/sam@other.example', m: 'http:\\sam@other.example',
       },
       expectedHtml:
         '<!-- control:if condition="show" -->\n' +
-        '<a>1</a><a>2</a><a>3</a><a>4</a><a>5</a><a>6</a><a>7</a><a>8</a><a>9</a>' +
+        '<a>1</a><a>2</a><a>3</a><a>4</a><a>5</a><a>6</a><a>7</a><a>8</a><a>9</a><a>10</a><a>11</a><a>12</a><a>13</a>' +
         '\n<!-- /control:if -->',
     },
     {
@@ -458,11 +461,13 @@ const isSpellingSuite = {
       input:
         '<template is="if" condition="show"><form action="{{a}}">go</form><img src="{{a}}"><b route:link="{{a}}">go</b>' +
         '<a href="//{{b}}{{c}}">1</a><a href="//sam&#64;{{d}}">2</a><a href="//sam&commat;{{d}}">3</a>' +
-        '<a href="&sol;&sol;{{e}}">4</a><a href="&bsol;&bsol;{{e}}">5</a></template>',
+        '<a href="&sol;&sol;{{e}}">4</a><a href="&bsol;&bsol;{{e}}">5</a><button formaction="{{a}}">go</button>' +
+        '<video poster="{{a}}"></video><svg><a xlink:href="{{a}}"></a></svg></template>',
       data: { show: true, a: '//sam@other.example/', b: 'sam', c: '@other.example/', d: 'other.example/', e: 'sam@other.example/' },
       expectedHtml:
         '<!-- control:if condition="show" -->\n' +
-        '<form>go</form><img><b>go</b><a>1</a><a>2</a><a>3</a><a>4</a><a>5</a>' +
+        '<form>go</form><img><b>go</b><a>1</a><a>2</a><a>3</a><a>4</a><a>5</a><button>go</button><video></video>' +
+        '<svg><a></a></svg>' +
         '\n<!-- /control:if -->',
     },
     {

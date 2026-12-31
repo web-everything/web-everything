@@ -781,6 +781,14 @@ pass every case for which it has no line.
 | gives a link the whole text as its name where not all words fit | `words/where-a-box-without-words-leads-on-focus` | `boxLinkNames` |
 | gives a link the whole text as its name where not all words fit | `words/another-site-and-no-warning` | `boxLinkNames` |
 | gives a link the whole text as its name where not all words fit | `words/a-warning-and-no-other-site` | `boxLinkNames` |
+| makes no link of a box | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxLinkNames` |
+| gives a linked box no name | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxLinkNames` |
+| leaves the share out before the amount | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxWords` |
+| leaves the name out before the amount | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxWords` |
+| leaves every word out when not all fit | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxWords` |
+| keeps the amount where only the name fits | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxWords` |
+| gives a link the whole text as its name where not all words fit | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxLinkNames` |
+| gives a link the whole text as its name where only some words fit | `words/a-partially-fitting-linked-box-keeps-only-the-record-name` | `boxLinkNames` |
 
 The case names are short for `record-treemap/<name>`.
 

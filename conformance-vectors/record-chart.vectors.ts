@@ -135,6 +135,9 @@ const linkVectors = [
   link('a-note-gives-a-table-too', 'parts', { notes: ['first day', null, null] }, {
     listLinks: [0, 1, 2], tableLinks: [0, 1, 2],
   }),
+  link('a-partial-count-gives-a-table-too', 'parts', { coverage: [{ used: 9, of: 12, missing: 3 }, null, null] }, {
+    listLinks: [0, 1, 2], tableLinks: [0, 1, 2], saysOpens: true,
+  }),
   link('a-record-in-the-rest-is-linked-in-the-table', 'parts', long, {
     tableLinks: all8, unlinked: [], otherLinked: false, markPressSafe: true,
   }),
@@ -170,7 +173,7 @@ const linkVectors = [
   }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['73519', 'zed-5521'], markPressSafe: true })),
   ...both.map((form) => link('a-hidden-name-has-no-link', form, {
     labelAbsences: [null, { reason: 'hidden' }, null], links: secret,
-  }, { linkNames: outerNames, linkTargets: outerTargets, markPressSafe: true })),
+  }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['Tue', 'zed-5521'], markPressSafe: true })),
   ...both.map((form) => link('a-missing-name-has-no-link', form, { labels: ['Mon', null, 'Wed'] }, {
     linkNames: outerNames, linkTargets: outerTargets, markPressSafe: true,
   })),
@@ -213,6 +216,20 @@ const linkVectors = [
   ...both.map((form) => link('two-alike-records-are-told-apart-by-their-keys', form, alike, {
     focusBefore: ['link', 1], focusOn: ['link', 0], rows: [['Mon', 4], ['Mon', 8]],
   }, [focusOn(1), put({ values: [4, 8], keys: ['b', 'a'] })])),
+  // Without keys a record is told by its address and its name, never by its place.
+  ...both.map((form) => link('the-focus-stays-on-the-record-without-keys', form, {}, {
+    focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' },
+  }, [focusOn(1), put({ labels: moved.labels, values: moved.values, links: moved.links })])),
+  ...both.map((form) => link('two-records-of-one-name-are-told-apart-by-their-addresses', form, {
+    labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/a', '/days/b'],
+  }, {
+    focusBefore: ['link', 0], focusOn: ['link', 1], linkTargets: { 0: `${origin}/days/b`, 1: `${origin}/days/a` },
+  }, [focusOn(0), put({ values: [4, 8], links: ['/days/b', '/days/a'] })])),
+  ...both.map((form) => link('two-records-of-one-address-are-told-apart-by-their-names', form, {
+    labels: ['Mon', 'Tue'], values: [8, 4], links: ['/days/week', '/days/week'],
+  }, {
+    focusBefore: ['link', 0], focusOn: ['link', 1], linkNames: { 0: 'Tue', 1: 'Mon' },
+  }, [focusOn(0), put({ labels: ['Tue', 'Mon'], values: [4, 8] })])),
   ...both.map((form) => link('the-focus-leaves-a-link-that-goes', form, {}, {
     focusBefore: ['link', 1], focusOn: 'part', linkNames: outerNames,
   }, [focusOn(1), put({ links: [linkDays[0], false, linkDays[2]] })])),
@@ -522,12 +539,12 @@ export const recordChartSuite: ConformanceVectorSuite = {
     ...linkVectors,
 
     // A record whose name is hidden counts as one without a tone (RV-2, RC-7).
-    ...(['bars', 'parts'] as Form[]).map((form) => split(`only-a-hidden-name-takes-the-record-tone-${form}`, form, {
+    ...every.map((form) => split(`only-a-hidden-name-takes-the-record-tone-${form}`, form, {
       partLabels: [], values: plain, labels: ['Zed clinic', null, 'Wed'],
       labelAbsences: [{ reason: 'hidden' }, { reason: 'unknown' }, null], tones: ['error', 'warning', 'success'],
     }, {
       recordTonesMarked: [[null, null], ['warning', 'warning'], ['success', 'success']],
-      recordToneSaid: [null, 'warning', 'success'], recordLooksToned: [false, true, true], nowhere: ['error'],
+      recordToneSaid: [null, 'warning', 'success'], recordLooksToned: [false, true, true], nowhere: ['error', 'Zed clinic'],
     })),
   ],
 };

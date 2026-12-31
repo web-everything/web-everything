@@ -319,7 +319,11 @@ keyboard (without one, that case has not been run; a keyboard drawn by the drive
 | `currentValue` | the value of `aria-current` on the row of the record shown |
 | `markedRows` | in a case with `render-marks`: the `title` of each row, in list order, of which assistive technology is told, on the row or anywhere in it, that it is the current one |
 | `markedRowsBefore` | `markedRows` as read before the last step |
+| `currentAt` | in a case with `render-marks`: for each row, in list order, a list of the places in it of which assistive technology is told that it is the current one (on the web an `aria-current` that is neither empty nor `false`), in reading order: `row` the row itself, `title` the link that the list drew on the row's title, `action` the action's link, `element` anything else in the row; an empty list: none |
+| `currentValues` | in a case with `render-marks`: for each place in `currentAt`, in the same order, row after row, what it is told as (on the web the text of `aria-current`; elsewhere `true` where it is told as the current one and nothing more) |
+| `currentProperty` | in a case with `render-marks`: for each row, in order, what reading the row's property `current` gives; `null` when the row has no such property. It is what the row says of itself, so a case reads it beside what is told |
 | `panelShows` | in a case with `render-marks`: for each panel, in order, the id of the record whose title that panel draws, or `null` when it draws none |
+| `panelShowsBefore` | `panelShows` as read before the last step |
 | `closeNamed` | whether the accessible name of the Close control, from the accessibility tree, is a word and not a sign; the letter X as a cross is a sign (a person reads it once) |
 | `tableReached` | whether the last cell of the table can be brought into sight by scrolling as a reader does |
 | `fieldReachable`, `sendReachable` | on the device, with the keyboard up: whether the box of the field, and of the button, can each be scrolled wholly into the part of the window the keyboard leaves (`visualViewport`) |
@@ -892,42 +896,74 @@ As above, in the cases with a `render-marks`.
 
 | Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
 |---|---|---|
-| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` `panelShows` |
-| `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` `panelShows` |
-| `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` `panelShows` |
-| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` `panelShows` |
-| `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` `panelShows` |
-| `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `panelShowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `markedRowsBefore` `panelShowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `markedRowsBefore` `panelShowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
 | `open()` does nothing | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRowsBefore` `panelShows` |
-| `close()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` `panelShows` |
+| `close()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
 | `close()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `panelShows` |
-| no row is marked as current | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` |
-| no row is marked as current | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` |
-| no row is marked as current | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` |
-| no row is marked as current | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` |
-| no row is marked as current | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` |
-| no row is marked as current | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` |
+| `close()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `panelShows` |
+| no row is marked as current | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` `currentAt` `currentValues` `currentProperty` |
 | no row is marked as current | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRowsBefore` |
-| the row left stays marked as current | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRows` |
-| the row left stays marked as current | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` |
-| a row stays marked after closing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` |
-| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` |
-| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` |
-| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` |
-| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` |
-| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` |
-| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` |
+| the row left stays marked as current | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row left stays marked as current | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a row stays marked after closing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` `currentAt` `currentValues` `currentProperty` |
 | the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRowsBefore` |
-| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRows` |
+| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRows` `currentAt` `currentValues` `currentProperty` |
 | a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` |
-| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` |
-| a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` |
-| a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` |
-| a panel that leaves a record takes its row's mark although another panel shows the record | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` |
-| a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` |
-| a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` |
-| a link in a row's action is taken for its row | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` |
-| a link in a row's action is taken for its row | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` |
+| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel that leaves a record takes its row's mark although another panel shows the record | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel that leaves a record takes its row's mark although another panel shows the record | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel that leaves a record takes its row's mark although another panel shows the record | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel does not open on a record that another panel shows | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `panelShowsBefore` |
+| a panel does not open on a record that another panel shows | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `panelShowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| a panel does not open on a record that another panel shows | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `panelShowsBefore` `markedRows` `panelShows` `currentAt` `currentValues` `currentProperty` |
+| a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` `currentAt` `currentProperty` |
+| a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a link in a row's action is taken for its row | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` `currentAt` `currentProperty` |
+| a link in a row's action is taken for its row | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `currentValues` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `currentValues` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `currentValues` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `currentValues` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `currentValues` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `currentValues` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `currentValues` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `currentValues` |
+| a panel notes as its own only a mark that it was the first to add | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| a panel notes as its own only a mark that it was the first to add | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `markedRows` `currentAt` `currentValues` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `currentAt` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `currentAt` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `currentAt` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `currentAt` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes` | `currentAt` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on` | `currentAt` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `currentAt` `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `currentAt` `currentProperty` |
 
 ### Where a right part may differ
 
@@ -1020,6 +1056,8 @@ These have no vector here either, so a passing run says nothing about them:
 - **DP-10:** the name of a panel for a record that is not there or could not be read; the name of the control for the
   record before, beyond the case that asks for it; the name of the Close control of a drawer or a sheet; a link to a
   record elsewhere in a row than its note and its action (no driver page has a place for one that every list builds);
+  a panel beside a record row whose title is the page's own link, where the row itself has the mark (no driver page
+  builds one);
 - **DP-11:** other gestures than a touch that starts at an edge; a handle's look and place; a gesture that starts at the
   dimmed page; a gesture from the bottom edge of a sheet or from the side edge of a drawer (there is no room to move the
   way that closes, so no case could tell). That the Close control closes with no gesture is graded by
@@ -1065,8 +1103,8 @@ case tests its clause, and that a part not graded is marked, was judged by readi
 web's address, history and tabs, `currentRow` from a web
 attribute, and `form` names the web's three forms. `noElementFromText`, `unsafeLinks`, `linkAddresses`,
 `unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin`, `requestsToAddress`, `dataForm`, `formProperty`, `openId`,
-`changes`, `wentOnTo`, `pieces`, `takesColour`, `nodeKept`, `abortedReads`, `liveReads`, `widthAsSet`, `sameAsUnset`, `panelRole`, `modal`, `currentRows`, `currentValue`, `markedRows`, `markedRowsBefore`
-and `animated` read the web's elements, requests, signals and style properties. A driver
+`changes`, `wentOnTo`, `pieces`, `takesColour`, `nodeKept`, `abortedReads`, `liveReads`, `widthAsSet`, `sameAsUnset`, `panelRole`, `modal`, `currentRows`, `currentValue`, `markedRows`, `markedRowsBefore`, `currentAt`, `currentValues`,
+`currentProperty` and `animated` read the web's elements, requests, signals and style properties. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the
 vector.

@@ -33,7 +33,7 @@ const lines = section('## Faulty samples')
 describe('the file field on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(fileFieldSuite)).not.toThrow();
-    expect(cases).toHaveLength(125);
+    expect(cases).toHaveLength(129);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
