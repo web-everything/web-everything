@@ -2306,27 +2306,27 @@ test.describe('fetched ahead', () => {
 
   test('dropping a pending fetch leaves the visit on its own loader, including with zero freshness', async ({ page }) => {
     await open(page);
-    await set(page, 'load', '() => t.wait()'); // it does not heed its signal
+    await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return t.wait(); }'); // it does not heed its signal
     await ahead(page, '/app/loaded');
     await start(page, '/app/loaded');
     await settled(page);
     await page.evaluate(() => { const template = document.querySelector('template[route="/app/loaded"]')!; template.replaceWith(template.cloneNode(true)); });
     await ahead(page, '/app/loaded'); // for the new template: the fetch before is dropped
     await waiting(page, 3);
-    let own = 'own';
-    if (freshFor === 0) await answer(page, 1, own); // the visit did not wait: its loader started before the second fetch
-    else {
-      // A router may wake the waiting visit before it starts the new fetch, or after: the visit's loader is one of the two.
-      await answer(page, 1, own = 'second');
-      await settled(page);
-      if ((await views(page))[0] !== 'loaded') await answer(page, 2, own = 'third');
-    }
+    // With zero freshness the visit did not wait: its loader started before the second fetch. Otherwise a router may wake
+    // the waiting visit before it starts the new fetch, or after: the visit's loader is one of the two.
+    let own = 1;
+    await answer(page, 1, 'data 1');
+    await settled(page);
+    if (freshFor !== 0 && (await views(page))[0] !== 'loaded') await answer(page, own = 2, 'data 2');
     await shows(page, 'loaded');
+    // The one that is drawn is the visit's own, and was never stopped. The new fetch was for this page: it is stopped.
+    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true, own !== 1, own !== 2]);
     await answer(page, 0, 'old template');
-    if (freshFor === 0) await answer(page, 2, 'new prefetch');
+    await answer(page, 3 - own, 'too late');
     await settled(page);
     expect((await read(page, 'loads')).length).toBe(3);
-    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe(own);
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe(`data ${own}`);
   });
 
   test('only so many are kept: the oldest goes, and its fetch is stopped', async ({ page }) => {
@@ -2370,9 +2370,10 @@ test.describe('fetched ahead', () => {
       const later = window.setTimeout.bind(window);
       (window as any).setTimeout = (act: () => void, time?: number) => later(act, time === fresh ? 0 : time);
     }, freshFor);
-    await set(page, 'load', '() => `load ${t.loads.length}`');
+    await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return `load ${t.loads.length}`; }');
     await ahead(page, '/app/loaded');
-    await settled(page); // its time is over by now: it was dropped, so the visit runs the loader again
+    // Its time is over: it is dropped before anybody goes anywhere, and so the visit runs the loader again.
+    await poll(() => page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true]);
     await go(page, '/app/loaded');
     await shows(page, 'loaded');
     expect([(await read(page, 'loads')).length, await page.evaluate(() => (document.querySelector('route-view') as any).route.data)]).toEqual([2, 'load 2']);
