@@ -150,21 +150,26 @@ const listed = r => (Array.isArray(r?.findings) ? r.findings : []);
 /** A miss count the row's list does not show in full. PURE. */
 const missCountUnshown = r => r?.confirmedMissCount !== undefined && r.confirmedMissCount !== 0
   && !(listed(r).every(plainObject) && r.confirmedMissCount === listed(r).filter(recordedBreak).length);
-/** A row whose record of breaks cannot be trusted: a miss count not shown, or a confirmation flag that is no boolean.
- *  Beside a newer row it is read as holding a break, never as clean. PURE. */
+/** A row whose record of breaks cannot be trusted: a miss count not shown, a confirmation flag that is no boolean, or a
+ *  verdict or outcome that says there is a break where no flag does. Beside a newer row it is read as holding a break,
+ *  never as clean. PURE. */
 const damagedBreakRecord = r => missCountUnshown(r)
-  || listed(r).some(f => [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'));
+  || (r?.foldedVerdict === 'changes' && !listed(r).some(recordedBreak))
+  || listed(r).some(f => (f?.recheckOutcome === 'confirmed' && !recordedBreak(f))
+    || [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'));
 
 /** Does any of one head's rows record a break, by either flag? Every row is looked at, not only the newest. Then no new
  *  pass is started there: a person reads the stored evidence, or has ruled on the break (the ruled rerun). PURE. */
 export const rowsRecordBreak = rows => rows.some(r => listed(r).some(recordedBreak) || missCountUnshown(r));
 
 /** Does another of one head's rows record a break that `last` does not hold? Breaks are compared by the keys the seal
- *  uses, and a damaged row counts. Rows before the last ruled rerun were ruled on. `rows` in the order written. PURE. */
-export const breakOnAnotherRow = (rows, last) => {
-  const held = new Set(sealedBreakKeys(listed(last)));
+ *  uses, cut by `shape` when `last` keeps fewer fields, and a damaged row counts. Rows before the last ruled rerun were
+ *  ruled on. `rows` in the order written. PURE. */
+export const breakOnAnotherRow = (rows, last, shape = keys => keys) => {
+  const keys = r => shape(sealedBreakKeys(listed(r)));
+  const held = new Set(keys(last));
   return rows.slice(Math.max(0, rows.findLastIndex(r => r?.ruledResult != null)))
-    .some(r => r !== last && (damagedBreakRecord(r) || sealedBreakKeys(listed(r)).some(key => !held.has(key))));
+    .some(r => r !== last && (damagedBreakRecord(r) || keys(r).some(key => !held.has(key))));
 };
 
 export const redTeamRowUnfinished = r => Array.isArray(r?.findings)

@@ -1,7 +1,7 @@
 // "No" counts only if a complete answer in one fixed form says it for every finding.
 import { describe, expect, it, vi } from 'vitest';
 import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
-import { applyRecheck, parseSeatAnswer, priorRedTeamRow, RED_TEAM_SEAT, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
+import { applyRecheck, createRedTeamIo, parseSeatAnswer,priorRedTeamRow, RED_TEAM_SEAT, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
 import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
 import { isRedTeamSubLine, isWholeRedTeamComment, isWriterRedTeamComment, parseRedTeamComment, redTeamHoldDecision,
@@ -779,6 +779,82 @@ describe('a break on another row of the same head stops a clean row', () => {
     } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
   });
 
+  const object = (comment, over = {}) => ({ status: 'ran', comment, foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered], ...over });
+  // A result in a status keeps only these fields of a finding.
+  const kept = { summary: broken.summary, file: broken.file, line: broken.line, category: broken.category, confirmed: true };
+  const attempt = ({ result, up = false, sealOnly = false, rows, before = {} }) => {
+    let current = { repo: REPO, pr: PR, head: REV, status: 'finished', result, ...before };
+    const posted = vi.fn();
+    const out = publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere', sealOnly,
+      withLock: (_path, fn) => fn(), readStatus: () => current, writeStatus: next => { current = next; }, publishNeedsYou: () => {},
+      listComments: () => (up ? [{ ...trusted, body: clean() }] : []), postComment: posted, readHeadRows: rows });
+    const held = redTeamHoldDecision({ comments: [{ ...trusted, body: clean() }], pr: PR, head: REV, sealed: sealedFromStatus(current, REV) }).held;
+    return { status: out.status, posted, held };
+  };
+  const shapes = [['bare ran', 'ran'], ['withheld object', object('withheld')], ['error object', object('error')]];
+  const table = shapes.flatMap(([name, result]) => [false, true].flatMap(up => [false, true].map(sealOnly =>
+    [`${name}, comment ${up ? 'up' : 'not up'}${sealOnly ? ', seal only' : ''}`, { result, up, sealOnly }])));
+
+  describe.each(table)('%s', (_name, shape) => {
+    it.each([
+      ['a row with a break beside it', () => [broke(), row()]],
+      ['rows that cannot be read', () => { throw Error('unreadable'); }],
+    ])('is held with %s', (_case, rows) => {
+      const out = attempt({ ...shape, rows, before: { sealedBreaks: [] } });
+      expect(out.status).toBe('held');
+      expect(out.posted).not.toHaveBeenCalled();
+      expect(out.held).toBe(true);
+    });
+  });
+
+  it('a clean result from an older row is held when the newest row records a break', () => {
+    expect(attempt({ result: object('withheld'), up: true, rows: () => [row(), broke()] }).status).toBe('held');
+  });
+
+  it.each([
+    ['with its comment up is passed over', true, 'skipped'],
+    ['with no comment is posted', false, 'posted'],
+  ])('a single row with a break %s', (_name, up, status) => {
+    const result = object('withheld', { foldedVerdict: 'changes', confirmedMissCount: 1, findings: [kept] });
+    expect(attempt({ result, up, rows: () => [broke()] }).status).toBe(status);
+  });
+
+  it('a pass finished through the seat io reads the head from its store', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'finish-break-'));
+    try {
+      // No `gh` on this path: a post that is tried cannot reach GitHub.
+      const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: 'false', PATH: '/nonexistent' };
+      const storePath = join(root, 'records.json');
+      writeFileSync(storePath, JSON.stringify({ records: [broke(), row()] }));
+      let out;
+      const io = createRedTeamIo({ env, storePath, readCompleteComments: () => [],
+        recordStatus: (input, { sealFinished }) => { recordRedTeamStatus(input, { env }); out = sealFinished({ repo: REPO, pr: PR, head: REV }); } });
+      io.redTeamStatus({ repo: REPO, pr: PR, loopPayload: payload, status: 'finished', result: object('withheld') });
+      expect(out).toEqual({ status: 'held' });
+      expect(readSealedStatus({ repo: REPO, pr: PR, head: REV, env }).unreadable).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  describe.each(resumes)('a row with no verdict value, %s', (_way, extra) => {
+    it('publishes nothing beside a confirmed break', async () => {
+      const w = world({ records: [broke({ foldedVerdict: null })] });
+      expect((await w.run(extra)).status).not.toBe('resumed');
+      expect(w.posted).toEqual([]);
+      expect(w.asked).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each(resumes)('an older row, %s', (_way, extra) => {
+    it.each([
+      ['whose verdict asks for changes', () => row({ findings: [], findingsCount: 0, foldedVerdict: 'changes', callId: 'o' })],
+      ['whose outcome says confirmed', () => row({ findings: [{ ...stored, recheckOutcome: 'confirmed' }], callId: 'o' })],
+    ])('%s and names no break stops the posting', async (_name, older) => {
+      const w = world({ records: [older(), row()] });
+      expect((await w.run(extra)).status).not.toBe('resumed');
+      expect(w.posted).toEqual([]);
+    });
+  });
+
   it.each(['withheld', 'error'])('a whole-head hold survives an alert failure for a %s object', comment => {
     let current = { repo: REPO, pr: PR, head: REV, status: 'finished', sealedBreaks: [],
       result: { status: 'ran', comment, foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] } };
@@ -848,6 +924,8 @@ describe('the hold for a direct post checks the evidence before it takes the bre
         return redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: readSealedStatus({ repo: REPO, pr: PR, head: REV, env }) }).held;
       };
       expect(after({})).toBe(false);
+      recordRedTeamStatus({ ...input, result: 'resumed' }, { env });
+      expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: readSealedStatus({ repo: REPO, pr: PR, head: REV, env }) }).held).toBe(false);
       expect(after({ confirmedMissCount: 1 })).toBe(true);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

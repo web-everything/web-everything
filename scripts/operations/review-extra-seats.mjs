@@ -1777,8 +1777,9 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   if (prior.findings.some(conflictingBreakFlags)) {
     return { status: 'error', reason: 'completed red-team row has conflicting confirmation flags; inspect stored evidence — no call launched' };
   }
-  // The publisher's check. An older row may name no miss count and no verdict: its list then speaks for both.
-  if (!publishableEvidence({ findings: prior.findings, foldedVerdict: prior.foldedVerdict ?? 'accept',
+  // The publisher's check. An older row may name no miss count and no verdict: its list then speaks for both. A verdict
+  // written as null is not a missing one.
+  if (!publishableEvidence({ findings: prior.findings, foldedVerdict: prior.foldedVerdict === undefined ? 'accept' : prior.foldedVerdict,
     confirmedMissCount: prior.confirmedMissCount === undefined ? prior.findings.filter(recordedBreak).length : prior.confirmedMissCount })) {
     return { status: 'error', reason: 'completed red-team row has incomplete verdict evidence; inspect stored evidence — no call launched' };
   }

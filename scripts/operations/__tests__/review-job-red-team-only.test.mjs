@@ -365,6 +365,17 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     expect(() => productionJobIo(f.options).redTeamStatus(f.input)).toThrow(/ruled|release|result/);
     expect(existsSync(`${f.path}.retry-1`)).toBe(false);
   });
+  it('a ruled rerun that posts keeps its verdict and miss count in the stored result', () => {
+    const f = setup();
+    const prod = productionJobIo(f.options);
+    const io = fakeIo({ runRedTeam: vi.fn(() => ({ status: 'ran', findings: [], foldedVerdict: 'accept', confirmedMissCount: 0,
+      comment: { status: 'posted' } })) });
+    for (const method of ['redTeamStatus', 'clearRedTeamQueued', 'settleRedTeamSkip', 'restoreRedTeamAdmission']) {
+      if (prod[method]) io[method] = prod[method];
+    }
+    runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', ruledRerun: f.id }, io);
+    expect(readRedTeamStatus({ repo, pr, head, env: f.env }).result).toMatchObject({ status: 'ran', foldedVerdict: 'accept', confirmedMissCount: 0 });
+  });
   it.each([
     ['disabled execution', { status: 'disabled', reason: 'kill switch thrown' }],
     ['guard deferral', { status: 'not-owed', deferredByGuard: true, reason: 'transient read' }],
