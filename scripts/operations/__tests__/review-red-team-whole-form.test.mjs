@@ -280,7 +280,7 @@ const world = ({ records, verdict = 'accept', findings = [] }) => {
   const plan = () => planRedTeamRecovery({ repo: REPO, pr: PR, head: REV, rawWriter: { parsed: status, sha256: 'a'.repeat(64) },
     newest: payload, evidenceSha256: 'b'.repeat(64), seats: [...records], markers: { retry: false, redispatch: null } },
   { now: io.now(), env: {}, probe: {}, comments: [], setting: { retryCooldownMin: 30 } });
-  return { io, run, plan, posted, asked, records };
+  return { io, run, plan, posted, asked, records, status: () => status };
 };
 const stuck = () => row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed', confirmedMissCount: 0 });
 
@@ -485,15 +485,151 @@ describe('the comment a "no" is read from', () => {
     expect(isWholeRedTeamComment(body)).toBe(false);
   });
 
+  it('a long head line is read quickly', () => {
+    const lines = comment().split('\n');
+    expect(lines[3]).toContain('codex/m');
+    lines[3] = lines[3].replace('codex/m', `${'/'.repeat(60_000)} x`);
+    expect(quick(() => isWholeRedTeamComment(lines.join('\n')))).toBe(false);
+  });
+
+  // Long enough that trying the basis again after every arrow takes seconds.
+  const classLine = `   - Class: ${' → fix-now (basis: '.repeat(20_000)}x`;
+  it('a long class line is read quickly by the parser', () => {
+    const parsed = quick(() => parseRedTeamComment(`${redTeamMarker(PR, REV)}\n1. [not confirmed] (a, b) — s\n${classLine}`));
+    expect(parsed.findings).toHaveLength(1);
+  });
+  it('a long class line is read quickly by the sub-line check', () => {
+    expect(quick(() => isRedTeamSubLine(classLine))).toBe(false);
+  });
+
   it.each([
     ['a finding-shaped line', `1. [${' '.repeat(60_000)}x`],
-    ['a class line', `1. [not confirmed] (a, b) — s\n   - Class: ${' → fix-now (basis: '.repeat(3_000)}`],
-    ['a head line', `\n\n\nAdvisory only: this comment changes no label itself; the red-team gate (setting \`redTeam.confirmedBreaks\`) sends a confirmed broken break back to the fixer. Head \`aaaaaaaaaaaa\` · red team ${'/'.repeat(60_000)} x`],
     ['a policy line', `Red team not required on this head: ${'a'.repeat(60_000)}\u0001`],
     ['blank lines', `${'\n'.repeat(60_000)}x`],
   ])('%s is read quickly', (_name, text) => {
     const body = `${redTeamMarker(PR, REV)}\n${text}`;
     quick(() => [parseRedTeamComment(body), isWholeRedTeamComment(body), isRedTeamSubLine(text.split('\n').at(-1))]);
+  });
+});
+
+// Every row of the head is looked at before a new pass, not only the newest.
+describe('a head with a row that records a break starts no new pass', () => {
+  const flags = [
+    ['the second check\'s flag', () => row({ findings: [{ ...stored, confirmedByRecheck: true }], confirmedMissCount: 1, foldedVerdict: 'changes' })],
+    ['the other flag', () => row({ findings: [{ ...stored, confirmed: true }] })],
+  ];
+  const ways = [['the normal way', {}], ['the recovery way', { redTeamMode: 'fresh' }]];
+
+  describe.each(flags)('by %s', (_flag, broke) => {
+    it('the planner plans none when a newer row is unfinished', () => {
+      expect(world({ records: [broke(), stuck()] }).plan().mode).toBe('skip');
+    });
+
+    it.each(ways)('nothing runs or is posted when a newer row is unfinished, %s', async (_name, extra) => {
+      const w = world({ records: [broke(), stuck()] });
+      expect((await w.run(extra)).status).not.toBe('ran');
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.posted).toEqual([]);
+      expect(w.records).toHaveLength(2);
+      // The retry is not spent on a pass that will not start.
+      expect(w.status().retryCount).toBeUndefined();
+    });
+
+    it.each(ways)('no new pass with the rows in the other order, %s', async (_name, extra) => {
+      const w = world({ records: [stuck(), broke()] });
+      expect(w.plan().mode).not.toBe('fresh');
+      await w.run(extra);
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.posted.filter(body => body.includes('no break found'))).toEqual([]);
+    });
+  });
+
+  it.each(ways)('one unfinished row alone still gets one fresh pass, %s', async (_name, extra) => {
+    const w = world({ records: [stuck()] });
+    await w.run(extra);
+    await w.run(extra);
+    expect(w.asked).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a stored row and a stored result pass the same check before they are published', () => {
+  const broke = { ...rendered, confirmedByRecheck: true, recheckOutcome: 'confirmed', recheckReason: 'demonstrated break' };
+  const evidence = finding => (finding.confirmedByRecheck === true || finding.confirmed === true
+    ? { findings: [finding], confirmedMissCount: 1, foldedVerdict: 'changes' }
+    : { findings: [finding], confirmedMissCount: 0, foldedVerdict: 'accept' });
+  const publish = (status, readSeatRow) => {
+    let current = { repo: REPO, pr: PR, head: REV, status: 'finished', ...status };
+    const posted = vi.fn(), sealed = [];
+    const run = () => publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
+      withLock: (_path, fn) => fn(), readStatus: () => current, publishNeedsYou: () => {}, listComments: () => [],
+      writeStatus: next => { current = next; sealed.push(next.sealedBreaks); }, postComment: posted, readSeatRow });
+    return { run, posted, sealed, status: () => current };
+  };
+  const ways = {
+    'a row': finding => publish({ result: 'ran' }, () => row(evidence(finding))),
+    'a status result': finding => publish({ result: { status: 'ran', comment: 'withheld', ...evidence(finding) } }),
+  };
+
+  describe.each(Object.entries(ways))('%s', (_way, make) => {
+    it.each([
+      ['conflicting flags', { ...broke, confirmed: false }],
+      ['the other conflicting flags', { ...rendered, confirmed: true }],
+      ['an unknown field', { ...rendered, note: 'security concern' }],
+      ['an unknown field on a break', { ...broke, note: 'security concern' }],
+      ['an older name on a finding that records no break', { ...rendered, scenario: 'security concern' }],
+    ])('with %s is not published, not sealed as a list and not thrown away', (_name, finding) => {
+      const w = make(finding);
+      const before = JSON.stringify(w.status().result);
+      expect(w.run().status).not.toBe('posted');
+      expect(w.run().status).not.toBe('posted');
+      expect(w.posted).not.toHaveBeenCalled();
+      expect(w.sealed.filter(Array.isArray)).toEqual([]);
+      expect(JSON.stringify(w.status().result)).toBe(before);
+    });
+
+    it.each([['a clean finding', rendered], ['a confirmed break', broke]])('with %s is published once', (_name, finding) => {
+      const w = make(finding);
+      expect(w.run()).toEqual({ status: 'posted' });
+      w.run();
+      expect(w.posted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // The forms our own writers make, older ones included, still go through.
+  it('the real writer\'s row with a confirmed break and a refuted finding is published', async () => {
+    const two = [{ ...found, findingClass: 'live-reproduced', classBasis: 'read' }, { ...found, summary: 'another', classBasis: 'read' }];
+    const w = world({ records: [], verdict: 'changes', findings: two });
+    w.io.runRecheck = async () => ({ checks: [{ ...check(0), confirmed: true, reason: 'demonstrated break' }, check(1)] });
+    const out = await w.run();
+    expect(out.status, out.reason).toBe('ran');
+    const fromRow = publish({ result: 'ran' }, () => w.records[0]);
+    expect(fromRow.run()).toEqual({ status: 'posted' });
+    const fromResult = publish({ result: { status: 'ran', comment: 'withheld', foldedVerdict: out.foldedVerdict,
+      confirmedMissCount: out.confirmedMissCount, findings: out.findings } });
+    expect(fromResult.run()).toEqual({ status: 'posted' });
+  });
+
+  it.each([
+    ['the printed summary\'s short findings', { summary: 's', file: null, line: null, category: 'edge-case', confirmed: true }],
+    ['an older finding with few fields', { summary: 's', confirmedByRecheck: true }],
+  ])('%s are published', (_name, finding) => {
+    expect(ways['a status result'](finding).run()).toEqual({ status: 'posted' });
+  });
+});
+
+describe('the second check and a stored finding ask the same of a basis and the files read', () => {
+  it.each(['', ' ', 7])('the basis %j is a "no" in neither', classBasis => {
+    expect(answerNo({ checks: [{ ...check(), classBasis }] })).toBe(false);
+    expect(seatNo({ ...found, classBasis })).toBe(false);
+  });
+  it.each([[[]], [['a.ts', '../x.ts']], [['a.ts', '.git/config']], [['/etc/hosts']], [['a.ts', '../.env']]])(
+    'the files read %j are a "no" in neither', filesRead => {
+      expect(answerNo({ checks: [{ ...check(), filesRead }] })).toBe(false);
+      expect(rowNo(row({ findings: [{ ...stored, filesRead }] }))).toBe(false);
+    });
+  it('a named basis and repository paths are a "no" in both', () => {
+    expect(answerNo({ checks: [{ ...check(), filesRead: ['a.ts', 'src/b.ts'] }] })).toBe(true);
+    expect(rowNo(row({ findings: [{ ...stored, filesRead: ['a.ts', 'src/b.ts'] }] }))).toBe(true);
   });
 });
 

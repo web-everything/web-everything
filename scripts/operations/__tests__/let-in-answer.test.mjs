@@ -188,6 +188,13 @@ describe('the report', () => {
     expect(out.sums).toMatchObject({ heads: 2, no: 1, yes: 1, headsWithSecurityBreak: 1, tokens: 900, minutes: 4 });
   });
 
+  it.each(['confirmedByRecheck', 'confirmed'])('counts a break recorded by %s alone', flag => {
+    const { confirmedByRecheck: _drop, ...finding } = broken;
+    const out = buildLetInReport({ records: [record(1, 30, { answer: 'no', way: '' })],
+      rows: [row(1, [{ ...finding, confirmedByRecheck: false, [flag]: true }])] });
+    expect(out.sums).toMatchObject({ headsWithSecurityBreak: 1 });
+  });
+
   it('prints neither way nor finding texts', () => {
     const out = report();
     for (const text of [JSON.stringify(out), renderLetInReport(out)]) expect(text).not.toContain(MARKER);

@@ -6,7 +6,7 @@ import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
 import { renderRedTeamComment, redTeamCommentPosted as markerPosted, priorRedTeamRow } from '../operations/review-extra-seats.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
-import { conflictingBreakFlags } from './review-red-team-policy.mjs';
+import { conflictingBreakFlags, publishableEvidence } from './review-red-team-policy.mjs';
 import { scrubPublish } from './secret-scrub.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -70,6 +70,11 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
         status = { ...rest, sealedBreaks: keys }; sealDirty = true;
       }
     };
+    // Evidence that does not pass the one check is sealed as unreadable, never as its break list: every reader holds.
+    // An empty list with no verdict and no count names no break to seal; publishing it still takes the whole check.
+    const bare = res => Array.isArray(res?.findings) && res.findings.length === 0
+      && res.foldedVerdict === undefined && res.confirmedMissCount === undefined;
+    const sealable = res => (publishableEvidence(res) || bare(res) ? res.findings : undefined);
     const holdLegacy = () => {
       // Its own flag: an earlier publish-failed alert must not silence this one (they name different problems).
       if (!status.legacyHoldPublished) {
@@ -85,11 +90,8 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
     // Throws unless the exact-head seat row is complete and self-consistent.
     const recoverLegacy = () => {
       const row = readSeatRow({ repo, pr, head });
-      if (!row || row.rev !== head || !isFindingList(row.findings) || row.findings.some(conflictingBreakFlags)
-        || !['accept', 'changes', 'needs-human'].includes(row.foldedVerdict)
-        || !Number.isInteger(row.confirmedMissCount) || row.confirmedMissCount < 0
-        || row.confirmedMissCount !== row.findings.filter(f => f.confirmedByRecheck === true).length
-        || (row.foldedVerdict !== 'accept' && row.confirmedMissCount === 0)) {
+      // A row never writes `confirmed`, so one that says yes on its own is a conflict too.
+      if (!row || row.rev !== head || !publishableEvidence(row) || row.findings.some(conflictingBreakFlags)) {
         throw Error('invalid legacy red-team evidence');
       }
       return { status: 'ran', comment: 'withheld', provider: row.provider, model: row.model,
@@ -125,7 +127,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
         if (!legacy) {
           // A comment is already up (a crash after the post, or a hand-posted marker): the stored result is still the
           // authority, so seal it before stepping aside. The shared hold decision compares the comment to it.
-          seal(result?.findings);
+          seal(sealable(result));
           if (sealDirty) writeStatus(status);
           return { status: 'skipped' };
         }
@@ -159,7 +161,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       try { result = recoverLegacy(); } catch { return holdLegacy(); }
     }
     // Sealed before any post (unreadable findings seal as unreadable), so a crash or a failed post leaves the hold in place.
-    seal(result?.findings);
+    seal(sealable(result));
     // `sealOnly` (a superseded head a carried result came from): record the seal, never post or escalate for it.
     if (sealOnly) {
       // Reached only with the row recovered and no posted comment in conflict (e.g. the stale one was deleted): nothing
@@ -175,7 +177,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
     }
     if (status.publishAttempts >= 2) return escalate();
     try {
-      if (!isFindingList(result.findings)) throw Error('red-team findings unreadable');
+      if (!publishableEvidence(result)) throw Error('red-team evidence not publishable as stored');
       const input = renderInput(result);
       const full = renderFull(input);
       let body = full;
