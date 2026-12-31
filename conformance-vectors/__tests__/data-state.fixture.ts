@@ -115,6 +115,7 @@ export const samples = [
   'keeps telling the word of the tone beside a why that comes later',
   'tells the word of the tone only where the line has no other words', 'tells the word of a tone that changes nothing',
   'tells no word of a tone on a line that warns by itself', 'tells the word of a tone beside why',
+  'draws a word of its own for a warning tone that changes nothing',
   'puts the word of the tone behind the words', 'tells no word of a tone in the short form',
   'shows the tone of the page by colour alone', 'draws no sign on a line with nothing to say',
   'draws no tone in the short form', 'keeps the tone after it is taken away', 'leaves what and tone out of the properties',
@@ -758,7 +759,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
   };
   /** A right part may draw the word of a warning as the sign of a line that warns by itself. */
   const withSign = (l: Line, pieces: Piece[]): Piece[] => (
-    also('draws the word of a warning on a line that warns by itself') && pieces.length > 0 && warnsByItself(l)
+    pieces.length > 0 && warnsByItself(l) && (also('draws the word of a warning on a line that warns by itself')
+      || (is('draws a word of its own for a warning tone that changes nothing') && value(l, 'tone') === 'warning'))
       ? [piece(l, { own: 'warning' }), ...pieces] : pieces);
   const toldNow = (l: Line): Piece[] => {
     if (!scripted || !short(l)) return drawnOf(l);
@@ -1135,9 +1137,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
     return ownTone(l) === 'warning' && pageTone(l) !== 'error';
   }
   const isWarningWord = (p: Piece) => 'code' in p && p.code.own === 'warning';
+  /** Whether the line draws the word of a warning, also where the page gives it no tone of a warning (DS-8). */
+  const drawsWarningItself = (l: Line) => drawnOf(l).some(isWarningWord)
+    && (value(l, 'tone') !== 'warning' || drawnOf({ ...l, attributes: { ...l.attributes, tone: null } }).some(isWarningWord));
   /** The pieces without the one word of a warning that is seen on a line that warns by itself. */
   function sansSign(l: Line, pieces: Piece[]): Piece[] {
-    if (!scripted || !warnsByItself(l) || !drawnOf(l).some(isWarningWord)) return pieces;
+    if (!scripted || !warnsByItself(l) || !drawsWarningItself(l)) return pieces;
     const at = pieces.findIndex(isWarningWord);
     return pieces.filter((_, i) => i !== at);
   }

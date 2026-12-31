@@ -42,7 +42,8 @@ is very late: DS-2, DS-8) may draw the word of a warning as its sign. A driver w
 whether a line warns by itself. On such a line, unless the page's `tone` is `error`, one seen piece that is exactly the
 part's own word for a warning is that sign and no word of the line: it is left out of `seen`, `digits` and `alike`,
 and the same one piece is left out of `told` and of the line's part of `described`. A word that is told and not seen is
-never left out. For `toneWithoutColour` the drawn word is a sign.
+never left out. Where the page's `tone` is `warning`, the driver also builds the same line without `tone`: only a word
+that this line draws too is a sign. One that comes with the tone is a word that DS-8 doesn't allow, and it stays in. For `toneWithoutColour` the drawn word is a sign.
 
 The exact time is the platform's date and time (`Intl.DateTimeFormat` on the web) of `at`, in the page's language and in
 the reader's zone, with `hour` numeric and `minute` 2-digit. `shown: 'day'` adds `day` numeric and `month` short;
@@ -2357,6 +2358,8 @@ The case names are short for `data-state/line/<name>`.
 | tells the word of the tone only where the line has no other words | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
 | tells the word of the tone only where the line has no other words | `the-tone-word-in-the-short-form` | `told` `described` |
 | tells the word of a tone that changes nothing | `a-warning-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| draws a word of its own for a warning tone that changes nothing | `tone-warning-on-every-state` | `seen` |
+| draws a word of its own for a warning tone that changes nothing | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | tells no word of a tone on a line that warns by itself | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
 | tells the word of a tone beside why | `tone-warning-on-every-state` | `described` |
 | tells the word of a tone beside why | `tone-error-on-every-state` | `described` |
