@@ -4,7 +4,7 @@ import { resolve, join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import yaml from 'js-yaml';
-import { classifyCardOnly, isCardPath, isCardOnlyDiff, isDocsPath, classifyLight, resolveCardOnlyBase, SAFE_BASE_REF } from '../ci-card-only.mjs';
+import { classifyCardOnly, isCardPath, isCardOnlyDiff, isDocsPath, classifyLight, resolveCardOnlyBase, SAFE_BASE_REF, isStandardsOnlyRawDiff } from '../ci-card-only.mjs';
 import { REVIEW_HOLD_LABELS } from '../lib/review-escalation.mjs';
 
 function cardOnlyWorkflowStep() {
@@ -55,18 +55,40 @@ describe('docs-only light path', () => {
   });
 
   it.each([
-    ['docs/agent/a.md'],
-    ['AGENTS.md', 'CLAUDE.md', 'docs/agent/a.md'],
+    ['docs/a.md'],
+    ['README.md', 'docs/b/a.md'],
     ['backlog/1-x.md'],
-    ['backlog/1-x.md', 'docs/agent/a.md', 'AGENTS.md'],
+    ['backlog/1-x.md', 'docs/a.md', 'README.md'],
   ].map((files) => ({ files })))('allows a pull request containing only cards or docs: $files', ({ files }) => {
     expect(classifyLight({ event: 'pull_request', files })).toEqual({ light: true, reason: expect.any(String) });
   });
 
   it('explains the docs-only light verdict', () => {
-    expect(classifyLight({ event: 'pull_request', files: ['docs/agent/a.md'] })).toEqual({
+    expect(classifyLight({ event: 'pull_request', files: ['docs/a.md'] })).toEqual({
       light: true, reason: expect.stringMatching(/docs/i),
     });
+  });
+
+  it.each([
+    'docs/agent/a.md', 'docs/Agent/a.md', 'CLAUDE.md', 'GEMINI.md', 'SKILL.md', 'agents.md', 'docs/a/AGENTS.md',
+    'docs/a/SKILL.md', 'backlog/AGENTS.md', 'backlog/CLAUDE.md', 'backlog/GEMINI.md', 'backlog/SKILL.md', 'AGENTS.md',
+  ])('an agent page is neither a card nor a doc: %s', (page) => {
+    expect(classifyLight({ event: 'pull_request', files: ['backlog/1-x.md', page] }).light).toBe(false);
+    expect(classifyLight({ event: 'merge_group', files: ['backlog/1-x.md', page] }).light).toBe(false);
+    expect(classifyCardOnly({ event: 'pull_request', files: [page] }).light).toBe(false);
+    expect(isCardOnlyDiff(['backlog/1-x.md', page])).toBe(false);
+  });
+
+  it('the top AGENTS.md goes light only when its counts alone changed', () => {
+    const files = ['docs/a.md', 'AGENTS.md'];
+    expect(classifyLight({ event: 'pull_request', files, inventoryOnly: true }).light).toBe(true);
+    for (const inventoryOnly of [false, undefined, 'yes']) expect(classifyLight({ event: 'pull_request', files, inventoryOnly }).light).toBe(false);
+  });
+
+  it('the strict standards reading leaves an agent page in backlog/ out', () => {
+    const row = (path) => `:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0${path}\0`;
+    expect(isStandardsOnlyRawDiff(row('custom-elements.json') + row('backlog/1-x.md'))).toBe(true);
+    expect(isStandardsOnlyRawDiff(row('custom-elements.json') + row('backlog/AGENTS.md'))).toBe(false);
   });
 
   it.each(['scripts/x.mjs', 'docs/a.json', 'src/a.md', 'docs/../a.md'])(
@@ -109,8 +131,8 @@ describe('docs-only light path', () => {
       git('init', '-q', '-b', 'main');
       writeFileSync(join(cwd, 'README.md'), 'base');
       const base = commit('base');
-      mkdirSync(join(cwd, 'docs/agent'), { recursive: true });
-      writeFileSync(join(cwd, 'docs/agent/a.md'), 'docs');
+      mkdirSync(join(cwd, 'docs'), { recursive: true });
+      writeFileSync(join(cwd, 'docs/a.md'), 'docs');
       const docsHead = commit('docs only');
       const out = (head) => execFileSync(process.execPath,
         [cli, '--event=pull_request', `--base=${base}`, `--head=${head}`],
@@ -277,13 +299,16 @@ describe('merge_group card-only light path', () => {
       return git('rev-parse', 'HEAD');
     };
     const cli = resolve(import.meta.dirname, '../ci-card-only.mjs');
-    const out = (base, head, extra = []) => execFileSync(process.execPath,
+    let trusted = [];
+    const out = (base, head, extra = trusted) => execFileSync(process.execPath,
       [cli, '--event=merge_group', ...(base === undefined ? [] : [`--base=${base}`]), `--head=${head}`, ...extra],
       { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     try {
       git('init', '-q', '-b', 'main');
       writeFileSync(join(cwd, 'README.md'), 'base');
       const base = commit('base');
+      git('update-ref', 'refs/remotes/origin/main', base);
+      trusted = ['--base-ref=main', `--fresh-main-sha=${base}`];
       mkdirSync(join(cwd, 'backlog'));
       writeFileSync(join(cwd, 'backlog/1-a.md'), 'card');
       const head = commit('card group');
@@ -299,9 +324,9 @@ describe('merge_group card-only light path', () => {
       expect(out(base, head)).toBe('light=true');
     });
   });
-  it('CLI accepts cards with the empty PR-only flags supplied by the workflow', () => {
+  it('CLI runs full for cards when the workflow could not supply a trusted group base', () => {
     fixture(({ base, head, out }) => {
-      expect(out(base, head, ['--base-ref=', '--fresh-main-sha='])).toBe('light=true');
+      expect(out(base, head, ['--base-ref=', '--fresh-main-sha='])).toBe('light=false');
     });
   });
   it.each(['scripts/x.mjs', 'docs/a.md', 'README.md'])(
@@ -446,6 +471,20 @@ describe('spec tier (opt-in)', () => {
     expect(first).not.toBe(scripts);
   }));
 
+  it('standards tier: AGENTS.md rides along with new counts only', () => fixture(({ git, write, commit, cli: run, withStandardsTier }) => {
+    const on = withStandardsTier(true);
+    const page = (count, rule = 'Rules.') => `${rule}\n<!-- AUTO-GENERATED:inventory — x -->\n- ${count}\n<!-- /AUTO-GENERATED:inventory -->\nEnd.\n`;
+    write('AGENTS.md', page(98)); const main = commit();
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const answer = (event) => run(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], event, main, on);
+    write('custom-elements.json', '{}'); write('AGENTS.md', page(99)); commit();
+    for (const event of ['pull_request', 'merge_group']) expect(answer(event)).toBe('light=true\ntier=standards\n');
+    write('AGENTS.md', page(99, 'Other rules.')); commit();
+    for (const event of ['pull_request', 'merge_group']) expect(answer(event)).toBe('light=false\n');
+    git('rm', '-q', 'AGENTS.md'); commit();
+    for (const event of ['pull_request', 'merge_group']) expect(answer(event)).toBe('light=false\n');
+  }));
+
   it('standards tier: with its one constant set to false, the same change gets the full run', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
     const main = git('rev-parse', 'HEAD');
     git('update-ref', 'refs/remotes/origin/main', main);
@@ -469,5 +508,49 @@ describe('spec tier (opt-in)', () => {
     if (kind === 'deleted-card') git('rm', 'backlog/1-x.md');
     else write(kind === 'card' ? 'backlog/1-x.md' : 'docs/a.md', 'changed');
     commit(); expect(cli()).toBe(cli([])); expect(cli()).toBe('light=true\n');
+  }));
+
+  const inventory = (count, rule = 'Rules.') => `${rule}\n<!-- AUTO-GENERATED:inventory — x -->\n- ${count}\n<!-- /AUTO-GENERATED:inventory -->\nEnd.\n`;
+
+  // The last entry of each group is a card only: the answer must still be about the whole group.
+  const UNREADABLE = `Rules.${' x'.repeat(200_000)}`;
+  it.each([
+    ['a deleted vector source', 'Rules.', ({ git }) => git('rm', '-q', 'conformance-vectors/a.vectors.ts')],
+    ['the shared project status template', 'Rules.', ({ write }) => write('src/_includes/project-status.njk', 'x')],
+    ['an AGENTS.md that cannot be read', UNREADABLE, ({ write }) => { write('custom-elements.json', '{}'); write('AGENTS.md', inventory(99, UNREADABLE)); }],
+    ['a skill page', 'Rules.', ({ write }) => write('skills-src/example/SKILL.md', 'x')],
+  ])('queue group: %s behind a card means the full suite', (_name, rule, change) => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    write('AGENTS.md', inventory(98, rule)); write('conformance-vectors/a.vectors.ts', 'export {}'); const main = commit();
+    git('update-ref', 'refs/remotes/origin/main', main);
+    change({ git, write }); const earlier = commit();
+    write('backlog/2-y.md', 'card'); commit();
+    expect(cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier, withStandardsTier(true))).toBe('light=false\n');
+  }));
+
+  it('queue group of cards alone goes light only with a trusted group base', () => fixture(({ git, write, commit, cli }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('backlog/2-y.md', 'card'); const earlier = commit();
+    write('backlog/3-z.md', 'card'); commit();
+    expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier)).toBe('light=true\n');
+    for (const flags of [[], ['--base-ref=main', '--fresh-main-sha='], ['--base-ref=lane/x', `--fresh-main-sha=${main}`]]) {
+      expect(cli(flags, 'merge_group', earlier)).toBe('light=false\n');
+    }
+  }));
+
+  it('queue group: a code change that the last entry takes back still means the full suite', () => fixture(({ git, write, commit, cli }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('scripts/code.mjs', 'x'); const earlier = commit();
+    git('rm', '-q', 'scripts/code.mjs'); write('backlog/2-y.md', 'card'); commit();
+    expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier)).toBe('light=false\n');
+  }));
+
+  it('pull request: the top AGENTS.md goes light on the docs route only with new counts alone', () => fixture(({ write, commit, cli }) => {
+    write('AGENTS.md', inventory(98)); const base = commit();
+    write('AGENTS.md', inventory(99)); write('docs/a.md', 'x'); commit();
+    expect(cli([], 'pull_request', base)).toBe('light=true\n');
+    write('AGENTS.md', inventory(99, 'Other rules.')); commit();
+    expect(cli([], 'pull_request', base)).toBe('light=false\n');
   }));
 });
