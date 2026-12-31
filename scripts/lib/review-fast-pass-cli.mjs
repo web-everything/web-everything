@@ -11,6 +11,7 @@ import { assertCapability } from './repo-profile.mjs';
 import { readLiveRedTeamPr } from './red-team-dispatch-queue.mjs';
 import { listReviewJobAgents } from '../operations/review-job-store.mjs';
 import { runReconcilePass } from '../conveyor/reconcile-pass.mjs';
+import { defaultReadOwner } from './request-owner-io.mjs';
 import { planClaudeAuthDispatchGate } from '../conveyor/claude-auth-health.mjs';
 import { withGithubAppAuth, FLEET_APP_AUTH_OPTS } from './github-app-auth-env.mjs';
 import { RUNNER_LOCK_ROOT, makeOwner, acquireRunnerLease, heartbeatRunnerLease, releaseRunnerLeaseIfOwned } from '../../skills-src/conveyor/runner-lock.mjs';
@@ -54,7 +55,7 @@ export function fastPassOptions({ repo, options, budget = options.liveReviewBudg
   const { gh = runGhSync, readLivePr = readLiveRedTeamPr, readJobs = listReviewJobAgents,
     readPlan = () => JSON.parse(readFileSync(fastPlanPath(repo), 'utf8')),
     reconcile = runReconcilePass, auth = planClaudeAuthDispatchGate, capability = assertCapability,
-    staleness = checkMainStaleness } = io;
+    staleness = checkMainStaleness, readOwner = defaultReadOwner() } = io;
   return {
     repo, log, readLastPlan: readPlan,
     mainSha: () => readRemoteMainSha(repo, gh),
@@ -84,7 +85,8 @@ export function fastPassOptions({ repo, options, budget = options.liveReviewBudg
       const refusal = capability(repo, 'review');
       if (authGate?.paused !== false || refusal) throw Error(refusal?.why ?? authGate?.reason ?? 'auth unknown');
       // Fresh main-red facts, rather than transferring per-head enrichment from the saved plan.
-      return reconcile({ repo, readOnly: true, readPrs: () => [pr], readAgents: () => agents });
+      const owned = pr.requestOwner !== undefined ? pr : { ...pr, requestOwner: readOwner({ pr: pr.number, repo }) };
+      return reconcile({ repo, readOnly: true, readPrs: () => [owned], readAgents: () => agents });
     },
     hostAdmission: options.hostAdmission,
     dispatch: args => {

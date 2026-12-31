@@ -136,7 +136,6 @@ describe('reconcile ownership', () => {
   it.each([
     { settings: { refreshWhenMainAcceptsDrainNumbers: false } },
     { over: { headRefName: 'feature/example' } },
-    { over: { isCrossRepository: true } },
     { mainAccepts: true },
     { over: { mergeStateStatus: 'DIRTY' } },
   ])('retains repair ownership for excluded or no-progress paths %j', options => {
@@ -145,6 +144,13 @@ describe('reconcile ownership', () => {
     const result = planReconcile({ prs: rows, agents: [], durableCounts: {}, requiredChecks: ['test'], now: Date.parse('2026-10-12T23:00:00Z') });
     expect(result.refusals.some(r => r.kind === 'owed-main-rule')).toBe(false);
     expect(result.dispatch.length).toBeGreaterThan(0);
+  });
+  it('gives a request from a copied repository no owed-main hold and no repair', () => {
+    const rows = [pr({ isCrossRepository: true })];
+    enrichPrsWithOwedMainRule(rows, { repo: 'web-everything/web-everything', settings, mainAccepts: () => false, read: () => ({ owed: true, nums: [5994] }) });
+    const result = planReconcile({ prs: rows, agents: [], durableCounts: {}, requiredChecks: ['test'], now: Date.parse('2026-10-12T23:00:00Z') });
+    expect(result.dispatch).toEqual([]);
+    expect(result.refusals).toEqual([expect.objectContaining({ kind: 'not-our-request', owner: 'not-ours' })]);
   });
   it('refuses ci-heal only for evidence on the current head', () => {
     const reconcile = p => planReconcile({ prs: [p], agents: [], durableCounts: {}, requiredChecks: ['test'], now: Date.parse('2026-10-12T23:00:00Z') });

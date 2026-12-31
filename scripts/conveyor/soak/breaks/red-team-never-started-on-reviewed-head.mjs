@@ -94,7 +94,7 @@ export default {
       let at = 2_000_000;
       const setting = { enabled: true, retryCooldownMin: 30 };
       const tick = phase => {
-        const rawPrs = cases.map(c => ({ number: c.number, headRefOid: head, state: 'OPEN',
+        const rawPrs = cases.map(c => ({ number: c.number, headRefOid: head, state: 'OPEN', requestOwner: 'ours',
           rowsComplete: true, rowsHead: head,
           headRefName: 'lane/soak-accepted', baseRefName: 'main', mergeStateStatus: 'CLEAN',
           statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }],
@@ -184,7 +184,7 @@ export default {
       let status = null, calls = 0, gateCalls = 0, capReset = false, fetchReady = false, headAvailable = false, job;
       const capHistory = new Map();
       const io = {
-        liveHead: () => head, root: sourceRoot, now: () => at, newActorId: () => 'soak-cap',
+        liveHead: () => head, readRequestOwner: () => 'ours', root: sourceRoot, now: () => at, newActorId: () => 'soak-cap',
         readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {},
         unclaim: () => {}, acquireLane: () => ({ lanePath: sourceRoot }), releaseLane: () => {}, log: () => {},
         readRedTeamOnlyPayload: () => ({ head, loopPayload: cappedPayload }),

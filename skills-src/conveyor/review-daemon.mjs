@@ -83,7 +83,7 @@ import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { hostname } from 'node:os';
-import { runReconcilePass, defaultReadPrs, defaultReadAgents, isConflictingPr } from '../../scripts/conveyor/reconcile-pass.mjs';
+import { runReconcilePass, defaultReadPrs, defaultReadAgents, isConflictingPr, stampRequestOwner } from '../../scripts/conveyor/reconcile-pass.mjs';
 import { PrListUnreadableError } from '../../scripts/lib/pr-list-paged.mjs';
 import { promoteDraftsThenReplan, promoteDraftsGuarded, rearmStaleAcceptanceGuarded, rearmStaleAcceptsThenReplan } from '../../scripts/conveyor/review-tick-promote.mjs'; // card xemxk3h
 import { notifyReferralHold } from '../../scripts/conveyor/review-referral-hold.mjs';
@@ -152,6 +152,7 @@ import { installDaemonLog } from './daemon-log.mjs';
 import { describeDispatchFailure } from '../../scripts/lib/describe-spawn-failure.mjs';
 import { warmReviewFacts, readReviewCiGateFactsFirst, withFactsLabels } from '../../scripts/lib/review-facts.mjs';
 import { createGhProvider } from '../../scripts/lib/review-label-provider.mjs';
+import { isUnderTest } from '../../scripts/lib/under-test.mjs';
 import { runPrepReviewTick, resolvePrepReviewMode } from '../../scripts/conveyor/prep-review.mjs';
 import { makePrepReviewDeps } from '../../scripts/conveyor/prep-review-io.mjs';
 import { saveFastPlan, runFastPassCli, readRemoteMainSha, withReviewDispatchLease } from '../../scripts/lib/review-fast-pass-cli.mjs';
@@ -1546,6 +1547,8 @@ export function runAutoAuditShadow({ repo, rawPrs, mode, check, seen = autoAudit
 }
 let lastRedTeamQueueFloorLine;
 export function cliReviewTickOpts({ log = console, factCache = null, listCommands, readLivePr = readLiveRedTeamPr, leaseHeld = () => true,
+  // Under test the rows are the test's own; the real read adds whose request each one is.
+  stampOwner = isUnderTest() ? rows => rows : stampRequestOwner,
   dispatchWithLease = (dispatch, args) => dispatch({ ...args, leaseHeld }) } = {}) {
   const factsProvider = withFactsLabels(createGhProvider());
   const livePrs = new Map();
@@ -1606,8 +1609,10 @@ export function cliReviewTickOpts({ log = console, factCache = null, listCommand
       recoveryAcquirableLanes, liveReviewBudget }) => {
       if (['off', '0', 'false', 'no'].includes(String(process.env.WE_RED_TEAM_DISPATCH_QUEUE ?? '').trim().toLowerCase())) return;
       redTeamDispatchQueue ??= createRedTeamDispatchQueue({ log: line => log.error(line) });
-      const rawPrs = redTeamDispatchQueue.confirmedBlocked({ repo, readLivePr: readQueuePr });
-      if (!rawPrs.length) return;
+      const blocked = redTeamDispatchQueue.confirmedBlocked({ repo, readLivePr: readQueuePr });
+      if (!blocked.length) return;
+      // These rows come from one request's own read, not from the list, so they are stamped here.
+      const rawPrs = stampOwner(blocked, { repo });
       // Use the normal planner, including its draft/hold/accepted-head guards.
       const plan = reconcile({ repo, defaultBranch, readPrs: () => rawPrs, readAgents });
       if (plan?.deferred) return;

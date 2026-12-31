@@ -37,7 +37,7 @@ export default {
           let argv;
           const head = 'a'.repeat(40);
           dispatchReview({ pr: 42, repo: 'we', root, home: root, env: {}, careLevel: 'none',
-            scopePaths: ['src/ordinary.js'], expectedHead: head, io: { liveHead: () => head }, readThread,
+            scopePaths: ['src/ordinary.js'], expectedHead: head, io: { liveHead: () => head }, readThread, readOwner: () => 'ours',
             ciGate: () => ({ allowed: true, headSha: head }), checkStaleness: () => ({ fresh: true }),
             readBrief: () => readFileSync(join(sourceRoot, BRIEF), 'utf8'),
             resolveSettingsEnv: () => null, mintSessionId: () => 'fixture-session',

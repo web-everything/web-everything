@@ -53,7 +53,7 @@ for (const [entry, dispatch] of [['mode', job.dispatchReviewByMode], ['direct', 
 for (const [name, expectedHead, live] of [['missing', undefined, head], ['moved', head, 'e'.repeat(40)], ['matching', head, head]]) {
   let sessionSpawns = 0, headReads = 0, workerEnv;
   try {
-    const r = dispatch({ ...base, mode: 'session', expectedHead,
+    const r = dispatch({ ...base, mode: 'session', expectedHead, readOwner: () => 'ours',
       stackCheck: () => ({ base: null }), io: { liveHead: () => { headReads++; return live; } },
       readBrief: () => 'review', wrapReview: false, resolveSettingsEnv: () => ({}),
       ensureSessionCwd: () => process.env.SOAK_ROOT, isolateSession: () => ({}),
@@ -79,7 +79,7 @@ try {
   let spawns = 0, fixes = 0;
   const ledger = [];
   const result = await land.createLandAdvanceApplier({
-    dispatchReview: input => direct.dispatchReview({ ...base, ...input, io, wrapReview: false,
+    dispatchReview: input => direct.dispatchReview({ ...base, ...input, io, wrapReview: false, readOwner: () => 'ours',
       readBrief: () => 'review', ensureSessionCwd: () => process.env.SOAK_ROOT, isolateSession: () => ({}),
       spawnAgent: () => { spawns++; return 'backgrounded · review-session · review'; } }),
     dispatchFix: () => { fixes++; return { agentId: 'fix-session' }; }, pickFixLane: () => 1,
@@ -97,7 +97,7 @@ try {
     { number: 77, repo: 'we', labels: ['review:pending'], headRefOid: head },
   ] });
   const result = await land.createLandAdvanceApplier({
-    dispatchReview: input => direct.dispatchReview({ ...base, ...input, io, wrapReview: false,
+    dispatchReview: input => direct.dispatchReview({ ...base, ...input, io, wrapReview: false, readOwner: () => 'ours',
       readBrief: () => 'review', ensureSessionCwd: () => process.env.SOAK_ROOT, isolateSession: () => ({}),
       spawnAgent: () => { spawns++; return 'backgrounded · review-session · review'; } }),
     readCapacity: () => ({ sessions: [], freeLanes: 1, load: 0 }), writeLedger: entry => ledger.push(entry),

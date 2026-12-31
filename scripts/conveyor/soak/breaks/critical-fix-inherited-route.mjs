@@ -39,7 +39,7 @@ for (const variant of ['inherited', 'missing', 'inherited-no-opus-alias', 'missi
       let argv;
       dispatchFix(planned, {
         root: '/repo', readBrief: () => '{{PR_NUM}} {{LANE_REF}} {{LANE}} {{SCOPE}} {{SESSION_SLUG}}',
-        readFixClaim: () => null, acquireClaim: () => ({ ok: true }), postNotice: () => {},
+        readOwner: () => 'ours', readFixClaim: () => null, acquireClaim: () => ({ ok: true }), postNotice: () => {},
         grantConflictHelper: () => {}, readHistoryInputs: () => null,
         wrapFix: wrapped, fixSettings, executorDecision: { executor: 'claude', reason: 'critical work' },
         spawnAgent: args => { argv = args; return 'backgrounded · abcdef12 · fix-42\\n'; },

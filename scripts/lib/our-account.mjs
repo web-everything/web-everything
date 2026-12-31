@@ -33,3 +33,30 @@ export function accountFacts(comment) {
 export function ourAccount(facts) {
   return OUR_ACCOUNTS.find((a) => a.type === facts?.type && a.id === facts?.id) ?? null;
 }
+
+/** The public wording for every start that is held back because of who opened the request. */
+export const OWN_REQUESTS_ONLY = 'Reviews, red teams and repairs start only for requests from our own accounts.';
+
+/** True, false, or `null` when the read does not say whether the request comes from a fork. */
+function forkFact(request) {
+  if (typeof request?.isCrossRepository === 'boolean') return request.isCrossRepository;
+  const head = request?.head?.repo?.full_name;
+  const base = request?.base?.repo?.full_name;
+  if (typeof head !== 'string' || typeof base !== 'string' || !head || !base) return null;
+  return head.toLowerCase() !== base.toLowerCase();
+}
+
+/**
+ * Whose request is this? Read from the author's number and type and the head repository. Takes a REST pull object
+ * (`user`, `head.repo`, `base.repo`) or a listed row (`author` with number and type, `isCrossRepository`).
+ * A fact that is missing gives `unknown`: nothing starts, and the next pass reads again.
+ * @param {object|null|undefined} request
+ * @returns {'ours'|'not-ours'|'unknown'}
+ */
+export function requestOwner(request) {
+  const fork = forkFact(request);
+  if (fork === true) return 'not-ours';
+  const facts = accountFacts(request);
+  if (fork === null || typeof facts?.type !== 'string' || typeof facts.id !== 'number') return 'unknown';
+  return ourAccount(facts) ? 'ours' : 'not-ours';
+}

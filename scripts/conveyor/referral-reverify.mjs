@@ -7,6 +7,7 @@ import { cascadePolicy } from '../lib/policy-cascade.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { codexJudgeSpawn } from '../lib/codex-judge-spawn.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { resolveRunsDir } from '../operations/run-store.mjs';
 
@@ -60,6 +61,7 @@ export async function reverifyStaleReferrals({ repo, prNumber, head, pending = [
   env = process.env, dir = join(dirname(resolveRunsDir()), 'referral-reverify'), now = Date.now(),
   log = line => console.error(line), spawn,
   post = body => execFileSyncThrottled('gh', ['pr', 'comment', String(prNumber), '--repo', repo, '--body', body], ghOptions),
+  readOwner = defaultReadOwner(),
 } = {}) {
   const keptAll = () => ({ proposed: [], kept: pending.map(f => f.key), skipped: [] });
   const { maxPerPrHead, source } = resolveReferralReverifyMax(env);
@@ -72,6 +74,8 @@ export async function reverifyStaleReferrals({ repo, prNumber, head, pending = [
   const id = digest([repo, prNumber, head]);
   const marker = `<!-- referral-reverify: ${id} -->`;
   if (comments.some(c => isTrustedMarkerAuthor(c) && c.body?.includes(marker))) return keptAll();
+  // Asked again at the start, before any AI seat.
+  if (readOwner({ pr: prNumber, repo }) !== 'ours') return keptAll();
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${id}.json`);
   const lock = `${path}.lock`;

@@ -3,11 +3,16 @@
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { defaultFetchOpenPrs, serializePrsSnapshot } from './open-pr-fetch.mjs';
+import { stampRequestOwner } from './reconcile-pass.mjs';
+import { isUnderTest } from '../lib/under-test.mjs';
 
-export function writeOpenPrSnapshot({ repo, output }, { fetchOpenPrs = defaultFetchOpenPrs } = {}) {
+export function writeOpenPrSnapshot({ repo, output }, { fetchOpenPrs = defaultFetchOpenPrs, readRest,
+  stampOwner = !isUnderTest() } = {}) {
   if (!repo || !output) throw new Error('open-pr-snapshot requires --repo and --output');
-  const prs = fetchOpenPrs({ repo });
-  writeFileSync(output, serializePrsSnapshot(prs),{ encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  const rows = fetchOpenPrs({ repo });
+  // The passes plan from this file, so each row says whose request it is. Under test the rows are the test's own.
+  const prs = stampOwner ? stampRequestOwner(rows, { repo, readRest }) : rows;
+  writeFileSync(output, serializePrsSnapshot(prs), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

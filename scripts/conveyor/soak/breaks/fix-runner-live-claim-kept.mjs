@@ -60,7 +60,7 @@ const REPLAY = `async function replay() {
     };
     const io = {
       root, home: root, repo: 'we', claimRoot: lockRoot, claimOwner: owner,
-      readFixClaim: () => null,
+      readFixClaim: () => null, readOwner: () => 'ours',
       // Old dispatchFix has no such seam; it exercises its original reentrant claim path.
       readLiveRunner: args => claims.readLiveFixRunner({ ...args, claimRoot: lockRoot,
         thisHost: host, alive, identity, nowMs: now }),

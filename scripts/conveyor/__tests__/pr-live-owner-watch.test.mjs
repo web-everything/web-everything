@@ -541,13 +541,23 @@ describe('portable feed IO and settings', () => {
     const { io, dir } = await localIo(adapters);
     expect((await io.execute({ pr: pr(), action: 'fix-dispatch' })).ok).toBe(true);
     const input = reconcileFixDispatch.mock.calls[0][0];
-    expect(input.repo).toBe('we'); expect(input.readPrs()).toEqual([{ ...pr(), comments: [] }]);
+    expect(input.repo).toBe('we'); expect(input.readPrs()).toEqual([{ ...pr(), comments: [], requestOwner: 'ours' }]);
     expect(adapters.resolveLiveQueueBaseline).toHaveBeenCalledWith({ checkoutRoot: dir, env: expect.objectContaining({ GH_REPO: pr().repo }) });
     expect(adapters.buildFixThrottle).toHaveBeenCalledWith({ env: expect.objectContaining({ GH_REPO: pr().repo }) });
     expect(input.queueAdmission.active).toBe(true);
     expect(input.queueAdmission.tryAdmit('fix')).toMatchObject({ admit: false });
     expect(input.dispatchThrottle).toBe(adapters.buildFixThrottle.mock.results[0].value);
     expect(input.dispatchThrottle.tryAdmit('fix')).toMatchObject({ admit: false, kind: 'fix-cap' });
+  });
+  it('an unread owner reaches the repair planner and the review planner as unknown', async () => {
+    const reconcileFixDispatch = vi.fn(() => ({ dispatched: [] }));
+    const fix = await localIo(fixAdapters({ reconcileFixDispatch, readOwner: () => 'unknown' }));
+    await fix.io.execute({ pr: pr(), action: 'fix-dispatch' });
+    expect(reconcileFixDispatch.mock.calls[0][0].readPrs()[0].requestOwner).toBe('unknown');
+    const reconcileReview = vi.fn(() => ({ dispatch: [], refusals: [] }));
+    const review = await localIo(await reviewAdapters({ reconcileReview, readOwner: () => 'unknown' }));
+    await review.io.execute({ pr: pr({ labels: [{ name: 'review:pending' }] }), action: 'review-dispatch' });
+    expect(reconcileReview.mock.calls[0][0].readPrs()[0].requestOwner).toBe('unknown');
   });
   it.each(['baseline throws', 'baseline missing', 'baseline bypassed', 'baseline malformed', 'throttle throws', 'throttle missing'])
   ('fix adapter holds when admission cannot be built: %s', async failure => {

@@ -84,7 +84,7 @@ function fixture(redTeam = skipped) {
   const lanePath = join(tmpdir(), 'review-job-red-team-skip-lane');
   const io = {
     root: process.cwd(), now: () => 1_000, newActorId: () => 'actor',
-    readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(),
+    readRequestOwner: () => 'ours', readPrevCompletion: () => null, claim:() => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(),
     acquireLane: () => ({ lanePath }), releaseLane: vi.fn(), prepareLane: () => ({ head }),
     report: vi.fn(), log: vi.fn(),
     runLoop: vi.fn(() => ({ status: 0, stdout: JSON.stringify(loopPayload), stderr: '' })),

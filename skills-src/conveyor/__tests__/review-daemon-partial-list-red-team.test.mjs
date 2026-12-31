@@ -82,6 +82,16 @@ it('partial inventory probes only live matching blocked heads while retaining en
   expect(readLivePr.mock.calls.map(([args]) => args.pr)).not.toContain(99);
 });
 
+it('partial inventory plans with rows that say whose request each one is', async () => {
+  const stampOwner = vi.fn((rows, { repo: from }) => rows.map(pr => ({ ...pr,
+    requestOwner: from === repo && pr.number === 1 ? 'ours' : 'not-ours' })));
+  production = daemon.cliReviewTickOpts({ readLivePr, stampOwner, log: { error: vi.fn() }, listCommands: () => [] });
+  await tick();
+  expect(stampOwner).toHaveBeenCalledOnce();
+  expect(stampOwner.mock.calls[0][0].map(pr => pr.number)).toEqual([1, 2]);
+  expect(dispatch.mock.calls.map(([options]) => options.pr)).toEqual([1]);
+});
+
 it.each(['denied', 'null', 'throws'])('partial inventory host admission fails closed when %s', async state => {
   await tick({ hostAdmission: () => {
     if (state === 'throws') throw Error('host unknown');

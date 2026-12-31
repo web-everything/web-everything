@@ -116,7 +116,7 @@ describe('trusted accept production admission', () => {
     const input = () => ({ repo, pr, loopPayload: { ...f.readWitness().newest, trustedAcceptHead: head }, status: 'queued', redTeamMode: 'fresh' });
     const job = (statusIo, overrides = {}) => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' }, {
       root: f.dir, now: () => Date.now(), newActorId: () => 'fixture-actor', liveHead: () => head,
-      readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+      readPrevCompletion: () => null, readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord:() => {}, unclaim: () => {},
       acquireLane: () => ({ lanePath: join(f.dir, 'lane-7') }), releaseLane: () => {}, log, report: () => {},
       prepareLane: () => ({ head }), fetchRedTeamHead: () => ({ head }),
       readRedTeamOnlyPayload: () => ({ head, loopPayload: f.readWitness().newest }),
@@ -579,7 +579,7 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])('A3 / matrix %s: persisted dead job settles
     return { status: input.redTeamMode === 'resume' ? 'resumed' : 'ran', findings: [], comment: { status: 'posted' } };
   });
   const io = { root: f.dir, liveHead: () => head, now: Date.now, newActorId: () => 'fixture', readPrevCompletion: () => null,
-    claim: () => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(), acquireLane: () => ({ lanePath: f.dir }),
+    readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord:vi.fn(), unclaim: vi.fn(), acquireLane: () => ({ lanePath: f.dir }),
     releaseLane: vi.fn(), report: vi.fn(), log: vi.fn(), prepareLane: () => ({ head }), fetchRedTeamHead: () => ({ head }),
     readRedTeamOnlyPayload: f.io.readRedTeamOnlyPayload, redTeamStatus: f.io.redTeamStatus,
     clearRedTeamQueued: f.io.clearRedTeamQueued, runRedTeam: runner };
@@ -953,7 +953,7 @@ it.each(['stale-recovery', 'failed-seat-retry'].flatMap(kind => [false, true].ma
   let winner;
   const status = vi.fn(f.io.redTeamStatus);
   const io = { root: f.dir, liveHead: () => head, now: Date.now, newActorId: () => 'fixture', readPrevCompletion: () => null,
-    claim: () => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(), acquireLane: () => ({ lanePath: f.dir }),
+    readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord:vi.fn(), unclaim: vi.fn(), acquireLane: () => ({ lanePath: f.dir }),
     releaseLane: vi.fn(), report: vi.fn(), log: vi.fn(), prepareLane: () => ({ head }), fetchRedTeamHead: () => ({ head }),
     readRedTeamOnlyPayload: f.io.readRedTeamOnlyPayload, redTeamStatus: status,
     restoreRedTeamAdmission: f.io.restoreRedTeamAdmission, runRedTeamGate: gate, settleRedTeamSkip: settle,

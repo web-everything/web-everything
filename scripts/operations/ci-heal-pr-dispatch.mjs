@@ -38,6 +38,7 @@ import { renderNoPromptCommandRules, assertBriefTaskContent } from '../lib/no-pr
 import { safeAdoptYield } from '../lib/daemon-rebuild/adopt-yield.mjs';
 import { appendBuildRequirements, resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { pollHealAttempts } from './probation-heal-run.mjs';
 import { readAgyHold } from '../lib/antigravity-run-evidence.mjs';
 import { providerQuotaHold } from '../lib/provider-quota-hold.mjs';
@@ -224,7 +225,8 @@ export async function dispatchCiHeal(planned, {
   packCiBrief = (template) => briefWithContextPack(template, {
     kind: 'ci-heal', repo, toSlug: (k) => CONSTELLATION_REPOS[repoKeyForSlug(k) ?? k]?.slug ?? k, pr: planned.pr, exec: execFileSyncThrottled,
   }),
-  sinks = createDispatchSinks({ root, actions, repo, extraArgs }),
+  sinks: givenSinks,
+  sinks = givenSinks ?? createDispatchSinks({ root, actions, repo, extraArgs }),
   // #3967 multi-repo slice 7 — mirrors `reconcile-fix-dispatch.mjs#dispatchFix`'s own seam exactly: threaded
   // straight through to `briefTokensForRepo`/`repoProfile`/`gateFor` (all three already accept them), never
   // re-derived here. A sibling repo's checkout is NOT guaranteed present on whatever host runs this — a CI
@@ -255,7 +257,14 @@ export async function dispatchCiHeal(planned, {
   routeHeal = routeAvailableCiHeal,
   resolveStrongerRoute = resolveStrongerCiHealRoute,
   pollAttempts = pollHealAttempts,
+  readOwner = defaultReadOwner(),
 } = {}) {
+  // Asked again at the start, before the claim and the session.
+  // The smoke exception needs the marker AND sinks handed in. Handed-in sinks may be real (the repair daemon's
+  // are), so the reserved number and the marker are what protect it.
+  const smokeStub = isSmokeDryRunPr(planned.pr) && givenSinks !== undefined;
+  const owner = smokeStub ? 'ours' : readOwner({ pr: planned.pr, repo });
+  if (owner !== 'ours') return { held: true, reason: owner === 'unknown' ? 'owner-unread' : 'not-our-request', heldBy: null };
   // fix procedure (operator-approved 2026-09-27) — a live FIX CLAIM means another fixer owns this PR's repair;
   // never spawn a ci-heal beside it (the planner already refuses `fix-claimed`; this re-checks at spawn time).
   const pending = pollAttempts({ repo, pr: planned.pr }).find(row => row.status !== 'resolved');

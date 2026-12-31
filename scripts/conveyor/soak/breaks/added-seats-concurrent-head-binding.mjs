@@ -13,7 +13,7 @@ export function exercise(runReviewJob) {
     const head = 'a'.repeat(40);
     const io = {
       root: '.', now: () => 1000, newActorId: () => 'test', readPrevCompletion: () => null,
-      report: () => {}, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+      readRequestOwner: () => 'ours', report: () => {}, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
       acquireLane: () => ({ lanePath: '.' }), prepareLane: () => ({ head }), releaseLane: () => {}, log: () => {},
       liveHead: () => moved ? 'b'.repeat(40) : head,
       finalHeadSeatsSetting: () => ({ mode: 'off' }),

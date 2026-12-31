@@ -53,6 +53,7 @@ import { defaultReadAgents, enrichAgents } from './reconcile-pass.mjs';
 import { defaultListAgents } from '../operations/dispatch-lane-io.mjs';
 import { parseSessionSlug } from './session-slug.mjs';
 import { dispatchInspection, planInspectDispatch, noInspectionStarted } from './stuck-pr-inspect-dispatch.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
 import {
   isNeverStuckPr, classifyStuckStage, latestActivityAt, evaluateStuckPr, stuckThresholdMinutes,
@@ -172,6 +173,7 @@ export function watchStuckPrs({
   readAgents = defaultReadAgents, enrich = enrichAgents,
   countLiveInspections = defaultCountLiveInspections,
   provider = createGhProvider(), dispatch = dispatchInspection,
+  readOwner = defaultReadOwner(),
 } = {}) {
   const repoKey = repo == null ? 'we' : repoKeyForSlug(repo);
   if (repoKey === null) throw new Error(`stuck-pr-watch: --repo ${repo} is not a constellation repo`);
@@ -240,6 +242,9 @@ export function watchStuckPrs({
     let markerPosted = false;
     try {
       if (resolvedRepo == null) resolvedRepo = provider.currentRepo();
+      // Before the marker: a request that is not ours gets no comment.
+      const owner = readOwner({ pr: c.num, repo: resolvedRepo });
+      if (owner !== 'ours') { results.push({ ...base, skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' }); continue; }
       const { sessionSlug } = planInspectDispatch({ pr: c.num, repo: resolvedRepo });
       provider.postComment(resolvedRepo, c.num, buildStuckDispatchComment({
         stage: c.stage, minutesSince: c.minutesSince, thresholdMinutes: c.thresholdMinutes,

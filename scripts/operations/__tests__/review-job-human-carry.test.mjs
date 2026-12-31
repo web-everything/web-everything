@@ -45,7 +45,7 @@ describe('default review job human-clearance CLI hook', () => {
 
 function fixture() {
   return {
-    root: '.', now: () => 0, claim: () => ({ ok: true }), unclaim: vi.fn(), report: vi.fn(), log: vi.fn(),
+    root: '.', now: () => 0, readRequestOwner: () => 'ours', claim:() => ({ ok: true }), unclaim: vi.fn(), report: vi.fn(), log: vi.fn(),
     redTeamStatus: () => {},
     readPrevCompletion: () => null, newActorId: () => 'actor',
     prepareLane: () => ({ head: toSha }), acquireLane: () => ({ lanePath: 'fake-lane' }),

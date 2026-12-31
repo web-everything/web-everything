@@ -36,7 +36,7 @@ export async function probe(root) {
   const violations = [];
   const row = name => ({ name, status: 'completed', conclusion: 'success' });
   const plan = extra => planReconcile({
-    prs: [{ number: 7042, state: 'OPEN', isDraft: false, isCrossRepository: false, headRefName: 'lane/x',
+    prs: [{ number: 7042, state: 'OPEN', isDraft: false, isCrossRepository: false, requestOwner: 'ours', headRefName: 'lane/x',
       headRefOid: HEAD, baseRefName: 'main', labels: ['review:pending'], comments: [], mergeStateStatus: 'CLEAN',
       statusCheckRollup: [row('test')], ...extra }],
     agents: [], durableCounts: {}, requiredChecks: ['test'], reviewTiming: { startAfter: 'ci-green' },
@@ -68,7 +68,7 @@ async function probeHydration(root) {
   };
   const rows = Array.from({ length: 100 }, (_, i) => ({ id: i + 1,
     name: i ? `optional-${i}` : 'test', head_sha: HEAD, status: 'completed', conclusion: 'success' }));
-  const pr = { number: 7160, state: 'OPEN', isDraft: false, headRefName: 'lane/x', headRefOid: HEAD,
+  const pr = { number: 7160, state: 'OPEN', isDraft: false, requestOwner: 'ours', headRefName: 'lane/x', headRefOid: HEAD,
     baseRefName: 'main', labels: ['review:pending'], comments: [], mergeStateStatus: 'CLEAN',
     statusCheckRollup: rows, rowsComplete: true, rowsHead: HEAD };
   const violations = [];

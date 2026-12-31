@@ -110,7 +110,7 @@ export default {
         const calls = [];
         const posted = [];
         const io = {
-          root: sourceRoot, now: () => 0, claim: () => ({ ok: true }), unclaim: () => {}, report: () => {},
+          root: sourceRoot, readRequestOwner: () => 'ours', now: () => 0, claim: () => ({ ok: true }), unclaim: () => {}, report: () => {},
           log: line => log?.(line), readPrevCompletion: () => null, newActorId: () => 'soak-review',
           acquireLane: () => { calls.push('lane'); return { lanePath: 'injected-soak-lane' }; },
           prepareLane: () => ({ head: NEXT }),
