@@ -461,7 +461,7 @@ test('generated documentation preserves original bytes except the intentional pe
   const originalInstruction = 'For repo defaults, edit the owner file through a PR and rebuild the consuming daemon. Add or update metadata in scripts/lib/settings-registry-metadata.json, then run `node scripts/lib/settings-registry.mjs --write`. Verify with `node scripts/lib/settings-registry.mjs --check`. Missing declarations or invalid evidence block generation; repair the named file before regenerating.';
   const original = doc.replace(/^For repo defaults,.*$/m, originalInstruction);
   // The original declaration fixture no longer advertises the retired MQ signature setting.
-  assert.equal(createHash('sha256').update(original).digest('hex'), '307ab2610c6c0c5efe3bd91c0d6a1c9d7afa5fe5e6e3d3152de798299783bd9d');
+  assert.equal(createHash('sha256').update(original).digest('hex'), '52f4c31d10737f34277732354f7cd53a8900ea3190f7dfbdf504fef05263ce4b');
 });
 test('generated documentation retains rotation, rerun, audit hunk/debounce/delta, audit-owed and build-priority scope rows and authoring instructions', () => {
   const registry = buildRegistry(), doc = renderMarkdown(registry);
