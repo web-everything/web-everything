@@ -91,6 +91,7 @@ describe('the launcher starting open-pr', () => {
   it('pushes without running the lane hooks, under its own settings and with the account\'s credential helper', () => {
     const f = prLane();
     vi.stubEnv('GH_TOKEN', 'made-up-token');
+    vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg')); // set on some hosts, so it is always set here
     expect(open(f)).toEqual({ pr: 1 });
     expect(existsSync(f.mark)).toBe(false);
     const { env } = f.run.mock.calls[0][2];
@@ -99,7 +100,7 @@ describe('the launcher starting open-pr', () => {
     expect(settingNames(env)).not.toContain('credential.helper');
     expect(settingNames(env)).not.toContain('core.askPass');
     // Only the caller's git settings are left behind.
-    expect(Object.keys(process.env).filter((k) => !(k in env))).toEqual([]);
+    expect(Object.keys(process.env).filter((k) => !(k in env))).toEqual(['XDG_CONFIG_HOME']);
   });
 
   it('keeps the build context beside the hook setting', () => {

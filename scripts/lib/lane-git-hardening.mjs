@@ -370,7 +370,7 @@ const DROPPABLE_KEYS = Object.freeze([
   [/^alias\..+$/i, anyText], // a name typed by hand; never stands in for a command of git's own
   [/^pull\.rebase$/i, (value) => yesNo(value) || ['merges', 'm', 'interactive', 'i'].includes(value)], // how a pull joins
   [/^(rebase\.(autostash|autosquash)|fetch\.prune|fetch\.prunetags)$/i, yesNo], // tidying, no check
-  [/^push\.autosetupremote$/i, yesNo], // lets git push do more
+  [/^push\.autosetupremote$/i, yesNo], // lets a push do more
   [/^merge\.conflictstyle$/i, oneOf('merge', 'diff3', 'zdiff3')], // how a conflict is written
   [/^diff\.algorithm$/i, oneOf('default', 'myers', 'minimal', 'patience', 'histogram')], // how a diff is cut
 ]);
