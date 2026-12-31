@@ -54,7 +54,8 @@ export const samples = [
   // CB-5
   'sends the event before the attempt', 'sends an event that does not bubble', 'sends an event that can be cancelled',
   'puts the text into the event', 'puts a password into the event of a copy that worked', 'says ok when the copy failed', 'sends events after it is taken out',
-  'draws the answer after it is put back',
+  'draws the answer after it is put back', 'sends the event on the document itself, also once the part is out of the page',
+  'puts the text into the event after the field changed its kind',
   // CB-6
   'shows a field in spite of no-field', 'says the field words with no-field', 'keeps the no-field words when the focus leaves',
   'shows the text beside the button', 'gives the text to the button as a description',
@@ -135,6 +136,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let atEvent: unknown = null;
   let eventBubbles = true;
   let eventCancelable = false;
+  let retyped = false;
   const writes: string[] = [];
   /** What a press keeps for its answer. */
   type Sent = { write: number; press: number; text: string; generation: number; noField: boolean; password: boolean };
@@ -246,8 +248,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const detail: Record<string, unknown> = { ok: ok || is('says ok when the copy failed') };
     if (is('puts the text into the event')) detail.text = text;
     if (ok && secretField && is('puts a password into the event of a copy that worked')) detail.text = text;
+    if (retyped && is('puts the text into the event after the field changed its kind')) detail.text = text;
     events.push(detail);
     if (is('sends an event that does not bubble')) eventBubbles = false;
+    /* Sent on the document, it is never heard on the part. */
+    if (is('sends the event on the document itself, also once the part is out of the page')) eventBubbles = false;
     if (is('sends an event that can be cancelled')) eventCancelable = true;
   };
 
@@ -307,7 +312,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const { press, text } = sent;
     if (ok) clipboard = text;
     if (!attached) {
-      if (is('sends events after it is taken out')) event(ok, text, sent.password);
+      /* The document is still there when the part is gone. */
+      if (is('sends events after it is taken out')
+        || is('sends the event on the document itself, also once the part is out of the page')) event(ok, text, sent.password);
       if (is('draws the answer after it is put back')) late = { kind: ok ? 'copied' : 'failed', lang };
       return;
     }
@@ -578,7 +585,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         break;
       }
       case 'set': case 'change': apply(step); break;
-      case 'retype': sources.filter((s) => s.id === 'cmd').forEach((s) => { s.kind = (step.to as string | undefined) ?? s.kind; }); break;
+      case 'retype': retyped = true; sources.filter((s) => s.id === 'cmd').forEach((s) => { s.kind = (step.to as string | undefined) ?? s.kind; }); break;
       case 'type': typed.set('cmd', step.words ?? ''); break;
       case 'content':
         typed.set('cmd', step.text ?? '');

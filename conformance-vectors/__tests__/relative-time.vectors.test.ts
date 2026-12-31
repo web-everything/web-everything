@@ -5,7 +5,10 @@ import { describe, expect, it } from 'vitest';
 import { relativeTimeSuite } from '../relative-time.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { conformanceSuites } from '../index.js';
-import { germanWords, runVector, samples, unfitWords, type OwnWords, type Sample } from './relative-time.fixture.js';
+import {
+  declaredBy, germanForm, germanWordings, germanWords, runVector, samples, unfitWords, wordingsToCheck, type OwnWords,
+  type Sample,
+} from './relative-time.fixture.js';
 
 const short = (id: string) => id.replace('relative-time/time/', '');
 const cases = relativeTimeSuite.vectors;
@@ -62,6 +65,14 @@ function wanted(key: string, value: unknown, german: OwnWords): unknown {
 /** The keys of the case that do not come out as expected. */
 function broken(v: (typeof cases)[number], got: Record<string, unknown>, german: OwnWords = germanWords) {
   return v.observeVia.filter((key) => !same(got[key], wanted(key, (v.expect as Record<string, unknown>)[key], german)));
+}
+
+/** The keys that do not pass for a faulty sample: wrong, or with a German wording for a person to check. */
+function notPassed(v: (typeof cases)[number], sample: Sample) {
+  const got = runVector(v, sample);
+  const check = wordingsToCheck(v, got).map((one) => one.key);
+  const wrong = broken(v, got, declaredBy(sample));
+  return v.observeVia.filter((key) => wrong.includes(key) || check.includes(key));
 }
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../relative-time-harness-contract.md');
@@ -140,19 +151,61 @@ describe('the relative time on the model', () => {
     expect(unfitWords(given)).toEqual(unfit);
   });
 
+  it('the contract and the judge list the same German wordings', () => {
+    const from = contract.indexOf('### German wordings');
+    const listed = contract.slice(from, contract.indexOf('\n## ', from)).split('\n').filter((line) => line.startsWith('| `'))
+      .map((line) => {
+        const [, form = '', wordings = ''] = line.split('|');
+        return [quoted(form)[0] ?? '', quoted(wordings)] as const;
+      });
+    expect(Object.fromEntries(listed)).toEqual(germanWordings);
+  });
+
+  it('the list holds what this platform writes, and a row for every German form of the cases', () => {
+    const values = (value: unknown): unknown[] => (value !== null && typeof value === 'object'
+      ? [value, ...Object.values(value).flatMap(values)] : []);
+    const forms = new Set(cases.flatMap((v) => values(v.expect)).map(germanForm).filter((form) => form !== null));
+    expect([...forms].sort()).toEqual(Object.keys(germanWordings).sort());
+    expect(cases.flatMap((v) => wordingsToCheck(v, runVector(v)))).toEqual([]);
+  });
+
+  it('a wrong German wording that is drawn is reported with its form and wording', () => {
+    const found = (sample: Sample) => cases.flatMap((v) => wordingsToCheck(v, runVector(v, sample)));
+    expect(found('writes a wrong German plural for one day')).toContainEqual(
+      { key: 'seen', form: 'ago 1 day', wording: 'vor 1 Tage' },
+    );
+    expect(found('declares a German word of its own with the wrong number')).toContainEqual(
+      { key: 'seen', form: 'underMinute', wording: 'weniger als eine Minuten' },
+    );
+  });
+
+  it('a wording off the list is complete only with a name and a date beside it', () => {
+    const other = { underMinute: 'keine Minute', notKnown: 'unbekannt' };
+    const v = cases.find((one) => short(one.id) === 'a-length-in-german')!;
+    const got = runVector(v, undefined, other);
+    const open = [{ key: 'seen', form: 'underMinute', wording: 'keine Minute' }];
+    const entry = { form: 'underMinute', wording: 'keine Minute', by: 'A. Reader', date: '2026-01-02' };
+    expect(broken(v, got, other)).toEqual([]);
+    expect(wordingsToCheck(v, got)).toEqual(open);
+    expect(wordingsToCheck(v, got, [entry])).toEqual([]);
+    for (const wrong of [{ by: ' ' }, { date: '' }, { date: '2026-02-30' }, { form: 'notKnown' }, { wording: 'keine' }]) {
+      expect(wordingsToCheck(v, got, [{ ...entry, ...wrong }])).toEqual(open);
+    }
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (sample) => {
     const named = lines.filter((line) => line.words === sample).flatMap((line) => line.where);
-    expect(cases.filter((v) => broken(v, runVector(v, sample)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+    expect(cases.filter((v) => notPassed(v, sample).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
   });
 
   it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks exactly the keys of its line in %s', (sample, _, line) => {
     expect(line.where).toHaveLength(1);
     const v = cases.find((one) => short(one.id) === line.where[0])!;
-    expect(broken(v, runVector(v, sample)).sort()).toEqual([...line.keys].sort());
+    expect(notPassed(v, sample).sort()).toEqual([...line.keys].sort());
   });
 
   it('no two samples give the same result everywhere', () => {

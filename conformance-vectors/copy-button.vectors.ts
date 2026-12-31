@@ -412,10 +412,10 @@ export const copyButtonSuite: ConformanceVectorSuite = {
     ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no] }),
     one('a-field-made-a-password-field-after-the-press', [
       from({ id: 'cmd', kind: 'input', text: secret }, waits), focus, press(), retype('password'), answer(1, false),
-    ], { writes: [secret], saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret] }),
+    ], { writes: [secret], saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no] }),
     one('a-password-field-at-the-press-counts-after-it-changes', [
       from({ id: 'cmd', kind: 'password', text: secret }, waits), focus, press(), retype('input'), answer(1, false),
-    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret] }),
+    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no] }),
 
     one('no-field-set-by-script', [
       render({ value: secret }, refused), focus, press(), read('field'), setProperty('noField', true),

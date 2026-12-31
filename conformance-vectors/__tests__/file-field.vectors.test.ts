@@ -73,8 +73,16 @@ describe('the file field on the model', () => {
     ['6 MB', '5999999 B', false], ['6.0 MB', '5999999 B', false],
     ['5.9999994 MB', '5999999 B', false], ['5.9999990 MB', '5999999 B', true], ['5.9999991 MB', '5999999 B', false],
     ['at most 5.9 MB; it has 15 MB', '5999999 B', true], ['<b>bold.txt', '<b>', true],
+    ['0 MB', '1 B', false], ['0 MB', '2 kB', false], ['0.0 MB', '1 B', false], ['0 kB', '999 B', false],
+    ['0.9 kB', '999 B', true], ['-5 MB', '5 MB', false], ['at most -5 MB', '5 MB', false], ['(−5 MB)', '5 MB', false],
+    ['-5,000,000 bytes', '5 MB', false], ['up to – 5 MB', '5 MB', true], ['up to - 5 MB', '5 MB', true],
+    ['up to –5 MB', '5 MB', true], ['PDF-5 MB', '5 MB', true], ['1-5 MB', '5 MB', true],
   ] as const)('whether “%s” holds “%s”: %s', (words, entry, held) => {
     expect(holds(words, entry)).toBe(held);
+  });
+
+  it.each([['0 MB', '1 B'], ['-5 MB', '5 MB']] as const)('“%s” still counts as written where “%s” must be absent', (words, entry) => {
+    expect(holds(words, entry, true)).toBe(true);
   });
 
   it('no two samples give the same result everywhere', () => {

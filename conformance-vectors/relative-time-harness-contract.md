@@ -72,10 +72,37 @@ A value that has `exact` beside others is those words, then a comma and a space,
 alone is its words alone.
 
 The rules give the English words of `underMinute` and `notKnown`. In another language the part has its own, and the
-implementation tells the driver both texts for each such language a case uses (here `de`). They may be any words, with
-these limits, which the driver checks, capitals and blanks round the text aside: neither is empty, a dash alone or one
+implementation tells the driver both texts for each such language a case uses (here `de`). A German text is also looked up
+in the list below. Every text has these limits, which the driver checks, capitals and blanks round the text aside: neither is empty, a dash alone or one
 of the English texts, the two differ, and neither holds a digit or the word `NaN`. Where a text is missing or breaks a limit, a case that needs it is reported as
 incomplete, naming the key, never as passed. The driver compares these texts with what is drawn.
+
+### German wordings
+
+Every German word value that a case draws is also looked up here, by its form, after the comparison above: the platform's
+words for `ago`, `ahead`, `now` and `length`, and the part's own words. A date (`day`) is the platform's date and has no
+row. The list holds what `Intl.RelativeTimeFormat` and `Intl.NumberFormat` give for `de` in Node 26.15.1 (ICU 78.3, CLDR
+48.0), short and long, and other good German. It has the forms that the cases draw, and no others. Under a minute a time
+shows the platform's "now" (RE-2), so "gerade eben" has no row. A length is written out after RE-8, so "3 Tg." is not
+listed.
+
+| Form | Accepted wordings |
+|---|---|
+| `ago 4 minute` | `vor 4 Min.` `vor 4 Minuten` |
+| `ago 1 day` | `vor 1 Tag` `vor einem Tag` |
+| `ahead 2 hour` | `in 2 Std.` `in 2 Stunden` |
+| `now` | `jetzt` |
+| `length 3 day` | `3 Tage` |
+| `underMinute` | `weniger als eine Minute` `unter einer Minute` |
+| `notKnown` | `nicht bekannt` `unbekannt` `Zeit unbekannt` `Zeitpunkt unbekannt` |
+
+The drawn words are compared with the list as they are, capitals included, blanks round them aside. A wording that is not
+on the list is not refused for that: the driver reports it as **for a person to check**, with the key, the form and the
+wording, and the run counts as incomplete, never as passed. It stays so until the driver's own file has an entry for it.
+That file is a list that whoever runs the driver keeps with it. Each entry holds four texts: `form`, as in the table;
+`wording`, exactly as drawn; `by`, the name of the person who read it and found it right; and `date`, the day they did,
+written as `2026-01-31`. An entry counts only for its own form and wording, and only with a name and a day that exists. It
+accepts a wording; it never turns a failed comparison or a broken limit into a pass.
 
 ## What a driver returns
 
@@ -113,7 +140,8 @@ without a web page, a driver maps a time, its tip, the time element and a live r
 ## Faulty samples
 
 A sample that fails several cases has a line for each. It MUST fail the keys of a line, and no others, in the case of
-that line, and MUST pass every case for which it has no line.
+that line, and MUST pass every case for which it has no line. A key with a German wording for a person to check does not
+pass, and counts among the keys of its line.
 The case names are short for `relative-time/time/<name>`.
 
 | Faulty sample | Case | Keys |
@@ -508,6 +536,8 @@ The case names are short for `relative-time/time/<name>`.
 | does not write the attribute at a property set | `a-property-that-is-set-is-written-to-its-attribute` | `readings` `attributes` |
 | ignores a property that is set | `a-property-that-is-set-is-written-to-its-attribute` | `readings` `attributes` |
 | keeps the attribute at a property set to false | `a-property-that-is-set-is-written-to-its-attribute` | `readings` `attributes` |
+| writes a wrong German plural for one day | `the-words-of-the-language` | `seen` |
+| declares a German word of its own with the wrong number | `a-length-in-german` | `seen` |
 
 ## Running them against an implementation
 
@@ -519,12 +549,12 @@ imports `relativeTimeSuite` from `@webeverything/conformance-vectors`.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| RE-1 | `a-moment-with-z-and-one-with-an-offset` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `the-time-element-carries-the-moment` `without-a-zone-the-words-inside-stay` `a-day-alone-is-no-moment` `no-date-at-all-is-no-moment` `a-day-that-does-not-exist-is-no-moment` `a-time-that-does-not-exist-is-no-moment` `with-nothing-inside-it-says-not-known` `not-known-is-in-the-language` `a-datetime-set-later` `a-datetime-taken-away` `a-datetime-taken-away-with-nothing-inside` `a-datetime-changed-from-wrong-to-right` `a-datetime-changed-from-right-to-wrong` `markup-inside-is-words` `no-datetime-and-nothing-inside-tells-nothing` | the part's own words in other languages than English and German; whether the German words for not known are right German: a person reads them |
+| RE-1 | `a-moment-with-z-and-one-with-an-offset` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `the-time-element-carries-the-moment` `without-a-zone-the-words-inside-stay` `a-day-alone-is-no-moment` `no-date-at-all-is-no-moment` `a-day-that-does-not-exist-is-no-moment` `a-time-that-does-not-exist-is-no-moment` `with-nothing-inside-it-says-not-known` `not-known-is-in-the-language` `a-datetime-set-later` `a-datetime-taken-away` `a-datetime-taken-away-with-nothing-inside` `a-datetime-changed-from-wrong-to-right` `a-datetime-changed-from-right-to-wrong` `markup-inside-is-words` `no-datetime-and-nothing-inside-tells-nothing` | the part's own words in other languages than English and German |
 | RE-2 | `under-a-minute-is-now` `minutes-to-sixty-then-hours` `hours-to-twenty-four-then-days` `days-to-thirty-then-the-day` `another-year-is-written` `the-day-is-the-day-of-the-zone` `ahead-under-a-minute-and-minutes` `ahead-hours-days-and-the-day` `the-words-of-the-language` `the-nearest-language-counts` `a-changed-language-of-a-place` `a-changed-language-of-the-page` `the-day-is-the-day-of-the-readers-zone` | none |
 | RE-3 | `the-words-change-at-the-limit` `words-ahead-change-at-the-limit` `each-of-many-at-its-own-limit` `the-day-gets-its-year-when-the-year-turns` `right-as-soon-as-the-page-is-seen-again` `right-when-the-page-comes-back-by-back` `right-within-thirty-seconds-after-sleep` `right-within-thirty-seconds-after-the-clock-went-on` `right-within-thirty-seconds-after-the-clock-went-back` `a-new-datetime-counts-at-once` | that 500 times on a page change without a wait that a reader notices: a person looks |
 | RE-4 | `a-change-of-the-words-says-nothing` `the-focus-on-a-link-round-it-stays` `a-selection-elsewhere-stays` `a-selection-that-covers-the-time-stays` `tab-passes-it` `tab-reaches-the-link-round-it-only` `a-press-on-it-presses-the-button-round-it` `a-press-on-it-follows-the-link-round-it` | that a screen reader stays silent; a selection that covers a part of the words only |
 | RE-5 | `the-tip-is-in-the-readers-zone` `the-tip-is-in-the-zone-of-zone` `zone-taken-away` `an-unknown-zone-is-said` `full-today-has-no-day` `full-on-another-day-has-the-day` `full-judges-today-by-the-zone` `full-past-thirty-days-gives-the-day-once` `full-taken-away` `midnight-passes-while-the-page-is-open` `full-is-in-the-readers-zone` `full-of-a-time-in-another-year` `the-tip-and-the-full-time-follow-a-new-datetime` | where a time with `full` says an unknown zone besides its tip |
 | RE-6 | `with-from-the-words-count-from-it` `with-from-the-words-stand-still` `from-taken-away` `past-with-a-moment-a-little-ahead` `past-with-a-moment-far-ahead` `past-counts-what-has-been` `a-moment-ahead-that-past-has-reached` `a-from-that-is-no-moment` `a-from-at-a-time-that-does-not-exist` `the-day-and-the-year-are-counted-from-from` `with-a-from-that-is-no-moment-the-words-move-on` `from-taken-away-and-time-goes-on` | none |
 | RE-7 | `without-script-the-words-inside-are-seen` | a time with nothing inside and no script: the page has put nothing there |
-| RE-8 | `a-length-in-each-unit` `a-length-past-thirty-days-goes-on-in-days` `a-length-under-a-minute` `a-length-to-a-moment-ahead` `a-length-with-past-and-a-moment-ahead` `a-length-with-from-stands-still` `a-length-moves-on` `a-length-with-full` `length-taken-away` `a-length-in-german` | whether the German words for under a minute are right German: a person reads them |
+| RE-8 | `a-length-in-each-unit` `a-length-past-thirty-days-goes-on-in-days` `a-length-under-a-minute` `a-length-to-a-moment-ahead` `a-length-with-past-and-a-moment-ahead` `a-length-with-from-stands-still` `a-length-moves-on` `a-length-with-full` `length-taken-away` `a-length-in-german` | none |
 | Properties | `the-properties-are-the-attributes` `a-property-that-is-set-counts` `a-property-that-is-set-is-written-to-its-attribute` | what a property gives where its attribute is absent: the page says no value for it |

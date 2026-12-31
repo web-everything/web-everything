@@ -55,6 +55,8 @@ export const samples = [
   'stands still for good once from was set', 'has no properties for its attributes',
   'does not write the attribute at a property set', 'ignores a property that is set',
   'keeps the attribute at a property set to false',
+  // German words that are wrong
+  'writes a wrong German plural for one day', 'declares a German word of its own with the wrong number',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -78,6 +80,75 @@ type Time = Spec & {
 /** The German words that this model's part has for itself; a right part may have others (see the contract). */
 export const germanWords = { underMinute: 'weniger als eine Minute', notKnown: 'nicht bekannt' };
 export type OwnWords = typeof germanWords;
+
+/** The words that this model's part tells its driver, with the fault it has. */
+export const declaredBy = (fault?: Sample): OwnWords => (fault === 'declares a German word of its own with the wrong number'
+  ? { ...germanWords, underMinute: 'weniger als eine Minuten' } : germanWords);
+
+/** The accepted German wordings by form, as the contract lists them. */
+export const germanWordings: Record<string, readonly string[]> = {
+  'ago 4 minute': ['vor 4 Min.', 'vor 4 Minuten'],
+  'ago 1 day': ['vor 1 Tag', 'vor einem Tag'],
+  'ahead 2 hour': ['in 2 Std.', 'in 2 Stunden'],
+  now: ['jetzt'],
+  'length 3 day': ['3 Tage'],
+  underMinute: ['weniger als eine Minute', 'unter einer Minute'],
+  notKnown: ['nicht bekannt', 'unbekannt', 'Zeit unbekannt', 'Zeitpunkt unbekannt'],
+};
+
+/** One entry of the driver's own file: a wording that a person has read and accepted for a form. */
+export type Confirmed = { form: string; wording: string; by: string; date: string };
+export type ToCheck = { key: string; form: string; wording: string };
+
+type Count = { n: number; unit: string };
+type Value = {
+  lang?: string; ago?: Count; ahead?: Count; length?: Count; now?: true; day?: unknown; underMinute?: true; notKnown?: true;
+};
+
+/** The form that a word value of a case draws in German; `null`: no wording of its own to look up. */
+export function germanForm(value: unknown): string | null {
+  if (value === null || typeof value !== 'object') return null;
+  const v = value as Value;
+  if (v.lang !== 'de' || v.day !== undefined) return null;
+  for (const kind of ['ago', 'ahead', 'length'] as const) {
+    const count = v[kind];
+    if (count) return `${kind} ${count.n} ${count.unit}`;
+  }
+  return v.now ? 'now' : v.underMinute ? 'underMinute' : v.notKnown ? 'notKnown' : 'other';
+}
+
+/** A name, and a day that exists. */
+const signed = (entry: Confirmed) => entry.by.trim() !== '' && /^\d{4}-\d\d-\d\d$/.test(entry.date)
+  && !Number.isNaN(Date.parse(entry.date)) && new Date(Date.parse(entry.date)).toISOString().startsWith(entry.date);
+
+/** The drawn German wordings of a case that neither the list nor a person's entry covers. */
+export function wordingsToCheck(
+  vector: ConformanceVector, got: Record<string, unknown>, confirmed: readonly Confirmed[] = [],
+): ToCheck[] {
+  const expect = vector.expect as Record<string, unknown>;
+  const found: ToCheck[] = [];
+  const look = (key: string, wanted: unknown, drawn: unknown) => {
+    if (!Array.isArray(wanted) || !Array.isArray(drawn)) return;
+    wanted.forEach((value, i) => {
+      const form = germanForm(value);
+      const given: unknown = drawn[i];
+      if (form === null || typeof given !== 'string') return;
+      const wording = given.trim();
+      if (germanWordings[form]?.includes(wording)) return;
+      if (confirmed.some((entry) => entry.form === form && entry.wording === wording && signed(entry))) return;
+      found.push({ key, form, wording });
+    });
+  };
+  for (const key of vector.observeVia) {
+    if (key === 'seen') look(key, expect[key], got[key]);
+    if (key === 'readings') {
+      (expect[key] as Record<string, unknown>[]).forEach((reading, i) => {
+        look(key, reading.seen, (got[key] as Record<string, unknown>[] | undefined)?.[i]?.seen);
+      });
+    }
+  }
+  return found;
+}
 
 /** The keys whose text is missing or breaks a limit that the contract sets on a part's own words in another language. */
 export function unfitWords(given: Partial<Record<keyof OwnWords, unknown>>): (keyof OwnWords)[] {
@@ -134,7 +205,7 @@ function withoutMarkup(source: string): string {
   return text.join('') + (tag?.join('') ?? '');
 }
 
-export function runVector(vector: ConformanceVector, fault?: Sample, german: OwnWords = germanWords): Record<string, unknown> {
+export function runVector(vector: ConformanceVector, fault?: Sample, german: OwnWords = declaredBy(fault)): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   const steps = vector.steps as unknown as Step[];
   const page = steps[0]!;
@@ -335,6 +406,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, german: Own
       words = relatives(lang, {
         style: is('uses the long words') ? 'long' : 'short', numeric: is('says yesterday') && unit[0] === 'day' ? 'auto' : 'always',
       }).format(sign * unit[1], unit[0]);
+      if (lang === 'de' && unit[0] === 'day' && unit[1] === 1 && is('writes a wrong German plural for one day')) {
+        words = words.replace(/Tag$/, 'Tage');
+      }
     }
 
     const full = setting(t, 'full') === true && !is('does not read full');

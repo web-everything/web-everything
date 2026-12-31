@@ -7065,7 +7065,7 @@
               "type": {
                 "text": "string | null"
               },
-              "description": "As the attribute: nothing for no row, an empty text for touch only, `always` for every pointer."
+              "description": "As the attribute: nothing for no row, an empty text for a row only where the device's main pointer is coarse (touch), `always` for every pointer."
             }
           ],
           "slots": [

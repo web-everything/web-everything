@@ -85,6 +85,11 @@ taken from `expect`. Where a part says something about itself (a property, a sta
 and what assistive technology is given; where they differ, it returns what is drawn or told as the row says. Prove the
 driver first: for each key, one sample that breaks that key MUST fail. Lists of elements are their names.
 
+A reading leaves no trace. Where a driver scrolls to read a key (`headerStays`, `navStays`, `navScrolls`, `pageScrolls`,
+`sideways`, `cutOff`, or any other), it first notes the scroll place of the page, of the navigation and of the drawer,
+and puts each of them back before it reads another key or takes the next step, without moving the focus. So a step
+after a `read` finds the page as it stood before that reading.
+
 | Key | The driver returns |
 |---|---|
 | `regions` | of `banner`, `main` and `contentinfo`, those that assistive technology is told of, in the order drawn |

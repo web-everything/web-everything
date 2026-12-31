@@ -100,7 +100,7 @@ elements are their ids. Prove the driver first: for each key, one sample that br
 | `cancelReasons` | the `detail.reason` of each `dialog-cancel`, in order; `null`: none was given |
 | `pageScrolls` | whether the reader can scroll the page behind, by wheel, finger or keys |
 | `typed` | the text that is in the field `note`; empty: none |
-| `ticked` | whether the check box `keep` is ticked, as it is drawn and as assistive technology is told; where the two differ, what is drawn |
+| `ticked` | whether the check box `keep` is ticked, as it is drawn and as assistive technology is told: `true` or `false` where the two agree; where they differ, the text `drawn and told differ`, which no case expects |
 | `scrollPlace` | the content item that stands at the top of what is seen after a `scroll` step; empty: the drawer was not scrolled |
 | `touches` | the edges of the window that the panel lies on, of `left`, `top`, `right`, `bottom`, in that order; a panel lies on an edge when its own side is no more than one pixel away from it over its whole length; `null`: no drawer is shown |
 | `strip` | whether a band at least 44 CSS pixels wide, as high as the window, lies between the panel and the edge of the window opposite its own, with the page behind seen in it; `null`: no drawer is shown |
@@ -414,6 +414,7 @@ The case names are short for `drawer/edge/<name>`.
 | keeps the width of a sheet when it turns to a side | `a-sheet-turns-to-a-side-while-the-focus-is-on-close` | `touches` |
 | keeps the height of a side when it turns into a sheet | `it-turns-into-a-sheet-while-it-is-open` | `touches` |
 | loses what was ticked when a link closes it | `what-was-typed-is-there-again-after-a-cancelled-click` | `ticked` |
+| draws a tick that it does not tell | `what-was-typed-is-there-again-after-a-cancelled-click` | `readings` `ticked` |
 
 ## Running them against an implementation
 
