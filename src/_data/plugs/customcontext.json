@@ -1,7 +1,7 @@
 {
   "id": "customcontext",
   "name": "CustomContext",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Base class for defining context providers with lifecycle callbacks and value subscriptions. Attaches to a DOM node through the injector system, provides state and tracks subscriptions to the full value, with an unsubscribe handle for cleanup. Subscribing to an expression gives its value when the context was attached where a customExpressionParsers registry with a parser is found, and is undefined without one. detachedCallback, adoptedCallback and contextConsumedCallback are declared but are not invoked.",
   "projects": [

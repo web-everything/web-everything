@@ -7,6 +7,29 @@
             </p>
         {{ pc.endStandardSection() }}
 
+{{ pc.standardSection('id="beside-the-platform"') }}
+    <h3 id="beside-the-platform-heading">Beside the Platform</h3>
+    <p>As of December 2026. Web Behaviors is a proposal with a proof of concept, and its shape may still change.</p>
+    <ul>
+        <li>
+            <strong>Custom attributes are being proposed for browsers.</strong> The
+            <a href="https://github.com/webplatformco/project-custom-attributes/blob/HEAD/EXPLAINER.md">explainer by Lea Verou and Keith Cirkel</a>
+            has the same idea and the same global name, <code>customAttributes</code>. We found no browser that ships it.
+            Where the two differ, we mean to move towards it.
+        </li>
+        <li>
+            <strong>Write new behaviors so that they would fit there:</strong> a name with a hyphen and no colon
+            (<code>route-link</code>, not <code>route:link</code>). Expect <code>attributeChangedCallback</code> to change:
+            there it gets the old and the new value, without the name, and it also runs once with the first value.
+        </li>
+        <li>
+            <strong>A button that opens, closes or commands something needs no behavior.</strong> The browser's own
+            <a href="https://developer.mozilla.org/docs/Web/API/Invoker_Commands_API"><code>command</code> and
+            <code>commandfor</code></a> do that, also with commands of your own.
+        </li>
+    </ul>
+{{ pc.endStandardSection() }}
+
         {{ pc.standardSection('id="case-study"') }}
             <h3 id="case-study-router-links">Case Study: Router Links</h3>
             <p>

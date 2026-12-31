@@ -74,7 +74,7 @@
 
 ## Repository inventory
 <!-- AUTO-GENERATED:inventory — run `npm run gen:inventory`; do not edit by hand -->
-- **Plugs** 60 — 31 active · 26 concept · 1 draft · 2 experimental
+- **Plugs** 60 — 26 concept · 1 draft · 33 experimental
 - **Blocks** 105 — 39 active · 12 concept · 54 draft
 - **Intents** 103 — 6 active · 39 concept · 58 draft
 - **Glossary terms** 347 · **Research topics** 334 (330 open)

@@ -20,6 +20,25 @@
     </p>
 {{ pc.endStandardSection() }}
 
+{{ pc.standardSection('id="beside-the-platform"') }}
+    <h3 id="beside-the-platform-heading">Beside the Platform</h3>
+    <p>As of December 2026. Web Directives is a proposal with a proof of concept, and its shape may still change.</p>
+    <ul>
+        <li>
+            <strong>Putting content into a place that comes earlier in the page</strong> is becoming part of HTML:
+            <a href="https://developer.chrome.com/blog/declarative-partial-updates"><code>&lt;template for&gt;</code></a>
+            fills a place that a processing instruction (<code>&lt;?marker name="..."&gt;</code>) marks. Chrome and Edge
+            have it since version 150, Firefox and Safari don't yet, and there is a polyfill. So never give
+            <code>for</code> on a template a meaning of your own.
+        </li>
+        <li>
+            <strong>Comment markers</strong> do today what those instructions are made for. Browsers without them read one
+            as a comment. We keep comments for now and may move to instructions later.
+        </li>
+        <li><strong>Loops, conditions and switches</strong> have nothing of the kind in the browser. That is the need this proposal stands for.</li>
+    </ul>
+{{ pc.endStandardSection() }}
+
 {{ pc.standardSection('id="write-a-directive"') }}
     <h3 id="write-your-own-directive">Write Your Own Directive</h3>
     <p>
