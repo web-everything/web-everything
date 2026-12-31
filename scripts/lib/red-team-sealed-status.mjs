@@ -19,6 +19,11 @@ const runsDir = env => env?.[SHARED_RUNS_DIR_ENV]?.trim() ? resolve(env[SHARED_R
 export const sealedStatusPath = ({ repo, pr, head }, env = process.env) =>
   join(dirname(runsDir(env)), 'red-team-status', `${encodeURIComponent(repo)}-${Number(pr)}-${head}.json`);
 
+/** A `ran` result's verdict and miss count, as the hold decision checks them beside its findings. A ruled rerun's
+ *  result written with neither says so. PURE. */
+export const verdictOfResult = r => (r.ruledResult && r.foldedVerdict === undefined && r.confirmedMissCount === undefined
+  ? { ruledWithoutCount: true } : { foldedVerdict: r.foldedVerdict, confirmedMissCount: r.confirmedMissCount });
+
 /**
  * PURE: a stored status object as the hold decision's `sealed` input, or null when it holds nothing.
  * `legacyHold`: the unposted bare `ran` result's evidence was unreadable (publisher alert flag).
@@ -48,11 +53,14 @@ export function sealedFromStatus(status, head) {
   // that cannot be read hold (fail closed), never "no breaks".
   const r = status.result;
   if (seal === undefined && status.status === 'finished' && r && typeof r === 'object' && r.status === 'ran') {
-    return Array.isArray(r.findings) ? { findings: r.findings, legacyHold } : { unreadable: true };
+    return Array.isArray(r.findings) ? { findings: r.findings, ...verdictOfResult(r), legacyHold } : { unreadable: true };
   }
   // The same evidence carried across a resume (which writes a bare `resumed` result): `storedFindings`.
   if (seal === undefined && status.storedFindings !== undefined) {
-    return Array.isArray(status.storedFindings) ? { findings: status.storedFindings, legacyHold } : { unreadable: true };
+    // Only the verdict's own fields are taken from the stored object: the findings checked are the carried ones.
+    const { foldedVerdict, confirmedMissCount, ruledWithoutCount } = status.storedVerdict ?? {};
+    return Array.isArray(status.storedFindings)
+      ? { findings: status.storedFindings, foldedVerdict, confirmedMissCount, ruledWithoutCount, legacyHold } : { unreadable: true };
   }
   if (seal === undefined && !legacyHold) return null;
   return { breaks: seal ?? [], legacyHold, ...(posted !== undefined ? { posted } : {}) };

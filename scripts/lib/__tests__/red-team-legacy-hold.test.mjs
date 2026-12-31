@@ -379,9 +379,9 @@ describe('the sealed status reader fails closed', () => {
       .toEqual([expect.objectContaining({ head, kind: 'red-team-undecided' })]);
   });
   it('a status already published (comment posted) with no confirmed break needs no seal: it holds nothing on its own', () => {
-    writeStatusFile({ ...legacyStatus(), result: { status: 'ran', comment: 'posted', findings: [] } });
+    writeStatusFile({ ...legacyStatus(), result: { status: 'ran', comment: 'posted', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [] } });
     // Its own findings are the stored evidence (self-review round 3): an empty list, so nothing is held.
-    expect(readSealedStatus({ repo, pr: 42, head, env: process.env })).toEqual({ findings: [], legacyHold: false });
+    expect(readSealedStatus({ repo, pr: 42, head, env: process.env })).toEqual({ findings: [], foldedVerdict: 'accept', confirmedMissCount: 0, legacyHold: false });
     expect(heldBy([clearComment]).held).toEqual([]);
   });
   it('the pure decision: no seal holds nothing, an empty seal holds nothing, an unreadable seal holds', () => {
@@ -557,8 +557,11 @@ describe('the stored result is the authority on every status shape (self-review 
   // stored findings, all of this shape). The thread's comment is rendered from the FULL finding.
   const stored = f => ({ summary: f.summary, file: f.file ?? null, line: f.line ?? null, category: f.category ?? null,
     confirmed: f.confirmedByRecheck === true });
-  const posted = findings => ({ status: 'ran', comment: 'posted', foldedVerdict: 'changes', recheckStatus: 'ok',
-    provider: 'claude', model: 'test-model', findings: findings.map(stored) });
+  const posted = findings => {
+    const confirmedMissCount = findings.filter(f => f.confirmedByRecheck === true).length;
+    return { status: 'ran', comment: 'posted', foldedVerdict: confirmedMissCount ? 'changes' : 'accept', confirmedMissCount,
+      recheckStatus: 'ok', provider: 'claude', model: 'test-model', findings: findings.map(stored) };
+  };
   it('a result the seat posted itself (never sealed) is not lifted by a later trusted "no break found" comment', () => {
     writeStatusFile({ repo, pr: 42, head, status: 'finished', result: posted([brokenFinding]) });
     const comments = [render([brokenFinding]), later(clearComment)];

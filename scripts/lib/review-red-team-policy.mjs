@@ -152,6 +152,11 @@ export const conflictingBreakFlags = f => f?.confirmed === true && f.confirmedBy
  *  pass is started there: a person reads the stored evidence, or has ruled on the break (the ruled rerun). PURE. */
 export const rowsRecordBreak = rows => rows.some(r => Array.isArray(r?.findings) && r.findings.some(recordedBreak));
 
+/** Does another of one head's rows record a break that `last`, a row with none, does not show? Rows before the last
+ *  ruled rerun were ruled on. `rows` in the order they were written. PURE. */
+export const breakOnAnotherRow = (rows, last) => !rowsRecordBreak([last])
+  && rowsRecordBreak(rows.slice(Math.max(0, rows.findLastIndex(r => r?.ruledResult != null))).filter(r => r !== last));
+
 /** A finished row with no recorded break that does not hold up as it stands: its count and list differ, a finding is not
  *  in the form the writer stores, or its list is empty without saying in full that nothing was found. Nothing is
  *  published from it; the pass is unfinished. A row without a readable list, with a recorded break, of a ruled rerun, or

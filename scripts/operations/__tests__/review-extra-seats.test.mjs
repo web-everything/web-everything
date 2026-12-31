@@ -847,9 +847,9 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
     const f = setup(), env = { WE_SHARED_RUNS_DIR: join(policy.root, 'runs') };
     const options = { env, host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' };
     const key = { repo: REPO, pr, head, env };
-    recordRedTeamStatus({ repo: REPO, pr, loopPayload: f.loopPayload, status: 'finished', result: { status: 'ran', findings: [f.finding], comment: 'posted' } }, options);
+    recordRedTeamStatus({ repo: REPO, pr, loopPayload: f.loopPayload, status: 'finished', result: { status: 'ran', foldedVerdict: 'changes', confirmedMissCount: 1, findings: [f.finding], comment: 'posted' } }, options);
     const findings = shape === 'clean' ? [] : [{ ...f.finding, ...(shape === 'different break' ? { summary: 'different break' } : {}) }];
-    const r2 = { status: 'ran', findings, comment: { status: 'posted' } };
+    const r2 = { status: 'ran', foldedVerdict: findings.length ? 'changes' : 'accept', confirmedMissCount: findings.length, findings, comment: { status: 'posted' } };
     recordRedTeamStatus({ repo: REPO, pr, loopPayload: f.loopPayload, status: 'finished', result: r2 }, options);
     const stored = readRedTeamStatus(key);
     expect(sealedFromStatus(stored, head).findings).toEqual(findings);
@@ -2628,7 +2628,7 @@ else process.exitCode = 1;
       const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: 'false' };
       const head = LOOP_PAYLOAD.findings.read.netBasis.rev;
       // Persist a finished result that owes publication (no publisher in a test run), then seal it with the real default.
-      recordRedTeamStatus({ ...input, result: { status: 'ran', comment: 'withheld', findings: [] } }, { env });
+      recordRedTeamStatus({ ...input, result: { status: 'ran', comment: 'withheld', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [] } }, { env });
       const capture = vi.fn(() => ({ published: true }));
       const readCompleteComments = vi.fn(() => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') },
         body: `${redTeamMarker(5, head)}\n### Post-accept red team — no break found` }]);

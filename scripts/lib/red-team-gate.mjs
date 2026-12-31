@@ -1,6 +1,7 @@
 import { FINDING_CLASSES, allClasses, classAction, readFindingClassPolicy, validAlsoClasses } from './finding-class-policy.mjs';
 import { scrubPublish } from './secret-scrub.mjs';
 import { readSealedStatus } from './red-team-sealed-status.mjs';
+import { publishableEvidence, recordedBreak } from './review-red-team-policy.mjs';
 /**
  * @file scripts/lib/red-team-gate.mjs
  * @description CONFIRMED POST-ACCEPT RED-TEAM BREAKS GO BACK TO THE FIXER (card x1b8hlo, operator go 2026-10-10).
@@ -966,6 +967,11 @@ export function redTeamHoldDecision({ comments, pr, head, sealed } = {}) {
   if (sealed.findings !== undefined) {
     // An entry that is no object cannot be read, so the list is never read as holding no break.
     if (!isFindingList(sealed.findings)) return { held: true, reason: 'stored red-team evidence is unreadable' };
+    // The publisher's check, before any break key is taken. A ruled rerun's result written without a verdict and count
+    // has its list speak for both.
+    const evidence = sealed.ruledWithoutCount === true
+      ? { findings: sealed.findings, foldedVerdict: 'accept', confirmedMissCount: sealed.findings.filter(recordedBreak).length } : sealed;
+    if (!publishableEvidence(evidence)) return { held: true, reason: 'stored red-team evidence does not pass the publication check' };
     const stored = projectedBreakKeys(sealedBreakKeys(sealed.findings));
     if (!stored.length) return { held: false, reason: null };
     const { posted, keys } = redTeamBreaksAgree({ comments, pr, head, breaks: [] });

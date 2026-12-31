@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence, recordedBreak } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -1388,6 +1388,12 @@ export function priorRedTeamRow(records, pr, rev, repo) {
 const headRedTeamRows = (records, pr, rev, repo) => seatRows(records)
   .filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev);
 
+/** The completed row whose result may be published: none while another row of the head records a break with no ruling. */
+export function resumableRedTeamRow(records, pr, rev, repo) {
+  const last = priorRedTeamRow(records, pr, rev, repo);
+  return last && !breakOnAnotherRow(headRedTeamRows(records, pr, rev, repo), last) ? last : null;
+}
+
 export { redTeamBrokePr };
 
 /**
@@ -1771,11 +1777,9 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   if (prior.findings.some(conflictingBreakFlags)) {
     return { status: 'error', reason: 'completed red-team row has conflicting confirmation flags; inspect stored evidence — no call launched' };
   }
-  const confirmedCount = (prior.findings ?? []).filter(f => f?.confirmedByRecheck === true).length;
-  if ((prior.confirmedMissCount !== undefined && (!Number.isSafeInteger(prior.confirmedMissCount)
-    || prior.confirmedMissCount < 0 || prior.confirmedMissCount !== confirmedCount))
-    || (['changes', 'needs-human'].includes(prior.foldedVerdict) && confirmedCount === 0)
-    || (prior.foldedVerdict != null && !['accept', 'changes', 'needs-human'].includes(prior.foldedVerdict))) {
+  // The publisher's check. An older row may name no miss count and no verdict: its list then speaks for both.
+  if (!publishableEvidence({ findings: prior.findings, foldedVerdict: prior.foldedVerdict ?? 'accept',
+    confirmedMissCount: prior.confirmedMissCount === undefined ? prior.findings.filter(recordedBreak).length : prior.confirmedMissCount })) {
     return { status: 'error', reason: 'completed red-team row has incomplete verdict evidence; inspect stored evidence — no call launched' };
   }
   const findings = prior.findings.map((f) => withFileReadEvidence({
@@ -1937,7 +1941,7 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
     const { priorResult, priorComment } = normalizeRedTeamResult(status?.result);
     if (status?.status !== 'finished' || (!['ran', 'resumed'].includes(priorResult) && status.result !== 'resumed')
       || priorComment === 'posted') return refuse('prior red-team result is not resumable');
-    if (!priorRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
+    if (!resumableRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
   }
   return { records, hadSecurityFinding: hadSecurityFinding(comments),
     ...(ruled ? { ruledResult: { id: release.id, at: release.at }, ruledFindings: release.findings } : {}) };
@@ -1983,6 +1987,9 @@ export async function speculateRedTeam({
     // A speculative pass (`resume: false`) must not finish a prior pass's effects before the verdict is known: it
     // reports the row and the job's sequential pass resumes it if, and only if, the review accepts.
     if (prior && !resume) return { status: 'prior-row', reason: `a completed red-team seat row already exists for #${pr} at ${rev.slice(0, 12)}` };
+    if (prior && breakOnAnotherRow(headRedTeamRows(records, pr, rev, repo), prior)) {
+      return { status: 'error', reason: `another red-team row for #${pr} at ${rev.slice(0, 12)} records a break with no ruling on it; inspect stored evidence — nothing published` };
+    }
     if (prior) return await resumeRedTeam({ pr, repo, rev, title: read.title, prior, records, post, record }, io);
     if (!ruledResult && rowsRecordBreak(headRedTeamRows(records, pr, rev, repo))) {
       return { status: 'error', reason: `a stored red-team row for #${pr} at ${rev.slice(0, 12)} records a break with no ruling on it; inspect stored evidence — no call launched` };
@@ -2417,7 +2424,7 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
     status: { repo, pr, head }, statusDir: redTeamStatusDir(env),
     listComments: () => readCompleteComments({ pr, repo }),
     postComment: ({ repo: r, pr: p, body }) => gh(['pr', 'comment', String(p), `--repo=${r}`, '--body-file', '-'], body),
-    readSeatRow: key => priorRedTeamRow(readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records,
+    readSeatRow: key => resumableRedTeamRow(readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records,
       key.pr, key.head, key.repo),
   }));
   return {

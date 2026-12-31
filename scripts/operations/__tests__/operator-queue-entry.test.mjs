@@ -77,6 +77,8 @@ const stage = (root) => {
   // Link review-escalation like gh-throttle above so its larger graph resolves from the source tree;
   // the queue's optional readers remain absent from this partial copy.
   copyFileSync(join(dirname(LEAF), 'red-team-gate.mjs'), join(root, 'lib/red-team-gate.mjs'));
+  // The gate asks the publisher's evidence check; link the policy so its larger graph resolves from the source tree.
+  symlinkSync(join(dirname(LEAF), 'review-red-team-policy.mjs'), join(root, 'lib/review-red-team-policy.mjs'));
   // The gate's finding-class policy reader is a required dependency (imports policy-cascade, staged above).
   copyFileSync(join(dirname(LEAF), 'finding-class-policy.mjs'), join(root, 'lib/finding-class-policy.mjs'));
   // The gate's ruling-precedence resolver is a required, import-free dependency.
