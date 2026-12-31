@@ -11,15 +11,21 @@ type Step = {
   label?: unknown; text?: string; key?: unknown; link?: unknown; absence?: unknown; tone?: string;
   start?: unknown; end?: unknown; work?: unknown; from?: unknown; waits?: string; needs?: unknown;
   realStart?: unknown; realEnd?: unknown; rounds?: unknown; firstEnd?: unknown; dropped?: unknown;
+  parent?: unknown; done?: string; risk?: string;
 };
 const LIST: Record<keyof Step, string> = {
   label: 'labels', text: 'texts', key: 'keys', link: 'links', absence: 'absences', tone: 'tones', start: 'starts',
   end: 'ends', work: 'works', from: 'workFrom', waits: 'waitsFor', needs: 'needs', realStart: 'realStarts',
-  realEnd: 'realEnds', rounds: 'rounds', firstEnd: 'firstEnds', dropped: 'dropped',
+  realEnd: 'realEnds', rounds: 'rounds', firstEnd: 'firstEnds', dropped: 'dropped', parent: 'parents',
+  done: 'doneWhen', risk: 'risks',
 };
 
 type Extra = {
   width?: number; readerZone?: string; deviceNow?: string; attributes?: Record<string, string>;
+  /** The keys that the page sets as open before the part is in place. */
+  opened?: string[];
+  /** A window too low for the whole plan. */
+  window?: 'low';
   /** Attributes to leave off the usual window and zone. */
   without?: string[];
 };
@@ -41,9 +47,10 @@ const render = (steps: Step[], extra: Extra = {}) => ({
   width: extra.width ?? 800,
   ...(extra.readerZone ? { readerZone: extra.readerZone } : {}),
   ...(extra.deviceNow ? { deviceNow: extra.deviceNow } : {}),
+  ...(extra.window ? { window: extra.window } : {}),
   attributes: Object.fromEntries(Object.entries({ label: 'Release', from: on(1), to: on(11), zone: 'UTC', ...extra.attributes })
     .filter(([name]) => !extra.without?.includes(name))),
-  properties: lists(steps),
+  properties: { ...lists(steps), ...(extra.opened ? { opened: extra.opened } : {}) },
 });
 
 const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['steps'], expect: Record<string, unknown>) => {
@@ -92,6 +99,320 @@ const narrow = (width: number) => plan(`narrow/three-weeks-at-${width}`, [
   sideways: false, wordsWhole: true, namesAbove: true, wordsBelow: true, barsSeen: true, barsInside: true,
   markPlaces: [0, 1],
 }, { width, attributes: { to: on(22) } });
+
+/** A press on the button that opens the step at place `record` among the steps seen. */
+const press = (record: number) => ({ do: 'press', record, on: 'button' });
+const read = (...of: string[]) => ({ do: 'read', of });
+const setOpened = (opened: string[]) => ({ do: 'set', properties: { opened } });
+
+/** A step of a plan with keys; `parent` is the key of the step it stands in. */
+const node = (key: string, label: string, start: number, end: number, more: Step = {}): Step => (
+  { key, label, start: on(start), end: on(end), ...more });
+
+/** Build with two steps inside it, then Ship. */
+const tree: Step[] = [
+  node('a', 'Build', 2, 6), node('b', 'Compile', 2, 3, { parent: 'a' }), node('c', 'Test', 3, 5, { parent: 'a' }),
+  node('d', 'Ship', 6, 8),
+];
+const linked = (steps: Step[]) => steps.map((step) => ({ ...step, link: `/steps/${String(step.key)}` }));
+/** A step in a step in a step in a step. */
+const deep: Step[] = [
+  node('a', 'Prepare everything that the release needs', 2, 9), node('b', 'Check all the parts again', 2, 8, { parent: 'a' }),
+  node('c', 'Read the security report', 2, 6, { parent: 'b' }),
+  node('d', 'Sign the report and send it back', 2, 4, { parent: 'c', work: 'PT3H' }),
+];
+/** The tree of `tree` given anew, in another order. */
+const anew = (order: number[], of: Step[]) => ({ do: 'set', properties: lists(order.map((i) => of[i]!)) });
+const flat: [number, null][] = [[0, null], [0, null], [0, null]];
+/** Eight steps, each with a link, more than a low window holds. */
+const long: Step[] = Array.from({ length: 8 }, (_, i) => node(`s${i}`, `Stage ${i + 1}`, i + 1, i + 2, { link: `/stages/${i}` }));
+/** A hidden step with one step inside, hidden in one of the two ways. */
+const secret = (absence: unknown): Step[] => [
+  node('a', 'Zed clinic', 2, 6, { absence, link: '/visits/zed-5521' }), node('b', 'Scan', 2, 3, { parent: 'a' }),
+];
+const hiddenOuter = (id: string, absence: unknown) => vector(id, [render(secret(absence)), read('rowPlaces'), press(0)], {
+  before: { rowPlaces: [0] }, rowPlaces: [0, 1], rowLabels: [null, 'Scan'], buttonNames: ['hidden', null],
+  nowhere: ['Zed clinic', 'zed-5521'], linkTargets: [],
+});
+
+/** Steps inside steps: the tree, what a closed step says, the scale, an estimate and the narrow box. */
+const inside = [
+  plan('inside/one-level', tree, {
+    rowPlaces: [0, 1, 2, 3], readPlaces: [0, 1, 2, 3], tree: [[0, null], [1, 0], [1, 0], [0, null]],
+    planBars: [[0, 0.1, 0.5], [1, 0.1, 0.2], [2, 0.2, 0.4], [3, 0.5, 0.7]], tracksAlike: true, setInFault: [],
+    warned: false,
+  }, { opened: ['a'] }),
+  plan('inside/three-levels', deep, {
+    rowPlaces: [0, 1, 2, 3], tree: [[0, null], [1, 0], [2, 1], [3, 2]], tracksAlike: true, setInFault: [],
+  }, { opened: ['a', 'b', 'c'] }),
+  plan('inside/an-inner-step-before-its-outer-one', [
+    node('b', 'Compile', 2, 3, { parent: 'a' }), node('d', 'Plan', 1, 2), node('a', 'Build', 2, 6),
+    node('c', 'Test', 3, 5, { parent: 'a' }),
+  ], {
+    rowPlaces: [1, 2, 0, 3], rowLabels: ['Plan', 'Build', 'Compile', 'Test'], tree: [[0, null], [0, null], [1, 1], [1, 1]],
+    warned: false,
+  }, { opened: ['a'] }),
+  plan('inside/siblings-keep-the-given-order', [
+    node('a', 'Build', 2, 6), node('b', 'Later', 4, 5, { parent: 'a' }), node('c', 'Sooner', 2, 3, { parent: 'a' }),
+  ], { rowLabels: ['Build', 'Later', 'Sooner'] }, { opened: ['a'] }),
+  plan('inside/a-parent-that-is-not-in-the-list', [
+    node('a', 'Build', 2, 4), node('b', 'Test', 4, 6, { parent: 'key-zz9' }),
+  ], { rowPlaces: [0, 1], tree: [[0, null], [0, null]], nowhere: ['key-zz9'], warned: true }),
+  plan('inside/a-parent-key-that-two-steps-have', [
+    node('x', 'Build', 2, 4), node('x', 'Sign', 2, 3), node('b', 'Test', 3, 4, { parent: 'x' }),
+  ], { rowPlaces: [0, 1, 2], tree: flat, buttonNames: [null, null, null], warned: true }),
+  plan('inside/a-step-that-is-its-own-parent', [
+    node('a', 'Build', 2, 4, { parent: 'a' }), node('b', 'Test', 4, 6),
+  ], { rowPlaces: [0, 1], tree: [[0, null], [0, null]], buttonNames: [null, null], warned: true }),
+  plan('inside/a-circle-of-two-parents', [
+    node('a', 'Build', 2, 4, { parent: 'b' }), node('b', 'Test', 4, 6, { parent: 'a' }), node('c', 'Ship', 6, 7),
+  ], { rowPlaces: [0, 1, 2], tree: flat, buttonNames: [null, null, null], warned: true }),
+  plan('inside/parents-without-keys', [
+    { label: 'Build', start: on(2), end: on(6) }, { label: 'Compile', start: on(2), end: on(3), parent: 'Build' },
+    { label: 'Test', start: on(3), end: on(4), parent: 'Build' },
+  ], { rowPlaces: [0, 1, 2], tree: flat, buttonNames: [null, null, null], warnings: 1 }),
+  plan('inside/the-steps-in-a-dropped-step-are-dropped', [
+    node('a', 'Build', 2, 8, { dropped: true }), node('b', 'Compile', 2, 8, { parent: 'a' }),
+    node('c', 'Link', 2, 8, { parent: 'b' }), node('d', 'Ship', 3, 4),
+  ], { droppedSaid: [true, true, true, false], daysSaid: [null, at(4), at(10)], roomSaid: ['room', 8640] },
+  { opened: ['a', 'b'], attributes: { latest: on(10) } }),
+  hiddenOuter('inside/an-outer-step-with-a-hidden-name', hidden),
+  hiddenOuter('inside/an-outer-step-with-hidden-true', { hidden: true }),
+  plan('inside/a-need-of-a-step-in-a-closed-step', [
+    node('a', 'Build', 2, 4), node('b', 'Compile', 2, 3, { parent: 'a' }), node('d', 'Ship', 4, 6, { needs: ['b'] }),
+  ], { rowPlaces: [0, 2], needsSaid: [[], ['Compile']], warned: false }),
+  plan('inside/a-step-that-needs-the-step-it-stands-in', [
+    node('a', 'Build', 2, 6), node('b', 'Compile', 2, 5, { parent: 'a' }), node('c', 'Link', 2, 3, { parent: 'b', needs: ['a'] }),
+  ], { rowPlaces: [0, 1, 2], warned: true }, { opened: ['a', 'b'] }),
+  plan('inside/an-outer-step-that-needs-its-inner-one', [
+    node('a', 'Build', 2, 6, { needs: ['b'] }), node('b', 'Compile', 2, 3, { parent: 'a' }),
+  ], { rowPlaces: [0], warned: true }),
+
+  vector('inside/done-counts-the-steps-directly-inside', [
+    render([
+      node('a', 'Build', 2, 8), node('b', 'Compile', 2, 4, { parent: 'a', realStart: on(2), realEnd: on(4) }),
+      node('c', 'Test', 4, 6, { parent: 'a', realStart: on(4) }),
+      node('e', 'Old', 2, 3, { parent: 'a', dropped: true, realStart: on(2), realEnd: on(3) }),
+      node('f', 'Pack', 6, 7, { parent: 'a', realStart: on(6), realEnd: on(7) }),
+      node('g', 'Parse', 2, 3, { parent: 'b', realStart: on(2), realEnd: on(3) }),
+      node('h', 'Emit', 3, 4, { parent: 'b' }),
+    ]),
+    read('rowPlaces', 'innerDone'),
+    press(0),
+  ], {
+    before: { rowPlaces: [0], innerDone: [[2, 3]] },
+    rowPlaces: [0, 1, 2, 3, 4], innerDone: [[2, 3], [1, 2], null, null, null],
+  }),
+  plan('inside/none-done', [
+    node('a', 'Build', 2, 6), node('b', 'Compile', 2, 3, { parent: 'a', realStart: on(2) }),
+    node('c', 'Test', 3, 5, { parent: 'a' }),
+  ], { innerDone: [[0, 2]] }),
+  plan('inside/all-done', [
+    node('a', 'Build', 2, 6), node('b', 'Compile', 2, 3, { parent: 'a', realStart: on(2), realEnd: on(3) }),
+    node('c', 'Test', 3, 5, { parent: 'a', realStart: on(3), realEnd: on(5) }),
+  ], { innerDone: [[2, 2]] }),
+  vector('inside/a-step-running-past-its-end-needs-a-look', [
+    render([
+      node('a', 'Build', 2, 9), node('b', 'Compile', 2, 4, { parent: 'a', realStart: on(2) }),
+      node('c', 'Test', 4, 8, { parent: 'a', realStart: on(4) }),
+    ]),
+    read('needLook', 'lookSigned'),
+    { do: 'set', attributes: { now: on(5) } },
+  ], { before: { needLook: [0], lookSigned: [null] }, needLook: [1], lookSigned: [true] }),
+  plan('inside/an-end-after-the-outer-end-needs-a-look', [
+    node('a', 'Build', 2, 5), node('b', 'Compile', 2, 6, { parent: 'a' }), node('c', 'Test', 3, 5, { parent: 'a' }),
+  ], { rowPlaces: [0], needLook: [1], lookSigned: [true] }),
+  plan('inside/a-warning-or-an-error-needs-a-look', [
+    node('a', 'Build', 2, 8), node('b', 'Compile', 2, 3, { parent: 'a', tone: 'warning' }),
+    node('c', 'Test', 3, 4, { parent: 'a', tone: 'error' }), node('e', 'Pack', 4, 5, { parent: 'a', tone: 'success' }),
+    node('f', 'Note', 5, 6, { parent: 'a', tone: 'info' }), node('d', 'Ship', 8, 9, { tone: 'error' }),
+  ], { rowPlaces: [0, 5], needLook: [2, 0], lookSigned: [true, null] }),
+  vector('inside/a-look-from-two-levels-down', [
+    render([
+      node('a', 'Build', 2, 8), node('b', 'Compile', 2, 6, { parent: 'a' }),
+      node('c', 'Link', 2, 4, { parent: 'b', tone: 'error' }),
+    ]),
+    read('rowPlaces', 'needLook'),
+    press(0),
+  ], { before: { rowPlaces: [0], needLook: [1] }, rowPlaces: [0, 1], needLook: [1, 1], lookSigned: [true, true] }),
+  plan('inside/a-step-with-two-reasons-is-counted-once', [
+    node('a', 'Build', 2, 4), node('b', 'Compile', 2, 6, { parent: 'a', tone: 'error', realStart: on(2) }),
+  ], { needLook: [1] }, { attributes: { now: on(7) } }),
+  vector('inside/a-finished-plan-asks-for-no-look', [
+    render([
+      node('a', 'Build', 2, 6, { realStart: on(2), realEnd: on(8) }),
+      node('b', 'Compile', 2, 4, { parent: 'a', realStart: on(2), realEnd: on(7) }),
+      node('c', 'Test', 4, 6, { parent: 'a', realStart: on(4), realEnd: on(6) }),
+    ], { attributes: { now: on(10) } }),
+    read('needLook', 'innerDone', 'lookSigned'),
+    press(0),
+  ], {
+    before: { needLook: [0], innerDone: [[2, 2]], lookSigned: [null] },
+    needLook: [0, 0, 0], endDiff: [2880, 4320, 0],
+  }),
+
+  vector('inside/scale-opening-moves-no-bar', [
+    render(tree), read('planBars'), press(0),
+  ], {
+    before: { planBars: [[0, 0.1, 0.5], [3, 0.5, 0.7]] },
+    planBars: [[0, 0.1, 0.5], [1, 0.1, 0.2], [2, 0.2, 0.4], [3, 0.5, 0.7]], tracksAlike: true,
+  }),
+  plan('inside/scale-an-inner-time-stretches-the-window', [
+    node('a', 'Build', 2, 4), node('b', 'Compile', 2, 10, { parent: 'a' }),
+  ], { rowPlaces: [0], windowSaid: [at(2), at(10)], planBars: [[0, 0, 0.25]] }, { without: ['from', 'to'] }),
+  vector('inside/scale-an-outer-step-outside-the-window-stays', [
+    render([node('a', 'Build', 12, 14), node('b', 'Compile', 3, 4, { parent: 'a' }), node('d', 'Ship', 6, 7)]),
+    read('rowPlaces', 'leftOut'),
+    press(0),
+  ], { before: { rowPlaces: [0, 2], leftOut: {} }, rowPlaces: [0, 1, 2], rowLabels: ['Build', 'Compile', 'Ship'] }),
+  vector('inside/scale-left-out-inner-steps-are-counted-once', [
+    render([
+      node('a', 'Build', 2, 6), node('b', 'Late', 12, 13, { parent: 'a' }), node('c', 'Test', 3, 4, { parent: 'a' }),
+      node('x', 'Next year', 14, 15), node('y', 'Part of it', 16, 17, { parent: 'x' }),
+    ]),
+    read('rowPlaces', 'leftOut', 'innerDone'),
+    press(0),
+  ], {
+    before: { rowPlaces: [0], leftOut: { outside: 3 }, innerDone: [[0, 2]] },
+    rowPlaces: [0, 2], leftOut: { outside: 3 },
+  }),
+  plan('inside/scale-the-last-planned-end-is-an-inner-one', [
+    node('a', 'Build', 2, 4), node('b', 'Compile', 3, 8, { parent: 'a' }), node('d', 'Ship', 5, 6),
+  ], { rowPlaces: [0, 2], daysSaid: [null, at(8), at(10)], roomSaid: ['room', 2880] }, { attributes: { latest: on(10) } }),
+
+  plan('inside/estimate-alone', [
+    { key: 'a', label: 'Build', work: 'PT1H', from: 'estimated' },
+    { key: 'b', label: 'Compile', parent: 'a', work: 'PT30M', from: 'estimated' },
+  ], {
+    planState: [null, null], workSaid: [[60, 0], [30, 0]], sourceSaid: ['estimated', 'estimated'], planBars: [],
+    warned: false,
+  }, { opened: ['a'] }),
+  plan('inside/estimate-neither-time-nor-hours', [
+    node('a', 'Build', 2, 4), { key: 'b', label: 'Compile', parent: 'a' }, { key: 'd', label: 'Later' },
+  ], {
+    planState: [null, null, 'no time'], times: [[at(2), at(4)], [null, null], [null, null]], workSaid: [null, null, null],
+  }, { opened: ['a'] }),
+
+  plan('inside/narrow-three-levels-at-320', deep, {
+    tree: [[0, null], [1, 0], [2, 1], [3, 2]], sideways: false, wordsWhole: true, namesAbove: true, wordsBelow: true,
+    tracksAlike: true, setInFault: [],
+  }, { width: 320, opened: ['a', 'b', 'c'] }),
+];
+
+/** Opening and closing. */
+const opening = [
+  plan('open/all-closed-at-first', tree, {
+    rowPlaces: [0, 3], readPlaces: [0, 3], buttonNames: ['Build', null], buttonStates: ['closed', null], openedRead: [],
+    events: [],
+  }),
+  vector('open/a-press-opens', [render(tree), read('rowPlaces', 'buttonStates'), press(0)], {
+    before: { rowPlaces: [0, 3], buttonStates: ['closed', null] },
+    rowPlaces: [0, 1, 2, 3], readPlaces: [0, 1, 2, 3], buttonStates: ['open', null, null, null], openedRead: ['a'],
+    events: [['a', true]], aroundEvents: [['a', true]], focusOn: 0, focusIs: 'button', announced: [], beforeStayed: true,
+  }),
+  vector('open/a-second-press-closes', [render(tree), press(0), read('rowPlaces'), press(0)], {
+    before: { rowPlaces: [0, 1, 2, 3] },
+    rowPlaces: [0, 3], readPlaces: [0, 3], buttonStates: ['closed', null], openedRead: [],
+    events: [['a', true], ['a', false]], focusOn: 0, focusIs: 'button',
+  }),
+  vector('open/a-press-on-a-later-step-moves-nothing-above-it', [
+    render([node('d', 'Plan', 1, 2), node('a', 'Build', 2, 6), node('b', 'Compile', 2, 3, { parent: 'a' })]),
+    read('rowPlaces'),
+    press(1),
+  ], { before: { rowPlaces: [0, 1] }, rowPlaces: [0, 1, 2], beforeStayed: true, focusOn: 1, focusIs: 'button' }),
+  vector('open/the-page-opens', [render(tree), read('rowPlaces'), setOpened(['a'])], {
+    before: { rowPlaces: [0, 3] },
+    rowPlaces: [0, 1, 2, 3], buttonStates: ['open', null, null, null], openedRead: ['a'], events: [], announced: [],
+  }),
+  vector('open/the-page-closes', [render(tree, { opened: ['a'] }), read('rowPlaces'), setOpened([])], {
+    before: { rowPlaces: [0, 1, 2, 3] }, rowPlaces: [0, 3], buttonStates: ['closed', null], openedRead: [], events: [],
+  }),
+  vector('open/a-change-makes-a-new-list', [
+    render([...tree.slice(0, 3), node('d', 'Ship', 6, 8, { done: 'Sent' })], { opened: ['a'] }),
+    read('openedRead'),
+    press(3),
+  ], { before: { openedRead: ['a'] }, openedRead: ['a', 'd'], pageList: ['a'], openedIsPageList: false }),
+  vector('open/a-key-that-no-step-has-is-kept', [
+    render(tree, { opened: ['z'] }), read('openedRead', 'rowPlaces'), press(0),
+  ], { before: { openedRead: ['z'], rowPlaces: [0, 3] }, openedRead: ['a', 'z'], warned: false }),
+  vector('open/lists-that-bring-the-key', [
+    render(tree, { opened: ['z'] }),
+    read('rowPlaces'),
+    { do: 'set', properties: lists([node('z', 'Deploy', 2, 6), node('y', 'Copy', 2, 3, { parent: 'z' })]) },
+  ], {
+    before: { rowPlaces: [0, 3] },
+    rowPlaces: [0, 1], buttonStates: ['open', null], openedRead: ['z'], events: [],
+  }),
+  vector('open/lists-set-anew-keep-it-open', [
+    render(tree), press(0), read('rowPlaces'), anew([3, 0, 1, 2], tree),
+  ], {
+    before: { rowPlaces: [0, 1, 2, 3] },
+    rowPlaces: [0, 1, 2, 3], rowLabels: ['Ship', 'Build', 'Compile', 'Test'], buttonStates: [null, 'open', null, null],
+    openedRead: ['a'], events: [['a', true]],
+  }),
+  vector('open/the-focus-inside-stays-with-its-step', [
+    render(linked(tree), { opened: ['a'] }), { do: 'focus', record: 2 }, read('focusOn'), anew([3, 0, 1, 2], linked(tree)),
+  ], { before: { focusOn: 2 }, focusOn: 3, focusIs: 'link', rowLabels: ['Ship', 'Build', 'Compile', 'Test'] }),
+  vector('open/the-page-closes-around-the-focus', [
+    render(linked(tree), { opened: ['a'] }), { do: 'focus', record: 2 }, read('focusOn', 'focusIs'), setOpened([]),
+  ], { before: { focusOn: 2, focusIs: 'link' }, rowPlaces: [0, 3], focusOn: 0, focusIs: 'button', events: [] }),
+  vector('open/a-step-without-a-key', [
+    render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two' }, { label: 'Pour', start: on(3), end: on(4) }]),
+    press(0),
+    read('doneSaid'),
+    press(0),
+  ], {
+    before: { doneSaid: ['Signed by two', null] }, doneSaid: [null, null], buttonStates: ['closed', null], openedRead: [],
+    events: [],
+  }),
+  vector('open/a-step-without-a-key-closes-at-new-lists', [
+    render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two' }]),
+    press(0),
+    read('doneSaid'),
+    { do: 'set', properties: { labels: ['Seal'] } },
+  ], { before: { doneSaid: ['Signed by two'] }, doneSaid: [null], rowLabels: ['Seal'], buttonStates: ['closed'] }),
+  vector('open/tab-reaches-links-and-buttons-in-order', [
+    render([
+      node('a', 'Build', 2, 4, { link: '/a' }), node('b', 'Compile', 2, 3, { parent: 'a', link: '/b' }),
+      node('c', 'Test', 3, 4, { parent: 'a', done: 'Green' }), node('d', 'Ship', 4, 6, { link: '/d' }),
+      node('e', 'Copy', 4, 5, { parent: 'd', link: '/e' }),
+    ], { opened: ['a'] }),
+  ], {
+    rowPlaces: [0, 1, 2, 3],
+    tabOrder: [[0, 'link'], [0, 'button'], [1, 'link'], [2, 'button'], [3, 'link'], [3, 'button']],
+  }),
+  vector('open/what-done-means-and-the-risks', [
+    render([
+      node('a', 'Sign', 2, 3, { done: 'Signed by two' }), node('b', 'Pour', 3, 4, { risk: 'Rain may stop it' }),
+      node('c', 'Dry', 4, 5),
+    ]),
+    read('doneSaid', 'risksSaid', 'noText', 'buttonNames'),
+    press(0),
+    press(1),
+  ], {
+    before: {
+      doneSaid: [null, null, null], risksSaid: [null, null, null], noText: ['Signed by two', 'Rain may stop it'],
+      buttonNames: ['Sign', 'Pour', null],
+    },
+    doneSaid: ['Signed by two', null, null], risksSaid: [null, 'Rain may stop it', null],
+    text: ['Signed by two', 'Rain may stop it'], events: [['a', true], ['b', true]],
+  }),
+  plan('open/markup-in-both-texts-stays-text', [
+    node('a', 'Sign', 2, 3, { done: '<i>signed</i>', risk: '<em>rain</em>' }),
+  ], {
+    noElement: ['i', 'em'], text: ['<i>signed</i>', '<em>rain</em>'], doneSaid: ['<i>signed</i>'],
+    risksSaid: ['<em>rain</em>'],
+  }, { opened: ['a'] }),
+  vector('open/the-scale-stays-in-sight', [
+    render(long, { window: 'low' }), { do: 'scroll', to: 'last' },
+  ], { hasTicks: true, scaleInSight: true }),
+  vector('open/the-scale-goes-with-the-plan', [
+    render(long, { window: 'low' }), read('scaleInSight'), { do: 'scroll', to: 'past' },
+  ], { before: { scaleInSight: true }, scaleInSight: false }),
+  vector('open/tab-back-up-with-nothing-covered', [
+    render(long, { window: 'low' }), { do: 'scroll', to: 'last' },
+  ], { backStops: [7, 6, 5, 4, 3, 2, 1, 0].map((record) => [record, false]) }),
+];
 
 export const recordPlanSuite: ConformanceVectorSuite = {
   standard: 'record-plan',
@@ -407,5 +728,8 @@ export const recordPlanSuite: ConformanceVectorSuite = {
       { do: 'read', of: ['rowLabels'] },
       { do: 'set', properties: { labels: ['Test', 'Tell'], texts: ['on call', null] } },
     ], { before: { rowLabels: ['Build', 'Deploy'] }, rowLabels: ['Test', 'Tell'], redraws: 1 }),
+
+    ...inside,
+    ...opening,
   ],
 };

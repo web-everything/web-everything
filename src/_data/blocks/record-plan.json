@@ -3,7 +3,7 @@
   "name": "Record Plan",
   "status": "draft",
   "type": "Component",
-  "summary": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, what a step needs, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
+  "summary": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
   "tagName": "we-record-plan",
   "relatedProject": "webblocks",
   "dependsOn": [],
@@ -38,7 +38,14 @@
     { "name": "realEnds", "type": "readonly (string | null)[]", "description": "When each step really ended." },
     { "name": "rounds", "type": "readonly (number | null)[]", "description": "How many rounds a step took, from 1." },
     { "name": "firstEnds", "type": "readonly (string | null)[]", "description": "The planned end as it was first." },
-    { "name": "dropped", "type": "readonly (boolean | null)[]", "description": "true when a step was dropped." }
+    { "name": "dropped", "type": "readonly (boolean | null)[]", "description": "true when a step was dropped." },
+    { "name": "parents", "type": "readonly unknown[]", "description": "Per step, the key of the step that it stands in. Needs keys." },
+    { "name": "opened", "type": "readonly unknown[]", "description": "The keys of the steps that are open. The page can set it; a new list after the reader opens or closes a step." },
+    { "name": "doneWhen", "type": "readonly (string | null)[]", "description": "What done means for the step, in the page's words; shown when the step is open." },
+    { "name": "risks", "type": "readonly (string | null)[]", "description": "What could make the step longer, in the page's words; shown when the step is open." }
+  ],
+  "events": [
+    { "name": "record-plan-toggle", "class": "CustomEvent", "description": "The reader opened or closed a step that has a key; `detail.key` is its key and `detail.open` the new state. It bubbles. The page setting `opened` sends none." }
   ],
   "webStandards": {
     "nonTextContent": {

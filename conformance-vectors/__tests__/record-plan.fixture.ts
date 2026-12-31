@@ -51,13 +51,50 @@ export const samples = [
   'gives the bars no name for styling', 'uses a name of its own without x-', 'marks the missing reason on the words only',
   'writes the key on the step', 'finds steps by their place', 'gives the focus to the step now at that place',
   'gives the part that takes the focus no name', 'draws after each change',
+  'tells no depth of inner steps', 'flattens every step below the first level', 'puts inner steps in the order of the lists',
+  'sorts inner steps by their start', 'drops a step whose parent it cannot find', 'takes the first of two parents with one key',
+  'drops the steps of a circle of parents', 'says nothing of a parent it cannot use', 'matches parents by name without keys',
+  'warns for every parent without keys', 'lets the steps in a dropped step go on', 'calls a need inside a closed step not shown',
+  'says nothing of a need of the step it stands in', 'says nothing of a need of its own inner step',
+  'opens every step at first', 'opens nothing on a press', 'cannot close a step again', 'ignores what the page sets as opened',
+  'sends no event', 'sends an event when the page opens', 'sends each press twice', 'sends the old state with a press',
+  'sends an event that stays at the part', 'sends an event for a step without a key', 'changes the list of the page',
+  'drops a key that no step has', 'closes every step when lists are set anew', 'keeps a step without a key open by its place',
+  'keeps steps open by their place', 'loses the focus when the page closes around it', 'moves the focus into what it opens',
+  'announces what it opens', 'says closed of every button', 'gives every button the same name', 'names the button by a hidden name',
+  'gives a button to every step', 'gives no button for the texts alone', 'shows the texts while closed',
+  'leaves out what done means', 'leaves out the risks', 'reads the two texts as markup',
+  'hides the steps of a closed step from sight only', 'counts done steps at every depth', 'counts dropped steps among the inner ones',
+  'calls a step done when it has started', 'says how many are done only when open', 'asks for a look at a step that ended late',
+  'looks only at the steps directly inside', 'counts a step once for each reason', 'takes a running step as past its end without now',
+  'leaves running steps out of the look', 'leaves an end after the outer end out of the look', 'counts only the tone error',
+  'counts every tone', 'asks for a look only when open', 'shows the look by colour alone', 'draws inner tracks narrower',
+  'draws inner steps on the scale of their outer step', 'takes the window from the seen steps only',
+  'leaves out an outer step that has an inner one in the window', 'counts a left out inner step twice',
+  'counts left out inner steps only when open', 'takes the last planned end from the top steps only', 'lets the scale scroll away',
+  'keeps the scale in sight past the plan', 'covers the focus with the scale', 'says no time is known of a step with an estimate',
+  'says no time is known of every inner step without one', 'sets inner steps in without a limit',
+  'takes the tab key to links only', 'takes the tab key into closed steps', 'moves the steps above when one opens',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 type Props = Record<string, unknown[] | undefined>;
 type Input = {
-  do: string; width: number; readerZone?: string; deviceNow?: string; record?: number; of?: string[];
+  do: string; width: number; readerZone?: string; deviceNow?: string; record?: number; of?: string[]; to?: string;
   attributes?: Record<string, string>; properties?: Record<string, unknown[]>;
+};
+
+/** What the reader and the page have done since the part was built. */
+type State = {
+  /** The part's `opened`. */
+  opened: unknown[];
+  /** Steps without a key that are open, by place. */
+  keyless: Set<number>;
+  /** The list that the page last gave to `opened`, and whether the part's property is that list. */
+  pageList: unknown[];
+  isPageList: boolean;
+  events: [unknown, boolean][];
+  scrolled: string | null;
 };
 
 const PAGE = new URL('https://app.example/list');
@@ -76,7 +113,7 @@ const length = (value: unknown, fault?: Sample): number | null => {
 };
 
 /** What one drawing of the part lets a driver observe. */
-function draw(step: Input, attributes: Record<string, string>, p: Props, fault?: Sample): Record<string, unknown> {
+function draw(step: Input, attributes: Record<string, string>, p: Props, state: State, fault?: Sample) {
   const is = (sample: Sample) => fault === sample;
   const readerZone = step.readerZone ?? 'UTC';
   let warnings = 0;
@@ -115,6 +152,50 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
   const latest = whole('latest');
 
   const count = Math.max(0, ...['labels', 'starts', 'ends', 'realStarts', 'realEnds'].map((name) => p[name]?.length ?? 0));
+  const keys = p.keys;
+
+  // Which step each step stands in.
+  const unusable = () => { if (!is('says nothing of a parent it cannot use')) warn(); };
+  const gone = new Set<number>();
+  let toldNoParentKeys = false;
+  const outer: (number | null)[] = Array.from({ length: count }, (_, place) => {
+    const parent = p.parents?.[place];
+    if (!given(parent)) return null;
+    if (!keys) {
+      if (!toldNoParentKeys || is('warns for every parent without keys')) warn();
+      toldNoParentKeys = true;
+      const named = (p.labels ?? []).indexOf(parent);
+      return is('matches parents by name without keys') && named >= 0 ? named : null;
+    }
+    const found = keys.flatMap((key, i) => (key === parent ? [i] : []));
+    if (found.length === 1 || (found.length > 1 && is('takes the first of two parents with one key'))) return found[0]!;
+    if (!found.length && is('drops a step whose parent it cannot find')) gone.add(place);
+    unusable();
+    return null;
+  });
+  const inCircle = outer.flatMap((_, place) => {
+    const seen = new Set<number>();
+    for (let at = outer[place] ?? null; at !== null && !seen.has(at); at = outer[at] ?? null) {
+      if (at === place) return [place];
+      seen.add(at);
+    }
+    return [];
+  });
+  for (const place of inCircle) {
+    outer[place] = null;
+    unusable();
+    if (is('drops the steps of a circle of parents')) gone.add(place);
+  }
+  const above = (place: number): number[] => {
+    const found: number[] = [];
+    for (let at = outer[place] ?? null; at !== null; at = outer[at] ?? null) found.push(at);
+    return found;
+  };
+  if (is('flattens every step below the first level')) {
+    const tops = outer.map((_, place) => above(place).at(-1) ?? null);
+    tops.forEach((top, place) => { outer[place] = top; });
+  }
+
   const read = Array.from({ length: count }, (_, place) => {
     const of = (name: string): unknown => p[name]?.[place] ?? null;
     let start = parse(of('starts'));
@@ -133,15 +214,19 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
       : given(of(name)) && !is('shows an unreadable real time as not given') ? 'unreadable' : null);
     const realSaid = [realWord('realStarts', realStart), realWord('realEnds', realEnd)];
     const noPlan = !given(of('starts')) && !given(of('ends'));
+    const estimated = length(of('works'), fault) !== null;
     const hasReal = given(of('realStarts')) || given(of('realEnds'));
     let state: string | null = null;
     if (noPlan) {
       state = hasReal ? 'not planned' : 'no time';
+      if (!hasReal && estimated && !is('says no time is known of a step with an estimate')) state = null;
+      if (!hasReal && !estimated && outer[place] !== null && !is('says no time is known of every inner step without one')) state = null;
       times = [null, null];
       if (state === 'not planned' && is('says nothing of a step not planned')) state = null;
       if (state === 'no time' && is('says nothing when no time is known')) state = null;
     }
-    const dropped = of('dropped') === true;
+    const dropped = of('dropped') === true
+      || (!is('lets the steps in a dropped step go on') && above(place).some((at) => p.dropped?.[at] === true));
     const rawRounds = of('rounds');
     let rounds: number | null = null;
     if (rawRounds !== null) {
@@ -163,7 +248,29 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
   const givenFrom = attributes.from === undefined ? undefined : parse(attributes.from);
   const givenTo = attributes.to === undefined ? undefined : parse(attributes.to);
   const boundFault = (givenFrom === null || givenTo === null) && !is('ignores a bound it cannot read');
-  const moments = read.flatMap((r) => (is('takes the window from the planned times only')
+  // Open and closed, and the order of the tree.
+  const inner = (place: number) => read.filter((r) => outer[r.place] === place);
+  const all = (place: number): Row[] => inner(place).flatMap((r) => [r, ...all(r.place)]);
+  const texted = (r: Row) => given(r.of('doneWhen')) || given(r.of('risks'));
+  const hasButton = (r: Row) => is('gives a button to every step') || inner(r.place).length > 0
+    || (texted(r) && !is('gives no button for the texts alone'));
+  const ownKey = (place: number): unknown => {
+    const key = keys?.[place];
+    return given(key) && keys!.filter((other) => other === key).length === 1 ? key : null;
+  };
+  const isOpen = (r: Row) => {
+    const set = ownKey(r.place) !== null ? state.opened.includes(ownKey(r.place)) : state.keyless.has(r.place);
+    return hasButton(r) && set !== is('opens every step at first');
+  };
+  const inOrder = (rows: Row[]) => (is('sorts inner steps by their start') && rows.some((r) => outer[r.place] !== null)
+    ? [...rows].sort((a, b) => (a.start ?? 0) - (b.start ?? 0)) : rows);
+  const walk = (rows: Row[]): Row[] => inOrder(rows).flatMap((r) => [r, ...walk(inner(r.place))]);
+  let ordered = walk(read.filter((r) => outer[r.place] === null)).filter((r) => !gone.has(r.place));
+  if (is('puts inner steps in the order of the lists')) ordered = [...ordered].sort((a, b) => a.place - b.place);
+  const openAbove = (r: Row) => above(r.place).every((at) => isOpen(read[at]!));
+
+  const timed = is('takes the window from the seen steps only') ? ordered.filter(openAbove) : read;
+  const moments = timed.flatMap((r) => (is('takes the window from the planned times only')
     ? [r.start, r.end] : [r.start, r.end, r.realStart, r.realEnd]))
     .concat(is('takes the window from the planned times only') ? [] : [earliest, latest])
     .concat(is('stretches the window to now') ? [now] : [])
@@ -178,16 +285,21 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
   const share = (moment: number) => (moment - from!) / span;
   const clip = (value: number) => Math.round(Math.min(Math.max(value, 0), 1) * 100) / 100;
 
-  let ownOutside = 0;
-  let shown = read.filter((r) => {
-    if (!(usable || (is('counts steps outside a window it cannot use') && from !== null && to !== null))) return true;
-    const all = [r.start, r.end, r.realStart, r.realEnd].filter((m): m is number => m !== null);
+  const isOutside = (r: Row) => {
+    if (!(usable || (is('counts steps outside a window it cannot use') && from !== null && to !== null))) return false;
+    const times = [r.start, r.end, r.realStart, r.realEnd].filter((m): m is number => m !== null);
     const running = r.realStart !== null && r.realEnd === null && !r.dropped;
-    if (!all.length) return true;
-    const outside = (!running && Math.max(...all) <= from!) || Math.min(...all) >= to!;
-    if (outside && !is('keeps steps outside the window')) { ownOutside += 1; return false; }
-    return true;
-  });
+    if (!times.length) return false;
+    return ((!running && Math.max(...times) <= from!) || Math.min(...times) >= to!) && !is('keeps steps outside the window');
+  };
+  const kept = (r: Row): boolean => !isOutside(r)
+    || (!is('leaves out an outer step that has an inner one in the window') && inner(r.place).some(kept));
+  const leftRows = ordered.filter((r) => !kept(r)
+    && (!is('counts left out inner steps only when open') || openAbove(r)));
+  let ownOutside = leftRows.length;
+  if (is('counts a left out inner step twice')) ownOutside += leftRows.filter((r) => outer[r.place] !== null).length;
+  const everyKept = ordered.filter((r) => kept(r) && above(r.place).every((at) => kept(read[at]!)));
+  let shown = everyKept.filter(openAbove);
   if (is('puts the steps in order of their start')) shown = [...shown].sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
   const listShown = !(is('hides the list when the window cannot be used') && (backwards || boundFault));
   if (!listShown) shown = [];
@@ -238,7 +350,6 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
   };
 
   // What each step needs.
-  const keys = p.keys;
   let toldNoKeys = false;
   const meant = (key: unknown): Row | null => {
     const found = read.filter((r) => r.of('keys') === key);
@@ -269,6 +380,13 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
     return reaches(start, n.place, seen);
   });
   if (!is('follows no circle') && read.some((r) => reaches(r.place, r.place, new Set()))) warn();
+  for (const r of read) {
+    for (const n of needs[r.place]!) {
+      if (!n) continue;
+      if (above(r.place).includes(n.place) && !is('says nothing of a need of the step it stands in')) warn();
+      if (above(n.place).includes(r.place) && !is('says nothing of a need of its own inner step')) warn();
+    }
+  }
 
   const needName = (r: Row): string => {
     const { name, missing } = named[r.place]!;
@@ -278,6 +396,7 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
   };
   const needsSaid = shown.map((r) => needs[r.place]!.map((n, i) => {
     if (is('writes the keys of what a step needs')) return String((r.of('needs') as unknown[])[i]);
+    if (n && !shown.includes(n) && outer[n.place] !== null && is('calls a need inside a closed step not shown')) return 'not shown';
     return n ? needName(n) : 'not shown';
   }));
   const droppedNeeds = shown.map((r) => needs[r.place]!.flatMap((n) => (
@@ -320,6 +439,10 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
     let a = share(r.start);
     let b = share(end);
     if (is('draws each step on its own scale')) [a, b] = [0, 1];
+    const holder = outer[r.place] === null ? null : read[outer[r.place]!]!;
+    if (holder && holder.start !== null && holder.end !== null && is('draws inner steps on the scale of their outer step')) {
+      [a, b] = [(r.start - holder.start) / (holder.end - holder.start), (end - holder.start) / (holder.end - holder.start)];
+    }
     if (is('draws every day as 24 hours')) {
       const days = Math.round(span / DAY);
       [a, b] = [Math.round((r.start - from!) / DAY) / days, Math.round((end - from!) / DAY) / days];
@@ -382,8 +505,10 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
     const found = list.filter((m): m is number => m !== null);
     return found.length ? Math.max(...found) : null;
   };
-  const lastPlanned = max(counting.map(planned));
-  const lastCounted = max(counting.map((r) => (is('counts only planned ends') ? r.end : r.realEnd ?? r.end)));
+  const ending = is('takes the last planned end from the top steps only')
+    ? counting.filter((r) => outer[r.place] === null) : counting;
+  const lastPlanned = max(ending.map(planned));
+  const lastCounted = max(ending.map((r) => (is('counts only planned ends') ? r.end : r.realEnd ?? r.end)));
   let daysSaid: (string | null)[] | null = null;
   if (earliest !== null || latest !== null) {
     daysSaid = [earliest === null || is('leaves the earliest out of the words') ? null : write(earliest),
@@ -424,6 +549,53 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
   const ticksWrong = hasTicks && is('draws every day as 24 hours') && span % DAY !== 0 ? [write(from! + 23 * 60 * MINUTE)] : [];
   const ticksApart = !hasTicks || span / DAY * 60 <= step.width || !is('writes a mark for every day however narrow');
 
+  // Steps inside steps.
+  const innerDone = shown.map((r) => {
+    const of = (is('counts done steps at every depth') ? all(r.place) : inner(r.place))
+      .filter((c) => !c.dropped || is('counts dropped steps among the inner ones'));
+    if (!of.length || (!isOpen(r) && is('says how many are done only when open'))) return null;
+    const done = of.filter((c) => c.realEnd !== null || (c.realStart !== null && is('calls a step done when it has started')));
+    return [done.length, of.length];
+  });
+  const needLook = shown.map((r) => {
+    if (!isOpen(r) && is('asks for a look only when open')) return 0;
+    const of = is('looks only at the steps directly inside') ? inner(r.place) : all(r.place);
+    return of.reduce((total, c) => {
+      if (c.dropped) return total;
+      const holder = read[outer[c.place]!]!;
+      const running = c.realStart !== null && c.realEnd === null && c.end !== null
+        && (now === null ? is('takes a running step as past its end without now') : now > c.end);
+      const after = c.realEnd === null && c.end !== null && holder.end !== null && c.end > holder.end;
+      const tone = toneOf(c);
+      const reasons = [
+        running && !is('leaves running steps out of the look'),
+        after && !is('leaves an end after the outer end out of the look'),
+        tone === 'error' || (tone === 'warning' && !is('counts only the tone error')) || (tone !== null && is('counts every tone')),
+        c.realEnd !== null && c.end !== null && c.realEnd > c.end && is('asks for a look at a step that ended late'),
+      ].filter(Boolean).length;
+      return total + (is('counts a step once for each reason') ? reasons : Math.min(reasons, 1));
+    }, 0);
+  });
+  const textOf = (r: Row, name: string, without: Sample) => ((isOpen(r) || is('shows the texts while closed')) && !is(without)
+    && given(r.of(name)) ? (r.of(name) as string) : null);
+  const doneSaid = shown.map((r) => textOf(r, 'doneWhen', 'leaves out what done means'));
+  const risksSaid = shown.map((r) => textOf(r, 'risks', 'leaves out the risks'));
+  const buttonNames = shown.map((r) => {
+    if (!hasButton(r)) return null;
+    if (is('gives every button the same name')) return 'Details';
+    const { name, missing } = named[r.place]!;
+    if (missing === 'hidden' && is('names the button by a hidden name')) return r.of('labels') as string;
+    return name ?? missing;
+  });
+  const tabOrder = (is('takes the tab key into closed steps') ? everyKept : shown).flatMap((r) => {
+    const address = r.of('links');
+    const link = shown.includes(r) ? linked[shown.indexOf(r)]!.target : given(address) ? address : null;
+    const stops: [number, string][] = [];
+    if (link || is('takes the tab key to every step')) stops.push([r.place, 'link']);
+    if (hasButton(r) && !is('takes the tab key to links only')) stops.push([r.place, 'button']);
+    return stops;
+  });
+
   // Counts.
   const host = (name: string) => Number(attributes[name] ?? 0);
   const outside = is('shows only the count of the host') && attributes.outside !== undefined ? host('outside') : host('outside') + ownOutside;
@@ -444,11 +616,13 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
   const seen = [captionShown ? attributes.label : '', emptyWords,
     is('writes a word for a name not given') && attributes.label === undefined ? 'undefined' : '',
     ...shown.flatMap((r, i) => [rowLabels[i] ?? named[r.place]!.missing, rowTexts[i], waitsForSaid[i], ...needsSaid[i]!,
+      doneSaid[i], risksSaid[i],
       sourceSaid[i], toneOf(r) && !TONES.includes(toneOf(r)!) ? toneOf(r) : '', linked[i]!.origin]),
   ].join(' ');
   const extras: unknown[] = shown.flatMap((r, i) => [linked[i]!.target, toneOf(r)]);
   if (is('keeps a hidden name in a tooltip')) shown.forEach((r) => { if (named[r.place]!.missing === 'hidden') extras.push(r.of('labels')); });
   if (is('writes the key on the step')) extras.push(...(keys ?? []));
+  extras.push(...buttonNames);
   const everything = [seen, attributes.label, ...extras].join(' ');
 
   const tones = shown.map(toneOf);
@@ -468,7 +642,7 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
 
   const narrow = step.width <= 360;
   const works = shown.some((r) => r.work !== null);
-  return {
+  const got = {
     figures: is('draws the figure without a role') ? 0 : 1,
     figureName: is('gives the figure no name') ? '' : attributes.label,
     captionShown,
@@ -539,11 +713,41 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
     nameCounts: rowLabels.map(() => (is('writes the steps as two lists') ? 2 : 1)),
     drawingHidden: !is('reads the drawing to assistive technology'),
     textRead: (expected: string[]) => expected.filter((part) => everything.includes(part) && !is('hides the words from assistive technology')),
-    text: (expected: string[]) => expected.filter((part) => seen.includes(part) && !(is('reads a label as markup') && part.startsWith('<i>'))),
+    text: (expected: string[]) => expected.filter((part) => seen.includes(part) && !(is('reads a label as markup') && part.startsWith('<i>'))
+      && !(is('reads the two texts as markup') && (part === '<i>signed</i>' || part === '<em>rain</em>'))),
     noText: (expected: string[]) => expected.filter((part) => !seen.includes(part)),
     nowhere: (expected: string[]) => expected.filter((part) => !everything.includes(part)),
-    noElement: (expected: string[]) => expected.filter((name) => !(name === 'i' && is('reads a label as markup'))),
-    tabStops: shown.flatMap((r, i) => (linked[i]!.target || is('takes the tab key to every step') ? [r.place] : [])),
+    noElement: (expected: string[]) => expected.filter((name) => !(name === 'i' && is('reads a label as markup'))
+      && !((name === 'i' || name === 'em') && is('reads the two texts as markup'))),
+    tabStops: tabOrder.map((stop) => stop[0]),
+    tabOrder,
+    readPlaces: (is('hides the steps of a closed step from sight only') ? everyKept : shown).map((r) => r.place),
+    tree: shown.map((r) => {
+      if (is('tells no depth of inner steps')) return [0, null];
+      const holder = outer[r.place] ?? null;
+      return [above(r.place).length, holder === null ? null : shown.findIndex((other) => other.place === holder)];
+    }),
+    buttonNames,
+    buttonStates: shown.map((r) => {
+      if (!hasButton(r)) return null;
+      return isOpen(r) && !is('says closed of every button') ? 'open' : 'closed';
+    }),
+    doneSaid,
+    risksSaid,
+    innerDone,
+    needLook,
+    lookSigned: needLook.map((found) => (found ? !is('shows the look by colour alone') : null)),
+    openedRead: [...state.opened].map(String).sort(),
+    pageList: [...state.pageList],
+    openedIsPageList: state.isPageList,
+    events: state.events,
+    aroundEvents: is('sends an event that stays at the part') ? [] : state.events,
+    tracksAlike: !(is('draws inner tracks narrower') && shown.some((r) => outer[r.place] !== null)),
+    setInFault: is('sets inner steps in without a limit') ? shown.filter((r) => above(r.place).length > 0).map((r) => r.place) : [],
+    scaleInSight: state.scrolled === 'past' ? is('keeps the scale in sight past the plan')
+      : !(state.scrolled === 'last' && is('lets the scale scroll away')),
+    backStops: [...tabOrder].reverse().map((stop, i) => [stop[0], i > 0 && is('covers the focus with the scale')]),
+    beforeStayed: !is('moves the steps above when one opens'),
     linkTargets: linked.flatMap((l) => (l.target ? [l.target] : [])),
     linkNames: shown.flatMap((r, i) => (linked[i]!.target
       ? [is('links the value instead of the name') ? r.times[0] : rowLabels[i]] : [])),
@@ -559,6 +763,17 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, fault?:
     keys: shown.map((r) => r.of('keys')),
     places: shown.map((r) => r.place),
   };
+
+  /** What a press or a focus step needs to know of what is drawn. */
+  const view = {
+    seen: shown.map((r) => r.place),
+    hasButton: (place: number) => hasButton(read[place]!),
+    isOpen: (place: number) => isOpen(read[place]!),
+    ownKey,
+    above,
+    inner: (place: number) => inner(place).map((r) => r.place),
+  };
+  return { got: got as Record<string, unknown>, view };
 }
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
@@ -568,49 +783,129 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const expected = vector.expect as Record<string, unknown>;
   let attributes: Record<string, string> = { ...first.attributes };
   let props: Props = { ...first.properties };
-  let focus: { place: number; key: unknown } | null = null;
+  let focus: { place: number; key: unknown; kind: string } | null = null;
   let focusOn: number | string = 'part';
+  let focusIs = 'part';
   const before: Record<string, unknown> = {};
   let changes = 0;
   let announced: string[] = [];
+  const atFirst = is('ignores what the page sets as opened') ? [] : [...(first.properties?.opened ?? [])];
+  const pageList: unknown[] = [...(first.properties?.opened ?? [])];
+  const state: State = { opened: atFirst, keyless: new Set(), pageList, isPageList: true, events: [], scrolled: null };
+
+  /** A faulty part that keeps only the keys that some step has. */
+  const prune = () => {
+    if (is('drops a key that no step has')) state.opened = state.opened.filter((key) => props.keys?.includes(key));
+  };
+  prune();
 
   /** Some keys answer what is asked of them, or count only once everything has been worked out. */
   const answer = (got: Record<string, unknown>, key: string, asked: unknown) => {
     const value = got[key];
     return typeof value === 'function' ? (value as (x: unknown) => unknown)(asked) : value;
   };
-
-  for (const input of steps.slice(1)) {
-    if (input.do === 'focus') {
-      focus = { place: input.record!, key: props.keys?.[input.record!] };
-      focusOn = input.record!;
-    } else if (input.do === 'read') {
-      const got = draw(first, attributes, props, fault);
-      for (const key of input.of!) {
-        before[key] = key === 'focusOn' ? focusOn : answer(got, key, (expected.before as Record<string, unknown>)[key]);
-      }
-    } else if (input.do === 'set') {
-      changes = Object.keys({ ...input.properties, ...input.attributes }).length;
-      if (input.attributes && !is('keeps the old now')) attributes = { ...attributes, ...input.attributes };
-      if (input.attributes?.now && is('announces a moved now')) announced = ['now has moved'];
-      props = { ...props, ...input.properties };
-      if (focus) {
-        const found = (props.keys ?? []).indexOf(focus.key);
-        if (is('finds steps by their place')) focusOn = focus.place;
-        else if (found >= 0) focusOn = found;
-        else focusOn = is('gives the focus to the step now at that place') ? focus.place : 'part';
-      }
-    }
-  }
-
-  const got = draw(first, attributes, props, fault);
-  const all: Record<string, unknown> = {
+  const now = () => draw(first, attributes, props, state, fault);
+  const whole = (got: Record<string, unknown>): Record<string, unknown> => ({
     ...got,
     before,
     announced,
     focusOn,
+    focusIs,
     focusName: focusOn === 'part' && !is('gives the part that takes the focus no name') ? attributes.label : '',
     redraws: is('draws after each change') ? changes : 1,
+  });
+  const send = (key: unknown, open: boolean) => {
+    if (is('sends no event')) return;
+    const event: [unknown, boolean] = [key, is('sends the old state with a press') ? !open : open];
+    state.events.push(event);
+    if (is('sends each press twice')) state.events.push(event);
   };
+
+  for (const input of steps.slice(1)) {
+    if (input.do === 'focus') {
+      const { view } = now();
+      // A faulty part may show fewer steps than the case asks for: then there is nothing to reach.
+      const place = view.seen[input.record!];
+      if (place === undefined) continue;
+      focus = { place, key: props.keys?.[place], kind: 'link' };
+      [focusOn, focusIs] = [place, 'link'];
+    } else if (input.do === 'read') {
+      const all = whole(now().got);
+      for (const key of input.of!) {
+        before[key] = structuredClone(answer(all, key, (expected.before as Record<string, unknown>)[key]));
+      }
+    } else if (input.do === 'press') {
+      const { view } = now();
+      const place = view.seen[input.record!];
+      if (place === undefined) continue;
+      focus = { place, key: props.keys?.[place], kind: 'button' };
+      [focusOn, focusIs] = [place, 'button'];
+      if (!view.hasButton(place)) continue;
+      const open = !view.isOpen(place);
+      if (is('opens nothing on a press') && open) continue;
+      if (is('cannot close a step again') && !open) continue;
+      const key = view.ownKey(place);
+      // The list that the part holds says which are open; a faulty part may invert what it means.
+      const listed = key !== null ? state.opened.includes(key) : state.keyless.has(place);
+      if (key === null) {
+        if (listed) state.keyless.delete(place);
+        else state.keyless.add(place);
+        if (is('sends an event for a step without a key')) send(null, open);
+      } else {
+        state.opened = listed ? state.opened.filter((other) => other !== key) : [...state.opened, key];
+        if (is('changes the list of the page')) state.pageList = [...state.opened];
+        state.isPageList = is('changes the list of the page');
+        send(key, open);
+      }
+      if (is('announces what it opens') && open) announced = ['opened'];
+      if (is('moves the focus into what it opens') && open && view.inner(place).length) {
+        [focusOn, focusIs] = [view.inner(place)[0]!, 'other'];
+      }
+    } else if (input.do === 'scroll') {
+      state.scrolled = input.to!;
+    } else if (input.do === 'set') {
+      const { opened, ...lists } = (input.properties ?? {}) as Props;
+      changes = Object.keys({ ...input.properties, ...input.attributes }).length;
+      announced = [];
+      if (input.attributes && !is('keeps the old now')) attributes = { ...attributes, ...input.attributes };
+      if (input.attributes?.now && is('announces a moved now')) announced = ['now has moved'];
+      const wasOpen = [...state.opened];
+      const oldKeys = props.keys ?? [];
+      props = { ...props, ...lists };
+      if (Object.keys(lists).length) {
+        if (!is('keeps a step without a key open by its place')) state.keyless.clear();
+        if (is('closes every step when lists are set anew')) state.opened = [];
+        if (is('keeps steps open by their place')) {
+          state.opened = state.opened.map((key) => (oldKeys.includes(key) ? props.keys?.[oldKeys.indexOf(key)] : key));
+        }
+      }
+      if (opened && !is('ignores what the page sets as opened')) {
+        state.opened = [...opened];
+        state.pageList = [...opened];
+        state.isPageList = true;
+        if (is('sends an event when the page opens')) {
+          for (const key of opened) if (!wasOpen.includes(key)) send(key, true);
+          for (const key of wasOpen) if (!opened.includes(key)) send(key, false);
+        }
+      }
+      prune();
+      if (focus) {
+        const found = (props.keys ?? []).indexOf(focus.key);
+        const { view } = now();
+        if (is('finds steps by their place')) [focusOn, focusIs] = [focus.place, focus.kind];
+        else if (found >= 0 && view.seen.includes(found)) [focusOn, focusIs] = [found, focus.kind];
+        else if (found >= 0) {
+          const holder = view.above(found).find((at) => view.seen.includes(at));
+          [focusOn, focusIs] = holder === undefined || is('loses the focus when the page closes around it')
+            ? ['other', 'other'] : [holder, 'button'];
+        } else {
+          focusOn = is('gives the focus to the step now at that place') ? focus.place : 'part';
+          focusIs = focusOn === 'part' ? 'part' : focus.kind;
+        }
+      }
+    }
+  }
+
+  const all = whole(now().got);
   return Object.fromEntries(vector.observeVia.map((key) => [key, answer(all, key, expected[key])]));
 }

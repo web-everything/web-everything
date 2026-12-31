@@ -8672,7 +8672,7 @@
         {
           "kind": "class",
           "name": "RecordPlan",
-          "description": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, what a step needs, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
+          "description": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-record-plan",
           "attributes": [
@@ -8914,6 +8914,51 @@
                 "text": "readonly (boolean | null)[]"
               },
               "description": "true when a step was dropped."
+            },
+            {
+              "kind": "field",
+              "name": "parents",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Per step, the key of the step that it stands in. Needs keys."
+            },
+            {
+              "kind": "field",
+              "name": "opened",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The keys of the steps that are open. The page can set it; a new list after the reader opens or closes a step."
+            },
+            {
+              "kind": "field",
+              "name": "doneWhen",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "What done means for the step, in the page's words; shown when the step is open."
+            },
+            {
+              "kind": "field",
+              "name": "risks",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "What could make the step longer, in the page's words; shown when the step is open."
+            }
+          ],
+          "events": [
+            {
+              "name": "record-plan-toggle",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The reader opened or closed a step that has a key; `detail.key` is its key and `detail.open` the new state. It bubbles. The page setting `opened` sends none."
             }
           ],
           "x-webeverything": {

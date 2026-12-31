@@ -1,6 +1,6 @@
 # Record Plan: how to grade an implementation
 
-Suite: `record-plan.vectors.ts`, rules PL-1 to PL-10 of the Record Plan page, with RV-1 to RV-18 and RS-1 to RS-4 of
+Suite: `record-plan.vectors.ts`, rules PL-1 to PL-14 of the Record Plan page, with RV-1 to RV-18 and RS-1 to RS-4 of
 the Record Table page; the table at the end says which have a case. A case asks only for what a reader, a developer or a
 page can observe, and for the `data-` names that the pages give. It never asks for class names or a markup shape.
 
@@ -11,10 +11,20 @@ page can observe, and for the `data-` names that the pages give. It never asks f
   `https://app.example/list`, and no request has to reach another site. `width` is the width of the box in CSS pixels,
   and of the window when it is 360 or less. `readerZone` is the reader's time zone, `UTC` when a case names none. With
   `deviceNow`, set the device's clock to it first. Add no styles of your own. Give each build its own copy of the lists.
-- `focus`: put the keyboard focus on the link at the name of the step at place `record` (counted from zero).
+  `properties.opened`, when a case gives it, is set with the lists; keep that list, for `pageList`. With `window: 'low'`
+  the window is so low that no more than half of the steps fit in it, yet high enough for the scale and two steps; the
+  plan has text of the page's own after it, more than one window high, and no box around it cuts off what overflows.
+- `focus`: put the keyboard focus on the link at the name of the step at place `record`, counted from zero among the
+  steps seen.
+- `press`: put the focus on the button that opens or closes the step at place `record` among the steps seen, and press
+  it, then wait until the part is drawn. On the web: focus it and press `Enter`. On another platform: give the control
+  the input focus and activate it the way that the platform's keyboard or switch control does. `on` is always
+  `button`. Where that step is not there, or has no button, nothing is pressed.
+- `scroll`: scroll the page. With `to: 'last'`, until the last step stands whole at the lower edge of the window; with
+  `to: 'past'`, until nothing of the plan is in the window.
 - `read`: read the built part now, for the keys named in `of`, and keep what you read for the key `before`.
 - `set`: set `properties` and `attributes`, all in the same turn of the page's script, with the part in place. Then wait
-  until it is drawn again.
+  until it is drawn again. Of `opened`, keep the list that you hand over, for `pageList`.
 
 ## What a driver returns
 
@@ -23,8 +33,10 @@ taken from `expect` except where a row below says that the expected entries are 
 first: for each key, one sample that breaks that key MUST fail. A driver never believes what a part says about itself,
 such as a `data-` name, without comparing it with what is drawn and written.
 
-A "step" is what the part writes for one record in its list, and a "list per step" has one entry per step, in the order
-shown. A "track" is the drawing area of a step, and a "bar" is what is drawn there for its planned or its real times.
+A "step" is what the part writes for one record in its list, and a "list per step" has one entry per step that is seen,
+in the order shown, an inner step after the step it stands in. A step is seen when a reader can reach it by scrolling
+alone, with nothing pressed: an inner step of a closed step is not. Where a row speaks of the steps seen, a driver reads
+what is drawn, not what the part says of itself. A "track" is the drawing area of a step, and a "bar" is what is drawn there for its planned or its real times.
 A step is named in a drawing list by its `data-record`, and such a list is in the order of the steps shown. A "place" is
 a horizontal position on the time scale, as a share of the width of the track: `0` at its start, `1` at its end. A
 place within 0.01 of the expected one is returned as that one (PL-2), else rounded to two decimals. A moment is written
@@ -38,12 +50,12 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `figures` | how many figures assistive technology finds in the part |
 | `figureName` | the name that assistive technology gives the figure; an empty text when it has none |
 | `captionShown` | whether the name of the plan is visible |
-| `lists` | how many ordered lists of steps the part has, as assistive technology finds them |
+| `lists` | how many ordered lists of steps that stand in no other step the part has, as assistive technology finds them |
 | `rowLabels` | per step, the name as written, or `null` where it is said to be missing or unreadable |
 | `reasonsSaid` | the reason that the visible words of each step without a name give, in order: `hidden`, `unknown`, `none` or `unreadable` |
 | `rowTexts` | per step, the second text as written, or `null` |
 | `rowPlaces` | the `data-record` of each step |
-| `times` | per step, `[planned start, planned end]`: each a moment, `missing` or `unreadable` as the words say it; both `null` for a step whose words say that it is not planned or that no time is known |
+| `times` | per step, `[planned start, planned end]`: each a moment, `missing` or `unreadable` as the words say it; both `null` for a step whose words say that it is not planned or that no time is known, or say nothing about its time |
 | `planState` | per step, `not planned` or `no time` when the words say that, else `null` |
 | `windowSaid` | the start and the end of the window that visible words give, as two moments, or `null` when they give none |
 | `zoneSaid` | the zone that visible words name for the times, as an IANA name; a zone named by its city counts |
@@ -78,7 +90,7 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `earliestAt` | per mark of the earliest day on a track, `[step, place]` |
 | `latestAt` | per mark of the latest day on a track, `[step, place]` |
 | `scaleWords` | which of `earliest`, `latest` and `now` are written beside the scale or the tracks, once for each time written, in that order of names |
-| `announced` | what assistive technology is told as an announcement from the last `set` on |
+| `announced` | what assistive technology is told as an announcement from the last `set` or `press` on |
 | `realSaid` | per step, `[real start, real end]` as its words give them: a moment, `unreadable`, or `null` when they say nothing |
 | `endDiff` | per step, the difference its words give between the real and the planned end: above 0 later, below 0 earlier, 0 on time, `null` when none is said |
 | `runningSaid` | per step, `null` when its words do not say that it is running; else the amount by which they say it is past its planned end, `0` when they say none |
@@ -120,9 +132,31 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `focusOn` | where the focus is: the `data-record` of the step that has it, `part` when the part itself has it, or `other` |
 | `focusName` | the name of what has the focus, or an empty text when the part does not have it |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
+| `readPlaces` | the `data-record` of each step that assistive technology gets, in the order it gets them |
+| `tree` | per step, `[depth, holder]` as assistive technology gets the lists: how many steps it stands in, and the place, counted from zero among the steps seen, of the step it stands in directly, `null` for none |
+| `buttonNames` | per step, `null` when it has no button that opens it; else what the button's accessible name says which step it is: the step's name as written, or for a step whose name is missing the reason. A button whose name holds neither gives its whole name |
+| `buttonStates` | per step, `null` when it has no button; else `open` or `closed`, the state that assistive technology is told of the button |
+| `openedRead` | the keys that the part's `opened` holds, sorted |
+| `pageList` | the list that the page last handed to `opened`, as it is now |
+| `openedIsPageList` | whether the part's `opened` is that very list, and not another one with the same or other keys |
+| `events` | each `record-plan-toggle` heard at the part since it was built, one by one and in order, as `[key, open]` from its detail |
+| `aroundEvents` | the same, heard at an element around the part |
+| `doneSaid` | per step, the page's words for what done means that a reader sees or assistive technology gets at that step, as written, or `null` |
+| `risksSaid` | per step, the same for the page's words for what could make it longer |
+| `innerDone` | per step, `[done, all]` as its words give how many of its inner steps are done, or `null` when they say nothing of it |
+| `needLook` | per step, the number of steps inside that its words say need a look, `0` when they say none or nothing |
+| `lookSigned` | per step, `null` when `needLook` is `0`; else whether those words have beside them a sign that is a shape, seen with colours taken away |
+| `tracksAlike` | whether every track drawn is as wide as every other and starts at the same place across the page |
+| `setInFault` | the steps, by `data-record`, whose name or words are set in from those of a step that stands in none by more than 16 CSS pixels for each step it stands in, or by more than 48 |
+| `scaleInSight` | whether at least two of the written marks of the scale are seen in the window, not covered |
+| `backStops` | with the page as the case's steps left it, press `Shift` with `Tab` from after the part until the focus has left it: per stop, `[step, covered]`, the `data-record` of the step and whether any of what has the focus is hidden by something drawn over it |
+| `beforeStayed` | whether every step shown before the one last pressed stands, in the page, where it stood before that press, within 1 CSS pixel |
+| `focusIs` | what has the focus: `link` (a step's link), `button` (a step's button), `part` or `other` |
+| `tabOrder` | each stop of `Tab` from before the part until the focus has left it, as `[step, kind]`, `kind` being `link` or `button`. Where one step has both, its link is given first, whichever comes first |
 
 **Web only:** `noElement`, `rowPlaces`, `markPlaces`, `tonesMarked`, `piecesHeld`, `foreignPieces`, `missingOn`,
-`linkTargets`, `tabStops`, `warned`, `warnings`, `sideways`. A case with a key that a driver on another platform cannot
+`linkTargets`, `tabStops`, `tabOrder`, `backStops`, `readPlaces`, `setInFault`, `openedRead`, `pageList`,
+`openedIsPageList`, `events`, `aroundEvents`, `warned`, `warnings`, `sideways`. A case with a key that a driver on another platform cannot
 read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Choices left to the part
@@ -131,6 +165,14 @@ No case asks how a step that needs itself is worded, how the part words or round
 rules), whether the planned end alone is written for a plan without an earliest or latest day, whether a bar of a
 dropped step shows work, or whether a step without a bar has a track. A part without a `label` may give the figure no
 name or a name of its own.
+
+Of steps inside steps, no case asks either: whether the button is the platform's own disclosure element or a button, how
+its name words the step, where beside the name it stands, how far inside the limits an inner step is set in (or whether
+at all), whether a step whose inner steps are all left out has a button, what a step says of inner steps that are all
+dropped, what becomes of `opened` for two steps with one key, whether a finished step whose planned end is after the
+planned end of the step around it needs a look, whether a dropped or left out inner step with a tone does, which outer
+end counts for a step two levels down that ends after one of them and not after the other, whether a step with only an
+estimate says that planned times are missing, and whether it says that a bar shows no hours.
 
 ## Faulty samples
 
@@ -149,6 +191,12 @@ pass every case for which it has no line.
 | writes the steps as two lists | `reading/one-list-no-name-twice` | `lists` `nameCounts` |
 | puts the steps in order of their start | `real/not-planned` | `planState` `times` |
 | puts the steps in order of their start | `real/no-time-at-all` | `planState` `rowLabels` |
+| puts the steps in order of their start | `inside/siblings-keep-the-given-order` | `rowLabels` |
+| puts the steps in order of their start | `inside/done-counts-the-steps-directly-inside` | `rowPlaces` |
+| puts the steps in order of their start | `inside/scale-an-outer-step-outside-the-window-stays` | `before` `rowPlaces` `rowLabels` |
+| puts the steps in order of their start | `inside/estimate-neither-time-nor-hours` | `planState` `times` |
+| puts the steps in order of their start | `open/lists-set-anew-keep-it-open` | `rowPlaces` `rowLabels` `buttonStates` |
+| puts the steps in order of their start | `open/the-focus-inside-stays-with-its-step` | `rowLabels` |
 | leaves the second text out | `text/a-second-text-stands-at-its-step` | `rowTexts` |
 | leaves the second text out | `text/host-text-is-never-markup` | `text` |
 | says nothing when empty | `text/an-empty-plan-says-so-and-keeps-the-counts` | `text` |
@@ -156,14 +204,18 @@ pass every case for which it has no line.
 | says no work where none was given | `text/the-smallest-plan-says-nothing-more` | `workSaid` |
 | says no work where none was given | `work/a-length-that-cannot-be-read` | `workSaid` |
 | says no work where none was given | `work/what-it-waits-for` | `workSaid` |
+| says no work where none was given | `inside/estimate-neither-time-nor-hours` | `workSaid` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
+| reads a label as markup | `open/markup-in-both-texts-stays-text` | `noElement` `text` |
 | keeps steps outside the window | `text/steps-outside-the-window-are-counted` | `rowPlaces` `rowLabels` `leftOut` |
 | keeps steps outside the window | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | keeps steps outside the window | `reading/names-for-styling` | `piecesHeld` `markPlaces` |
+| keeps steps outside the window | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `rowPlaces` `leftOut` |
 | says nothing of steps it left out | `text/an-empty-plan-says-so-and-keeps-the-counts` | `leftOut` |
 | says nothing of steps it left out | `text/steps-outside-the-window-are-counted` | `leftOut` |
 | says nothing of steps it left out | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | says nothing of steps it left out | `reading/names-for-styling` | `piecesHeld` |
+| says nothing of steps it left out | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `leftOut` |
 | shows only the count of the host | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | says only the first count | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | draws each step on its own scale | `scale/two-steps-on-one-scale` | `planBars` |
@@ -175,6 +227,9 @@ pass every case for which it has no line.
 | draws each step on its own scale | `real/a-missing-planned-end` | `planBars` |
 | draws each step on its own scale | `real/a-planned-end-that-moved` | `planBars` |
 | draws each step on its own scale | `real/dropped` | `planBars` |
+| draws each step on its own scale | `inside/one-level` | `planBars` |
+| draws each step on its own scale | `inside/scale-opening-moves-no-bar` | `before` `planBars` |
+| draws each step on its own scale | `inside/scale-an-inner-time-stretches-the-window` | `planBars` |
 | takes the window from the planned times only | `scale/a-window-not-given-comes-from-the-times` | `windowSaid` `planBars` |
 | stretches the window to now | `scale/now-does-not-stretch-the-window` | `windowSaid` `nowAt` `nowSaid` |
 | draws every day as 24 hours | `scale/a-day-of-23-hours` | `ticksWrong` |
@@ -182,6 +237,7 @@ pass every case for which it has no line.
 | writes no marks on the scale | `scale/two-steps-on-one-scale` | `hasTicks` |
 | writes no marks on the scale | `scale/a-day-of-23-hours` | `hasTicks` |
 | writes no marks on the scale | `scale/marks-never-overlap` | `hasTicks` |
+| writes no marks on the scale | `open/the-scale-stays-in-sight` | `hasTicks` |
 | swaps the bounds of a backwards window | `scale/a-window-that-ends-before-it-starts` | `saysWindowFault` `drawing` `planBars` |
 | hides the list when the window cannot be used | `scale/a-window-that-ends-before-it-starts` | `rowLabels` |
 | hides the list when the window cannot be used | `scale/a-bound-that-cannot-be-read` | `rowLabels` |
@@ -221,7 +277,15 @@ pass every case for which it has no line.
 | says nothing to the developer | `real/a-first-end-that-cannot-be-read` | `warned` |
 | says nothing to the developer | `latest/earliest-after-the-planned-end` | `warned` |
 | says nothing to the developer | `latest/earliest-after-latest` | `warned` |
+| says nothing to the developer | `inside/a-parent-that-is-not-in-the-list` | `warned` |
+| says nothing to the developer | `inside/a-parent-key-that-two-steps-have` | `warned` |
+| says nothing to the developer | `inside/a-step-that-is-its-own-parent` | `warned` |
+| says nothing to the developer | `inside/a-circle-of-two-parents` | `warned` |
+| says nothing to the developer | `inside/parents-without-keys` | `warnings` |
+| says nothing to the developer | `inside/a-step-that-needs-the-step-it-stands-in` | `warned` |
+| says nothing to the developer | `inside/an-outer-step-that-needs-its-inner-one` | `warned` |
 | leaves out where the hours come from | `work/each-source-of-the-hours` | `sourceSaid` |
+| leaves out where the hours come from | `inside/estimate-alone` | `sourceSaid` |
 | says estimated for every source | `work/each-source-of-the-hours` | `sourceSaid` |
 | says estimated for every source | `work/an-unknown-source-word` | `sourceSaid` |
 | shows an unknown source word | `work/an-unknown-source-word` | `sourceSaid` `nowhere` |
@@ -243,6 +307,7 @@ pass every case for which it has no line.
 | writes the keys of what a step needs | `needs/starts-before-the-need-ends` | `needsSaid` |
 | writes the keys of what a step needs | `needs/starts-just-as-the-need-ends` | `needsSaid` |
 | writes the keys of what a step needs | `needs/starts-after-the-need-ends` | `needsSaid` |
+| writes the keys of what a step needs | `inside/a-need-of-a-step-in-a-closed-step` | `needsSaid` |
 | names a need twice | `needs/two-and-one-of-them-twice` | `needsSaid` |
 | says the name of a hidden step | `needs/a-step-with-a-hidden-name` | `needsSaid` `nowhere` |
 | calls every missing name hidden | `needs/a-step-with-an-unknown-name` | `needsSaid` |
@@ -266,12 +331,15 @@ pass every case for which it has no line.
 | says now inside the window in words only | `now/inside-the-window` | `scaleWords` |
 | announces a moved now | `now/moved-later-nothing-is-said-aloud` | `announced` |
 | keeps the old now | `now/moved-later-nothing-is-said-aloud` | `nowAt` |
+| keeps the old now | `inside/a-step-running-past-its-end-needs-a-look` | `needLook` `lookSigned` |
 | ignores a value it cannot read | `now/a-value-that-cannot-be-read` | `saysUnreadable` |
 | ignores a value it cannot read | `latest/a-value-that-cannot-be-read` | `saysUnreadable` |
 | says the difference the wrong way round | `real/earlier-on-time-and-later` | `endDiff` |
 | says the difference the wrong way round | `real/only-a-real-end` | `endDiff` |
 | says the difference the wrong way round | `real/a-planned-end-that-moved` | `endDiff` |
+| says the difference the wrong way round | `inside/a-finished-plan-asks-for-no-look` | `endDiff` |
 | says nothing of an end on time | `real/earlier-on-time-and-later` | `endDiff` |
+| says nothing of an end on time | `inside/a-finished-plan-asks-for-no-look` | `endDiff` |
 | says every real time as running | `real/earlier-on-time-and-later` | `runningSaid` |
 | draws the real bar beside the planned one | `real/a-second-bar-below-the-planned-one` | `realBelow` |
 | draws no real bar | `real/earlier-on-time-and-later` | `keyNames` |
@@ -295,6 +363,7 @@ pass every case for which it has no line.
 | takes a missing planned end as running | `real/a-missing-planned-end` | `planBars` |
 | draws a plan that ends before it starts | `real/a-planned-end-before-its-start` | `times` `planBars` |
 | says nothing when no time is known | `real/no-time-at-all` | `planState` |
+| says nothing when no time is known | `inside/estimate-neither-time-nor-hours` | `planState` |
 | says one round | `real/rounds` | `roundsSaid` |
 | rounds a count of rounds | `real/rounds-that-cannot-be-read` | `roundsSaid` `warned` |
 | says a moved end that did not move | `real/a-first-end-that-is-the-same` | `movedSaid` |
@@ -305,6 +374,7 @@ pass every case for which it has no line.
 | drops the planned bar of a dropped step | `real/dropped` | `planBars` |
 | drops the planned bar of a dropped step | `signs/each-kind-differs-without-colour` | `toldApart` |
 | counts a dropped end as the end of the plan | `latest/the-last-step-was-dropped` | `daysSaid` `roomSaid` |
+| counts a dropped end as the end of the plan | `inside/the-steps-in-a-dropped-step-are-dropped` | `daysSaid` `roomSaid` |
 | runs a dropped step on | `real/dropped-with-real-times` | `endDiff` |
 | runs a dropped step on | `real/dropped-while-it-ran` | `runningSaid` `realBars` |
 | counts only planned ends | `latest/the-last-step-really-ended-later` | `roomSaid` |
@@ -328,6 +398,7 @@ pass every case for which it has no line.
 | says nothing of a dropped step | `real/dropped` | `droppedSaid` |
 | says nothing of a dropped step | `real/dropped-with-real-times` | `droppedSaid` |
 | says nothing of a dropped step | `real/dropped-while-it-ran` | `droppedSaid` |
+| says nothing of a dropped step | `inside/the-steps-in-a-dropped-step-are-dropped` | `droppedSaid` |
 | leaves the tone word out | `signs/a-tone-is-a-sign-at-the-name` | `toneSaid` |
 | hides the words from assistive technology | `reading/one-list-no-name-twice` | `textRead` |
 | says nothing of an earliest in the wrong order | `latest/earliest-after-the-planned-end` | `warned` |
@@ -343,18 +414,23 @@ pass every case for which it has no line.
 | marks an unknown tone word | `signs/an-unknown-tone-word` | `tonesMarked` `noText` |
 | scrolls sideways when narrow | `narrow/three-weeks-at-320` | `sideways` |
 | scrolls sideways when narrow | `narrow/three-weeks-at-360` | `sideways` |
+| scrolls sideways when narrow | `inside/narrow-three-levels-at-320` | `sideways` |
 | cuts words short when narrow | `narrow/three-weeks-at-320` | `wordsWhole` |
 | cuts words short when narrow | `narrow/three-weeks-at-360` | `wordsWhole` |
+| cuts words short when narrow | `inside/narrow-three-levels-at-320` | `wordsWhole` |
 | puts the name beside the bar | `narrow/three-weeks-at-320` | `namesAbove` |
 | puts the name beside the bar | `narrow/three-weeks-at-360` | `namesAbove` |
+| puts the name beside the bar | `inside/narrow-three-levels-at-320` | `namesAbove` |
 | draws the words beside the bar | `narrow/three-weeks-at-320` | `wordsBelow` |
 | draws the words beside the bar | `narrow/three-weeks-at-360` | `wordsBelow` |
+| draws the words beside the bar | `inside/narrow-three-levels-at-320` | `wordsBelow` |
 | grows a bar past the end of the window | `narrow/three-weeks-at-320` | `barsInside` |
 | grows a bar past the end of the window | `narrow/three-weeks-at-360` | `barsInside` |
 | reads the drawing to assistive technology | `reading/one-list-no-name-twice` | `drawingHidden` |
 | takes the tab key to every step | `reading/one-list-no-name-twice` | `tabStops` |
 | takes the tab key to every step | `reading/only-links-take-the-tab-key` | `tabStops` |
 | takes the tab key to every step | `reading/refused-addresses` | `tabStops` |
+| takes the tab key to every step | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | leads away without showing where | `reading/only-links-take-the-tab-key` | `originsShown` |
 | links the value instead of the name | `reading/only-links-take-the-tab-key` | `linkNames` |
 | links a script address | `reading/refused-addresses` | `linkTargets` `tabStops` `refusedSaid` |
@@ -364,19 +440,260 @@ pass every case for which it has no line.
 | keeps a hidden name in a tooltip | `needs/a-step-with-a-hidden-name` | `nowhere` |
 | keeps a hidden name in a tooltip | `reading/a-hidden-name` | `nowhere` |
 | keeps a hidden name in a tooltip | `reading/an-entry-with-hidden-true` | `nowhere` |
+| keeps a hidden name in a tooltip | `inside/an-outer-step-with-a-hidden-name` | `nowhere` |
+| keeps a hidden name in a tooltip | `inside/an-outer-step-with-hidden-true` | `nowhere` |
 | links the address of a hidden name | `reading/a-hidden-name` | `nowhere` `linkTargets` |
 | links the address of a hidden name | `reading/an-entry-with-hidden-true` | `nowhere` `linkTargets` |
+| links the address of a hidden name | `inside/an-outer-step-with-a-hidden-name` | `nowhere` `linkTargets` |
+| links the address of a hidden name | `inside/an-outer-step-with-hidden-true` | `nowhere` `linkTargets` |
 | keeps the tone of a hidden name | `reading/a-hidden-name` | `nowhere` `tonesMarked` |
 | hides only where the reason is the word hidden | `reading/an-entry-with-hidden-true` | `rowLabels` `reasonsSaid` `nowhere` `linkTargets` |
+| hides only where the reason is the word hidden | `inside/an-outer-step-with-hidden-true` | `rowLabels` `buttonNames` `nowhere` `linkTargets` |
 | gives the bars no name for styling | `reading/names-for-styling` | `piecesHeld` |
 | uses a name of its own without x- | `reading/names-for-styling` | `foreignPieces` |
 | marks the missing reason on the words only | `reading/names-for-styling` | `missingOn` |
 | writes the key on the step | `reading/a-key-is-never-shown` | `nowhere` |
 | finds steps by their place | `redraw/keys-keep-the-focus-on-the-step` | `focusOn` |
 | finds steps by their place | `redraw/a-step-that-is-gone-leaves-the-focus-on-the-part` | `focusOn` `focusName` |
+| finds steps by their place | `open/the-focus-inside-stays-with-its-step` | `focusOn` |
+| finds steps by their place | `open/the-page-closes-around-the-focus` | `focusOn` `focusIs` |
 | gives the focus to the step now at that place | `redraw/a-step-that-is-gone-leaves-the-focus-on-the-part` | `focusOn` `focusName` |
 | gives the part that takes the focus no name | `redraw/a-step-that-is-gone-leaves-the-focus-on-the-part` | `focusName` |
 | draws after each change | `redraw/changes-in-one-turn-are-one-redraw` | `redraws` |
+| tells no depth of inner steps | `inside/one-level` | `tree` |
+| tells no depth of inner steps | `inside/three-levels` | `tree` |
+| tells no depth of inner steps | `inside/an-inner-step-before-its-outer-one` | `tree` |
+| tells no depth of inner steps | `inside/narrow-three-levels-at-320` | `tree` |
+| flattens every step below the first level | `inside/three-levels` | `tree` |
+| flattens every step below the first level | `inside/done-counts-the-steps-directly-inside` | `before` `rowPlaces` `innerDone` |
+| flattens every step below the first level | `inside/a-look-from-two-levels-down` | `rowPlaces` `needLook` `lookSigned` |
+| flattens every step below the first level | `inside/narrow-three-levels-at-320` | `tree` |
+| puts inner steps in the order of the lists | `inside/an-inner-step-before-its-outer-one` | `rowPlaces` `rowLabels` `tree` |
+| sorts inner steps by their start | `inside/siblings-keep-the-given-order` | `rowLabels` |
+| sorts inner steps by their start | `inside/done-counts-the-steps-directly-inside` | `rowPlaces` |
+| drops a step whose parent it cannot find | `inside/a-parent-that-is-not-in-the-list` | `rowPlaces` `tree` |
+| takes the first of two parents with one key | `inside/a-parent-key-that-two-steps-have` | `rowPlaces` `tree` `buttonNames` `warned` |
+| drops the steps of a circle of parents | `inside/a-step-that-is-its-own-parent` | `rowPlaces` `tree` `buttonNames` |
+| drops the steps of a circle of parents | `inside/a-circle-of-two-parents` | `rowPlaces` `tree` `buttonNames` |
+| says nothing of a parent it cannot use | `inside/a-parent-that-is-not-in-the-list` | `warned` |
+| says nothing of a parent it cannot use | `inside/a-parent-key-that-two-steps-have` | `warned` |
+| says nothing of a parent it cannot use | `inside/a-step-that-is-its-own-parent` | `warned` |
+| says nothing of a parent it cannot use | `inside/a-circle-of-two-parents` | `warned` |
+| matches parents by name without keys | `inside/parents-without-keys` | `rowPlaces` `tree` `buttonNames` |
+| warns for every parent without keys | `inside/parents-without-keys` | `warnings` |
+| lets the steps in a dropped step go on | `inside/the-steps-in-a-dropped-step-are-dropped` | `droppedSaid` `daysSaid` `roomSaid` |
+| calls a need inside a closed step not shown | `inside/a-need-of-a-step-in-a-closed-step` | `needsSaid` |
+| says nothing of a need of the step it stands in | `inside/a-step-that-needs-the-step-it-stands-in` | `warned` |
+| says nothing of a need of its own inner step | `inside/an-outer-step-that-needs-its-inner-one` | `warned` |
+| opens every step at first | `inside/one-level` | `rowPlaces` `readPlaces` `tree` `planBars` |
+| opens every step at first | `inside/three-levels` | `rowPlaces` `tree` |
+| opens every step at first | `inside/an-inner-step-before-its-outer-one` | `rowPlaces` `rowLabels` `tree` |
+| opens every step at first | `inside/siblings-keep-the-given-order` | `rowLabels` |
+| opens every step at first | `inside/the-steps-in-a-dropped-step-are-dropped` | `droppedSaid` |
+| opens every step at first | `inside/an-outer-step-with-a-hidden-name` | `before` `rowPlaces` `rowLabels` `buttonNames` |
+| opens every step at first | `inside/an-outer-step-with-hidden-true` | `before` `rowPlaces` `rowLabels` `buttonNames` |
+| opens every step at first | `inside/a-need-of-a-step-in-a-closed-step` | `rowPlaces` `needsSaid` |
+| opens every step at first | `inside/a-step-that-needs-the-step-it-stands-in` | `rowPlaces` |
+| opens every step at first | `inside/an-outer-step-that-needs-its-inner-one` | `rowPlaces` |
+| opens every step at first | `inside/done-counts-the-steps-directly-inside` | `before` `rowPlaces` `innerDone` |
+| opens every step at first | `inside/none-done` | `innerDone` |
+| opens every step at first | `inside/all-done` | `innerDone` |
+| opens every step at first | `inside/a-step-running-past-its-end-needs-a-look` | `before` `needLook` `lookSigned` |
+| opens every step at first | `inside/an-end-after-the-outer-end-needs-a-look` | `rowPlaces` `needLook` `lookSigned` |
+| opens every step at first | `inside/a-warning-or-an-error-needs-a-look` | `rowPlaces` `needLook` `lookSigned` |
+| opens every step at first | `inside/a-look-from-two-levels-down` | `before` `rowPlaces` `needLook` `lookSigned` |
+| opens every step at first | `inside/a-step-with-two-reasons-is-counted-once` | `needLook` |
+| opens every step at first | `inside/a-finished-plan-asks-for-no-look` | `before` `needLook` `endDiff` |
+| opens every step at first | `inside/scale-opening-moves-no-bar` | `before` `planBars` |
+| opens every step at first | `inside/scale-an-inner-time-stretches-the-window` | `rowPlaces` `planBars` |
+| opens every step at first | `inside/scale-an-outer-step-outside-the-window-stays` | `before` `rowPlaces` `rowLabels` |
+| opens every step at first | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `rowPlaces` |
+| opens every step at first | `inside/scale-the-last-planned-end-is-an-inner-one` | `rowPlaces` |
+| opens every step at first | `inside/estimate-alone` | `planState` `workSaid` `sourceSaid` |
+| opens every step at first | `inside/estimate-neither-time-nor-hours` | `planState` `times` `workSaid` |
+| opens every step at first | `inside/narrow-three-levels-at-320` | `tree` |
+| opens every step at first | `open/all-closed-at-first` | `rowPlaces` `readPlaces` `buttonNames` `buttonStates` |
+| opens every step at first | `open/a-press-opens` | `before` `rowPlaces` `readPlaces` `buttonStates` `events` `aroundEvents` |
+| opens every step at first | `open/a-second-press-closes` | `before` `rowPlaces` `readPlaces` `buttonStates` `events` |
+| opens every step at first | `open/a-press-on-a-later-step-moves-nothing-above-it` | `before` `rowPlaces` |
+| opens every step at first | `open/the-page-opens` | `before` `rowPlaces` `buttonStates` |
+| opens every step at first | `open/the-page-closes` | `before` `rowPlaces` `buttonStates` |
+| opens every step at first | `open/a-change-makes-a-new-list` | `openedRead` `openedIsPageList` |
+| opens every step at first | `open/a-key-that-no-step-has-is-kept` | `before` |
+| opens every step at first | `open/lists-that-bring-the-key` | `before` `rowPlaces` `buttonStates` |
+| opens every step at first | `open/lists-set-anew-keep-it-open` | `before` `rowPlaces` `rowLabels` `buttonStates` `events` |
+| opens every step at first | `open/the-focus-inside-stays-with-its-step` | `before` `focusOn` `focusIs` `rowLabels` |
+| opens every step at first | `open/the-page-closes-around-the-focus` | `before` `rowPlaces` `focusOn` `focusIs` |
+| opens every step at first | `open/a-step-without-a-key` | `before` `doneSaid` `buttonStates` |
+| opens every step at first | `open/a-step-without-a-key-closes-at-new-lists` | `before` `doneSaid` `buttonStates` |
+| opens every step at first | `open/tab-reaches-links-and-buttons-in-order` | `rowPlaces` `tabOrder` |
+| opens every step at first | `open/what-done-means-and-the-risks` | `before` `doneSaid` `risksSaid` `text` `events` |
+| opens every step at first | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` `risksSaid` |
+| opens nothing on a press | `inside/an-outer-step-with-a-hidden-name` | `rowPlaces` `rowLabels` `buttonNames` |
+| opens nothing on a press | `inside/an-outer-step-with-hidden-true` | `rowPlaces` `rowLabels` `buttonNames` |
+| opens nothing on a press | `inside/done-counts-the-steps-directly-inside` | `rowPlaces` `innerDone` |
+| opens nothing on a press | `inside/a-look-from-two-levels-down` | `rowPlaces` `needLook` `lookSigned` |
+| opens nothing on a press | `inside/a-finished-plan-asks-for-no-look` | `needLook` `endDiff` |
+| opens nothing on a press | `inside/scale-opening-moves-no-bar` | `planBars` |
+| opens nothing on a press | `inside/scale-an-outer-step-outside-the-window-stays` | `rowPlaces` `rowLabels` |
+| opens nothing on a press | `inside/scale-left-out-inner-steps-are-counted-once` | `rowPlaces` |
+| opens nothing on a press | `open/a-press-opens` | `rowPlaces` `readPlaces` `buttonStates` `openedRead` `events` `aroundEvents` |
+| opens nothing on a press | `open/a-second-press-closes` | `before` `events` |
+| opens nothing on a press | `open/a-press-on-a-later-step-moves-nothing-above-it` | `rowPlaces` |
+| opens nothing on a press | `open/a-change-makes-a-new-list` | `openedRead` `openedIsPageList` |
+| opens nothing on a press | `open/a-key-that-no-step-has-is-kept` | `openedRead` |
+| opens nothing on a press | `open/lists-set-anew-keep-it-open` | `before` `rowPlaces` `rowLabels` `buttonStates` `openedRead` `events` |
+| opens nothing on a press | `open/a-step-without-a-key` | `before` |
+| opens nothing on a press | `open/a-step-without-a-key-closes-at-new-lists` | `before` |
+| opens nothing on a press | `open/what-done-means-and-the-risks` | `doneSaid` `risksSaid` `text` `events` |
+| cannot close a step again | `open/a-second-press-closes` | `rowPlaces` `readPlaces` `buttonStates` `openedRead` `events` |
+| cannot close a step again | `open/a-step-without-a-key` | `doneSaid` `buttonStates` |
+| ignores what the page sets as opened | `inside/one-level` | `rowPlaces` `readPlaces` `tree` `planBars` |
+| ignores what the page sets as opened | `inside/three-levels` | `rowPlaces` `tree` |
+| ignores what the page sets as opened | `inside/an-inner-step-before-its-outer-one` | `rowPlaces` `rowLabels` `tree` |
+| ignores what the page sets as opened | `inside/siblings-keep-the-given-order` | `rowLabels` |
+| ignores what the page sets as opened | `inside/the-steps-in-a-dropped-step-are-dropped` | `droppedSaid` |
+| ignores what the page sets as opened | `inside/a-step-that-needs-the-step-it-stands-in` | `rowPlaces` |
+| ignores what the page sets as opened | `inside/estimate-alone` | `planState` `workSaid` `sourceSaid` |
+| ignores what the page sets as opened | `inside/estimate-neither-time-nor-hours` | `planState` `times` `workSaid` |
+| ignores what the page sets as opened | `inside/narrow-three-levels-at-320` | `tree` |
+| ignores what the page sets as opened | `open/the-page-opens` | `rowPlaces` `buttonStates` `openedRead` |
+| ignores what the page sets as opened | `open/the-page-closes` | `before` |
+| ignores what the page sets as opened | `open/a-change-makes-a-new-list` | `before` `openedRead` `openedIsPageList` |
+| ignores what the page sets as opened | `open/a-key-that-no-step-has-is-kept` | `before` `openedRead` |
+| ignores what the page sets as opened | `open/lists-that-bring-the-key` | `rowPlaces` `buttonStates` `openedRead` |
+| ignores what the page sets as opened | `open/the-focus-inside-stays-with-its-step` | `before` `focusOn` `focusIs` `rowLabels` |
+| ignores what the page sets as opened | `open/the-page-closes-around-the-focus` | `before` `focusOn` `focusIs` |
+| ignores what the page sets as opened | `open/tab-reaches-links-and-buttons-in-order` | `rowPlaces` `tabOrder` |
+| ignores what the page sets as opened | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` `risksSaid` |
+| sends no event | `open/a-press-opens` | `events` `aroundEvents` |
+| sends no event | `open/a-second-press-closes` | `events` |
+| sends no event | `open/lists-set-anew-keep-it-open` | `events` |
+| sends no event | `open/what-done-means-and-the-risks` | `events` |
+| sends an event when the page opens | `open/the-page-opens` | `events` |
+| sends an event when the page opens | `open/the-page-closes` | `events` |
+| sends an event when the page opens | `open/the-page-closes-around-the-focus` | `events` |
+| sends each press twice | `open/a-press-opens` | `events` `aroundEvents` |
+| sends each press twice | `open/a-second-press-closes` | `events` |
+| sends each press twice | `open/lists-set-anew-keep-it-open` | `events` |
+| sends each press twice | `open/what-done-means-and-the-risks` | `events` |
+| sends the old state with a press | `open/a-press-opens` | `events` `aroundEvents` |
+| sends the old state with a press | `open/a-second-press-closes` | `events` |
+| sends the old state with a press | `open/lists-set-anew-keep-it-open` | `events` |
+| sends the old state with a press | `open/what-done-means-and-the-risks` | `events` |
+| sends an event that stays at the part | `open/a-press-opens` | `aroundEvents` |
+| sends an event for a step without a key | `open/a-step-without-a-key` | `events` |
+| changes the list of the page | `open/a-change-makes-a-new-list` | `pageList` `openedIsPageList` |
+| drops a key that no step has | `open/a-key-that-no-step-has-is-kept` | `before` `openedRead` |
+| drops a key that no step has | `open/lists-that-bring-the-key` | `rowPlaces` `buttonStates` `openedRead` |
+| closes every step when lists are set anew | `open/lists-that-bring-the-key` | `rowPlaces` `buttonStates` `openedRead` |
+| closes every step when lists are set anew | `open/lists-set-anew-keep-it-open` | `rowPlaces` `rowLabels` `buttonStates` `openedRead` |
+| closes every step when lists are set anew | `open/the-focus-inside-stays-with-its-step` | `focusOn` `focusIs` `rowLabels` |
+| keeps a step without a key open by its place | `open/a-step-without-a-key-closes-at-new-lists` | `doneSaid` `buttonStates` |
+| keeps steps open by their place | `open/lists-set-anew-keep-it-open` | `rowPlaces` `rowLabels` `buttonStates` `openedRead` |
+| keeps steps open by their place | `open/the-focus-inside-stays-with-its-step` | `focusOn` `focusIs` `rowLabels` |
+| loses the focus when the page closes around it | `open/the-page-closes-around-the-focus` | `focusOn` `focusIs` |
+| moves the focus into what it opens | `open/a-press-opens` | `focusOn` `focusIs` |
+| moves the focus into what it opens | `open/a-press-on-a-later-step-moves-nothing-above-it` | `focusOn` `focusIs` |
+| announces what it opens | `open/a-press-opens` | `announced` |
+| says closed of every button | `open/a-press-opens` | `buttonStates` |
+| says closed of every button | `open/the-page-opens` | `buttonStates` |
+| says closed of every button | `open/lists-that-bring-the-key` | `buttonStates` |
+| says closed of every button | `open/lists-set-anew-keep-it-open` | `buttonStates` |
+| gives every button the same name | `inside/an-outer-step-with-a-hidden-name` | `buttonNames` |
+| gives every button the same name | `inside/an-outer-step-with-hidden-true` | `buttonNames` |
+| gives every button the same name | `open/all-closed-at-first` | `buttonNames` |
+| gives every button the same name | `open/what-done-means-and-the-risks` | `before` |
+| names the button by a hidden name | `inside/an-outer-step-with-a-hidden-name` | `buttonNames` `nowhere` |
+| names the button by a hidden name | `inside/an-outer-step-with-hidden-true` | `buttonNames` `nowhere` |
+| gives a button to every step | `reading/one-list-no-name-twice` | `tabStops` |
+| gives a button to every step | `reading/only-links-take-the-tab-key` | `tabStops` |
+| gives a button to every step | `reading/refused-addresses` | `tabStops` |
+| gives a button to every step | `inside/a-parent-key-that-two-steps-have` | `buttonNames` |
+| gives a button to every step | `inside/a-step-that-is-its-own-parent` | `buttonNames` |
+| gives a button to every step | `inside/a-circle-of-two-parents` | `buttonNames` |
+| gives a button to every step | `inside/parents-without-keys` | `buttonNames` |
+| gives a button to every step | `inside/an-outer-step-with-a-hidden-name` | `buttonNames` |
+| gives a button to every step | `inside/an-outer-step-with-hidden-true` | `buttonNames` |
+| gives a button to every step | `open/all-closed-at-first` | `buttonNames` `buttonStates` |
+| gives a button to every step | `open/a-press-opens` | `before` `buttonStates` |
+| gives a button to every step | `open/a-second-press-closes` | `buttonStates` |
+| gives a button to every step | `open/the-page-opens` | `buttonStates` |
+| gives a button to every step | `open/the-page-closes` | `buttonStates` |
+| gives a button to every step | `open/lists-that-bring-the-key` | `buttonStates` |
+| gives a button to every step | `open/lists-set-anew-keep-it-open` | `buttonStates` |
+| gives a button to every step | `open/a-step-without-a-key` | `buttonStates` |
+| gives a button to every step | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
+| gives a button to every step | `open/what-done-means-and-the-risks` | `before` |
+| gives a button to every step | `open/tab-back-up-with-nothing-covered` | `backStops` |
+| gives no button for the texts alone | `open/a-change-makes-a-new-list` | `openedRead` `openedIsPageList` |
+| gives no button for the texts alone | `open/a-step-without-a-key` | `before` `buttonStates` |
+| gives no button for the texts alone | `open/a-step-without-a-key-closes-at-new-lists` | `before` `buttonStates` |
+| gives no button for the texts alone | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
+| gives no button for the texts alone | `open/what-done-means-and-the-risks` | `before` `doneSaid` `risksSaid` `text` `events` |
+| gives no button for the texts alone | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` `risksSaid` |
+| shows the texts while closed | `open/a-step-without-a-key` | `doneSaid` |
+| shows the texts while closed | `open/a-step-without-a-key-closes-at-new-lists` | `doneSaid` |
+| shows the texts while closed | `open/what-done-means-and-the-risks` | `before` |
+| leaves out what done means | `open/a-step-without-a-key` | `before` |
+| leaves out what done means | `open/a-step-without-a-key-closes-at-new-lists` | `before` |
+| leaves out what done means | `open/what-done-means-and-the-risks` | `doneSaid` `text` |
+| leaves out what done means | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` |
+| leaves out the risks | `open/what-done-means-and-the-risks` | `risksSaid` `text` |
+| leaves out the risks | `open/markup-in-both-texts-stays-text` | `text` `risksSaid` |
+| reads the two texts as markup | `text/host-text-is-never-markup` | `noElement` |
+| reads the two texts as markup | `open/markup-in-both-texts-stays-text` | `noElement` `text` |
+| hides the steps of a closed step from sight only | `open/all-closed-at-first` | `readPlaces` |
+| hides the steps of a closed step from sight only | `open/a-second-press-closes` | `readPlaces` |
+| counts done steps at every depth | `inside/done-counts-the-steps-directly-inside` | `before` `innerDone` |
+| counts dropped steps among the inner ones | `inside/done-counts-the-steps-directly-inside` | `before` `innerDone` |
+| calls a step done when it has started | `inside/done-counts-the-steps-directly-inside` | `before` `innerDone` |
+| calls a step done when it has started | `inside/none-done` | `innerDone` |
+| says how many are done only when open | `inside/done-counts-the-steps-directly-inside` | `before` `innerDone` |
+| says how many are done only when open | `inside/none-done` | `innerDone` |
+| says how many are done only when open | `inside/all-done` | `innerDone` |
+| says how many are done only when open | `inside/a-finished-plan-asks-for-no-look` | `before` |
+| says how many are done only when open | `inside/scale-left-out-inner-steps-are-counted-once` | `before` |
+| asks for a look at a step that ended late | `inside/a-finished-plan-asks-for-no-look` | `before` `needLook` |
+| looks only at the steps directly inside | `inside/a-look-from-two-levels-down` | `before` `needLook` `lookSigned` |
+| counts a step once for each reason | `inside/a-step-with-two-reasons-is-counted-once` | `needLook` |
+| takes a running step as past its end without now | `inside/a-step-running-past-its-end-needs-a-look` | `before` |
+| leaves running steps out of the look | `inside/a-step-running-past-its-end-needs-a-look` | `needLook` `lookSigned` |
+| leaves an end after the outer end out of the look | `inside/an-end-after-the-outer-end-needs-a-look` | `needLook` `lookSigned` |
+| counts only the tone error | `inside/a-warning-or-an-error-needs-a-look` | `needLook` |
+| counts every tone | `inside/a-warning-or-an-error-needs-a-look` | `needLook` |
+| asks for a look only when open | `inside/a-step-running-past-its-end-needs-a-look` | `needLook` `lookSigned` |
+| asks for a look only when open | `inside/an-end-after-the-outer-end-needs-a-look` | `needLook` `lookSigned` |
+| asks for a look only when open | `inside/a-warning-or-an-error-needs-a-look` | `needLook` `lookSigned` |
+| asks for a look only when open | `inside/a-look-from-two-levels-down` | `before` `needLook` `lookSigned` |
+| asks for a look only when open | `inside/a-step-with-two-reasons-is-counted-once` | `needLook` |
+| shows the look by colour alone | `inside/a-step-running-past-its-end-needs-a-look` | `lookSigned` |
+| shows the look by colour alone | `inside/an-end-after-the-outer-end-needs-a-look` | `lookSigned` |
+| shows the look by colour alone | `inside/a-warning-or-an-error-needs-a-look` | `lookSigned` |
+| shows the look by colour alone | `inside/a-look-from-two-levels-down` | `lookSigned` |
+| draws inner tracks narrower | `inside/one-level` | `tracksAlike` |
+| draws inner tracks narrower | `inside/three-levels` | `tracksAlike` |
+| draws inner tracks narrower | `inside/scale-opening-moves-no-bar` | `tracksAlike` |
+| draws inner tracks narrower | `inside/narrow-three-levels-at-320` | `tracksAlike` |
+| draws inner steps on the scale of their outer step | `inside/one-level` | `planBars` |
+| draws inner steps on the scale of their outer step | `inside/scale-opening-moves-no-bar` | `planBars` |
+| takes the window from the seen steps only | `inside/scale-an-inner-time-stretches-the-window` | `windowSaid` `planBars` |
+| leaves out an outer step that has an inner one in the window | `inside/scale-an-outer-step-outside-the-window-stays` | `before` `rowPlaces` `rowLabels` |
+| counts a left out inner step twice | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `leftOut` |
+| counts left out inner steps only when open | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `leftOut` |
+| takes the last planned end from the top steps only | `inside/scale-the-last-planned-end-is-an-inner-one` | `daysSaid` `roomSaid` |
+| lets the scale scroll away | `open/the-scale-stays-in-sight` | `scaleInSight` |
+| keeps the scale in sight past the plan | `open/the-scale-goes-with-the-plan` | `scaleInSight` |
+| covers the focus with the scale | `open/tab-back-up-with-nothing-covered` | `backStops` |
+| says no time is known of a step with an estimate | `inside/estimate-alone` | `planState` |
+| says no time is known of every inner step without one | `inside/estimate-neither-time-nor-hours` | `planState` |
+| sets inner steps in without a limit | `inside/one-level` | `setInFault` |
+| sets inner steps in without a limit | `inside/three-levels` | `setInFault` |
+| sets inner steps in without a limit | `inside/narrow-three-levels-at-320` | `setInFault` |
+| takes the tab key to links only | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
+| takes the tab key into closed steps | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
+| moves the steps above when one opens | `open/a-press-opens` | `beforeStayed` |
+| moves the steps above when one opens | `open/a-press-on-a-later-step-moves-nothing-above-it` | `beforeStayed` |
 
 The case names are short for `record-plan/<name>`.
 
@@ -404,15 +721,19 @@ report those cases as not run.
 | Rule | Cases | Not graded |
 |---|---|---|
 | PL-1 | `text/names-planned-times-and-zone`, `text/without-a-label-the-steps-are-still-read`, `text/a-second-text-stands-at-its-step`, `text/a-hidden-caption-still-names-the-plan` | lists of different lengths: no rule says more than how many steps there are |
-| PL-2 | `scale/*` | the short window from one moment, whose length is open; hour marks, which a part chooses; a `to` that cannot be read |
-| PL-3 | `work/*`, `text/the-smallest-plan-says-nothing-more`, `signs/each-kind-differs-without-colour` | a bar just under or over 12 pixels, which depends on the width of the track |
-| PL-4 | `needs/*` | an entry of `needs` that is not a list |
+| PL-2 | `scale/*`, `inside/scale-opening-moves-no-bar`, `inside/scale-an-inner-time-stretches-the-window`, `inside/scale-an-outer-step-outside-the-window-stays`, `inside/scale-left-out-inner-steps-are-counted-once`, `inside/scale-the-last-planned-end-is-an-inner-one`, `open/the-scale-stays-in-sight`, `open/the-scale-goes-with-the-plan`, `open/tab-back-up-with-nothing-covered` | the short window from one moment, whose length is open; hour marks, which a part chooses; a `to` that cannot be read |
+| PL-3 | `work/*`, `inside/estimate-alone`, `text/the-smallest-plan-says-nothing-more`, `signs/each-kind-differs-without-colour` | a bar just under or over 12 pixels, which depends on the width of the track |
+| PL-4 | `needs/*`, `inside/a-need-of-a-step-in-a-closed-step`, `inside/a-step-that-needs-the-step-it-stands-in`, `inside/an-outer-step-that-needs-its-inner-one` | an entry of `needs` that is not a list |
 | PL-5 | `now/*` | a mark exactly at a bound of the window |
 | PL-6 | `real/*` | a real end before its real start; a real start after now; `dropped` with a value that is not true or false |
-| PL-7 | `latest/*` | the sign of an `earliest` mark; rounding where the part writes to the minute |
-| PL-8 | `reading/*`, `redraw/*`, `signs/a-tone-is-a-sign-at-the-name`, `signs/an-unknown-tone-word` | that nothing is found only by pointing: there is no list of what to point at; link objects, which the record table's suite holds |
-| PL-9 | `narrow/*`, `work/a-narrow-bar-is-whole-and-the-words-tell-both` | a bar at the very end of the window that is under 2 pixels |
-| PL-10 | `real/not-planned`, `real/a-missing-planned-end`, `real/no-time-at-all`, `text/steps-outside-the-window-are-counted`, `text/the-counts-of-the-host-are-added`, `text/an-empty-plan-says-so-and-keeps-the-counts` | the part's own words without `empty` |
+| PL-7 | `latest/*`, `inside/scale-the-last-planned-end-is-an-inner-one`, `inside/the-steps-in-a-dropped-step-are-dropped` | the sign of an `earliest` mark; rounding where the part writes to the minute |
+| PL-8 | `reading/*`, `open/tab-reaches-links-and-buttons-in-order`, `redraw/*`, `signs/a-tone-is-a-sign-at-the-name`, `signs/an-unknown-tone-word` | that nothing is found only by pointing: there is no list of what to point at; link objects, which the record table's suite holds |
+| PL-9 | `narrow/*`, `inside/narrow-three-levels-at-320`, `work/a-narrow-bar-is-whole-and-the-words-tell-both` | a bar at the very end of the window that is under 2 pixels |
+| PL-10 | `inside/estimate-alone`, `inside/estimate-neither-time-nor-hours`, `inside/scale-an-outer-step-outside-the-window-stays`, `inside/scale-left-out-inner-steps-are-counted-once`, `real/not-planned`, `real/a-missing-planned-end`, `real/no-time-at-all`, `text/steps-outside-the-window-are-counted`, `text/the-counts-of-the-host-are-added`, `text/an-empty-plan-says-so-and-keeps-the-counts` | the part's own words without `empty` |
+| PL-11 | `inside/one-level`, `inside/three-levels`, `inside/an-inner-step-before-its-outer-one`, `inside/siblings-keep-the-given-order`, `inside/a-parent-that-is-not-in-the-list`, `inside/a-parent-key-that-two-steps-have`, `inside/a-step-that-is-its-own-parent`, `inside/a-circle-of-two-parents`, `inside/parents-without-keys`, `inside/the-steps-in-a-dropped-step-are-dropped` | a circle of more than two parents |
+| PL-12 | `open/*`, `inside/an-outer-step-with-a-hidden-name`, `inside/an-outer-step-with-hidden-true` | a press with a pointer; the name's words around the step's name |
+| PL-13 | `open/what-done-means-and-the-risks`, `open/markup-in-both-texts-stays-text`, `open/a-step-without-a-key` | the part's own headings, which a person reads |
+| PL-14 | `inside/done-counts-the-steps-directly-inside`, `inside/none-done`, `inside/all-done`, `inside/a-step-running-past-its-end-needs-a-look`, `inside/an-end-after-the-outer-end-needs-a-look`, `inside/a-warning-or-an-error-needs-a-look`, `inside/a-look-from-two-levels-down`, `inside/a-step-with-two-reasons-is-counted-once`, `inside/a-finished-plan-asks-for-no-look` | the exact words |
 | RV-1 | `reading/a-hidden-name`, `reading/an-entry-with-hidden-true`, `needs/a-step-with-a-hidden-name` | a list of entries, which the lanes' suite holds |
 | RV-2 | `reading/a-hidden-name` | |
 | RV-3 | `real/a-real-time-that-cannot-be-read`, `now/a-value-that-cannot-be-read`, `latest/a-value-that-cannot-be-read` | a name or text of the wrong kind |
@@ -423,7 +744,7 @@ report those cases as not run.
 | RV-10 | `text/host-text-is-never-markup` | the `empty` text as markup |
 | RV-12 | `scale/a-zone-not-given-is-the-readers`, `scale/an-unknown-zone-name` | |
 | RV-13 | `text/names-planned-times-and-zone` | |
-| RV-16 | `redraw/*` | steps found by link and name without keys; the scroll place; an attribute that changes the window |
+| RV-16 | `redraw/*`, `open/lists-set-anew-keep-it-open`, `open/the-focus-inside-stays-with-its-step` | steps found by link and name without keys; the scroll place; an attribute that changes the window |
 | RV-4, RV-9, RV-11, RV-14, RV-15, RV-17, RV-18 | | the plan takes no partial count, duration word, form word or element of the page; a search has no records piece to work on; the form of numbers and dates in a language is not asked |
 | RS-1 | `reading/names-for-styling` | the names of a part that the case does not draw |
 | RS-2 | `reading/names-for-styling`, `signs/an-unknown-tone-word` | |
