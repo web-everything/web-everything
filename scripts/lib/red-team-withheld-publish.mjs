@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic, withFileLock } from './atomic-json-file.mjs';
 import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
-import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow } from '../operations/review-extra-seats.mjs';
+import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow, headRedTeamRows } from '../operations/review-extra-seats.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
-import { conflictingBreakFlags, publishableEvidence } from './review-red-team-policy.mjs';
+import { conflictingBreakFlags, publishableEvidence, breakOnAnotherRow } from './review-red-team-policy.mjs';
 import { scrubPublish } from './secret-scrub.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -38,8 +38,9 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
   redTeamCommentPosted = markerPosted, scrub = scrubPublish,
   statusDir = redTeamStatusDir(), withLock = withFileLock,
   readStatus = path => JSON.parse(readFileSync(path, 'utf8')),
-  readSeatRow = ({ repo, pr, head }) => resumableRedTeamRow(
-    readStore({ path: resolveScorecardStorePath(process.env), strict: true }).records, pr, head, repo),
+  storePath = resolveScorecardStorePath(process.env),
+  readHeadRows = ({ repo, pr, head }) => headRedTeamRows(readStore({ path: storePath, strict: true }).records, pr, head, repo),
+  readSeatRow,
   writeStatus,
   publishNeedsYou = publishAttention, now = () => new Date().toISOString(),
 } = {}) {
@@ -54,6 +55,8 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       throw Error('red-team publication status identity mismatch');
     }
     if (!needsPublish(status)) return { status: 'skipped' };
+    let headRows;
+    const rows = () => headRows ??= readHeadRows({ repo, pr, head });
     // The stored evidence's confirmed breaks, sealed into the status: the single authority every disposition reader holds on.
     let sealDirty = false;
     const seal = findings => {
@@ -86,7 +89,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
     let result = status.result;
     // Throws unless the exact-head seat row is complete and self-consistent.
     const recoverLegacy = () => {
-      const row = readSeatRow({ repo, pr, head });
+      const row = readSeatRow ? readSeatRow({ repo, pr, head }) : resumableRedTeamRow(rows(), pr, head, repo);
       // A row never writes `confirmed`, so one that says yes on its own is a conflict too.
       if (!row || row.rev !== head || !publishableEvidence(row) || row.findings.some(conflictingBreakFlags)) {
         throw Error('invalid legacy red-team evidence');
@@ -156,6 +159,15 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
     if (conflict) return holdLegacy();
     if (legacy) {
       try { result = recoverLegacy(); } catch { return holdLegacy(); }
+    }
+    // Compare every stored row with the result actually being posted, including object-backed retries.
+    // A failed read is a hold, and an alert failure is outside the catch so it cannot be hidden.
+    let otherRowBreak;
+    try { otherRowBreak = breakOnAnotherRow(rows(), result); } catch { otherRowBreak = true; }
+    if (otherRowBreak) {
+      seal(undefined);
+      if (sealDirty) { writeStatus(status); sealDirty = false; }
+      return holdLegacy();
     }
     // Sealed before any post (unreadable findings seal as unreadable), so a crash or a failed post leaves the hold in place.
     seal(sealable(result));

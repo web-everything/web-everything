@@ -1385,7 +1385,7 @@ export function priorRedTeamRow(records, pr, rev, repo) {
   return wholeRedTeamPass(headRedTeamRows(records, pr, rev, repo));
 }
 
-const headRedTeamRows = (records, pr, rev, repo) => seatRows(records)
+export const headRedTeamRows = (records, pr, rev, repo) => seatRows(records)
   .filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev);
 
 /** The completed row whose result may be published: none while another row of the head records a break with no ruling. */
@@ -2424,8 +2424,7 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
     status: { repo, pr, head }, statusDir: redTeamStatusDir(env),
     listComments: () => readCompleteComments({ pr, repo }),
     postComment: ({ repo: r, pr: p, body }) => gh(['pr', 'comment', String(p), `--repo=${r}`, '--body-file', '-'], body),
-    readSeatRow: key => resumableRedTeamRow(readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records,
-      key.pr, key.head, key.repo),
+    storePath: storePath ?? resolveScorecardStorePath(env),
   }));
   return {
     ...base,

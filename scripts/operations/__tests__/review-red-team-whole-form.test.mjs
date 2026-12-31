@@ -673,13 +673,13 @@ const broke = over => row({ findings: [broken], confirmedMissCount: 1, foldedVer
 const rowOf = finding => (finding.confirmedByRecheck === true
   ? row({ findings: [finding], confirmedMissCount: 1, foldedVerdict: 'changes' }) : row({ findings: [finding] }));
 const resumes = [['the normal way', {}], ['the recovery way', { redTeamMode: 'resume' }]];
-const publisher = readSeatRow => {
-  let current = { repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' };
+const publisher = (readSeatRow, result = 'ran') => {
+  let current = { repo: REPO, pr: PR, head: REV, status: 'finished', result };
   const posted = vi.fn();
   const run = () => publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
     withLock: (_path, fn) => fn(), readStatus: () => current, publishNeedsYou: () => {}, listComments: () => [],
     writeStatus: next => { current = next; }, postComment: posted, ...(readSeatRow ? { readSeatRow } : {}) });
-  return { run, posted };
+  return { run, posted, sealed: () => sealedFromStatus(current, REV) };
 };
 
 describe('resume asks the same check as the publisher', () => {
@@ -752,7 +752,11 @@ describe('a break on another row of the same head stops a clean row', () => {
     expect(world({ records: [row()] }).plan().mode).toBe('resume');
   });
 
-  it('the older publishing way posts nothing, reading the real store', () => {
+  it.each([
+    ['bare ran', 'ran'],
+    ['withheld object', { status: 'ran', comment: 'withheld', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] }],
+    ['error object', { status: 'ran', comment: 'error', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] }],
+  ])('the older publishing way posts nothing, reading the real store: %s', (_name, result) => {
     const root = mkdtempSync(join(tmpdir(), 'break-elsewhere-'));
     try {
       vi.stubEnv('CONVEYOR_STATE_ROOT', root);
@@ -761,13 +765,30 @@ describe('a break on another row of the same head stops a clean row', () => {
       expect(path.startsWith(root)).toBe(true);
       const write = records => writeFileSync(path, JSON.stringify({ records }));
       write([broke(), row()]);
-      const held = publisher();
+      const held = publisher(undefined, result);
       expect(held.run().status).not.toBe('posted');
       expect(held.posted).not.toHaveBeenCalled();
+      expect(redTeamHoldDecision({ comments: [{ ...trusted, body: clean() }], pr: PR, head: REV, sealed: held.sealed() }).held).toBe(true);
+      writeFileSync(path, 'unreadable store');
+      const unreadable = publisher(undefined, result);
+      expect(unreadable.run()).toEqual({ status: 'held' });
+      expect(unreadable.posted).not.toHaveBeenCalled();
       write([row()]);
-      const free = publisher();
+      const free = publisher(undefined, result);
       expect(free.run()).toEqual({ status: 'posted' });
     } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['withheld', 'error'])('a whole-head hold survives an alert failure for a %s object', comment => {
+    let current = { repo: REPO, pr: PR, head: REV, status: 'finished', sealedBreaks: [],
+      result: { status: 'ran', comment, foldedVerdict: 'accept', confirmedMissCount: 0, findings: [rendered] } };
+    const posted = vi.fn();
+    expect(() => publishStoredRedTeamResult({ status: current, statusDir: '/nowhere', withLock: (_path, fn) => fn(),
+      readStatus: () => current, writeStatus: next => { current = next; }, listComments: () => [], postComment: posted,
+      readHeadRows: () => [broke(), row()], publishNeedsYou: () => { throw Error('feed down'); } })).toThrow('feed down');
+    expect(current.sealedBreaks).toBe('unreadable');
+    expect(current.publishAttempts).toBeUndefined();
+    expect(posted).not.toHaveBeenCalled();
   });
 
   // The recovery way refuses every head with a ruled row, before and after.
