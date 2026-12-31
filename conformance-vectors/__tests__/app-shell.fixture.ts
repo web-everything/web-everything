@@ -62,6 +62,10 @@ export const samples = [
   'lets the header cover the focus when it stays again', 'lets the header cover the focus once a link was followed',
   'lets the header cover a link target when it stays again', 'lets the header cover a link target when it comes later',
   'lets the header cover a link target where the page has a padding',
+  'lets the header cover a link target when it stays again beside a padding of the page',
+  'lets the header cover a link target when it comes later beside a padding of the page',
+  'lets the header cover the focus when it stays again beside a padding of the page',
+  'lets the header cover the focus when it comes later beside a padding of the page',
   'lets the header cover the focus when it comes later', 'lets the header cover the focus where the page has a padding',
   'takes the last thing in sight for the focus',
   'does not measure when the window grows',
@@ -388,6 +392,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         || (targetUnder && scrolledAway && is('lets the header cover a link target when it stays again'))
         || (targetUnder && spec.partLater && is('lets the header cover a link target when it comes later'))
         || (targetUnder && spec.scrollPadding && is('lets the header cover a link target where the page has a padding'))
+        || (targetUnder && spec.scrollPadding && scrolledAway
+          && is('lets the header cover a link target when it stays again beside a padding of the page'))
+        || (targetUnder && spec.scrollPadding && spec.partLater
+          && is('lets the header cover a link target when it comes later beside a padding of the page'))
+        || (focusUnder && spec.scrollPadding && scrolledAway
+          && is('lets the header cover the focus when it stays again beside a padding of the page'))
+        || (focusUnder && spec.scrollPadding && spec.partLater
+          && is('lets the header cover the focus when it comes later beside a padding of the page'))
         || (followed && is('lets the header cover the focus once a link was followed'))
         || (focusUnder && spec.partLater && is('lets the header cover the focus when it comes later'))
         || (focusUnder && spec.scrollPadding && is('lets the header cover the focus where the page has a padding'))

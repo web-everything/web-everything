@@ -285,6 +285,29 @@ export const appShellSuite: ConformanceVectorSuite = {
     frame('a-link-target-is-not-under-a-header-that-comes-later', [render({}, { partLater: true }), addPart, press('to-part')], {
       underHeader: false, headerStays: true,
     }),
+    // The rest of the grid: each way the header comes to stay, with and without a lower padding of the page.
+    frame('a-link-target-is-not-under-a-header-that-stays-again-with-a-padding-of-the-page', [
+      render({ 'scroll-header': true }, { scrollPadding: '12px' }), read('headerStays'),
+      change({ 'scroll-header': null }), press('to-part'),
+    ], { readings: [{ headerStays: false }], underHeader: false, headerStays: true }),
+    frame('a-link-target-is-not-under-a-header-that-is-low-again-with-a-padding-of-the-page', [
+      render({}, { width: 320, height: 256, scrollPadding: '12px' }), add('controls'), read('headerStays'),
+      remove('controls'), press('to-part'),
+    ], { readings: [{ headerStays: false }], underHeader: false, headerStays: true }),
+    frame('a-link-target-is-not-under-a-header-that-comes-later-with-a-padding-of-the-page', [
+      render({}, { partLater: true, scrollPadding: '12px' }), addPart, press('to-part'),
+    ], { underHeader: false, headerStays: true }),
+    frame('the-focus-is-not-under-a-header-that-stays-again-with-a-padding-of-the-page', [
+      render({ 'scroll-header': true }, { scrollPadding: '12px' }), read('headerStays'),
+      change({ 'scroll-header': null }), scrollPage, focusOn('upper'),
+    ], { readings: [{ headerStays: false }], focused: 'upper', underHeader: false, headerStays: true }),
+    frame('the-focus-is-not-under-a-header-that-is-low-again', [
+      render({}, { width: 320, height: 256 }), add('controls'), read('headerStays'), remove('controls'),
+      scrollPage, focusOn('upper'),
+    ], { readings: [{ headerStays: false }], focused: 'upper', underHeader: false, headerStays: true }),
+    frame('the-focus-is-not-under-a-header-that-comes-later', [
+      render({}, { partLater: true }), addPart, scrollPage, focusOn('upper'),
+    ], { focused: 'upper', underHeader: false, headerStays: true }),
     frame('the-focus-after-a-link-is-not-under-the-header', [render(), press('to-part'), focusOn('upper')], {
       focused: 'upper', underHeader: false, headerStays: true,
     }),
