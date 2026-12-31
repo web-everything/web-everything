@@ -10867,6 +10867,36 @@
             },
             {
               "kind": "field",
+              "name": "min",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The attribute min. Setting it sends no event.",
+              "default": "0"
+            },
+            {
+              "kind": "field",
+              "name": "max",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The attribute max. Setting it sends no event.",
+              "default": "100"
+            },
+            {
+              "kind": "field",
+              "name": "step",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The attribute step. Setting it sends no event.",
+              "default": "1"
+            },
+            {
+              "kind": "field",
               "name": "valueText",
               "privacy": "public",
               "type": {

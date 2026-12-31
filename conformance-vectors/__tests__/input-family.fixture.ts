@@ -84,6 +84,7 @@ export const samples = [
   'tells nothing without words', 'shows nothing without words', 'keeps the words that were taken away',
   'shows the words though they are to be hidden', 'does not tell the words that are hidden from sight',
   'tells the words of the value before', 'keeps the words after a key', 'keeps the words after a pull',
+  'puts the old words back while the pull goes on, once the page has heard input',
   'keeps the words after the page sets the value', 'asks for the words after the page hears input',
   'does not ask again when the same function is set', 'does not take a plain text set anew',
   'gives the function the value as text', 'reads the words for the value as markup', 'announces the seen words',
@@ -156,6 +157,9 @@ export const samples = [
   'sends an invalid event at a check of a valid slider', 'moves the focus to a valid slider at reportValidity',
   // one branch of a rule alone: the other fields, elements, starts and reasons
   'shows what is missing at a check by the page though the field is not told wrong',
+  'shows what is missing at a check by the page to the eye only',
+  'tells what is missing at a check by the page to assistive technology only',
+  'takes a year before 100 for one of the nineteen hundreds',
   'knows no type but text and email', 'does not pass checkValidity on to a field',
   'does not pass reportValidity on to a field', 'only checks at reportValidity and tells the reader nothing',
   'tells the reader at checkValidity', 'takes no required on a time or date and time field',
@@ -244,13 +248,20 @@ const two = (n: number) => String(n).padStart(2, '0');
 const shapes: Record<string, RegExp> = {
   date: /^\d{4}-\d{2}-\d{2}$/, time: /^\d{2}:\d{2}$/, 'datetime-local': /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/,
 };
+/** Set for the one faulty sample that reads a year before 100 as `Date.UTC` does. */
+let earlyYearsMoved = false;
 /** The milliseconds of a day, a time or a moment; numbers that are too large run over into the next ones. */
 const instant = (type: string, text: string) => {
   const day = type === 'time' ? '1970-01-01' : text.slice(0, 10);
   const clock = type === 'date' ? '00:00' : type === 'time' ? text : text.slice(11);
   const [year, month, date] = day.split('-').map(Number) as [number, number, number];
   const [hour, minute] = clock.split(':').map(Number) as [number, number];
-  return Date.UTC(year, month - 1, date, hour, minute);
+  if (earlyYearsMoved) return Date.UTC(year, month - 1, date, hour, minute);
+  /* `Date.UTC` takes the years 0 to 99 for 1900 to 1999; these setters keep the year as given. */
+  const at = new Date(0);
+  at.setUTCFullYear(year, month - 1, date);
+  at.setUTCHours(hour, minute, 0, 0);
+  return at.getTime();
 };
 const spelled = (type: string, at: number) => {
   const iso = new Date(at).toISOString();
@@ -412,7 +423,11 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   const heard: { value: unknown; told: string; shown: string }[] = [];
   const send = (name: string) => {
     events.push(name);
-    if (isSlider && name === 'input') heard.push({ value: value(), told: told(), shown: shownValue() });
+    if (isSlider && name === 'input') {
+      hearing = true;
+      heard.push({ value: value(), told: told(), shown: shownValue() });
+      hearing = false;
+    }
     if (name === 'input') listener();
   };
   const formChecks: boolean[] = [];
@@ -548,7 +563,9 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   let said: string | null = null;
   /* `held`: the limits the input keeps while the pull goes on. */
   type Limits = { min: string | null; max: string | null };
-  let pull: { from: number; held?: Limits } | null = null;
+  let pull: { from: number; held?: Limits; words: string } | null = null;
+  /* Whether the page's listener for `input` is running. */
+  let hearing = false;
   let stuck: Limits | undefined;
   let wordWarnings = 0;
   const limitsNow = (): Limits => ({ min: attr('min') ?? null, max: attr('max') ?? null });
@@ -601,6 +618,9 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     return asMarkup ? unmarked(out) : out;
   };
   function told(): string {
+    if (pull && !hearing && is('puts the old words back while the pull goes on, once the page has heard input')) {
+      return pull.words;
+    }
     if (is('tells the number though the page gives words')) return String(current);
     if (said === null) return is('tells nothing without words') ? '' : String(current);
     if (has('value-hidden') && is('does not tell the words that are hidden from sight')) return String(current);
@@ -686,7 +706,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       readerMoves(next, 'key');
       changeSent();
     } else if (step.do === 'take') {
-      if (!stopped) pull = { from: current, held: limitsNow() };
+      if (!stopped) pull = { from: current, held: limitsNow(), words: told() };
     } else if (step.do === 'secondFinger') {
       if (pull && is('lets a held back limit in when a second finger lifts')) pull.held = undefined;
       if (is('ends the pull at a second finger')) pull = null;
@@ -1077,17 +1097,19 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   const shownError = () => plain('error', errorWords());
   const words = (list: (string | undefined)[]) => list.filter((w): w is string => w !== undefined);
   /** Words that a faulty part shows after a check by the page, without calling the field wrong. */
-  const checkWords = () => (!isSelect && formChecks.length && has('required') && empty()
-    && is('shows what is missing at a check by the page though the field is not told wrong')
+  const checkWords = (to: 'eye' | 'told') => (!isSelect && formChecks.length && has('required') && empty()
+    && (is('shows what is missing at a check by the page though the field is not told wrong')
+      || is(to === 'eye' ? 'shows what is missing at a check by the page to the eye only'
+        : 'tells what is missing at a check by the page to assistive technology only'))
     ? 'A value is missing' : undefined);
   const seenWords = () => words([
-    labelSeen() ? label() : undefined, helpWords(), shownError(), stale, checkWords(),
+    labelSeen() ? label() : undefined, helpWords(), shownError(), stale, checkWords('eye'),
     is('does not show the unit') ? undefined : attr('unit'),
     requirable() && !is('shows no sign of required') ? 'required' : undefined,
   ]);
   const description = () => words([
     helpWords(), has('help') && is('does not describe the field with the error') ? undefined : shownError(), stale,
-    checkWords(), is('does not tell the unit') ? undefined : attr('unit'),
+    checkWords('told'), is('does not tell the unit') ? undefined : attr('unit'),
   ]);
   const name = () => {
     if (!has('label-hidden') && !has('placeholder') && is('gives the field no name')) return '';
@@ -1360,10 +1382,10 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   const expected = vector.expect as Record<string, unknown>;
   const asked = (k: string) => (expected[k] ?? []) as string[];
   const within = (list: string[], entry: string) => list.some((w) => w.includes(entry));
-  /** Words of the field's own, seen under it and in its description. */
-  const wordsOfItsOwn = () => {
-    const words = attr('error') === undefined ? shownError() ?? checkWords() : undefined;
-    return words !== undefined && words !== '' && seenWords().includes(words) && description().includes(words);
+  /** Whether there are words of the field's own among those seen under it, or in its description. */
+  const hasOwnWords = (to: 'eye' | 'told') => {
+    const words = attr('error') === undefined ? shownError() ?? checkWords(to) : undefined;
+    return words !== undefined && words !== '' && (to === 'eye' ? seenWords() : description()).includes(words);
   };
 
   const sent = (): Record<string, string> => {
@@ -1463,7 +1485,9 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     invalidEvents,
     sent: sent(),
     touched: touched(),
-    wordsOfItsOwn: wordsOfItsOwn(),
+    wordsOfItsOwn: hasOwnWords('eye') && hasOwnWords('told'),
+    ownWordsSeen: hasOwnWords('eye'),
+    ownWordsTold: hasOwnWords('told'),
     inputType: inputType(),
     valid: (validInput() && !sliderRefused()) || is('says an invalid input is valid'),
     checkPasses: validInput() || is('says that the check passes'),
@@ -1736,6 +1760,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
 }
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  earlyYearsMoved = fault === 'takes a year before 100 for one of the nineteen hundreds';
   const steps = vector.steps as unknown as Step[];
   const is = (sample: Sample) => fault === sample;
   const first = steps[0];

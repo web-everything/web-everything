@@ -185,7 +185,7 @@ in the expected order, the entries for which the key holds.
 | `events` | the `input` and `change` events that reached the page, in order, from the start of the case, each one listed, also when the same name comes twice; typing gives one `input` for each key |
 | `typed` | the text in the input; for a date or time input, the input's own value, which is empty unless it shows a whole day or time; a time in the short way, as for `value` |
 | `caret` | how many characters stand before the cursor |
-| `onInput` | the settings that the case's steps give and the field does not know, as they stand on the input; one that is not on it is left out |
+| `onInput` | the settings that the case's steps give and the field does not know, as they stand on the input; on a text area also `placeholder`, which the field knows and the input has as it was given; one that is not on it is left out |
 | `copied` | what the reader got by copying |
 | `focusSeen` | whether the focus is seen on the input that has it |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
@@ -226,6 +226,8 @@ in the expected order, the entries for which the key holds.
 | `formChecks` | for each `checkForm` step in order, whether the form's check passed |
 | `touched` | the values of the choices that were touched in what the control's list offers since the last `mark`, sorted, each once: a choice that was taken out, put in, written again, or changed in its words or in whether it is off. The driver keeps hold of what draws the choices and watches it for changes (web: the identity of each option and a mutation observer on the control); it does not ask the field. A choice that was taken out and put back counts |
 | `wordsOfItsOwn` | whether there are words that are seen under the input and are also in its accessible description, and that are none of the words the page gave (label, help, error, placeholder, choices) and not the sign of required. Which words, and in which language, is not asked here |
+| `ownWordsSeen` | whether words that are seen under the input are none of the words the page gave (the same list) and not the sign of required. Asked of what is seen alone, whatever the accessible description holds |
+| `ownWordsTold` | whether the input's accessible description holds words that are none of the words the page gave (the same list) and not the sign of required. Asked of the description alone, whatever is seen. The unit of a number field is a word the page gave |
 
 Inside `readings`: a key of the table as said there; `badInput` is what the validity that the field passes on says of
 an entry that is no number, or no whole day or time; `atEnd` is which of `less` and `more` say that they can do
@@ -1037,7 +1039,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | tells the number though the page gives words | `slider-words-after-a-pull` | `readings` `told` |
 | tells the number though the page gives words | `slider-words-after-a-set` | `readings` `told` |
 | tells the number though the page gives words | `slider-words-heard-with-a-key` | `heard` |
-| tells the number though the page gives words | `slider-words-heard-during-a-pull` | `heard` |
+| tells the number though the page gives words | `slider-words-heard-during-a-pull` | `heard` `readings` |
 | tells the number though the page gives words | `slider-same-function-asked-anew` | `readings` `told` |
 | tells the number though the page gives words | `slider-another-plain-text` | `readings` `told` |
 | tells the number though the page gives words | `slider-function-gets-a-number` | `readings` `told` |
@@ -1071,13 +1073,13 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | tells the words of the value before | `slider-words-after-a-pull` | `told` `shownValue` |
 | tells the words of the value before | `slider-words-after-a-set` | `told` `shownValue` |
 | tells the words of the value before | `slider-words-heard-with-a-key` | `heard` |
-| tells the words of the value before | `slider-words-heard-during-a-pull` | `heard` |
+| tells the words of the value before | `slider-words-heard-during-a-pull` | `heard` `readings` |
 | tells the words of the value before | `slider-function-gets-a-number` | `told` `shownValue` |
 | tells the words of the value before | `slider-seen-words-are-not-announced` | `shownValue` |
 | keeps the words after a key | `slider-words-after-a-key` | `told` `shownValue` |
 | keeps the words after a key | `slider-words-heard-with-a-key` | `heard` |
 | keeps the words after a pull | `slider-words-after-a-pull` | `told` `shownValue` |
-| keeps the words after a pull | `slider-words-heard-during-a-pull` | `heard` |
+| keeps the words after a pull | `slider-words-heard-during-a-pull` | `heard` `readings` |
 | keeps the words after the page sets the value | `slider-words-after-a-set` | `told` `shownValue` |
 | keeps the words after the page sets the value | `slider-function-gets-a-number` | `told` `shownValue` |
 | keeps the words after the page sets the value | `slider-seen-words-are-not-announced` | `shownValue` |
@@ -1093,7 +1095,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | gives the function the value as text | `slider-words-after-a-pull` | `readings` `told` `shownValue` |
 | gives the function the value as text | `slider-words-after-a-set` | `readings` `told` `shownValue` |
 | gives the function the value as text | `slider-words-heard-with-a-key` | `heard` |
-| gives the function the value as text | `slider-words-heard-during-a-pull` | `heard` |
+| gives the function the value as text | `slider-words-heard-during-a-pull` | `heard` `readings` |
 | gives the function the value as text | `slider-same-function-asked-anew` | `readings` `told` `shownValue` |
 | gives the function the value as text | `slider-function-gets-a-number` | `readings` `told` `shownValue` |
 | gives the function the value as text | `slider-words-with-markup-stay-words` | `told` `shownValue` |
@@ -1950,9 +1952,9 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | keeps holding a limit after the reader lets go | `slider-min-rises-during-a-pull` | `limits` |
 | takes a check by the page for a try to send | `date-check-by-the-page-shows-nothing` | `invalid` |
 | takes a check by the page for a try to send | `area-check-by-the-page-shows-nothing` | `invalid` |
-| shows what is missing at a check by the page though the field is not told wrong | `check-by-the-page-shows-nothing` | `wordsOfItsOwn` |
-| shows what is missing at a check by the page though the field is not told wrong | `date-check-by-the-page-shows-nothing` | `wordsOfItsOwn` |
-| shows what is missing at a check by the page though the field is not told wrong | `area-check-by-the-page-shows-nothing` | `wordsOfItsOwn` |
+| shows what is missing at a check by the page though the field is not told wrong | `check-by-the-page-shows-nothing` | `ownWordsSeen` `ownWordsTold` |
+| shows what is missing at a check by the page though the field is not told wrong | `date-check-by-the-page-shows-nothing` | `ownWordsSeen` `ownWordsTold` |
+| shows what is missing at a check by the page though the field is not told wrong | `area-check-by-the-page-shows-nothing` | `ownWordsSeen` `ownWordsTold` |
 | knows no type but text and email | `known-types-are-kept` | `readings` `inputType` |
 | does not pass checkValidity on to a field | `text-field-reports-its-check` | `answers` |
 | does not pass checkValidity on to a field | `number-field-reports-its-check` | `answers` |
@@ -2003,6 +2005,18 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | draws the thumb away from the value | `slider-with-decimals-reaches-its-end` | `thumbAt` |
 | reads the value of a slider as text | `slider-with-decimals-reaches-its-end` | `value` |
 | loses the last step of a slider with decimals | `slider-with-decimals-reaches-its-end` | `value` `thumbAt` `sent` |
+| says an invalid input is valid | `date-before-min-in-a-year-before-100` | `valid` |
+| says that the check passes | `date-before-min-in-a-year-before-100` | `checkPasses` |
+| raises a small number to min | `date-before-min-in-a-year-before-100` | `value` `typed` `invalid` `valid` `checkPasses` |
+| reads a day as it is written on the screen | `date-before-min-in-a-year-before-100` | `value` |
+| shows what is missing at a check by the page to the eye only | `check-by-the-page-shows-nothing` | `ownWordsSeen` |
+| shows what is missing at a check by the page to the eye only | `date-check-by-the-page-shows-nothing` | `ownWordsSeen` |
+| shows what is missing at a check by the page to the eye only | `area-check-by-the-page-shows-nothing` | `ownWordsSeen` |
+| tells what is missing at a check by the page to assistive technology only | `check-by-the-page-shows-nothing` | `ownWordsTold` |
+| tells what is missing at a check by the page to assistive technology only | `date-check-by-the-page-shows-nothing` | `ownWordsTold` |
+| tells what is missing at a check by the page to assistive technology only | `area-check-by-the-page-shows-nothing` | `ownWordsTold` |
+| takes a year before 100 for one of the nineteen hundreds | `date-before-min-in-a-year-before-100` | `invalid` |
+| puts the old words back while the pull goes on, once the page has heard input | `slider-words-heard-during-a-pull` | `readings` |
 
 ## Running them against an implementation
 
@@ -2032,7 +2046,7 @@ need a real browser; elsewhere report those cases as not run.
 | DT-1 | `date-label-seen-and-pressed` `time-label-seen-and-pressed` `datetime-label-seen-and-pressed` `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-type-from-the-page` `time-type-from-the-page` `datetime-type-from-the-page` `date-help-and-error-told` `date-error-comes-while-in-field` `date-error-taken-away` `date-required-not-wrong-at-start` `date-disabled-later` `date-read-only-later` `date-words-change-while-in-field` `date-label-missing` `date-aria-label-names` `date-label-hidden` `date-other-attributes-reach-the-input` `time-required-not-wrong-at-start` `datetime-required-not-wrong-at-start` `time-disabled-later` `datetime-disabled-later` `time-read-only-later` `datetime-read-only-later` `time-label-hidden` `datetime-label-hidden` `time-label-missing` `datetime-label-missing` | autofill, undo and copying; an error that comes or is taken away, and other attributes, on the time and the date and time field: help and error are graded there by the markup cases |
 | DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` `date-half-entered-not-left` `date-limit-comes-while-half-entered` `time-half-entered` `datetime-half-entered` `date-half-entered-is-not-valid` `date-impossible-day-as-attribute` `date-impossible-month-as-property` `time-impossible-hour-as-attribute` `time-impossible-minute-as-property` `datetime-impossible-day-as-attribute` `datetime-impossible-hour-as-property` `date-min-comes-while-half-entered` `time-step-comes-while-half-entered` `date-limit-let-in-when-emptied` | what the warning says; which events a half entry sends, and what a form sends then: the platform's own |
 | DT-3 | `date-east-of-utc` `date-west-of-utc` `datetime-east-of-utc` `datetime-hour-the-clocks-leave-out` | that a page which means a moment says so in `help`: the page's duty |
-| DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` `date-typed-past-max-not-left` `date-typed-past-max-and-left` `date-picked-past-max` `date-limit-in-thai` `time-steps-from-a-min-with-minutes` `time-before-a-min-with-minutes` `time-on-steps-and-past-max` `date-between-two-steps` `datetime-between-two-steps` `date-impossible-min` `date-impossible-max` `time-impossible-min` `time-impossible-max` `datetime-impossible-max` `time-typed-past-max-not-left` | whether words that stand from before go or stay while the reader types anew; where the steps of a date or a time start without `min`; whether the developer is warned about a limit that no day or time is (DT-4 would need to say so); a span of times within one day |
+| DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-before-min-in-a-year-before-100` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` `date-typed-past-max-not-left` `date-typed-past-max-and-left` `date-picked-past-max` `date-limit-in-thai` `time-steps-from-a-min-with-minutes` `time-before-a-min-with-minutes` `time-on-steps-and-past-max` `date-between-two-steps` `datetime-between-two-steps` `date-impossible-min` `date-impossible-max` `time-impossible-min` `time-impossible-max` `datetime-impossible-max` `time-typed-past-max-not-left` | whether words that stand from before go or stay while the reader types anew; where the steps of a date or a time start without `min`; whether the developer is warned about a limit that no day or time is (DT-4 would need to say so); a span of times within one day |
 | DT-5 | `span-two-named-fields` `span-no-limit-of-its-own` `span-from-later-than-to` `span-one-limit-set` `span-limit-comes-while-from-is-half-entered` |  |
 | DT-6 | `date-markup-stays-words` `time-markup-stays-words` `datetime-markup-stays-words` | a placeholder on a date or time field, which the platform does not show; the platform's calendar button, which a driver cannot read the same way in every browser; the size of the letters and PP-3 to PP-5: a person looks |
 | SE-1 | `select-label-seen-and-pressed` `select-chosen-and-sent` `select-help-and-error-told` `select-error-comes-and-goes` `select-required-not-wrong-at-start` `select-required-wrong-after-leaving` `select-required-filled-in` `select-required-words-in-german` `select-disabled-later` `select-label-missing` `select-other-attributes-reach-the-control` `select-read-only-warns` `select-words-change-while-in-field` `select-required-words-there-in-german` `select-label-help-and-error-markup-stays-words` `select-label-hidden` | which words stand for a missing choice in a language other than English, beyond that there are words and they are not the English ones; autofill and undo |
