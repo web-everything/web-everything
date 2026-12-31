@@ -58,7 +58,7 @@ short zone name that stands for one offset counts). A number has the digits that
 | `text` | the expected texts that the visible text of the part contains |
 | `noText` | the expected texts that it does not contain |
 | `noElement` | the expected element names of which the part has no element made from a host text, in the page or inside a drawing (SVG) |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; what assistive technology is told, as a name, a description or an announcement, counts as words |
 | `whyNot` | the `data-missing` word of each value that a row speaks of without giving it, in record and value order: `hidden`, `unknown`, `none` or `unreadable` |
 | `absenceTexts` | per row, the words of the page (`text` of an entry) that it shows, in value order |
 | `covered` | per row, `[used, of]` of the partial count, or `null` |
@@ -85,6 +85,7 @@ short zone name that stands for one offset counts). A number has the digits that
 | `differSaid` | where visible words say that two things differ although they read the same: the record of a row, `mark` for the mark and an end, `ends` for the two ends; rows first, each once; an empty list when nothing of the kind is said |
 | `clock` | the moment that the page's own clock gives after the last step, written as in the step |
 | `toneSaid` | per row, the tone that words in the row give (the tone word, or the implementation's wording for it), or `null` |
+| `looksToned` | per row, whether what a sighted reader gets of the row differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
 | `toneSeen` | whether each mark with a tone shows a sighted reader a shape or a word for it, and two different tones do not share one |
 | `tonesMarked` | per row, the `data-tone` of its mark and of the row, `null` where there is none |
 | `sideways` | whether the part, or the page because of it, scrolls sideways |
@@ -641,6 +642,14 @@ pass every case for which it has no line.
 | says of every mark it is not drawn | `mark/a-number` | `saysMarkNotDrawn` |
 | says a mark is not drawn only with both ends given | `mark/no-row-to-draw-and-no-end-given` | `saysMarkNotDrawn` |
 | draws no point for a range outside the scale | `scale/a-range-wholly-outside-and-one-at-the-ends` | `points` |
+| keeps a hidden value in a tooltip | `tones/only-a-hidden-name-takes-the-tone` | `nowhere` |
+| reads only one spelling of hidden | `tones/only-a-hidden-name-takes-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| says no tone | `tones/only-a-hidden-name-takes-the-tone` | `toneSaid` |
+| draws only after a change | `tones/only-a-hidden-name-takes-the-tone` | `toneSaid` `tonesMarked` `looksToned` |
+| keeps the tone of a row with a hidden name | `tones/only-a-hidden-name-takes-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| draws the shape of the tone of a row with a hidden name | `tones/only-a-hidden-name-takes-the-tone` | `looksToned` |
+| keeps the tone of a hidden name in a tooltip | `tones/only-a-hidden-name-takes-the-tone` | `nowhere` |
+| drops the tone of a row with a missing name | `tones/only-a-hidden-name-takes-the-tone` | `toneSaid` `tonesMarked` `looksToned` |
 
 ## Not graded
 
@@ -684,6 +693,7 @@ pass every case for which it has no line.
 | RA-6 | no row to draw: said, and said to be not drawn | `mark/no-row-to-draw-between-given-ends` `mark/no-row-to-draw-and-no-end-given` `mark/a-number` |
 | RA-7 | tones | `tones/a-tone-is-said-and-seen` `tones/an-unknown-tone-word-adds-nothing` |
 | RA-7 | a hidden value, or a hidden row, leaves no tone; a missing or unreadable value keeps it | `tones/a-hidden-row-has-no-tone` `tones/a-row-hidden-value-by-value-has-no-tone-and-no-link` `tones/a-row-with-a-hidden-value-has-no-tone` `tones/a-row-with-a-missing-or-unreadable-value-keeps-its-tone` |
+| RA-7 | a hidden name leaves no tone (RV-2); a name missing for another reason keeps it | `tones/only-a-hidden-name-takes-the-tone` |
 | RA-8 | a box 320 CSS pixels wide | `narrow/whole-words-over-the-band` |
 | RA-9 | the name carries the link; refused, hidden, no name, a hidden row | `links/the-name-carries-the-link` `links/a-refused-link-keeps-its-name-and-says-so` `links/a-hidden-name-has-no-link` `links/a-row-without-a-name-has-no-link` `links/a-hidden-row-has-no-link` |
 | RS-1, RS-2, RV-13 | the names for styling and the places | `names/what-is-drawn-carries-its-name` |

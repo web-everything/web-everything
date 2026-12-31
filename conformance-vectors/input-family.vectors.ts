@@ -228,6 +228,24 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       text(), focus, type('ada@'), { do: 'caret', at: 2 },
       change({ label: 'Email address' }), change({ error }), change({ help }),
     ], { typed: 'ada@', caret: 2, focused: 'field' }),
+    // IN-7: settings that are not words, and the two exceptions, change while the reader types.
+    field('settings-change-while-typing', [
+      text(), focus, type('ada@'), { do: 'caret', at: 2 }, read('requiredTold', 'labelSeen'),
+      change({ required: true }), change({ 'label-hidden': true }),
+    ], {
+      readings: [{ requiredTold: false, labelSeen: true }], typed: 'ada@', caret: 2, focused: 'field',
+      requiredTold: true, labelSeen: false,
+    }),
+    field('number-settings-change-while-typing', [
+      number(), focus, type('12'), change({ min: '1', max: '50', step: '2' }),
+    ], { typed: '12', focused: 'field', limits: [{ min: '1', max: '50' }] }),
+    field('switched-off-and-on-while-typing', [
+      text(), focus, type('ada@'), { do: 'caret', at: 2 }, change({ disabled: true }), read('sent'),
+      change({ disabled: null }),
+    ], { readings: [{ sent: {} }], typed: 'ada@', caret: 2, sent: { email: 'ada@' } }),
+    field('type-changes-while-typing', [
+      text(), focus, type('ada'), { do: 'caret', at: 1 }, change({ type: 'search' }),
+    ], { inputType: 'search', typed: 'ada', caret: 1, focused: 'field' }),
     field('other-attributes-reach-the-input', [
       text({ maxlength: '40', autocomplete: 'email', inputmode: 'email', 'data-row': '1' }),
       change({ maxlength: '60' }),
@@ -269,6 +287,10 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('decimals-of-the-step', [
       number({ min: '0', step: '0.1', value: '0' }), press('more'), press('more'), press('more'),
     ], { value: 0.3, typed: '0.3' }),
+    // The language writes such a step as 1e-7. It is a step all the same.
+    field('a-very-small-step', [
+      number({ min: '0', step: '0.0000001', value: '0' }), press('more'), press('more'), press('more'),
+    ], { value: 3e-7 }),
     field('stops-at-the-ends', [
       number({ min: '0', max: '2', value: '1' }), press('more'), press('more'), read('value', 'atEnd'),
       press('less'), press('less'), press('less'), read('value', 'atEnd'),
@@ -1116,8 +1138,10 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       readings: [{ told: '30 percent' }], value: 70, told: '70 percent', shownValue: '70 percent',
     }),
     field('slider-words-heard-with-a-key', [worded(), focus, key('ArrowRight')], { heard: [heard(31)] }),
-    field('slider-words-heard-during-a-pull', [worded(), focus, take, move(40), read('told'), move(50), letGo], {
-      heard: [heard(40), heard(50)], readings: [{ told: '40 percent' }],
+    field('slider-words-heard-during-a-pull', [
+      worded(), focus, take, move(40), read('told'), move(50), read('told'), letGo,
+    ], {
+      heard: [heard(40), heard(50)], readings: [{ told: '40 percent' }, { told: '50 percent' }],
     }),
     field('slider-same-function-asked-anew', [
       worded({}, { made: { before: '', add: 0, after: ' percent', noted: true } }), read('told'),

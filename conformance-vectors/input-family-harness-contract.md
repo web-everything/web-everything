@@ -2017,6 +2017,31 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | tells what is missing at a check by the page to assistive technology only | `area-check-by-the-page-shows-nothing` | `ownWordsTold` |
 | takes a year before 100 for one of the nineteen hundreds | `date-before-min-in-a-year-before-100` | `invalid` |
 | puts the old words back while the pull goes on, once the page has heard input | `slider-words-heard-during-a-pull` | `readings` |
+| sends the value under another name | `switched-off-and-on-while-typing` | `sent` |
+| reads every type as text | `type-changes-while-typing` | `inputType` |
+| hides every label | `settings-change-while-typing` | `readings` |
+| shows a label that is to be hidden | `settings-change-while-typing` | `labelSeen` |
+| does not tell that it is required | `settings-change-while-typing` | `requiredTold` |
+| builds the input anew when words change | `settings-change-while-typing` | `typed` `caret` |
+| builds the input anew when words change | `number-settings-change-while-typing` | `typed` |
+| builds the input anew when words change | `switched-off-and-on-while-typing` | `typed` `caret` `sent` |
+| builds the input anew when words change | `type-changes-while-typing` | `typed` `caret` |
+| moves the cursor to the end when words change | `settings-change-while-typing` | `caret` |
+| moves the cursor to the end when words change | `switched-off-and-on-while-typing` | `caret` |
+| moves the cursor to the end when words change | `type-changes-while-typing` | `caret` |
+| sends a disabled field | `switched-off-and-on-while-typing` | `readings` |
+| does not take a limit that the page changes | `number-settings-change-while-typing` | `limits` |
+| knows no type but text and email | `type-changes-while-typing` | `inputType` |
+| tells the new value only when it is let go | `slider-words-heard-during-a-pull` | `heard` `readings` |
+| moves the cursor to the end when the field becomes required | `settings-change-while-typing` | `caret` |
+| writes the number anew when a limit changes | `number-settings-change-while-typing` | `typed` |
+| loses what is typed when it is switched off | `switched-off-and-on-while-typing` | `typed` `caret` `sent` |
+| loses what is typed when it is switched off | `date-disabled-later` | `value` |
+| loses what is typed when it is switched off | `area-disabled-later` | `typed` |
+| loses what is typed when it is switched off | `time-disabled-later` | `value` |
+| loses what is typed when it is switched off | `datetime-disabled-later` | `value` |
+| moves the cursor to the end when the type changes | `type-changes-while-typing` | `caret` |
+| takes a step below a millionth for none | `a-very-small-step` | `value` |
 
 ## Running them against an implementation
 
@@ -2035,11 +2060,11 @@ need a real browser; elsewhere report those cases as not run.
 | IN-4 | `help-and-error-told` `error-comes-while-in-field` `error-taken-away` | that the words are not told apart by colour alone: a person looks; an error that comes while the reader is elsewhere |
 | IN-5 | `required-not-wrong-at-start` `check-by-the-page-shows-nothing` `select-check-by-the-page-shows-nothing` `date-check-by-the-page-shows-nothing` `area-check-by-the-page-shows-nothing` | what holds after the reader has left the field or tried to send |
 | IN-6 | `value-set-by-the-page` `typing-sends-events` `value-set-back-by-a-listener-of-the-page` | `input` events for text that is pasted or filled in by the browser |
-| IN-7 | `words-change-while-typing` `other-attributes-reach-the-input` `other-attributes-come-change-and-go` `number-other-attributes-come-change-and-go` `area-other-attributes-come-change-and-go` | a change of `type`, `required`, `disabled` or the number settings while typing |
+| IN-7 | `words-change-while-typing` `other-attributes-reach-the-input` `other-attributes-come-change-and-go` `number-other-attributes-come-change-and-go` `area-other-attributes-come-change-and-go` `settings-change-while-typing` `number-settings-change-while-typing` `switched-off-and-on-while-typing` `type-changes-while-typing` | where the focus is after `disabled` comes and goes; the cursor place in a number field, which the platform does not tell; a `type` in whose input the platform keeps no cursor place (`email`); these changes on the date, time and select fields and the large text box |
 | IN-8 | `read-only-sent-and-copied` `disabled-not-sent` | |
 | IN-9 | `empty-and-no-number` | an empty required number field |
 | IN-10 | `number-too-large` `number-too-small` `number-between-two-steps` `page-error-wins` | the wording of what is allowed, beyond naming the limit or the step; when the words appear |
-| IN-11 | `less-and-more` `decimals-of-the-step` `stops-at-the-ends` `arrow-keys-step` `no-steps` `steps-start-at-the-value-attribute` `min-starts-the-steps-before-the-value` `less-goes-to-the-step-below` `steps-start-at-0-without-min-and-value` | a press on an empty field; a `max` that is not on a step; the arrow keys with `no-steps`; how an end is told |
+| IN-11 | `less-and-more` `decimals-of-the-step` `stops-at-the-ends` `arrow-keys-step` `no-steps` `steps-start-at-the-value-attribute` `min-starts-the-steps-before-the-value` `less-goes-to-the-step-below` `steps-start-at-0-without-min-and-value` `a-very-small-step` | a press on an empty field; a `max` that is not on a step; the arrow keys with `no-steps`; how an end is told |
 | IN-12 | `scrolling-changes-nothing` | |
 | IN-13 | `unit-beside-the-number` | where beside the number the unit stands |
 | The focus is seen | `focus-is-seen` | how strong the mark is: a person looks |

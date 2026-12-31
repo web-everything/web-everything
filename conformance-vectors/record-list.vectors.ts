@@ -47,7 +47,10 @@ const withElements = (
   attributes: Record<string, string>,
   elements: ReturnType<typeof el>[],
   expect: Record<string, unknown>,
-  after: { do: string; element?: string; words?: string; attributes?: Record<string, string>; properties?: Record<string, unknown> }[] = [],
+  after: {
+    do: string; element?: string; words?: string; href?: string; of?: string[];
+    attributes?: Record<string, string>; properties?: Record<string, unknown>;
+  }[] = [],
   properties: Record<string, unknown> = {},
   width = 800,
 ) => {
@@ -461,6 +464,16 @@ const currentVectors = [
   }, [layOver('heading', 1)], 'short'),
 ];
 
+/** A record list whose rows are given a tone, and what each row then shows and tells of it (RV-2, RL-4). */
+const toned = (id: string, rows: Record<string, unknown>[], expect: Record<string, unknown>) => ({
+  id: `record-list/row/${id}`,
+  contract,
+  steps: [{ do: 'render-rows', width: 800, rows }],
+  expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect).map((key) => [key, 'deep-equal' as const])) },
+  observeVia: Object.keys(expect),
+});
+const hiddenTitle = { absence: { reason: 'hidden' } };
+
 export const recordListSuite: ConformanceVectorSuite = {
   standard: 'record-list',
   contract,
@@ -666,6 +679,12 @@ export const recordListSuite: ConformanceVectorSuite = {
       el('t', 'title', 'link', { words: title, href: '/own/7' }),
     ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true },
     [{ do: 'set', attributes: { 'link-refused': '' }, properties: {} }]),
+    // The refusal stands already; the link comes into the page's element after the row is drawn (RV-18).
+    withElements('an-element-that-gets-a-link-later-is-kept-out', { title: texts.title, 'link-refused': '' }, [
+      el('t', 'title', 'badge', { words: title }),
+    ], {
+      readings: [{ elementsShown: ['t'] }], elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true,
+    }, [{ do: 'read', of: ['elementsShown'] }, { do: 'add-link', element: 't', href: '/own/7' }]),
     withElements('an-element-that-holds-a-link-is-kept-out-too', { title: texts.title }, [
       el('t', 'title', 'holder', { words: title, href: '/own/7' }),
     ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true }, [], { link: false }),
@@ -700,5 +719,21 @@ export const recordListSuite: ConformanceVectorSuite = {
     holding('texts-emptied-later', 'items', [2, 0], nothingThere),
     ...tileVectors,
     ...currentVectors,
+
+    toned('only-a-hidden-title-takes-the-row-tone', [
+      { attributes: { title: 'Zed clinic', tone: 'error', note: 'Note text', end: '3 days' }, properties: hiddenTitle },
+      { attributes: { tone: 'warning' }, properties: { absence: { reason: 'unknown' } } },
+      { attributes: { title: 'Nightly build', tone: 'success' }, properties: {} },
+    ], {
+      tonesMarked: [null, 'warning', 'success'], toneSaid: [null, 'warning', 'success'],
+      looksToned: [false, true, true], nowhere: ['error', 'Zed clinic'],
+    }),
+    toned('a-tone-of-state-words-stays-beside-a-hidden-title', [
+      { attributes: { title: 'Zed clinic', tone: 'error', state: 'Failed' }, properties: hiddenTitle },
+      { attributes: { title: 'Yew ward', tone: 'warning' }, properties: hiddenTitle, elements: [el('s', 'state', 'badge', { words: 'Late' })] },
+      { attributes: { title: 'Cover', tone: 'info' }, properties: hiddenTitle },
+    ], {
+      tonesMarked: ['error', 'warning', null], looksToned: [true, true, false], nowhere: ['info', 'Zed clinic'],
+    }),
   ],
 };

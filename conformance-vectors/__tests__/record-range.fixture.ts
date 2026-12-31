@@ -52,6 +52,10 @@ export const samples = [
   'says nothing of a mark with no row to draw', 'drops a mark with no row to draw', 'says of every mark it is not drawn',
   'says a mark is not drawn only with both ends given',
   'draws no point for a range outside the scale',
+  'keeps the tone of a row with a hidden name',
+  'draws the shape of the tone of a row with a hidden name',
+  'keeps the tone of a hidden name in a tooltip',
+  'drops the tone of a row with a missing name',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -405,6 +409,9 @@ function view(attrs: Attrs, p: Props, ctx: Context, fault: Sample | undefined, e
     const keeps = row.hidden ? is('keeps the tone of a hidden row')
       : is('keeps the tone of a row with a hidden value') || (is('looks only at the ends to drop a tone') && !endHidden);
     if ((row.hidden || row.anyHidden) && !keeps) return null;
+    // A hidden name takes the tone with it (RV-2); a name missing for another reason leaves it.
+    if (row.nameHidden && !is('keeps the tone of a row with a hidden name')) return null;
+    if (row.name === null && !row.nameHidden && is('drops the tone of a row with a missing name')) return null;
     if (!row.anyHidden && row.values.some((v) => (v.why === 'none' && is('drops the tone of a row with a missing value'))
       || (v.why === 'unreadable' && is('drops the tone of a row with an unreadable value')))) return null;
     const given = p.tones?.[row.i];
@@ -456,6 +463,7 @@ function view(attrs: Attrs, p: Props, ctx: Context, fault: Sample | undefined, e
     ...(is('keeps a hidden value in a tooltip') ? hiddenNumbers : []),
     ...(is('keeps a hidden value in a tooltip') ? rows.flatMap((row) => (row.nameHidden ? [String(p.labels?.[row.i])] : [])) : []),
     ...(is('shows a key') ? p.keys ?? [] : []),
+    ...(is('keeps the tone of a hidden name in a tooltip') ? rows.flatMap((row) => (row.nameHidden ? [p.tones?.[row.i] ?? ''] : [])) : []),
   ].join('\n');
   const want = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const absent = rows.filter((row) => speaks(row).some((v) => v.why));
@@ -526,6 +534,8 @@ function view(attrs: Attrs, p: Props, ctx: Context, fault: Sample | undefined, e
     middleByShape: !is('draws the middle in the shape of the band'),
     toneSaid: tones.map((tone) => (is('says no tone') ? null : tone)),
     toneSeen: !is('shows a tone by colour alone'),
+    looksToned: rows.map((row) => (tones[row.i] ?? null) !== null || (row.nameHidden && Boolean(p.tones?.[row.i])
+      && is('draws the shape of the tone of a row with a hidden name'))),
     tonesMarked: rows.map((row) => [markPlaces.includes(row.i) ? tones[row.i] ?? null : null, tones[row.i] ?? null]),
     sideways: ctx.width <= 320 && is('scrolls sideways in a narrow box'),
     wordsWhole: !(ctx.width <= 320 && is('cuts long words short')),

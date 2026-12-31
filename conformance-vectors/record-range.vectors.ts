@@ -559,5 +559,16 @@ export const recordRangeSuite: ConformanceVectorSuite = {
     range('redraw/a-key-is-never-shown', { properties: { ...one, keys: ['key-zq91'] } }, {
       nowhere: ['key-zq91'],
     }),
+
+    range('tones/only-a-hidden-name-takes-the-tone', {
+      properties: {
+        labels: ['Zed clinic', null, 'C'], labelAbsences: [hidden, { reason: 'unknown' }, null],
+        lows: [1, 4, 2], highs: [9, 8, 7], tones: ['error', 'warning', 'success'],
+      },
+    }, {
+      toneSaid: [null, 'warning', 'success'],
+      tonesMarked: [[null, null], ['warning', 'warning'], ['success', 'success']],
+      looksToned: [false, true, true], nowhere: ['error', 'Zed clinic'],
+    }),
   ],
 };

@@ -548,5 +548,32 @@ export const colorKeySuite: ConformanceVectorSuite = {
       figures: ['<i>4</i>', 5],
       noElement: ['b', 'i', 'img', 'u'],
     }),
+
+    // A hidden label takes the tone with it (RV-2): the entry shows the sign of an entry without a tone.
+    one('a-hidden-label-takes-the-tone-of-a-fill', [render({
+      labels: [null, 'Zed clinic', 'Late', 'Yew ward'],
+      labelAbsences: [{ reason: 'unknown' }, { reason: 'hidden' }, null, { reason: 'hidden' }],
+      tones: ['warning', 'error', null, 'success'],
+      series: [null, null, null, 5],
+    })], {
+      words: [null, null, 'Late', null],
+      labelWhy: ['unknown', 'hidden', null, 'hidden'],
+      shapes: ['fill', 'fill', 'fill', 'fill'],
+      colour: ['warning', 'series-2', 'series-3', 'series-5'],
+      names: [n('fill', { tone: 'warning', pattern: 0 }), plain(1), plain(2), n('fill', { series: 4, pattern: 3 })],
+      nowhere: ['error', 'success', 'Zed clinic', 'Yew ward'],
+    }),
+    one('a-hidden-label-takes-the-tone-of-a-glyph', [render({
+      labels: ['Zed clinic', null, 'Late'],
+      labelAbsences: [{ reason: 'hidden' }, { reason: 'unknown' }, null],
+      marks: ['glyph', 'glyph', 'glyph'],
+      tones: ['error', 'warning', 'success'],
+    })], {
+      words: [null, null, 'Late'],
+      shapes: [null, 'glyph', 'glyph'],
+      colour: [null, 'warning', 'success'],
+      names: [none, glyph('warning'), glyph('success')],
+      nowhere: ['error'],
+    }),
   ],
 };

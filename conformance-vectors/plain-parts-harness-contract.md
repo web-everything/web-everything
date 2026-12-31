@@ -95,6 +95,7 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `noElement` | the part contains no element of this tag name |
 | `exposedToAt` | the part has that piece and it is not hidden from assistive technology |
 | `valueTextLacks` | the text that assistive technology gets for the value does not contain it |
+| `descriptionLacks` | the accessible description of the element with the role does not contain it |
 | `saidOnce` | assistive technology gets it exactly once from the part, counting text in reading order, names, value texts and descriptions. Where an element is named by the part's `label`, and that label stands as text inside it, the name and that text count once. This holds for the label only: the limit's sentence (MT-11) or the reading in a name and in text counts twice. A name on an element that takes none, such as a plain `div` or `span`, does not count |
 | `nextAfterMeter` | the first thing read after the meter, in reading order, contains it |
 | `notSaid` | assistive technology gets it nowhere from the part: not as text, and not in a name, value text or description |
@@ -142,6 +143,7 @@ value is not readable, the driver returns them too.
 | `metersHeard` | how many of the elements that `meters` counts reach assistive technology |
 | `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. Where the fill shows no side (see `fillSide`), 0 is at the end where reading starts. A place within 1 CSS pixel of the expected one, on the drawn bar, is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width. The distance is rounded to a hundredth of a pixel before it is compared, as a browser's measures are not exact |
 | `limitPast` | whether the line reaches past what is drawn of the bar, above and below, by 1.75 CSS pixels or more. MT-9 asks 2; the quarter pixel is for rounding of the measurement |
+| `limitPastSides` | the sides, of `above` and `below`, in this order, on which the line reaches past what is drawn of the bar by 1.75 CSS pixels or more |
 | `limitContrast` | whether, left and right of the line at the middle of the bar, and past the bar, the line or its edge has a contrast of 3:1 or more against the colour next to it. Read drawn pixels, not the edge pixels that smoothing mixes |
 | `limitSilent` | whether the line has no role, name or text of its own |
 | `sameFill` | whether the filled part of the bar has the same colour in the last part as in the first; `null` where either of the two, built with `value` at half of `max`, shows one colour along the middle of its bar, so that there is no colour of a filled part to read |
@@ -166,7 +168,7 @@ nothing, although an element inside it has a role.
 
 A runner with a simulated DOM MAY not be able to see a role set through `ElementInternals`, or the native
 behaviour of `details`. Grade those vectors in a real browser and report them as not run elsewhere. The same holds
-for `limitAt`, `limitPast`, `limitContrast` and `sameFill`, which need drawn pixels.
+for `limitAt`, `limitPast`, `limitPastSides`, `limitContrast` and `sameFill`, which need drawn pixels.
 
 ## On another platform
 
@@ -367,7 +369,8 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | puts the sentence in the name | `floor-is-drawn-and-said` | `saidOnce` `nameLacks` |
 | puts the sentence in the name | `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-line-goes-with-the-words` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `name` |
 | puts the sentence in the name | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
-| says the sentence twice | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
+| says the sentence twice | `floor-is-drawn-and-said` | `saidOnce` `descriptionLacks` |
+| says the sentence twice | `said-beside-keeps-the-sentence` | `saidOnce` |
 | names a group around the meter with the sentence | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
 | keeps a second copy of the reading in hidden words | `floor-is-drawn-and-said` | `saidOnce` |
 | keeps a second copy of the reading in hidden words | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `notSaid` |
@@ -385,8 +388,10 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | writes no sentence | `no-words-no-line` `blank-words-no-line` `said-beside-nothing-there` `said-beside-another-id` `said-beside-line-goes-with-the-words` | `limitAt` |
 | writes no sentence | `said-beside-keeps-the-sentence` | `exposedToAt` `text` `saidOnce` |
 | draws the line 2 pixels off, outwards at 0 and at max | `floor-is-drawn-and-said` `ceiling-is-drawn` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` `zero-is-drawn` `max-is-drawn` `max-is-one-by-default` `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `limitAt` |
-| draws the line 1.5 pixels past the bar | `floor-is-drawn-and-said` `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
-| draws the line past the top of the bar only | `floor-is-drawn-and-said` `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
+| draws the line 1.5 pixels past the bar | `floor-is-drawn-and-said` | `limitPast` `limitPastSides` |
+| draws the line 1.5 pixels past the bar | `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
+| draws the line past the top of the bar only | `floor-is-drawn-and-said` | `limitPast` `limitPastSides` |
+| draws the line past the top of the bar only | `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
 | draws a pale line with no edge | `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` | `limitContrast` |
 | draws the line with a background that forced colours remove | `seen-in-forced-colours` | `limitAt` `limitContrast` |
 | colours the bar below the limit | `no-colour-below-it` | `sameFill` |
@@ -412,7 +417,8 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | draws an empty bar with the line when there is no value | `no-value-keeps-the-words` | `noRole` `limitAt` `missing` |
 | draws an empty bar with the line when there is no value | `said-beside-keeps-no-value` | `saidOnce` |
 | writes the sentence as markup | `words-written-as-text` | `text` `noElement` |
-| ignores said-beside | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `metersHeard` `notSaid` |
+| ignores said-beside | `said-beside-hides-the-bar` | `metersHeard` `notSaid` `hiddenFromAt` |
+| ignores said-beside | `said-beside-keeps-the-sentence` | `metersHeard` `notSaid` |
 | ignores said-beside | `said-beside-keeps-out-of-range` `said-beside-words-arrive-later` `said-beside-keeps-the-note` `said-beside-words-in-a-fold-opened-later` `said-beside-words-under-content-visibility-auto` `said-beside-words-that-fade-in` `said-beside-words-with-hidden-signs-alone` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` `said-beside-words-and-part-in-one-modal-dialog` | `metersHeard` |
 | ignores said-beside | `said-beside-words-in-a-fold-closed-later` `said-beside-words-that-fade-out` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-dialog-made-modal` | `readings` |
 | hides the words it was pointed at | `said-beside-hides-the-bar` | `wordsHeard` |

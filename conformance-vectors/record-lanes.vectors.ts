@@ -258,5 +258,13 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     lanes('redraw/a-key-is-never-shown', [['Ada', on(2), on(4), 'Cover']], {
       nowhere: ['key-zq91'],
     }, { properties: { keys: ['key-zq91'] } }),
+
+    // One case with all three: only the hidden label takes the tone.
+    lanes('tones/only-a-hidden-label-takes-the-tone', [
+      ['Ada', on(2), on(3), 'Zed clinic'], ['Ada', on(5), on(6), null], ['Ada', on(8), on(9), 'Cover'],
+    ], {
+      toneSaid: [null, 'warning', 'success'], tonesMarked: [[null, null], ['warning', 'warning'], ['success', 'success']],
+      nowhere: ['error'],
+    }, { properties: { tones: ['error', 'warning', 'success'], absences: [hidden, unknown, null] } }),
   ],
 };

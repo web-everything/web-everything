@@ -7620,6 +7620,15 @@
                 "text": "readonly unknown[]"
               },
               "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (object | string | false | null)[]"
+              },
+              "description": "One link per record, at the same places: a view link object, an address, null or false."
             }
           ],
           "x-webeverything": {
@@ -9219,6 +9228,13 @@
                 "text": "string"
               },
               "description": "What to say when there is no cell. Without it the part uses its own words."
+            },
+            {
+              "name": "said-beside",
+              "type": {
+                "text": "string"
+              },
+              "description": "The id of an element beside the strip whose words say all that the strip says. While it is there, seen and told, the strip is hidden from assistive technology (MT-12, MT-13)."
             }
           ],
           "members": [

@@ -400,5 +400,16 @@ export const recordStorySuite: ConformanceVectorSuite = {
     ], {
       states: { e1: 'Failed', e2: 'Passed' },
     }),
+
+    // The row's tone goes with a hidden title, as in a Record List (RL-4), unless a state word says the state.
+    story('only-a-hidden-title-takes-the-tone', [
+      row('e1', { at: at('09:00'), tone: 'error' }, { absence: hidden }),
+      row('e2', { at: at('10:00'), title: '', tone: 'warning' }, { absence: { reason: 'unknown' } }),
+      row('e3', { at: at('11:00'), tone: 'success' }),
+      row('e4', { at: at('12:00'), tone: 'info', state: 'Failed' }, { absence: hidden }),
+    ], {
+      tonesMarked: { e2: 'warning', e3: 'success', e4: 'info' }, toneSaid: { e2: 'warning', e3: 'success' },
+      looksToned: ['e2', 'e3', 'e4'], nowhere: ['error'],
+    }),
   ],
 };

@@ -6,7 +6,7 @@ import { recordChartSuite } from '../record-chart.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { limits, rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
 
-const short = (id: string) => id.replace('record-chart/split/', '');
+const short = (id: string) => id.replace('record-chart/split/', '').replace('record-chart/', '');
 const cases = recordChartSuite.vectors;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -27,10 +27,10 @@ const lines = contract
     return { words: words as Sample, where: quoted(where), keys: quoted(keys) };
   });
 
-describe('split bars and columns of record chart on the model', () => {
+describe('split bars, columns and records that open of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(64);
+    expect(cases).toHaveLength(126);
   });
 
   it('no list or object of one case is shared with its expected values or with another case', () => {
@@ -99,11 +99,11 @@ describe('split bars and columns of record chart on the model', () => {
     expect(off).toEqual([]);
   });
 
-  it('the table of rules names every rule from RC-12 to RC-19, and only cases that exist', () => {
+  it('the table of rules names every rule from RC-12 to RC-20, and only cases that exist', () => {
     const table = contract.slice(contract.indexOf('## Rules and cases'), contract.indexOf('## Running them'));
     const rows = table.split('\n').filter((line) => /^\| RC-\d+ /.test(line))
       .map((line) => line.split('|').map((cell) => cell.trim()));
-    expect([...new Set(rows.map((row) => row[1]))]).toEqual([12, 13, 14, 15, 16, 17, 18, 19].map((n) => `RC-${n}`));
+    expect([...new Set(rows.map((row) => row[1]))]).toEqual([12, 13, 14, 15, 16, 17, 18, 19, 20].map((n) => `RC-${n}`));
     for (const [, rule, clause, where] of rows) {
       const named = [...where.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
       expect(named.length > 0 || where.startsWith('Not graded: '), `${rule} ${clause}`).toBe(true);
@@ -281,7 +281,20 @@ describe('split bars and columns of record chart on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
+  });
+
+  // On records that open, a sample has one line for each case that it fails, with exactly the keys that it fails there.
+  const linkCases = cases.filter((v) => v.id.startsWith('record-chart/link/'));
+
+  it.each(samples)('fails on records that open exactly the cases and keys of its lines: %s', (words) => {
+    const due = lines.filter((line) => line.words === words && line.where.some((name) => name?.includes('link/')))
+      .map((line) => [line.where.join(' '), [...line.keys].sort()]);
+    const got = linkCases.flatMap((v) => {
+      const keys = broken(v, runVector(v, words));
+      return keys.length ? [[short(v.id), keys.sort()]] : [];
+    });
+    expect(got.sort()).toEqual(due.sort());
   });
 
   it.each(lines.map((line) => [line.words, line] as const))('%s breaks its keys in each case of its line', (words, line) => {

@@ -64,7 +64,8 @@ export const samples = [
   'calls a decoration missing', 'takes out a decoration', 'takes a title for decoration',
   'keeps quiet when the mark of decoration goes', 'says only of a title that it is missing',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
-  'takes null for a refused link', 'does not take false for a refused link beside an element',
+  'does not look again into an element that was changed', 'takes null for a refused link',
+  'keeps an element without a link out where the link is refused', 'does not take false for a refused link beside an element',
   'hides a title only where the reason is the word hidden',
   'hides the value of a tile only where the reason is the word hidden',
   'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
@@ -142,6 +143,14 @@ export const samples = [
   'lifts the open row above what the page lays over it',
   "lets the open row's press area reach over what the page lays over it",
   "draws the open row's edge over what the page lays over it",
+  'keeps the tone of a row with a hidden title',
+  'says the tone of a hidden title to assistive technology',
+  'draws the shape of the tone of a row with a hidden title',
+  'keeps the tone of a hidden title in a tooltip',
+  'drops the tone of a row with a missing title',
+  'drops the tone of state words beside a hidden title',
+  "drops the tone beside the page's state element where the title is hidden",
+  "keeps a hidden title's tone beside any words of the page",
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -174,10 +183,17 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   let given = first.elements.map((one) => ({ ...one }));
   const firstRead = Object.fromEntries(first.elements.map((one) => [one.id, one.words]));
   let takenOut = false;
+  /** The elements that the page has put a link into after the row was drawn. */
+  const addedLinks = new Set<string>();
   for (const step of later) {
     if (step.do === 'reword') given = given.map((one) => (one.id === step.element ? { ...one, words: step.words } : one));
     if (step.do === 'unmark' && !is('keeps quiet when the mark of decoration goes')) {
       given = given.map((one) => (one.id === step.element ? { ...one, decoration: false } : one));
+    }
+    if (step.do === 'add-link') {
+      const { href } = step as { href?: string };
+      given = given.map((one) => (one.id === step.element ? { ...one, kind: 'holder', href } : one));
+      addedLinks.add(step.element!);
     }
     if (step.do === 'take-out' && !is('does not see that an element was taken out')) {
       given = given.filter((one) => one.id !== step.element);
@@ -199,8 +215,10 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
         : titleLink.state === 'refused' && !is('does not take a refused link object beside an element');
   const keptOut = (one: Element) => refused && one.slot === 'title' && (one.kind === 'link'
     || (one.kind === 'holder' && !is('looks for a link only at the element itself'))
-    || (one.kind === 'closed' && !is('shows a closed element where the link is refused')))
-    && !is('shows an element with a link where the link is refused');
+    || (one.kind === 'closed' && !is('shows a closed element where the link is refused'))
+    || is('keeps an element without a link out where the link is refused'))
+    && !is('shows an element with a link where the link is refused')
+    && !(addedLinks.has(one.id) && is('does not look again into an element that was changed'));
   const beside = is('shows an element beside a hidden entry');
   const shown = placed.filter((one) => !keptOut(one) && !(hidden && one.slot === 'title' && !beside)
     && !(one.kind === 'closed' && is('takes out an element it cannot read'))
@@ -700,6 +718,28 @@ function rowFacts(vector: ConformanceVector, row: RowGiven, fault?: Sample, kind
   };
 }
 
+/** What one row shows and tells of the tone that it was given (RV-2, RL-4). */
+function rowTone(row: RowGiven, fault?: Sample) {
+  const is = (sample: Sample) => fault === sample;
+  const a = row.attributes;
+  const given = ['neutral', 'info', 'success', 'warning', 'error'].includes(a.tone ?? '') ? a.tone ?? null : null;
+  const hidden = hides(row.properties?.absence, is('hides a title only where the reason is the word hidden'));
+  const element = (row.elements ?? []).some((one) => one.slot === 'state');
+  const stateShown = (Boolean(a.state) && !is('drops the tone of state words beside a hidden title'))
+    || (element && !is("drops the tone beside the page's state element where the title is hidden"))
+    || (Boolean(a.note || a.end) && is("keeps a hidden title's tone beside any words of the page"));
+  let tone = hidden && !stateShown && !is('keeps the tone of a row with a hidden title') ? null : given;
+  if (!hidden && !a.title && is('drops the tone of a row with a missing title')) tone = null;
+  const under = hidden && tone === null ? given : null;
+  return {
+    marked: tone,
+    // Where a state word stands beside the title, the tone needs no words of its own (RV-5).
+    said: a.state || element ? null : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : null),
+    looks: tone !== null || (under !== null && is('draws the shape of the tone of a row with a hidden title')),
+    tooltip: is('keeps the tone of a hidden title in a tooltip') ? under : null,
+  };
+}
+
 /** A record list with the row that is open, as a right part or a part with one named fault has it. */
 function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
@@ -885,7 +925,14 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
   const onTop = over !== null && isCurrent(over);
   const lifted = onTop && is('lifts the open row above what the page lays over it');
   const otherWarnings = warned || all.some((one) => one.warned);
+  const tones = rows.map((one) => rowTone(one, fault));
+  const toneWritten = JSON.stringify([tones, rows.map((one, n) => (all[n]?.hidden ? '' : one.attributes.title ?? ''))]);
   return {
+    tonesMarked: tones.map((one) => one.marked),
+    toneSaid: tones.map((one) => one.said),
+    looksToned: tones.map((one) => one.looks),
+    nowhere: (((vector.expect as Record<string, unknown>).nowhere as string[] | undefined) ?? [])
+      .filter((text) => !toneWritten.includes(text)),
     wordsMoved: movedNow(),
     wordsMovedBefore: movedBefore,
     signWhole: looks.map((one, n) => (isCurrent(n) ? one && !cutPart : null)),
@@ -941,7 +988,13 @@ function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): R
   if (vector.steps[0]?.do === 'render-rows') return runCurrent(vector, fault, kind);
   if (vector.steps[0].do === 'render-list') return runList(vector, fault);
   if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault);
-  return 'elements' in vector.steps[0] ? runElements(vector, fault, kind) : runRow(vector, fault, kind).observed;
+  if (!('elements' in vector.steps[0])) return runRow(vector, fault, kind).observed;
+  const observed = runElements(vector, fault, kind);
+  // A `read` step notes what stands there before anything is changed.
+  const reads = (vector.steps as unknown as { do: string; of?: string[] }[]).filter((one) => one.do === 'read');
+  if (!reads.length) return observed;
+  const before = runElements({ ...vector, steps: [vector.steps[0]!] } as ConformanceVector, fault, kind);
+  return { ...observed, readings: reads.map((one) => Object.fromEntries((one.of ?? []).map((key) => [key, before[key]]))) };
 }
 
 /** Where `end` stands (RL-13). A character is taken to be 8 pixels wide; a driver measures. */

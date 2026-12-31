@@ -43,6 +43,11 @@ export const samples = [
   'stays light when the colours are forced dark', 'calls the figure of a gap not read no value',
   'calls the figure of an unreadable gap no value', 'takes the reason of a figure from an entry that is no gap',
   'reads no absence for a label that is there',
+  'keeps the tone of a hidden label',
+  'keeps the tone of a hidden label in a tooltip',
+  'colours a hidden entry by its tone',
+  'drops the tone of a missing label',
+  'counts only the entries without a tone',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -103,6 +108,8 @@ interface Entry {
   partial: number[] | null;
   link: Link;
   key: string | undefined;
+  /** The tone given to an entry whose label is hidden: only a faulty part makes anything of it. */
+  under: string | null;
 }
 
 interface Drawn { name: string | null; entries: Entry[]; warnings: number }
@@ -191,7 +198,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
           if (missing === 'unreadable' && is('draws what is unreadable as no value')) missing = 'none';
         }
       } else if (shape !== null) {
-        const toneGiven = p.tones?.[place];
+        // A hidden label takes the tone with it (RV-2); a label missing for another reason leaves it.
+        const toneGiven = (labelHidden && !is('keeps the tone of a hidden label'))
+          || (word === null && !labelHidden && is('drops the tone of a missing label')) ? undefined : p.tones?.[place];
         if (given(toneGiven)) {
           if (toneWords.includes(String(toneGiven))) tone = String(toneGiven);
           else if (is('draws an unknown tone as neutral')) tone = 'neutral';
@@ -257,6 +266,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       return {
         place, word, labelWhy, shape, tone, series, pattern: null, missing, figure, why, partial, link,
         key: is('ignores the keys') ? undefined : p.keys?.[place],
+        under: labelHidden && toneWords.includes(String(p.tones?.[place])) ? String(p.tones?.[place]) : null,
       };
     });
 
@@ -317,8 +327,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const colour = (e: Entry) => {
     if (e.shape === null || e.shape === 'gap') return null;
     if (forced && !is('keeps its own colours when others are forced')) return null;
-    const at = e.series ?? e.place;
+    const at = e.series ?? (is('counts only the entries without a tone') && e.tone === null
+      ? drawn.entries.filter((x) => x.place < e.place && x.tone === null).length : e.place);
     const bySeries = is('goes on counting colours above six') && at > 5 ? null : `series-${(at % 6) + 1}`;
+    if (e.under !== null && is('colours a hidden entry by its tone')) return e.under;
     if (e.shape === 'glyph') return e.tone;
     if (e.tone !== null && is('lets the series win over the tone') && e.series !== null) return bySeries;
     if (is('takes the colour from the place and not the tone')) return bySeries;
@@ -404,7 +416,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const addresses = entries.map((e) => e.link.href);
     const carried = entries.map(names);
     const wrote = JSON.stringify([words, figures, partial, origins, addresses, carried,
-      is('writes the keys into the page') ? inputs.keys : null]);
+      is('writes the keys into the page') ? inputs.keys : null,
+      is('keeps the tone of a hidden label in a tooltip') ? entries.map((e) => e.under) : null]);
     const made = [
       ...(is('reads a label as markup') ? inputs.labels.flatMap((l) => tagsIn(String(l))) : []),
       ...(is('reads the name as markup') ? tagsIn(attributes.label ?? '') : []),

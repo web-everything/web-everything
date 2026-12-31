@@ -578,6 +578,8 @@ export function observe(vector: ConformanceVector, drawing: Drawing, fault?: Sam
     fillSide: bar.fillSide,
     limitAt: place(),
     limitPast: Boolean(line && limits.lineReaches(Math.min(line.above, line.below))),
+    limitPastSides: (['above', 'below'] as const).filter((side) => Boolean(line && limits.lineReaches(line[side]))),
+    descriptionLacks: list('descriptionLacks').filter((t) => !part.description.includes(t)),
     limitLines: part.lines,
     name: part.name,
     wordsHeard: truth.words !== undefined && truth.words.attributes['aria-hidden'] !== 'true' && fault !== 'hides the words it was pointed at',

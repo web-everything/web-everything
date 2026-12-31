@@ -173,6 +173,9 @@ export const samples = [
   'cuts a pull off when min moves', 'names a text area after its placeholder',
   'fits anew after a pull when the width changes', 'fits anew after a pull when the typeface arrives',
   'trims the value that the attribute gives', 'sets only the cursor when the page sets a selection',
+  'tells the new value only when it is let go', 'moves the cursor to the end when the field becomes required',
+  'writes the number anew when a limit changes', 'loses what is typed when it is switched off',
+  'moves the cursor to the end when the type changes', 'takes a step below a millionth for none',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -618,6 +621,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     return asMarkup ? unmarked(out) : out;
   };
   function told(): string {
+    if (pull && is('tells the new value only when it is let go')) return pull.words;
     if (pull && !hearing && is('puts the old words back while the pull goes on, once the page has heard input')) {
       return pull.words;
     }
@@ -1193,7 +1197,10 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       const down = by > 0 !== is('leaves out the next step from between two');
       next = start + (down ? Math.floor(along) : Math.ceil(along)) * step;
     }
-    if (!is('adds decimals without rounding')) next = rounded(next, Math.max(decimals(step), decimals(start)));
+    /* A faulty part counts no decimals in a number that the language writes with an exponent. */
+    const places = (n: number) => (is('takes a step below a millionth for none')
+      ? (String(n).split('.')[1]?.split('e')[0]?.length ?? 0) : decimals(n));
+    if (!is('adds decimals without rounding')) next = rounded(next, Math.max(places(step), places(start)));
     if (!is('steps past the ends') && ((max !== undefined && next > max) || (min !== undefined && next < min))) return;
     content = written(next);
     caret = content.length;
@@ -1369,6 +1376,15 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
         caret = 0;
       }
       if (is('moves the cursor to the end when words change')) caret = content.length;
+      if ('required' in step.attributes! && is('moves the cursor to the end when the field becomes required')) {
+        caret = content.length;
+      }
+      if (isNumber && readerTyped && limitComes && is('writes the number anew when a limit changes')) content = '';
+      if (step.attributes!.disabled === true && is('loses what is typed when it is switched off')) {
+        content = '';
+        caret = 0;
+      }
+      if ('type' in step.attributes! && is('moves the cursor to the end when the type changes')) caret = content.length;
       if (is('drops the focus when words change') && step.attributes!.label !== undefined) focused = null;
     } else if (step.do === 'scroll') {
       if (is('changes the number on scroll')) stepBy(1);

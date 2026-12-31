@@ -21,7 +21,7 @@ const suitesOf = (name: string) => (SUITES[name] ?? [name])
 describe('a case that a driver cannot read in full', () => {
   it('is asked of every contract that has the sentence', () => {
     expect(named).toEqual(expect.arrayContaining([
-      'checkbox', 'code-view', 'input-family', 'notification', 'picture-pair', 'plain-parts', 'record-chart', 'record-heat',
+      'checkbox', 'code-view', 'input-family', 'live-region-status', 'notification', 'picture-pair', 'plain-parts', 'record-chart', 'record-heat',
       'record-lanes', 'record-list', 'record-series', 'record-table', 'segmented-control', 'tabs',
     ]));
     expect(named.filter((name) => !suitesOf(name).every((suite) => suite?.vectors.length))).toEqual([]);

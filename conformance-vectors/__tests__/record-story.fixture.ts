@@ -65,6 +65,12 @@ export const samples = [
   // More entries at the older end.
   'draws entries added later after those shown', 'turns the entries added at once round',
   'keeps the count of a cut that the page has changed', 'warns about entries added later',
+  'keeps the tone of an entry with a hidden title',
+  'says the tone of a hidden title to assistive technology',
+  'draws the shape of the tone of an entry with a hidden title',
+  'keeps the tone of a hidden title in a tooltip',
+  'drops the tone of an entry with a missing title',
+  'drops the tone of a state word beside a hidden title',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -317,6 +323,9 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
   const ends: Record<string, string> = {};
   const who: Record<string, string> = {};
   const states: Record<string, string> = {};
+  const tonesMarked: Record<string, string> = {};
+  const toneSaid: Record<string, string> = {};
+  const looksToned: string[] = [];
   const goesOn: string[] = [];
   const timeFirst: string[] = [];
   const whoBeforeTitle: string[] = [];
@@ -397,6 +406,22 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     if (hiddenTitle && is('keeps a hidden title in an attribute')) attributesWritten.push(at.title);
     const note = is('drops the note') ? '' : at.note ?? '';
     const notes = is('drops the extra note lines') ? [] : row.properties.notes ?? [];
+    // A hidden title takes the tone with it (RV-2), unless a state word of the page says the state (RL-4).
+    const given = ['neutral', 'info', 'success', 'warning', 'error'].includes(at.tone ?? '') ? at.tone : undefined;
+    const titleHidden = hides(row.properties.absence, fault);
+    const stateGiven = Boolean(at.state) && !is('drops the tone of a state word beside a hidden title');
+    let tone = titleHidden && !stateGiven && !is('keeps the tone of an entry with a hidden title') ? undefined : given;
+    if (!titleHidden && !at.title && is('drops the tone of an entry with a missing title')) tone = undefined;
+    const under = titleHidden && tone === undefined ? given : undefined;
+    const said = at.state ? undefined : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : undefined);
+    if (tone !== undefined) tonesMarked[id] = tone;
+    if (said !== undefined) toneSaid[id] = said;
+    if (tone !== undefined || (under !== undefined && is('draws the shape of the tone of an entry with a hidden title'))) {
+      looksToned.push(id);
+    }
+    attributesWritten.push(...[tone, said, is('keeps the tone of a hidden title in a tooltip') ? under : undefined]
+      .filter((one): one is string => one !== undefined));
+
     let stateWord = is('leaves out the state word') ? '' : at.state ?? '';
     if (stateWord && at.tone && is('says the state by colour alone')) stateWord = '';
     if (stateWord) states[id] = stateWord;
@@ -484,6 +509,9 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     who,
     whoBeforeTitle,
     states,
+    tonesMarked,
+    toneSaid,
+    looksToned,
     textInOrder: found,
     text: list('text').filter((part) => seen.includes(part)),
     noText: list('noText').filter((part) => !seen.includes(part)),

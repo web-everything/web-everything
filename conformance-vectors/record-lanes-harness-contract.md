@@ -29,7 +29,7 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 |---|---|
 | `rowLabels` | per row, the label as written, or `null` where it is said to be missing or unreadable |
 | `reasonsSaid` | the reason that the visible words of each row without a label give, in order: `hidden`, `unknown`, `none` (no value) or `unreadable` |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; what assistive technology is told, as a name, a description or an announcement, counts as words |
 | `linkTargets` | per row that has a link, the full address that a press on it would follow. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key, with its run of several presses on one page: `not as pressed` and `refused, but followed` count here too |
 | `originsShown` | per row, the origin (scheme, host and port) written beside its link, or `null` |
 | `refusedSaid` | per row, whether visible words say that the link is not allowed |
@@ -185,6 +185,11 @@ pass every case for which it has no line.
 | keeps the tone of a hidden label | `tones/a-record-with-a-hidden-label-has-no-tone` | `toneSaid` `tonesMarked` `marksAlike` `nowhere` |
 | keeps the tone of a hidden label in a tooltip | `tones/a-record-with-a-hidden-label-has-no-tone` | `nowhere` |
 | draws the shape of a hidden record's tone | `tones/a-record-with-a-hidden-label-has-no-tone` | `marksAlike` |
+| draws the marks without a table row for the last | `tones/only-a-hidden-label-takes-the-tone` | `toneSaid` `tonesMarked` |
+| leaves the tone word out of the row | `tones/only-a-hidden-label-takes-the-tone` | `toneSaid` |
+| drops the tone of a record without a label | `tones/only-a-hidden-label-takes-the-tone` | `toneSaid` `tonesMarked` |
+| keeps the tone of a hidden label | `tones/only-a-hidden-label-takes-the-tone` | `toneSaid` `tonesMarked` `nowhere` |
+| keeps the tone of a hidden label in a tooltip | `tones/only-a-hidden-label-takes-the-tone` | `nowhere` |
 
 The case names are short for `record-lanes/<name>`.
 
@@ -213,10 +218,10 @@ those cases as not run.
 | RN-6 | `drawn/marks-that-overlap-are-all-drawn`, `time/a-span-over-an-edge-keeps-its-times-and-says-so`, `time/the-clips-of-the-host-win` | that marks which overlap do not cover each other whole |
 | RN-7 | `said/*` | rows reached by the keyboard when they are folded; a detail shown on a mark, by touch or keyboard |
 | RN-8 | `left-out/*`, `lanes/a-record-of-an-unknown-lane-is-counted`, `time/a-time-without-an-offset-is-unreadable` | `hidden-count` added to a count of the part's own: the lanes leave no record out as hidden (a hidden label hides only the label), so the part has none |
-| RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone` | |
+| RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone`, `tones/only-a-hidden-label-takes-the-tone` | |
 | RN-10 | `structure/empty-says-so-and-keeps-the-counts`, `names/what-is-drawn-carries-its-name` | the part's own words without `empty` |
 | RV-1 | `hidden/a-hidden-label-is-nowhere`, `hidden/a-hidden-entry-after-another-hides-too`, `hidden/an-entry-with-hidden-true-hides-too`, `values/each-reason-a-label-is-missing-is-said` | a lane name, which has no input for why it is missing |
-| RV-2 | `hidden/a-hidden-label-is-nowhere`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone` | |
+| RV-2 | `hidden/a-hidden-label-is-nowhere`, `tones/a-record-without-a-label-keeps-its-tone`, `tones/a-record-with-a-hidden-label-has-no-tone`, `tones/only-a-hidden-label-takes-the-tone` | |
 | RV-3 | `values/each-reason-a-label-is-missing-is-said`, `time/a-time-without-an-offset-is-unreadable` | a tone, text or lane name of the wrong kind |
 | RV-4 | | the lanes take no partial count |
 | RV-5 | `tones/*` | |
