@@ -23,10 +23,11 @@ never asks for class names or a markup shape.
 - `set`: with the part in place, set these `properties` in one turn of the script, and wait until it is drawn again.
   A control that the reader opened stays open.
 
-A case named `link/...` is on records that open. In it the text of the chart is read with every control open, the page
-is served over `https`, and an address that starts with one `/` is on the page's own origin. A record is named by its
-place in the lists as they are after the last step, counted from zero. An answer "by record" is an object with one entry
-for each record that has one, and no entry for the others.
+A case named `link/...` is on records that open. In it the text of the chart is read with every control open. The page
+is served over `https` from `https://app.example/list`, and no request has to reach another site; an address that
+starts with one `/` is on the page's own origin. A record is named by its place in the lists as they are after the last
+step, counted from zero. An answer "by record" is an object with one entry for each record that has one, and no entry
+for the others.
 
 ## What a driver returns
 
@@ -417,8 +418,8 @@ records that open for which it has no line here.
 | links a refused address | `link/with-only-refused-links-the-control-keeps-its-words-columns` | `saysOpens` |
 | links a refused address | `link/a-link-refused-later-bars` | `linkNames` `rowRefused` |
 | links a refused address | `link/a-link-refused-later-columns` | `linkNames` `rowRefused` |
-| links a refused address | `link/the-focus-leaves-a-link-that-goes-bars` | `focusOn` `linkNames` |
-| links a refused address | `link/the-focus-leaves-a-link-that-goes-columns` | `focusOn` `linkNames` |
+| links a refused address | `link/the-focus-leaves-a-link-that-goes-bars` | `linkNames` |
+| links a refused address | `link/the-focus-leaves-a-link-that-goes-columns` | `linkNames` |
 | links a script address | `link/addresses-that-may-not-be-linked-bars` | `linkNames` `rowRefused` |
 | links a script address | `link/addresses-that-may-not-be-linked-columns` | `linkNames` `rowRefused` |
 | links an address with a user name | `link/addresses-that-may-not-be-linked-bars` | `linkNames` `rowRefused` |
@@ -452,8 +453,8 @@ records that open for which it has no line here.
 | writes the address of a record with no link into the chart | `link/a-hidden-value-has-no-link-line` | `nowhere` |
 | writes the address of a record with no link into the chart | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `nowhere` |
 | writes the address of a record with no link into the chart | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `nowhere` |
-| keeps the link of a hidden name | `link/a-hidden-name-has-no-link-bars` | `linkNames` `linkTargets` |
-| keeps the link of a hidden name | `link/a-hidden-name-has-no-link-columns` | `linkNames` `linkTargets` |
+| keeps the link of a hidden name | `link/a-hidden-name-has-no-link-bars` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a hidden name | `link/a-hidden-name-has-no-link-columns` | `linkNames` `linkTargets` `nowhere` |
 | keeps the link of a record with no name | `link/a-missing-name-has-no-link-bars` | `linkNames` `linkTargets` |
 | keeps the link of a record with no name | `link/a-missing-name-has-no-link-columns` | `linkNames` `linkTargets` |
 | puts the link in the list only | `link/a-note-gives-a-table-too-parts` | `tableLinks` |
@@ -618,6 +619,77 @@ records that open for which it has no line here.
 | keeps the tone of a hidden name in a tooltip | `only-a-hidden-name-takes-the-record-tone-parts` | `nowhere` |
 | drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-bars` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
 | drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-parts` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
+| makes no link on a record | `link/a-partial-count-gives-a-table-too-parts` | `listLinks` `tableLinks` `saysOpens` |
+| makes no link on a record | `link/the-focus-stays-on-the-record-without-keys-bars` | `focusBefore` `focusOn` `linkNames` |
+| makes no link on a record | `link/the-focus-stays-on-the-record-without-keys-columns` | `focusBefore` `focusOn` `linkNames` |
+| makes no link on a record | `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` | `focusBefore` `focusOn` `linkTargets` |
+| makes no link on a record | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `focusBefore` `focusOn` `linkTargets` |
+| makes no link on a record | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `focusBefore` `focusOn` `linkNames` |
+| makes no link on a record | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `focusBefore` `focusOn` `linkNames` |
+| puts the link on the value of a record | `link/the-focus-stays-on-the-record-without-keys-bars` | `linkNames` |
+| puts the link on the value of a record | `link/the-focus-stays-on-the-record-without-keys-columns` | `linkNames` |
+| puts the link on the value of a record | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `linkNames` |
+| puts the link on the value of a record | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `linkNames` |
+| takes the value into the name of a link | `link/the-focus-stays-on-the-record-without-keys-bars` | `linkNames` |
+| takes the value into the name of a link | `link/the-focus-stays-on-the-record-without-keys-columns` | `linkNames` |
+| takes the value into the name of a link | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `linkNames` |
+| takes the value into the name of a link | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `linkNames` |
+| gives each record the address of the next | `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` | `linkTargets` |
+| gives each record the address of the next | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `linkTargets` |
+| writes the address of a record with no link into the chart | `link/a-hidden-name-has-no-link-bars` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-hidden-name-has-no-link-columns` | `nowhere` |
+| puts the link in the list only | `link/a-partial-count-gives-a-table-too-parts` | `tableLinks` `saysOpens` |
+| puts the link in the table only | `link/a-partial-count-gives-a-table-too-parts` | `listLinks` |
+| says the same at every control, records or none | `link/a-partial-count-gives-a-table-too-parts` | `saysOpens` |
+| keeps its first links when something is set later | `link/the-focus-stays-on-the-record-without-keys-bars` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/the-focus-stays-on-the-record-without-keys-columns` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` | `focusOn` `linkTargets` |
+| keeps its first links when something is set later | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `focusOn` `linkTargets` |
+| keeps its first links when something is set later | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `focusOn` `linkNames` |
+| finds the record by its place | `link/the-focus-stays-on-the-record-without-keys-bars` | `focusOn` |
+| finds the record by its place | `link/the-focus-stays-on-the-record-without-keys-columns` | `focusOn` |
+| finds the record by its place | `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` | `focusOn` |
+| finds the record by its place | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `focusOn` |
+| finds the record by its place | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `focusOn` |
+| finds the record by its place | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `focusOn` |
+| loses the focus when the chart draws again | `link/the-focus-stays-on-the-record-without-keys-bars` | `focusOn` |
+| loses the focus when the chart draws again | `link/the-focus-stays-on-the-record-without-keys-columns` | `focusOn` |
+| loses the focus when the chart draws again | `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` | `focusOn` |
+| loses the focus when the chart draws again | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `focusOn` |
+| loses the focus when the chart draws again | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `focusOn` |
+| loses the focus when the chart draws again | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `focusOn` |
+| keeps the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-columns` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
+| keeps the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-line` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
+| says the tone of a hidden name to assistive technology | `only-a-hidden-name-takes-the-record-tone-columns` | `recordToneSaid` `nowhere` |
+| says the tone of a hidden name to assistive technology | `only-a-hidden-name-takes-the-record-tone-line` | `recordToneSaid` `nowhere` |
+| draws the shape of the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-columns` | `recordLooksToned` |
+| draws the shape of the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-line` | `recordLooksToned` |
+| keeps the tone of a hidden name in a tooltip | `only-a-hidden-name-takes-the-record-tone-columns` | `nowhere` |
+| keeps the tone of a hidden name in a tooltip | `only-a-hidden-name-takes-the-record-tone-line` | `nowhere` |
+| drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-columns` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
+| drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-line` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
+| keeps the tone of a hidden name on the table row | `only-a-hidden-name-takes-the-record-tone-columns` | `recordTonesMarked` `nowhere` |
+| keeps the tone of a hidden name on the table row | `only-a-hidden-name-takes-the-record-tone-line` | `recordTonesMarked` `nowhere` |
+| writes a hidden name into an attribute | `link/a-hidden-name-has-no-link-bars` | `nowhere` |
+| writes a hidden name into an attribute | `link/a-hidden-name-has-no-link-columns` | `nowhere` |
+| writes a hidden name into an attribute | `only-a-hidden-name-takes-the-record-tone-bars` | `nowhere` |
+| writes a hidden name into an attribute | `only-a-hidden-name-takes-the-record-tone-parts` | `nowhere` |
+| writes a hidden name into an attribute | `only-a-hidden-name-takes-the-record-tone-columns` | `nowhere` |
+| writes a hidden name into an attribute | `only-a-hidden-name-takes-the-record-tone-line` | `nowhere` |
+| writes the address of a record with a hidden name into an attribute | `link/a-hidden-name-has-no-link-bars` | `nowhere` |
+| writes the address of a record with a hidden name into an attribute | `link/a-hidden-name-has-no-link-columns` | `nowhere` |
+| finds a record without a key by its place | `link/the-focus-stays-on-the-record-without-keys-bars` | `focusOn` |
+| finds a record without a key by its place | `link/the-focus-stays-on-the-record-without-keys-columns` | `focusOn` |
+| finds a record without a key by its place | `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` | `focusOn` |
+| finds a record without a key by its place | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `focusOn` |
+| finds a record without a key by its place | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `focusOn` |
+| finds a record without a key by its place | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `focusOn` |
+| finds a record without a key by its name alone | `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` | `focusOn` |
+| finds a record without a key by its name alone | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `focusOn` |
+| finds a record without a key by its address alone | `link/two-records-of-one-address-are-told-apart-by-their-names-bars` | `focusOn` |
+| finds a record without a key by its address alone | `link/two-records-of-one-address-are-told-apart-by-their-names-columns` | `focusOn` |
+| gives no table for a partial count | `link/a-partial-count-gives-a-table-too-parts` | `tableLinks` `saysOpens` |
 
 The case names are short for `record-chart/split/<name>`. The sample "adds length for the smallest mark" adds, for each
 small mark, 2% of the longest stack. The sample "keeps the wide drawing after a resize" leaves signs cut off or shrunk at
@@ -674,7 +746,7 @@ which have none, and why.
 | RC-19 | a sum with a partial record does not look whole (MUST NOT) | `sentence-says-a-record-is-partial` `coverage-beside-a-missing-part` |
 | RC-19 | it says nothing of partial records when none is | `sentence-says-nothing-when-no-record-is-partial` |
 | RC-20 | the link is on the record's name in the list or the table, its name is that name, and the value is read with it | `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` `link/markup-in-a-name-stays-text-bars` `link/markup-in-a-name-stays-text-columns` `link/a-tone-word-is-no-part-of-the-record-name-bars` |
-| RC-20 | a list and a table both hold the link, and a record drawn in the rest has it in the table | `link/a-note-gives-a-table-too-parts` `link/a-record-in-the-rest-is-linked-in-the-table-parts` |
+| RC-20 | a list and a table both hold the link, and a record drawn in the rest has it in the table | `link/a-note-gives-a-table-too-parts` `link/a-partial-count-gives-a-table-too-parts` `link/a-record-in-the-rest-is-linked-in-the-table-parts` |
 | RC-20 | one address for each record by its place, a shorter and a longer list | `link/a-link-object-opens-bars` `link/a-link-object-opens-columns` `link/fewer-addresses-than-records-bars` `link/fewer-addresses-than-records-columns` `link/more-addresses-than-records-bars` `link/more-addresses-than-records-columns` |
 | RC-20 | refused, absent and foreign addresses (RV-6 to RV-8) | `link/refused-absent-and-another-origin-bars` `link/refused-absent-and-another-origin-columns` `link/addresses-that-may-not-be-linked-bars` `link/addresses-that-may-not-be-linked-columns` `link/a-flagged-link-says-so-bars` `link/a-flagged-link-says-so-columns` |
 | RC-20 | a missing or unreadable value keeps the link, a hidden one drops it | `link/a-missing-or-unreadable-value-keeps-the-link-bars` `link/a-missing-or-unreadable-value-keeps-the-link-columns` `link/a-hidden-value-has-no-link-bars` `link/a-hidden-value-has-no-link-parts` `link/a-hidden-value-has-no-link-columns` `link/a-hidden-value-has-no-link-line` |
@@ -683,6 +755,7 @@ which have none, and why.
 | RC-20 | the control says that records can be opened, only when one behind it has a link | `link/the-control-says-that-records-open-columns` `link/the-control-says-that-records-open-line` `link/the-control-says-that-records-open-parts` `link/without-links-the-control-keeps-its-words-columns` `link/without-links-the-control-keeps-its-words-line` `link/with-only-refused-links-the-control-keeps-its-words-columns` `link/a-link-of-a-hidden-value-changes-no-control-columns` `link/links-taken-away-later-columns` |
 | RC-20 | set, taken away or refused later, in place | `link/links-set-later-bars` `link/links-set-later-columns` `link/a-link-refused-later-bars` `link/a-link-refused-later-columns` |
 | RC-20 | the focus stays on the same record, and goes to the part when its link goes (RV-16) | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` `link/the-focus-stays-on-the-record-when-the-order-changes-columns` `link/two-alike-records-are-told-apart-by-their-keys-bars` `link/two-alike-records-are-told-apart-by-their-keys-columns` `link/the-focus-leaves-a-link-that-goes-bars` `link/the-focus-leaves-a-link-that-goes-columns` `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` |
+| RC-20 | without `keys` the focus follows the record by its address and its name, never by its place (RV-16) | `link/the-focus-stays-on-the-record-without-keys-bars` `link/the-focus-stays-on-the-record-without-keys-columns` `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` `link/two-records-of-one-address-are-told-apart-by-their-names-bars` `link/two-records-of-one-address-are-told-apart-by-their-names-columns` |
 | RC-20 | with split bars the link is the whole record's, never one part's | `link/a-split-record-has-one-link-bars` `link/a-split-record-has-one-link-columns` `link/a-split-record-with-a-missing-part-keeps-the-link-bars` `link/a-split-record-with-a-missing-part-keeps-the-link-columns` `link/a-split-record-hidden-as-a-whole-has-no-link-bars` `link/a-split-record-hidden-as-a-whole-has-no-link-columns` `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` `link/a-split-record-with-all-parts-hidden-has-no-link-bars` `link/a-split-record-with-all-parts-hidden-has-no-link-columns` |
 | RC-20 | two records with one name and one address and no `keys` | Not graded: nobody can tell them apart after a redraw |
 | RC-20 | a mark below 24 by 24 CSS pixels needs no link | Not graded: it permits, and a press on a mark may follow nothing |
@@ -690,7 +763,7 @@ which have none, and why.
 | Styling | the names `x-total` and `x-summary` | Not graded yet: the pages give the names, and no case reads them |
 | Styling | `data-series` on each part's value or cell, not on the row | Not graded yet: no case reads it from a value or a cell, only from marks |
 | Styling | two charts that share a part give it one place or one tone | Not graded: it is asked of the page's author, and a case draws one chart |
-| RV-2 | a record whose name is hidden has no tone; one whose name is missing for another reason keeps it | `only-a-hidden-name-takes-the-record-tone-bars` `only-a-hidden-name-takes-the-record-tone-parts` |
+| RV-2 | a record whose name is hidden has no tone; one whose name is missing for another reason keeps it | `only-a-hidden-name-takes-the-record-tone-bars` `only-a-hidden-name-takes-the-record-tone-parts` `only-a-hidden-name-takes-the-record-tone-columns` `only-a-hidden-name-takes-the-record-tone-line` |
 | RV-2 | a record whose name is hidden may be drawn into the rest (RC-7) | Not graded: a choice of the implementation (MAY) |
 
 ## Running them against an implementation

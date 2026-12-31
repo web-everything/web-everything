@@ -8,8 +8,10 @@ never asks for class names or a markup shape.
 ## Steps
 
 - `render`: build one row (`we-record-row`) inside a record list, with `attributes` (attribute name to text) and
-  `properties`, all set before the element is connected, and wait until it is drawn. The page's language is `en`, and
-  the page is served over `https`; an address that starts with one `/` is on the page's own origin. `width` is the width of the list in CSS pixels. Add no styles of your own.
+  `properties`, all set before the element is connected, and wait until it is drawn. The page's language is `en`. The
+  page is served over `https` from `https://app.example/list`, and no request has to reach another site; an address
+  that starts with one `/` is on the page's own origin. `width` is the width of the list in CSS pixels. Add no styles of
+  your own.
   A value written NaN or Infinity in a case is that JavaScript number, also when the cases are passed on as JSON, which
   cannot hold it. With `direction: "rtl"` the page reads from right to left (on the web `dir="rtl"` on the root element,
   before the row is built); the driver checks that the title's words start at the right of the row, else the case has not

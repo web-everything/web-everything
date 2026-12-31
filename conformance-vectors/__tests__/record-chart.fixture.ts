@@ -78,6 +78,10 @@ export const samples = [
   'draws the shape of the tone of a record with a hidden name',
   'keeps the tone of a hidden name in a tooltip',
   'drops the tone of a record with a missing name',
+  'keeps the tone of a hidden name on the table row',
+  'writes a hidden name into an attribute', 'writes the address of a record with a hidden name into an attribute',
+  'finds a record without a key by its place', 'finds a record without a key by its name alone',
+  'finds a record without a key by its address alone', 'gives no table for a partial count',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -98,6 +102,7 @@ interface Inputs {
   coverage?: ({ used: number; of: number; missing: number } | null)[];
   partTones?: string[];
   tones?: string[];
+  labelAbsences?: Absence[];
 }
 
 /** The smallest mark, in CSS pixels. */
@@ -233,7 +238,9 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
   const linked = records.filter((r) => r.linked);
   const hasList = form === 'bars' || form === 'parts';
   const tooLong = form === 'parts' && records.length > 6;
-  const hasTable = form === 'columns' || form === 'line' || tooLong || (form === 'parts' && Boolean(p.notes?.some(Boolean)));
+  const partly = Boolean(p.coverage?.some((one) => (one?.missing ?? 0) > 0)) && !is('gives no table for a partial count');
+  const hasTable = form === 'columns' || form === 'line' || tooLong
+    || (form === 'parts' && (Boolean(p.notes?.some(Boolean)) || partly));
   const listed = hasList ? records.filter((r) => !(tooLong && r.i >= 6)) : [];
   const tabled = hasTable ? records : [];
   const both = hasList && hasTable;
@@ -249,7 +256,12 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
   const written = records.flatMap((r, i) => {
     const link = given[i];
     const address = typeof link === 'string' ? link : link && typeof link === 'object' ? link.href : undefined;
-    return r.linked || is('writes the address of a record with no link into the chart') ? [address ?? ''] : [];
+    const nameHidden = saysHiddenHere(p.labelAbsences?.[i]);
+    // A link holds its record's name. A right part has none where the name is hidden.
+    const name = nameHidden && (r.linked || is('writes a hidden name into an attribute')) ? [r.label ?? ''] : [];
+    const kept = r.linked || is('writes the address of a record with no link into the chart')
+      || (nameHidden && is('writes the address of a record with a hidden name into an attribute'));
+    return [...name, ...(kept ? [address ?? ''] : [])];
   });
   if (is('writes the addresses past the records into the chart')
     || is('writes the address of a record with no link into the chart')) {
@@ -316,7 +328,14 @@ function runLinks(vector: ConformanceVector, base: Record<string, unknown>, faul
 
   const focused = later.find((one) => one.do === 'focus')?.record ?? 0;
   const key = first.properties.keys?.[focused];
-  const found = key !== undefined && p.keys && !is('finds the record by its place') ? p.keys.indexOf(key) : focused;
+  // Without a key the record is the one with the same address and the same name (RV-16), never the one at its place.
+  const was = before.records[focused];
+  const same = (one: (typeof now.records)[number]) =>
+    (is('finds a record without a key by its name alone') || one.address === was?.address)
+    && (is('finds a record without a key by its address alone') || one.label === was?.label);
+  const found = is('finds the record by its place') ? focused
+    : key !== undefined && p.keys ? p.keys.indexOf(key)
+      : is('finds a record without a key by its place') ? focused : now.records.findIndex(same);
   const stays = now.records[found]?.linked === true;
   const other = now.records.find((r) => r.linked)?.i ?? 0;
   const set = later.some((one) => one.do === 'set');
@@ -341,8 +360,11 @@ function runLinks(vector: ConformanceVector, base: Record<string, unknown>, faul
   };
 }
 
-/** What each record shows and tells of the tone that the host gave it (RV-2, RC-7). */
-function recordTones(p: LinkInputs, expected: Record<string, unknown>, fault?: Sample): Record<string, unknown> {
+/**
+ * What each record shows and tells of the tone that the host gave it (RV-2, RC-7), and what is written of it, to search
+ * for what must be nowhere.
+ */
+function recordTones(p: LinkInputs, form: string, fault?: Sample) {
   const is = (sample: Sample) => fault === sample;
   const words = ['neutral', 'info', 'success', 'warning', 'error'];
   const records = p.labels.map((label, i) => {
@@ -352,19 +374,22 @@ function recordTones(p: LinkInputs, expected: Record<string, unknown>, fault?: S
     let tone = hidden && !is('keeps the tone of a record with a hidden name') ? null : known;
     if (!hidden && (label === null || label === undefined) && is('drops the tone of a record with a missing name')) tone = null;
     const under = hidden ? known : null;
+    const tabled = form === 'columns' || form === 'line';
     return {
       marked: tone,
+      row: tone ?? (tabled && is('keeps the tone of a hidden name on the table row') ? under : null),
       said: tone ?? (is('says the tone of a hidden name to assistive technology') ? under : null),
       looks: tone !== null || (under !== null && is('draws the shape of the tone of a record with a hidden name')),
       tooltip: is('keeps the tone of a hidden name in a tooltip') ? under : null,
     };
   });
-  const wrote = JSON.stringify(records);
   return {
-    recordTonesMarked: records.map((r) => [r.marked, r.marked]),
-    recordToneSaid: records.map((r) => r.said),
-    recordLooksToned: records.map((r) => r.looks),
-    ...(expected.recordToneSaid ? { nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)) } : {}),
+    wrote: JSON.stringify(records),
+    keys: {
+      recordTonesMarked: records.map((r) => [r.marked, r.row]),
+      recordToneSaid: records.map((r) => r.said),
+      recordLooksToned: records.map((r) => r.looks),
+    },
   };
 }
 
@@ -376,11 +401,11 @@ export function runVector(
   const [first, ...later] = vector.steps as unknown as [AnyStep, ...AnyStep[]];
   const properties = later.filter((one) => one.do === 'set').reduce((all, one) => ({ ...all, ...one.properties }), first.properties);
   const base = runDrawing({ ...vector, steps: [{ ...first, properties }, ...later] } as ConformanceVector, fault, kind, drawing);
-  const expected = vector.expect as Record<string, unknown>;
-  const toned = recordTones(properties as LinkInputs, expected, fault);
+  const toned = recordTones(properties as LinkInputs, (first.attributes as { form: string }).form, fault);
   const observed = runLinks(vector, base, fault);
-  // A right part's other words are searched by the drawing; its tone words by what it writes of the tones.
-  return { ...observed, ...toned };
+  // A text is nowhere only when neither the drawing, the links nor what is written of the tones holds it.
+  const nowhere = (observed.nowhere as string[]).filter((text) => !toned.wrote.includes(text));
+  return { ...observed, ...toned.keys, nowhere };
 }
 
 function runDrawing(
@@ -397,7 +422,9 @@ function runDrawing(
     : p.partLabels.length === 0 && !(fault === 'reads an empty list of part names as split');
   // A chart that is not split: one value per record, and no part name anywhere.
   if (unsplit) {
-    const rows = p.labels.map((label, i) => {
+    const rows = p.labels.map((given, i) => {
+      // A hidden name is written nowhere.
+      const label = saysHiddenHere(p.labelAbsences?.[i]) ? null : given;
       const value = p.values[i];
       const said = p.absences?.[i];
       const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
@@ -442,7 +469,9 @@ function runDrawing(
   const asWritten = (own: string) => (/^\d+$/.test(own) ? Number(own) : own);
   let past = 0;
 
-  const records = p.labels.map((label, i) => {
+  const records = p.labels.map((host, i) => {
+    // A hidden name is written nowhere.
+    const label = saysHiddenHere(p.labelAbsences?.[i]) ? null as unknown as string : host;
     let entry = p.values[i] as unknown[] | null | undefined;
     if (typeof p.values[i] === 'number') entry = is('reads a single number as the first part') ? [p.values[i]] : [];
     const all = p.absences?.[i];
