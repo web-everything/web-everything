@@ -1,7 +1,7 @@
 {
   "id": "customcontextregistry",
   "name": "CustomContextRegistry",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Exposes window.customContextTypes for registering context definitions that provide hierarchical data flow.",
   "projects": [
