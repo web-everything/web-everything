@@ -859,6 +859,15 @@ describe('laneRelevantChangeSince (#4296) — keys marker validity to what chang
     expect(mergeBaseCalled).toBe(false);
   });
 
+  it('an agent page changed since the record is not passed over as a mere document', () => {
+    for (const page of ['docs/agent/a.md', 'backlog/AGENTS.md', 'docs/a/SKILL.md']) {
+      expect(laneRelevantChangeSince({
+        recordSha: RECORD_SHA, headSha: HEAD_SHA,
+        runGit: fakeCommitGit({ sinceRecord: [page, 'docs/a.md'], relevantAtHead: [page, 'docs/a.md'] }),
+      })).toEqual([page]);
+    }
+  });
+
   it('missing recordSha or headSha → null (unknown), never an empty-overlap free pass', () => {
     expect(laneRelevantChangeSince({ recordSha: null, headSha: HEAD_SHA, runGit: () => '' })).toBe(null);
     expect(laneRelevantChangeSince({ recordSha: RECORD_SHA, headSha: undefined, runGit: () => '' })).toBe(null);
