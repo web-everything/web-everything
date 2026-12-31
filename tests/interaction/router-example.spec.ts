@@ -3402,14 +3402,14 @@ test.describe('a change of account in place', () => {
     expect(await screen(page)).toEqual(['loaded: data', 'hidden']);
   });
 
-  // With the real time limit, for both ways to leave: as a link does it, and by the Navigation API.
+  // With a real timer and a short limit, for both ways to leave: as a link does it, and by the Navigation API.
   for (const [by, leave] of [
     ['', (page: Page) => page.evaluate(() => { location.href = '/app/export'; })],
     [', and the step is navigation.navigate()', (page: Page) => start(page, '/app/export')],
   ] as const) {
-    test(`5. a whole new document is loaded when a step to another document overtakes the reload and brings none${by}`, async ({ page, browserName }) => {
+    test(`5. a whole new document is loaded when a step to another document overtakes the reload and brings none${by}`, async ({ page, browser, browserName }) => {
       // Not repaired: after navigation.navigate() to an answer without a document, WebKit 26.0 runs no timer of the page.
-      test.skip(by !== '' && browserName === 'webkit', 'the time limit never comes in this browser');
+      test.skip(by !== '' && browserName === 'webkit' && /^26\.0(\.|$)/.test(browser.version()), 'the time limit never comes in WebKit 26.0');
       const none = '**/app/export';
       await page.route(none, (route) => route.fulfill({ status: 204 }));
       try {
