@@ -30,7 +30,7 @@ const lines = contract
 describe('note lines and the action of a record list row on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(73);
+    expect(cases).toHaveLength(75);
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
@@ -77,6 +77,16 @@ describe('note lines and the action of a record list row on the model', () => {
       expect(got.tabStops).toEqual([]);
       // A text address is refused and keeps the word; a link object that gives no link is no address (RL-11).
       expect(got.actionShown).toBe(source === 'action-href');
+    });
+
+    it.each([
+      'https://someone@other.example/reviews/7',
+      'https://:secret@other.example/reviews/7',
+      'https://someone:secret@other.example/reviews/7',
+    ])('does not link an address with credentials: %s', (address) => {
+      const got = runVector(withAddress(address));
+      expect(got.tabStops).toEqual([]);
+      expect(got.pressAction).toBeNull();
     });
 
     it.each([

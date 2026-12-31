@@ -44,6 +44,36 @@ describe('record lanes on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
+  const hides = (entry: unknown): boolean => Array.isArray(entry)
+    ? entry.some(hides)
+    : entry !== null && typeof entry === 'object'
+      && (('reason' in entry && entry.reason === 'hidden') || ('hidden' in entry && entry.hidden === true));
+  const hiddenCases = cases.filter((v) => v.steps.some((step) =>
+    (step.properties as { absences?: unknown[] } | undefined)?.absences?.some(hides)));
+
+  describe.each([
+    ['reason', { reason: 'hidden' }],
+    ['flag', { hidden: true }],
+    ['later entry', [{ reason: 'unknown' }, { reason: 'hidden' }]],
+    ['later flag', [{ reason: 'unknown' }, { hidden: true }]],
+  ] as const)('hidden labels expressed by %s', (_, absence) => {
+    it.each(hiddenCases.map((v) => [short(v.id), v] as const))('preserves every hidden effect in %s', (_, v) => {
+      const equivalent = {
+        ...v,
+        steps: v.steps.map((step) => {
+          const properties = step.properties as Record<string, unknown> | undefined;
+          const absences = properties?.absences as unknown[] | undefined;
+          return absences ? {
+            ...step,
+            properties: { ...properties, absences: absences.map((entry) => hides(entry) ? absence : entry) },
+          } : step;
+        }),
+      };
+      expect(broken(equivalent, runVector(equivalent))).toEqual([]);
+      expect(runVector(equivalent)).toEqual(runVector(v));
+    });
+  });
+
   const withLink = (link: string) => {
     const v = cases.find((one) => short(one.id) === 'links/a-refused-link-keeps-its-label-and-says-so')!;
     const step = v.steps[0];
