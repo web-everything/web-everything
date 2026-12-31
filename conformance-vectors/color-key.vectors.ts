@@ -421,7 +421,7 @@ export const colorKeySuite: ConformanceVectorSuite = {
       origins: [null, null],
       notAllowed: [false, false],
       stops: [],
-      nowhere: ['Night orders', 'Held orders', 'https://other.example', 'https://page.example/held'],
+      nowhere: ['Night orders', 'Held orders', 'https://other.example', 'https://page.example/held', '/held'],
     }),
 
     one('room-for-all', [render({ labels: three }, { room: 'all' })], {
