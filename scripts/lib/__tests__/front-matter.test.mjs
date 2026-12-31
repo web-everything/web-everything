@@ -2,9 +2,9 @@
 // @repo-scanning-test scope=full: finds every script that reads front matter (see scripts/lib/repo-scan-tests.mjs)
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readFrontMatter from '../front-matter.cjs';
 import { describeUnparseableFrontmatter } from '../../check-standards-rules.mjs';
@@ -53,6 +53,23 @@ describe('front matter is text, never code', () => {
         { encoding: 'utf8', env: { ...process.env, WE_BACKLOG_DIR: dir } });
       expect(JSON.parse(out.trim().split('\n').at(-1))).toEqual(['001-text']);
       expect(existsSync(ran)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('the backlog loader stops at a report with such front matter, names the card and the report, and does not run it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'we-front-matter-')), ran = join(dir, 'ran');
+    const report = relative(root, join(dir, 'report.txt'));
+    const load = () => spawnSync('node', ['-e', `console.log(JSON.stringify(require(${JSON.stringify(join(root, 'src/_data/backlog.js'))})().map((i) => [i.id, i.title])))`],
+      { encoding: 'utf8', env: { ...process.env, WE_BACKLOG_DIR: dir } });
+    try {
+      writeFileSync(join(dir, '001-shows.md'), `---\nkind: story\nsize: 1\nstatus: open\ndateOpened: "2026-01-01"\nrelatedReport: ${JSON.stringify(report)}\n---\n`);
+      writeFileSync(join(dir, 'report.txt'), `---js\n{ title: require('node:fs').writeFileSync(${JSON.stringify(ran)}, 'x') }\n---\n\n# Report\n`);
+      const stopped = load();
+      expect(stopped.status).not.toBe(0);
+      expect(stopped.stderr).toContain(`backlog/001-shows.md shows ${report}, which cannot be read: ${REFUSED}`);
+      expect(existsSync(ran)).toBe(false);
+      writeFileSync(join(dir, 'report.txt'), '# A report\n\nIts first words.\n');
+      expect(JSON.parse(load().stdout.trim().split('\n').at(-1))).toEqual([['001-shows', 'A report']]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
