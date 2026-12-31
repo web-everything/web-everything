@@ -15,17 +15,17 @@
 </ul>
 
 <h3>Example</h3>
-<p>A sign-up of three steps, made up for this page. The marks are at the top, the form stands around the part, and the page sends it when it hears <code>flow-complete</code>. It looks at which stepper the event comes from: that of a stepper inside a step arrives at the form too, and would send it too early.</p>
-<pre><code>&lt;form id="signup"&gt;
+<p>A sign-up of three steps, made up for this page. The marks are at the top, the form stands around the part, and the page sends it, with <code>post</code>, when it hears <code>flow-complete</code>. It looks at which stepper the event comes from: that of a stepper inside a step arrives at the form too, and would send it too early.</p>
+<pre><code>&lt;form id="signup" method="post" action="/signup"&gt;
   &lt;we-stepper label="Sign up"&gt;
     &lt;button type="button" data-step-show="1"&gt;Account&lt;/button&gt;
     &lt;button type="button" data-step-show="2"&gt;Address&lt;/button&gt;
-    &lt;button type="button" data-step-show="3"&gt;Payment&lt;/button&gt;
+    &lt;button type="button" data-step-show="3"&gt;Terms&lt;/button&gt;
     &lt;p data-step-place&gt;&lt;/p&gt;
 
     &lt;div data-step="Account"&gt;&lt;label&gt;Email &lt;input type="email" name="email" required&gt;&lt;/label&gt;&lt;/div&gt;
     &lt;div data-step="Address"&gt;&lt;label&gt;Street &lt;input name="street" required&gt;&lt;/label&gt;&lt;/div&gt;
-    &lt;div data-step="Payment"&gt;&lt;label&gt;Card &lt;input name="card" required&gt;&lt;/label&gt;&lt;/div&gt;
+    &lt;div data-step="Terms"&gt;&lt;label&gt;&lt;input type="checkbox" name="terms" required&gt; I agree to the terms&lt;/label&gt;&lt;/div&gt;
 
     &lt;button type="button" data-step-prev&gt;Previous&lt;/button&gt;
     &lt;button type="button" data-step-next&gt;Next&lt;/button&gt;
