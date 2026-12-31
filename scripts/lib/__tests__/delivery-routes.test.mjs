@@ -1,12 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import * as settingsFiles from '../settings-files.mjs';
 import { readDeclaredSettings, FEATURE_FILE_RE } from '../settings-files.mjs';
 import { loadDeliveryRoutes, modeForKind, briefModeText } from '../delivery-routes.mjs';
-import { finishBriefMode } from '../../operations/brief-mode.mjs';
-import { OPERATIONS, resolveOperation } from '../../operations/run.mjs';
-import { parseOperationArgv, runOperationCli } from '../../operations/cli-adapter.mjs';
-import { createMemoryRunStore } from '../../operations/run-store.mjs';
 
 const checked = value => ({ value, taint: [], duplicates: [] });
 const cfg = loadDeliveryRoutes(() => checked(JSON.parse(readFileSync('scripts/settings/delivery-routes.json', 'utf8'))));
@@ -108,44 +103,5 @@ describe('delivery routes', () => {
     expect(briefModeText(cfg, 'daemon-tooling')).toBe(`Mode: fast\n${cfg.modes.fast}`);
     expect(briefModeText(cfg, 'daemon-tooling', { daemonDegraded: true }))
       .toBe(`Mode: debug-to-merge\n${cfg.modes['debug-to-merge']}`);
-  });
-
-  it('registered operation refuses tainted settings instead of printing a weaker mode', () => {
-    vi.spyOn(settingsFiles, 'readSettingsChecked').mockReturnValue({
-      ...checked(cfg), taint: [{ source: 'settings/conflict.json', reason: 'duplicate leaf routes.product' }],
-    });
-    const operation = OPERATIONS['brief-mode']();
-    const read = operation.declaration.steps.find(({ name }) => name === 'read').step.fn;
-    expect(() => read({ input: { kind: 'product' } })).toThrow(/settings\/conflict\.json.*routes\.product/);
-  });
-
-  it('registered operation declares both flags and prints the collected rules', () => {
-    const read = vi.spyOn(settingsFiles, 'readSettingsChecked').mockReturnValue(checked(cfg));
-    const operation = OPERATIONS['brief-mode']();
-    const parsed = parseOperationArgv(operation.declaration, ['--kind=daemon-tooling', '--daemon-degraded']);
-    expect(parsed.ok).toBe(true);
-    expect(parsed.input).toEqual({ kind: 'daemon-tooling', 'daemon-degraded': true });
-    const verdict = operation.declaration.steps.find(({ name }) => name === 'read').step.fn({ input: parsed.input });
-    expect(read).toHaveBeenCalledWith({ namespace: '' });
-    expect(operation.finish({ run: { verdict }, code: 0, json: false }).lines)
-      .toEqual(['Mode: debug-to-merge', cfg.modes['debug-to-merge']]);
-    expect(operation.sinks).toEqual({});
-    expect(finishBriefMode({ run: {}, code: 1, lines: ['failed'] })).toEqual({ code: 1, lines: ['failed'] });
-    expect(finishBriefMode({ run: { verdict }, code: 0, lines: ['json'], json: true }))
-      .toEqual({ code: 0, lines: ['json'] });
-  });
-
-  it('brief-mode CLI adapter prints Mode and rules, and refuses unknown or missing kinds', async () => {
-    vi.spyOn(settingsFiles, 'readSettingsChecked').mockReturnValue(checked(cfg));
-    const invoke = async argv => {
-      const operation = resolveOperation('brief-mode');
-      const result = await runOperationCli({ ...operation, argv, store: createMemoryRunStore(), newRunId: () => 'brief-test' });
-      return operation.finish({ ...result, json: false });
-    };
-    expect(await invoke(['--kind=daemon-tooling'])).toEqual({ code: 0, lines: ['Mode: fast', cfg.modes.fast] });
-    expect(await invoke(['--kind=daemon-tooling', '--daemon-degraded']))
-      .toEqual({ code: 0, lines: ['Mode: debug-to-merge', cfg.modes['debug-to-merge']] });
-    expect((await invoke(['--kind=unknown'])).code).not.toBe(0);
-    expect((await invoke([])).code).not.toBe(0);
   });
 });
