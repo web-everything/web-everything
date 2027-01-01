@@ -30,7 +30,7 @@ const lines = contract
 describe('split bars, columns and records that open of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(188);
+    expect(cases).toHaveLength(201);
   });
 
   it('no list or object of one case is shared with its expected values or with another case', () => {
@@ -78,9 +78,12 @@ describe('split bars, columns and records that open of record chart on the model
       const { nowhere = [], matchers: _, ...others } = v.expect as { nowhere?: string[]; matchers?: unknown };
       const step = v.steps[0] as unknown as { properties: unknown };
       for (const text of nowhere) {
-        // The inputs give a number without grouping; a chart may write it with.
+        // The inputs give a number whole and without grouping; a chart may write it with, or in thousands.
         const given = JSON.stringify(step.properties);
-        expect(given.includes(text) || given.includes(text.replaceAll(',', '')), `${short(v.id)} ${text}`).toBe(true);
+        const inShort = /^([\d.]+)(?:k| thousand)$/i.exec(text)?.[1];
+        const stands = given.includes(text) || given.includes(text.replaceAll(',', ''))
+          || (given.match(/\d{4,}/g) ?? []).some((n) => (Number(n) / 1000).toFixed(inShort?.split('.')[1]?.length ?? 0) === inShort);
+        expect(stands, `${short(v.id)} ${text}`).toBe(true);
         expect(JSON.stringify(others), `${short(v.id)} ${text}`).not.toContain(text);
       }
     }

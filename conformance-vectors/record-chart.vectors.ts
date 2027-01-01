@@ -10,6 +10,14 @@ const contract = '@webeverything/record-chart';
 const names = ['Passed', 'Sent back'];
 const days = ['Mon', 'Tue', 'Wed'];
 
+/** A count of five digits in the spellings that a chart may give it, whole and in short. */
+const spelled = (...counts: [whole: string, short: string, closer: string][]) => counts.flatMap(([whole, short, closer]) => [
+  whole, `${whole.slice(0, -3)},${whole.slice(-3)}`,
+  ...[short, closer].flatMap((one) => [`${one}K`, `${one}k`, `${one} thousand`]),
+]);
+const keptBack = () => spelled(['40095', '40', '40.1'], ['70154', '70', '70.2'], ['30059', '30', '30.1']);
+const withheldCount = () => ({ used: 40095, of: 70154, missing: 30059 });
+
 const split = (
   id: string,
   form: 'bars' | 'columns' | 'line' | 'parts',
@@ -405,10 +413,20 @@ const unsplitVectors = [
   }, { restTakesNoToned: true, restAfterSix: true, restNamed: true, restCounted: true }),
 
   // A hidden value's partial count says something of it, so it is withheld as well (RV-4, RC-6).
-  ...(['bars', 'columns'] as Form[]).map((form) => unsplit(`a-hidden-value-keeps-its-partial-count-back-${form}`, form, {
-    labels: days, values: [80, null, 100], absences: [null, { reason: 'hidden' }, null],
-    coverage: [null, { used: 40037, of: 70059, missing: 30022 }, null],
-  }, { covered: [null, null, null], whyNot: ['hidden'], nowhere: ['40037', '40,037', '70059', '70,059', '30022', '30,022'] })),
+  ...every.flatMap((form) => [
+    unsplit(`a-hidden-value-keeps-its-partial-count-back-${form}`, form, {
+      labels: days, values: [80, null, 100], absences: [null, { reason: 'hidden' }, null], coverage: [null, withheldCount(), null],
+    }, { covered: [null, null, null], whyNot: ['hidden'], nowhere: keptBack() }),
+    // A number that is given all the same is hidden too (RV-1).
+    unsplit(`a-hidden-number-keeps-its-partial-count-back-${form}`, form, {
+      labels: days, values: [80, 60, 100], absences: [null, { hidden: true }, null], coverage: [null, withheldCount(), null],
+    }, { covered: [null, null, null], whyNot: ['hidden'], nowhere: keptBack() }),
+    // Absent for another reason, a value keeps its count (RV-4).
+    unsplit(`a-value-absent-for-another-reason-keeps-its-partial-count-${form}`, form, {
+      labels: days, values: [80, null, 100], absences: [null, { reason: 'unknown' }, null],
+      coverage: [null, { used: 43, of: 57, missing: 14 }, null],
+    }, { covered: [null, [43, 57], null] }),
+  ]),
 
   // A tone is told without colour (RC-9).
   ...every.map((form) => unsplit(`a-tone-is-told-without-colour-${form}`, form,
@@ -440,6 +458,13 @@ const unsplitVectors = [
     { labels: fourDays, values: [null, 4, 6, null], coverage: [null, partly, complete, null] }, {
       saidMissing: ['Mon', 'Tue', 'Thu'], recordMarks: [0, 1, 1, 0], covered: [null, [9, 12], null, null],
     }),
+  unsplit('parts-do-not-say-a-hidden-name-among-those-with-a-missing-value', 'parts',
+    { labels: oneHidden, values: [8, null, 6], labelAbsences: [null, { hidden: true }, null] },
+    { saidMissing: [null], rows: [['Mon', 8], [null, null], ['Wed', 6]], nowhere: ['Zed clinic'] }),
+  // A hidden value is said to be hidden; that a part of it is missing would tell something of it (RV-4).
+  unsplit('parts-do-not-say-that-a-hidden-value-is-partial', 'parts', {
+    labels: days, values: [null, null, 6], absences: [null, { reason: 'hidden' }, null], coverage: [null, withheldCount(), null],
+  }, { saidMissing: ['Mon'], covered: [null, null, null], nowhere: keptBack() }),
   unsplit('parts-with-no-value-at-all-say-every-record', 'parts', { labels: days, values: [null, null, null] },
     { saidMissing: ['Mon', 'Tue', 'Wed'], recordMarks: [0, 0, 0], rows: [['Mon', null], ['Tue', null], ['Wed', null]] }),
   unsplit('parts-name-a-record-of-the-rest-that-has-no-value', 'parts',
@@ -665,30 +690,35 @@ export const recordChartSuite: ConformanceVectorSuite = {
     }),
     split('a-hidden-record-shows-no-count', 'bars', {
       values: whole, absences: [null, { hidden: true }, null],
-      coverage: [null, { used: 40095, of: 70154, missing: 30059 }, null],
+      coverage: [null, withheldCount(), null],
     }, {
-      covered: [null, null, null], summaryOwnPartial: [], nowhere: ['40095', '40,095', '70154', '70,154', '30059', '30,059'],
+      covered: [null, null, null], summaryOwnPartial: [], nowhere: keptBack(),
     }),
     split('a-hidden-part-hides-the-count-of-its-record', 'bars', {
       values: whole, absences: [null, [null, { reason: 'hidden' }], null],
-      coverage: [{ used: 9, of: 12, missing: 3 }, { used: 40095, of: 70154, missing: 30059 }, null],
+      coverage: [{ used: 9, of: 12, missing: 3 }, withheldCount(), null],
     }, {
-      partial: [null, [1, 2], null], covered: [[9, 12], null, null], summaryOwnPartial: [[1, 3]], nowhere: ['40095', '40,095', '70154', '70,154', '30059', '30,059'],
+      partial: [null, [1, 2], null], covered: [[9, 12], null, null], summaryOwnPartial: [[1, 3]], nowhere: keptBack(),
+    }),
+    split('a-hidden-first-part-hides-the-count-of-its-record', 'bars', {
+      values: whole, absences: [null, [{ reason: 'hidden' }, null], null], coverage: [null, withheldCount(), null],
+    }, {
+      partial: [null, [1, 2], null], covered: [null, null, null], summaryOwnPartial: [], nowhere: keptBack(),
     }),
     // A host that keeps a hidden number to itself gives null in its place: the count is withheld all the same.
     split('a-hidden-null-shows-no-count', 'bars', {
       values: [[8, 3], null, [6, null]], absences: [null, { hidden: true }, [null, { hidden: true }]],
-      coverage: [null, { used: 40095, of: 70154, missing: 30059 }, { used: 40095, of: 70154, missing: 30059 }],
+      coverage: [null, withheldCount(), withheldCount()],
     }, {
-      covered: [null, null, null], summaryOwnPartial: [], nowhere: ['40095', '40,095', '70154', '70,154', '30059', '30,059'],
+      covered: [null, null, null], summaryOwnPartial: [], nowhere: keptBack(),
     }),
     // The two spellings of hidden stand the other way round from the two cases above.
     split('columns-give-no-count-of-a-hidden-record', 'columns', {
       values: whole, absences: [{ reason: 'hidden' }, [null, { hidden: true }], null],
-      coverage: [{ used: 40095, of: 70154, missing: 30059 }, { used: 40095, of: 70154, missing: 30059 }, null],
+      coverage: [withheldCount(), withheldCount(), null],
     }, {
       namedBeside: [['Mon'], ['Tue', 'Sent back']], covered: [null, null, null], summaryOwnPartial: [],
-      nowhere: ['40095', '40,095', '70154', '70,154', '30059', '30,059'],
+      nowhere: keptBack(),
     }),
     split('a-count-stays-when-a-figure-is-absent-for-another-reason', 'bars', {
       values: [[8, 3], [4, null], null], absences: [null, [null, { reason: 'unknown' }], { reason: 'unknown' }],
