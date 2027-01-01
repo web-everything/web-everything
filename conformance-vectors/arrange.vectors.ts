@@ -259,8 +259,8 @@ const structure = [
     ], { readings: [{ notSeen: ids('a b') }], notSeen: [], lines: line('a b'), placedByBrowser: true }),
   ),
   ...([['dialog', closedDialog], ['popover', closedPopover]] as const).map(([name, make]) => arrange(`a-closed-${name}-among-the-children`, [
-    render(room(stack(), [box('a'), make('m'), box('b')])), keep('distance'),
-  ], { lines: own('a b'), notSeen: ids('m'), sameAsKept: true, extraBefore: {} })),
+    render(room(stack(), [box('a'), make('m'), box('b'), box('c')])), keep('distance'),
+  ], { lines: own('a b c'), notSeen: ids('m'), sameAsKept: true, extraBefore: {} })),
   arrange('a-second-role-is-for-an-element-inside', [
     render(room(stack(), [
       { ...box('a', 400), holds: { settings: cluster(), children: boxes('m n', 40) } },
