@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { transformSync } from 'esbuild';
 import ts from 'typescript';
 import {
@@ -664,6 +664,87 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     element.value = 9;
     update({ value: 5, other: 2 });
     expect([element.value, element.size]).toEqual([9, 1]);
+  });
+
+  it('a person’s change stays on an element whose definition gave it an accessor of its own, however often it is drawn', () => {
+    const element = { size: 1, other: 0 };
+    const update = mounted(['value', 'size', 'other'], element, { value: 5, size: 2, other: 1 });
+    let { value } = element;
+    Object.defineProperty(element, 'value', { configurable: true, get: () => value, set: (next) => { value = next; } });
+    update({ value: 5, size: 2, other: 2 });
+    element.value = 9;
+    update({ value: 5, other: 2 });
+    expect([element.value, element.size]).toEqual([9, 1]);
+  });
+
+  describe('when the browser tells of the definition', () => {
+    let define;
+    beforeEach(() => vi.stubGlobal('customElements', { get: () => undefined, whenDefined: () => new Promise((resolve) => { define = resolve; }) }));
+    afterEach(() => vi.unstubAllGlobals());
+    const ways = [
+      ['its class', (element, accessor) => { delete element.value; Object.setPrototypeOf(element, Object.defineProperty({}, 'value', accessor)); }],
+      ['the element itself', (element, accessor) => Object.defineProperty(element, 'value', accessor)],
+    ];
+    const upgrade = (way, element, value) => way(element, { configurable: true, get: () => value, set: (next) => { value = next; } });
+
+    it.each(ways)('a person’s change before the next draw stays, with an accessor on %s', async (_, way) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      upgrade(way, element, 5);
+      await define();
+      element.value = 9;
+      update({ value: 5 });
+      expect([element.value, element.size]).toEqual([9, 1]);
+    });
+
+    it.each(ways)('a given value that the definition has replaced is written again, with an accessor on %s', async (_, way) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      upgrade(way, element, 0);
+      await define();
+      update({ value: 5 });
+      expect([element.value, element.size]).toEqual([5, 1]);
+    });
+
+    it('a definition that comes when another element stands there changes nothing for that one', async () => {
+      const props = { value: 5, size: 2 };
+      const render = vueOf([field('value', 'number'), field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+      const [gone, element] = [{ size: 1 }, { value: 0, size: 1 }];
+      render().onVnodeBeforeMount({ el: gone });
+      const told = define;
+      render().onVnodeUpdated({ el: element });
+      element.value = 9;
+      upgrade(ways[0][1], gone, 0);
+      await told();
+      delete props.size;
+      render().onVnodeUpdated({ el: element });
+      expect(element).toEqual({ value: 9, size: 1 });
+    });
+  });
+
+  it('an element that takes the place of one defined late goes back as if it had always been there', () => {
+    const range = (...names) => {
+      const at = { min: 0, max: 100, value: 50 };
+      const element = {};
+      for (const name of names) Object.defineProperty(element, name, { configurable: true, enumerable: true, get: () => at[name], set: (next) => { at[name] = next; at.value = Math.max(at.min, Math.min(at.max, at.value)); } });
+      return element;
+    };
+    const ends = (before) => {
+      const props = {};
+      const render = vueOf(['min', 'max'].map((name) => field(name, 'number'))).setup(props, { slots: {}, emit: () => {} });
+      const draw = (element, next) => { delete props.min; delete props.max; Object.assign(props, next); render().onVnodeUpdated({ el: element }); };
+      if (before) {
+        const late = range('min', 'value');
+        draw(late, { min: 10 });
+        Object.defineProperty(late, 'max', Object.getOwnPropertyDescriptor(range('max'), 'max'));
+        draw(late, { min: 11, max: 91 });
+      }
+      const element = range('min', 'max', 'value');
+      draw(element, { min: 60, max: 30 });
+      draw(element, {});
+      return { ...element };
+    };
+    expect(ends(true)).toEqual(ends(false));
   });
 
   it('a person’s change that the way back of another property has overwritten gives way to the given value', () => {

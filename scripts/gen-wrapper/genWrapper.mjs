@@ -694,7 +694,19 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
-        if ($node.el !== $last) { $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $looked = false; $last = $node.el; }
+        // Whether the element only keeps a property, as one that isn't defined yet does.
+        const $keeps = (name: string) => 'value' in (Object.getOwnPropertyDescriptor($element, name) ?? {});
+        const $defined = () => Object.getPrototypeOf($element) !== $kind || [...$waiting].some((name) => !$keeps(name));
+        if ($node.el !== $last) {
+          $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $looked = false; $last = $node.el;
+          // A definition can change what each one reads. That is noted at once: what differs later is somebody else's change.
+          if (!globalThis.customElements?.get(${quoted(tag)})) globalThis.customElements?.whenDefined(${quoted(tag)}).then(() => {
+            if ($element !== $last || !$defined()) return;
+            $kind = Object.getPrototypeOf($element);
+            for (const name of [...$waiting]) if (!$keeps(name)) $waiting.delete(name);
+            for (const name of [...$settled.keys()]) try { $settled.set(name, $element[name]); } catch { $settled.delete(name); }
+          }, () => {});
+        }
         const $look = (name: string) => {
           $none.delete(name);
           try {
@@ -721,10 +733,8 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         $back.sort((one, other) => Number($late.has(other)) - Number($late.has(one)));
         // One that no longer reads as the last draw left it was changed by somebody else, such as a person: that stays.
         const $writes = $back.length > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
-        // When the element has been defined since, the definition can have changed them all: then nobody is known to have.
+        // When a definition has come that was not noted, it can have changed them all: then nobody is known to have.
         const $theirs = new Map<string, unknown>();
-        const $defined = () => Object.getPrototypeOf($element) !== $kind
-          || [...$waiting].some((name) => !('value' in (Object.getOwnPropertyDescriptor($element, name) ?? {})));
         if ($writes && $defined()) $settled.clear();
         if ($writes) for (const [name, value] of $settled) try {
           const now = $element[name];
@@ -777,7 +787,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           } catch { /* it can't be read now, and waits on */ }
         }
         if ($writes) { $waiting.clear(); $kind = Object.getPrototypeOf($element); }
-        if ($writes) for (const [name, value] of $given) if (value !== undefined && $none.has(name) && Object.hasOwn($element, name)) $waiting.add(name);
+        if ($writes) for (const [name, value] of $given) if (value !== undefined && $none.has(name) && $keeps(name)) $waiting.add(name);
         if ($writes) for (const [name, value] of $given) if (!$theirs.has(name)) try {
           if (value === undefined) $settled.delete(name);
           else $settled.set(name, $element[name]);
