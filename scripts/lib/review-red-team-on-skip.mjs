@@ -1373,7 +1373,8 @@ function carrySourceHold({ comments, repo, pr, head, readUnedited }) {
   const results = comments.map((c, at) => ({ c, at, parsed: isTrustedMarkerAuthor(c) ? parseRedTeamComment(c.body) : null }))
     .filter(x => x.c !== posted && x.parsed?.pr === Number(pr));
   if (results.some(x => x.parsed.rev === head)) return hold('another result on this head');
-  if (policyFrom) {
+  // An ordinary envelope names the immediate source; copied policy prose may name an older ancestor.
+  if (!from && policyFrom) {
     const source = results.filter(x => x.parsed.rev.startsWith(policyFrom)).at(-1);
     if (!source) return hold('source result missing');
     if (results.some(x => x.at > source.at)) return hold('a later result');

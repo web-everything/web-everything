@@ -916,7 +916,13 @@ describe('the carried-check publisher reads the source again', () => {
   const envelope = note('n2', [`<!-- review-verdict-carried from=${a} to=${b} patch-id=${p} -->`,
     'Review verdict carried across an identical contribution.', resultOf(a).replace(`rev=${a}`, `rev=${b}`)].join('\n'));
   const policyCarry = note('n2', `<!-- we:red-team-advisory pr=1 rev=${b} -->\nRed team not required on this head: prior policy-clear carried from ${a.slice(0, 8)} across a content-preserving rebase (acceptance re-stamped)`);
-  function attempt(comments, build, onCheckPosted = () => {}) {
+  const c = 'd'.repeat(40);
+  const repeatedPolicyCarry = note('n3', [
+    `<!-- review-verdict-carried from=${b} to=${c} patch-id=${p} -->`,
+    'Review verdict carried across an identical contribution.',
+    policyCarry.body.replace(`rev=${b}`, `rev=${c}`),
+  ].join('\n'));
+  function attempt(comments, build, onCheckPosted = () => {}, headSha = b) {
     const dir = mkdtempSync(join(tmpdir(), 'carry-source-'));
     const env = { WE_SHARED_RUNS_DIR: join(dir, 'runs'), WE_RED_TEAM_CHECK_LOCK_DIR: join(dir, 'locks') };
     const runs = [];
@@ -928,14 +934,14 @@ describe('the carried-check publisher reads the source again', () => {
         return JSON.stringify({ id: 99 + runs.length });
       }
       if (String(args[1]).startsWith('installation/')) return '1';
-      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: b, labels: [] });
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: headSha, labels: [] });
       if (String(args).includes('/issues/1/comments')) return `${comments.map(c => JSON.stringify(c)).join('\n')}\n`;
       if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
       if (String(args[1]).includes('/check-runs')) return JSON.stringify({ total_count: runs.length, check_runs: runs });
       if (/\/status\?/.test(String(args[1]))) return JSON.stringify({ total_count: 0, statuses: [] });
       throw Error('unexpected gh read');
     };
-    try { return { out: build({ dir, env, exec })({ pr: 1, repo: repoSlug, headSha: b }), runs }; }
+    try { return { out: build({ dir, env, exec })({ pr: 1, repo: repoSlug, headSha }), runs }; }
     finally { rmSync(dir, { recursive: true, force: true }); }
   }
   const injected = unedited => ({ env, exec }) => sourceCheckedPublisher({ env,
@@ -971,6 +977,22 @@ describe('the carried-check publisher reads the source again', () => {
     const { out, runs } = attempt([source, envelope], injected(['n1', 'n2']));
     expect(out).toEqual({ ok: true });
     expect(runs).toEqual([expect.objectContaining({ conclusion: 'success' })]);
+  });
+  it('publishes an ordinary carry of a policy carry using the envelope immediate source', () => {
+    const comments = [note('n1', clearA), policyCarry];
+    expect(attempt(comments, injected(['n1', 'n2'])).out).toEqual({ ok: true });
+    comments.push(repeatedPolicyCarry);
+    const { out, runs } = attempt(comments, injected(['n1', 'n2', 'n3']), undefined, c);
+    expect(out).toEqual({ ok: true });
+    expect(runs).toEqual([expect.objectContaining({ head_sha: c, conclusion: 'success' })]);
+  });
+  it.each(['before', 'during'])('refuses the repeated carry when its immediate source is edited %s publication', timing => {
+    const unedited = timing === 'before' ? ['n1', 'n3'] : ['n1', 'n2', 'n3'];
+    const { out, runs } = attempt([note('n1', clearA), policyCarry, repeatedPolicyCarry], injected(unedited), () => {
+      if (timing === 'during') unedited.splice(0, unedited.length, 'n1', 'n3');
+    }, c);
+    expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source edited, uncounted or broken') });
+    expect(runs.map(run => run.conclusion)).toEqual(timing === 'before' ? [] : ['success', 'failure']);
   });
   it.each([
     ['an edited source', [source, envelope], ['n2']],
