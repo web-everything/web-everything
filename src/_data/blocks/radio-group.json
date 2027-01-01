@@ -14,7 +14,7 @@
     { "name": "disabled", "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." }
   ],
   "properties": [
-    { "name": "value", "type": "string | null", "description": "The value of the choice that is on, or nothing. Setting it sends no event." },
+    { "name": "value", "type": "string | null", "changedByUse": true, "description": "The value of the choice that is on, or nothing. Setting it sends no event." },
     { "name": "options", "type": "{ value: string; label: string; disabled?: boolean; group?: string; help?: string }[]", "description": "The choices. It wins over the page's own options." },
     { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
     { "name": "checkValidity", "kind": "method", "description": "The input's own check." },

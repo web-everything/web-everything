@@ -60,6 +60,7 @@
     {
       "name": "checked",
       "type": "boolean",
+      "changedByUse": true,
       "default": false,
       "fieldName": "checked",
       "description": "The boolean checked state of the native `<input type=\"checkbox\">`.",
@@ -70,6 +71,7 @@
     {
       "name": "indeterminate",
       "type": "boolean",
+      "changedByUse": true,
       "default": false,
       "description": "Partly on: told as mixed and seen as its own sign. The reader's press ends it; never sent as a value.",
       "on": [
@@ -125,6 +127,7 @@
     {
       "name": "checked",
       "type": "boolean",
+      "changedByUse": true,
       "reflects": true,
       "attribute": "checked",
       "description": "Gets or sets the checked state. Setting it sends no event.",
@@ -135,6 +138,7 @@
     {
       "name": "indeterminate",
       "type": "boolean",
+      "changedByUse": true,
       "description": "Gets or sets the mixed tri-state (display-only; not submitted). Setting it sends no event.",
       "on": [
         "we-checkbox"

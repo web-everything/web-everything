@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { loadConfigFromFile, normalizePath } from 'vite';
 
 /**
@@ -26,9 +26,11 @@ export async function loadDevPanel(panelFolder, env) {
 const restartOnChange = (files) => ({
   name: 'we-dev-panel-restart',
   configureServer(server) {
-    server.watcher.add(files);
-    server.watcher.on('change', (file) => {
-      if (files.includes(normalizePath(file))) server.restart();
-    });
+    // Their folders are watched: a watched file that is taken away and written again isn't seen a second time. While it is
+    // away there is nothing to load, so only the file that is there again starts the server.
+    server.watcher.add([...new Set(files.map((file) => dirname(file)))]);
+    for (const kind of ['change', 'add']) {
+      server.watcher.on(kind, (file) => { if (files.includes(normalizePath(file))) server.restart(); });
+    }
   },
 });

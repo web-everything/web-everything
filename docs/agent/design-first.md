@@ -8,16 +8,16 @@ The documentation website (`src/_data/*.json` + `src/_includes/*-descriptions/*.
 
 Author **every** standard the same way. Four steps, research → plan, *before* any `*.json`/`.njk` is written:
 
-1. **Research prior art & feature scope.** Browser standards (MDN / WHATWG / W3C — current, draft, proposal), established libraries (e.g. Floating UI, Mousetrap), framework patterns (React, Vue, Angular, Solid), and the benchmarks tracked in `references/<id>.json` (MD3, Carbon, Radix, Fluent, Apple HIG, WAI-ARIA). **Reuse established terminology** — don't coin a new term when the platform already has one.
+1. **Research prior art & feature scope.** Browser standards (MDN / WHATWG / W3C — current, draft, proposal), established libraries (e.g. Floating UI, Mousetrap), framework patterns (React, Vue, Angular, Solid), and the benchmarks tracked in `references/<category-slug>.json` (MD3, Carbon, Radix, Fluent, Apple HIG, WAI-ARIA). **Reuse established terminology** — don't coin a new term when the platform already has one.
    
    **Produce a feature-inventory table:** List every candidate capability the standard might cover. For each feature, assign a **disposition** — `built-in` (we implement in the default), `adapter` (delegate to a third-party lib via an adapter), or `compose` (defer to an existing WE standard, cross-referenced) — plus a **tier** (`1` = ship now, `2` = basic built-in / better via adapter, `3` = defer / adapter-only). This makes scope reviewable at a glance and forces overlap analysis to be concrete. **Adopt a native-first default:** when the web platform provides a standard (CSS Anchor Positioning, Popover API, etc.), the built-in/default implementation should extend and lean on it; third-party libs are opt-in enhancements via adapters, not the baseline.
-2. **Verify overlap & relationship.** Grep the existing registries **one entry at a time** (`intents/<id>.json`, `blocks/<id>.json`, `plugs/<id>.json`, `adapters/<id>.json`, `projects/<id>.json`, `semantics/<id>.json`). Classify the new thing against what exists:
+2. **Verify overlap & relationship.** Grep the existing registries **one entry at a time** (`intents/<id>.json`, `blocks/<id>.json`, `plugs/<id>.json`, `adapters/<id>.json`, `projects/<id>.json`, `semantics/<term-slug>.json`). Classify the new thing against what exists:
    - **duplicates** → stop; extend the existing entry instead.
    - **extends / specializes** an existing standard → note the parent.
    - **composes-with** an existing standard → cross-reference both ways (e.g. positioning composes with Web Portals for top-layer).
    - **net-new** → proceed.
    Watch for phantom references — a name used by an adapter/registry/glossary term but defined nowhere (define it, don't re-invent it).
-3. **Determine semantics (term-first).** Identify the terms the standard introduces. Every new term **must** be added to `semantics/<id>.json` (AGENTS.md hard rule 3). Flag collisions with existing terms (e.g. *virtual element* already means comment markers in Web Directives — pick a distinct name).
+3. **Determine semantics (term-first).** Identify the terms the standard introduces. Every new term **must** be added to `semantics/<term-slug>.json` (AGENTS.md hard rule 3). Flag collisions with existing terms (e.g. *virtual element* already means comment markers in Web Directives — pick a distinct name).
 4. **Plan, then design-first.** Write a plan naming **which layer(s)** to create (see cheat-sheet below) *and* the plugs/implementations that follow. When a standard exists so **many libraries/vendors can interoperate** (e.g. positioning engines, keyboard handlers), prefer a **registry + provider-contract plug** design ("one engine, all consumers delegate via the injector chain") with thin adapters — **do not reimplement** the third-party lib. Draft the spec **with open questions**, and capture every unresolved fork as a backlog **decision work item** (`type: decision`) — the fork, the options, the ruling, and the implementation outline live *in that item* (the plan of record), with a recommended default in bold (not rapid-fire popups). **Do NOT use Claude plan mode / `ExitPlanMode` / a `~/.claude/plans` file to stage a design decision** — the backlog item is where the plan lives; iterate there before writing anything. See [backlog-workflow.md](backlog-workflow.md). Then implement and run the **Definition of Done** (AGENTS.md): `gen:inventory` if you added a block/plug/intent, `check:standards`, affected tests.
 
 ## Materialization strategy (plan → discrete homes)
@@ -36,7 +36,7 @@ The validated pattern:
 
 **When to materialize:**
 - If the plan exceeds **~500 lines**, extract research / roadmaps into a report. Keeps plan focus tight.
-- If the standard introduces **5+ new terms**, materialize them into `semantics/<id>.json` as you discover them (not all at once).
+- If the standard introduces **5+ new terms**, materialize them into `semantics/<term-slug>.json` as you discover them (not all at once).
 - If you uncover a **major discovery** (e.g. a composition pattern shared across multiple standards), create a research topic with a dedicated `.njk` page.
 
 **Example:**
@@ -111,8 +111,8 @@ This keeps the standard lean, stable, and extensible. Implementations compete/va
 | `blocks/<id>.json` | Block registry: id, type, status, traits, webStandards, events, designDecisions, implementsIntent |
 | `intents/<id>.json` | UX protocols: dimensions, contract description, designSystemResearch, lifecycle events |
 | `plugs/<id>.json` | Core primitive specs: exports, usage, designDecisions |
-| `semantics/<id>.json` | Glossary — see [conventions.md](./conventions.md) |
-| `references/<id>.json` | External benchmarks by category |
+| `semantics/<term-slug>.json` | Glossary — see [conventions.md](./conventions.md) |
+| `references/<category-slug>.json` | External benchmarks by category |
 | `traits.json` · `adapters/<id>.json` · `projects/<id>.json` · `demos/<id>.json` | Supporting registries |
 
 ## Research before designing a new block
@@ -131,7 +131,7 @@ A **Protocol** is a conformance-only contract — interfaces, registry shapes, o
    - `realizesIntent` — optional; if the protocol gives the technical contract for a UX intent, link it.
    - `anchor` — the in-project section id (default `protocol-{id}`).
 3. Write the **normative body inside the owning `project-{ownedByProject}.njk`** under `<section id="{anchor}" class="section-card">`. Include: contract overview, interface shapes (TypeScript), registry usage pattern, observable states/events, design decisions, web standards alignment. Use the same "contracts only, no concrete implementations" rule as blocks.
-4. Add any new terms to `semantics/<id>.json`.
+4. Add any new terms to `semantics/<term-slug>.json`.
 5. Concrete implementations of the protocol live in **Blocks** (or adapters/projects like Frontier UI). A block that implements a protocol declares `implementsProtocol: "{protocol-id}"` alongside `implementsIntent`.
 
 ## Adding a block
@@ -141,7 +141,7 @@ A **Protocol** is a conformance-only contract — interfaces, registry shapes, o
    - **Pseudocode/usage patterns:** Show how providers register and are resolved, but do not ship concrete provider implementations (those belong in adapters/projects like Frontier UI).
    - **Examples of what to include:** "Implementations must provide a `CommitmentPolicy` with `shouldCommit(fieldId, value, context): boolean` method." Or: "Built-in strategies: `full` (write on input) and `deferred` (buffer until blur). Custom strategies can be registered via `CustomCommitmentPolicyRegistry.register(name, provider)`."
    - **Examples of what to exclude:** Full class bodies for `FullCommitmentPolicy extends CommitmentPolicy { shouldCommit(...) { return true; } ... }` — that's Frontier UI's job.
-3. Add any new terms to `semantics/<id>.json`.
+3. Add any new terms to `semantics/<term-slug>.json`.
 
 ## Adding a plug
 
@@ -164,7 +164,7 @@ Intents are **JSON-only** — there is no `intent-descriptions/` njk dir; the sp
    - `dimensions` — named axes, each `{ description, values: [...] }`. The dimensions ARE the UX protocol's vocabulary. **Required (at least one).** `check:standards` warns if missing.
    - `description` — inline HTML describing the UX contract: message placement (where do users see output?), severity/outcome (what does each level mean?), interaction states (what can users observe?), composition with other intents. Include a per-level vocabulary that describes what users see/do at control/group/form/nested levels. Do NOT include conformance tiers, DI concerns, type shapes, or registry patterns — move those to the block.
    - Optional: `events` (lifecycle events the intent emits, described at a high level), `designSystemResearch` / `uxResearch` (benchmark comparison), `researchGaps` (open questions).
-2. Add any new terms to `semantics/<id>.json`.
+2. Add any new terms to `semantics/<term-slug>.json`.
 3. Link implementing blocks back via `implementsIntent: "{id}"` in `blocks/<id>.json`.
 
 > **Catalog auto-renders.** The `/intents/` tile catalog reads `intents/<id>.json` directly — no extra registry file to maintain. Tiles show name, status badge, summary, and the intent's dimension keys as chips; search filters across name/summary/dimension keys. Keep `summary` scannable (one line, vocabulary-rich) so search hits it. Prefer reusing established `dimensions` key names across related intents where it makes sense (e.g. `level`, `modality`, `mode`, `strategy`, `placement`) so the catalog stays coherent — but introduce a new key freely when the UX axis is genuinely new.
@@ -221,7 +221,7 @@ Intents are **JSON-only** — there is no `intent-descriptions/` njk dir; the sp
   - `poc` exists only at the coarser **project** level (`projects/<id>.json`), not for blocks/plugs.
 
 ## Reference benchmarks (keep Intents comprehensive supersets)
-Material Design 3 · Carbon (IBM) · Radix UI · Fluent 2 · Apple HIG · WAI-ARIA. Tracked in `references/<id>.json`.
+Material Design 3 · Carbon (IBM) · Radix UI · Fluent 2 · Apple HIG · WAI-ARIA. Tracked in `references/<category-slug>.json`.
 
 ## Documentation Standards (11ty/Nunjucks)
 - Content lives in `src/_data/*.json`; render with `.njk`. Use `{% highlight "typescript" %}` for code; keep snippets short to avoid horizontal overflow.

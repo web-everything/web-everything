@@ -37,14 +37,14 @@
     { "name": "max-rows", "on": ["we-text-area"], "type": "number", "description": "The most lines the field grows to with its text. Without it the field doesn't grow." }
   ],
   "properties": [
-    { "name": "value", "on": ["we-text-field"], "type": "string", "description": "What the field holds. Setting it sends no event." },
-    { "name": "value", "on": ["we-text-area"], "type": "string", "description": "What the field holds, with `\\n` for each line break. Setting it sends no event." },
+    { "name": "value", "on": ["we-text-field"], "type": "string", "changedByUse": true, "description": "What the field holds. Setting it sends no event." },
+    { "name": "value", "on": ["we-text-area"], "type": "string", "changedByUse": true, "description": "What the field holds, with `\\n` for each line break. Setting it sends no event." },
     { "name": "selectionStart", "on": ["we-text-area"], "type": "number", "description": "Where the selection starts, or the place of the cursor: the control's own." },
     { "name": "selectionEnd", "on": ["we-text-area"], "type": "number", "description": "Where the selection ends: the control's own." },
     { "name": "select", "on": ["we-text-area"], "kind": "method", "description": "Selects all of the text in the control." },
     { "name": "setSelectionRange", "on": ["we-text-area"], "kind": "method", "description": "Sets the selection or the place of the cursor in the control." },
-    { "name": "value", "on": ["we-number-input"], "type": "number | null", "description": "The number, or nothing when the field is empty or holds no number. Setting it sends no event." },
-    { "name": "value", "on": ["we-select-field"], "type": "string | null", "description": "The value of the choice that is on, or nothing. Setting it sends no event." },
+    { "name": "value", "on": ["we-number-input"], "type": "number | null", "changedByUse": true, "description": "The number, or nothing when the field is empty or holds no number. Setting it sends no event." },
+    { "name": "value", "on": ["we-select-field"], "type": "string | null", "changedByUse": true, "description": "The value of the choice that is on, or nothing. Setting it sends no event." },
     { "name": "options", "on": ["we-select-field"], "type": "{ value: string; label: string; disabled?: boolean; group?: string }[]", "description": "The choices. It wins over the page's own options." },
     { "name": "validity", "on": ["we-text-field", "we-text-area", "we-number-input", "we-select-field"], "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
     { "name": "checkValidity", "on": ["we-text-field", "we-text-area", "we-number-input", "we-select-field"], "kind": "method", "description": "The input's own check." },

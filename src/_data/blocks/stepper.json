@@ -21,7 +21,7 @@
     { "name": "progression", "type": "'locked' | 'free'", "description": "`locked`, the default: on from a step only when it is all right. `free`: any step at any time." }
   ],
   "properties": [
-    { "name": "step", "type": "number", "reflects": false, "description": "Reads and sets the current step, counted from 1. Setting it follows the same rule as the buttons; a number that is no step does nothing and warns." }
+    { "name": "step", "type": "number", "changedByUse": true, "reflects": false, "description": "Reads and sets the current step, counted from 1. Setting it follows the same rule as the buttons; a number that is no step does nothing and warns." }
   ],
   "slots": [
     { "name": "", "description": "The page's own steps (`data-step`), its buttons (`data-step-next`, `data-step-prev`, `data-step-show`) and its place element (`data-step-place`)." }

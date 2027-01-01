@@ -112,7 +112,7 @@ describe('gen:cem', () => {
     expect(main.members.map(({ name, 'x-webeverything': extra }) => [name, extra])).toEqual([['open', mark['x-webeverything']], ['label', undefined]]);
   });
 
-  it('marks a name that the reader changes on the property and on its attribute alike, and never one that can only be read', () => {
+  it('marks a name that the reader changes on the property, and on its attribute unless that only gives the start, and never one that can only be read', () => {
     const marked = [];
     for (const block of loadBlocks()) {
       const [attributes, properties] = ['attributes', 'properties'].map((kind) => (Array.isArray(block[kind]) ? block[kind] : []));
@@ -121,11 +121,19 @@ describe('gen:cem', () => {
         expect([p.readonly, p.kind], `${block.id}.${p.name}`).toEqual([undefined, undefined]);
       }
       for (const a of attributes) {
-        const p = properties.find((one) => one.name === (a.fieldName ?? a.name));
-        if (p) expect(a.changedByUse, `${block.id}.${a.name}`).toBe(p.changedByUse);
+        const pair = properties.filter((one) => one.name === (a.fieldName ?? a.name));
+        // One block can describe several tags: the property then stands once for each.
+        for (const p of pair) expect(p.changedByUse, `${block.id}.${a.name}`).toBe(pair[0].changedByUse);
+        const start = /\bstarts? with\b|\bat the start\b/.test(a.description ?? '');
+        if (pair.length) expect(a.changedByUse, `${block.id}.${a.name}`).toBe(start ? undefined : pair[0].changedByUse);
       }
     }
-    expect(marked).toEqual(expect.arrayContaining(['button.pressed', 'button.open', 'dialog.open', 'file-field.value']));
+    expect([...new Set(marked)].sort()).toEqual([
+      'autocomplete.value', 'button.open', 'button.pressed', 'checkbox.checked', 'checkbox.indeterminate', 'dialog.open',
+      'disclosure.open', 'drawer.open', 'dropdown.value', 'file-field.value', 'input-family.value', 'menu.open', 'pagination.page',
+      'popover.open', 'radio-group.value', 'segmented-control.value', 'slider.value', 'stepper.step', 'temporal.value',
+      'toggle-switch.checked', 'view-switcher.open',
+    ]);
   });
 
   it('agrees with the text of every block about what can only be read', () => {

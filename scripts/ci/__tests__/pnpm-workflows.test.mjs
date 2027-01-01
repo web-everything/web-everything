@@ -141,10 +141,18 @@ describe('jobs that pack, publish or deploy', () => {
     ['a # in quotes before a continued line', 'npm --tag "x #y" \\\npublish', ['npm --tag "x #y"', 'publish', 'npm --tag "x #y" publish']],
     ['a word cut by a continued line', 'npm pub\\\nlish', ['npm publish']],
     ['a last line that goes on', 'npm publish \\', ['npm publish']],
+    ['an echo that ends in a backslash and \r', 'echo x \\\r\nnpm publish', ['npm publish']],
     ['an echo substitution', 'echo "$(npm publish)"', ['echo "$(npm publish)"']],
     ['a quoted command', 'echo x && "n"pm publish', ['npm publish']],
   ])('splits commands before ignoring %s', (_, run, expected) => {
     expect(workflowCommands(run)).toEqual(expected);
+  });
+
+  it('refuses a line with more readings than it follows, and takes a long one without comments', () => {
+    const joined = (line, times) => `${line} \\\n`.repeat(times);
+    expect(() => workflowCommands(`${joined('x #', 200)}npm publish`)).toThrow('more than 32 readings');
+    expect(workflowCommands(`${joined('x #', 20)}npm publish`)).toContain('npm publish');
+    expect(workflowCommands(`npm \\\n${joined('--flag', 200)}publish`)).toHaveLength(1);
   });
 
   it('permits listed node files with plain arguments and harmless echo text', () => {

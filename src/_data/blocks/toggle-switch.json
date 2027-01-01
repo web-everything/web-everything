@@ -4,6 +4,7 @@
     {
       "name": "checked",
       "type": "boolean",
+      "changedByUse": true,
       "default": false,
       "fieldName": "checked",
       "description": "On/off state; reflects to `aria-checked` true/false. A switch is strictly binary — no mixed state."
@@ -30,6 +31,7 @@
     {
       "name": "checked",
       "type": "boolean",
+      "changedByUse": true,
       "reflects": true,
       "attribute": "checked",
       "description": "Gets or sets the on/off state; the change takes effect immediately (distinct from a checkbox’s deferred form value)."
