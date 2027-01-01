@@ -81,12 +81,10 @@ export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFOR
   return resolveReviewAfterMerge({ platform, repo, env: env?.[REVIEW_AFTER_MERGE_ENV], readErrors });
 }
 
-// Any line of the request text that names the question, whatever stands around it. Only a clear "no" is a no: the word
-// at the start of the answer, then nothing or a reason after a comma, dot, dash or bracket. A reason that takes the no
-// back, limits it or doubts it (a yes, a question mark, one of the words below) leaves no clear no.
+// Any line of the request text that names the question, whatever stands around it. Only a bare "no" or one of
+// these fixed styles-only forms is clear. Read through the next blank line so a wrapped qualifier cannot be lost.
 const BODY_LINE = /^.*could[-_\u2010-\u2015\u2212]let[-_\u2010-\u2015\u2212]somebody[-_\u2010-\u2015\u2212]in.*$/gim;
-const HEDGE = String.raw`\?|\b(?:yes|unless|except|but|if|although|though|however|depends|maybe|may be|perhaps|probably|possibly|likely|might|should|think|assum(?:e|ed|ing)|unsure|unclear|unknown|uncertain|unverified|tbd|not (?:yet |quite |entirely |fully )?(?:sure|certain|checked|verified)|(?:can[’']?t|cannot|don[’']?t|do not) (?:tell|say|know))\b`;
-const PLAIN_NO = new RegExp(String.raw`^[ \t>*_\x60-]*could-let-somebody-in[ \t*_\x60]*:[ \t*_\x60]*no[ \t*_\x60]*(?:$|[,.;(\u2013\u2014-](?!.*(?:${HEDGE})))`, 'i');
+const PLAIN_NO = /^[ \t>*_\x60-]*could-let-somebody-in[ \t*_\x60]*:[ \t*_\x60]*no(?:[.!]|,[ \t]*styles only|[ \t]*\(styles\))?[ \t*_\x60]*$/i;
 
 /** The request's label names, or null when they cannot be read. */
 function labelNamesOf(labels) {
@@ -108,7 +106,9 @@ export function changeKind({ repo, paths, complete, owner, body, labels } = {}) 
   if (way.answer) return B(way.reason);
   if (owner !== 'ours') return B(owner === 'not-ours' ? 'author is not one of our accounts' : 'author unreadable');
   if (typeof body !== 'string') return B('request text unreadable');
-  if ([...body.matchAll(BODY_LINE)].some(([line]) => !PLAIN_NO.test(line.trimEnd()))) return B('the request says it could let somebody in');
+  const paragraphs = body.replace(/\r\n?|[\u2028\u2029]/g, '\n').split(/\n[ \t]*\n/);
+  if (paragraphs.some(paragraph => [...paragraph.matchAll(BODY_LINE)]
+    .some(({ index }) => !PLAIN_NO.test(paragraph.slice(index).trimEnd())))) return B('the request says it could let somebody in');
   const names = labelNamesOf(labels);
   if (!names) return B('request labels unreadable');
   if (names.includes(COULD_LET_IN_LABEL)) return B('a review says it could let somebody in');

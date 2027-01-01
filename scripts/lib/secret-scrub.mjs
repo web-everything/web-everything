@@ -472,14 +472,13 @@ function passwordIsPlaceholder(password) {
   return password !== null && /^\0+$/.test(password.replace(PLACEHOLDER, '\0'));
 }
 
-const KEY_LIMIT = 8192;
 const KEY_EDGE = /-----(?:END|BEGIN)/g;
 /** PURE: a key block's value is its body, not the header every key shares: the block up to its end, however long it is, or, where the next header or the text's end comes first, the long runs after the header. */
 function keyBlock(text, start, end) {
   KEY_EDGE.lastIndex = end;
   const edge = KEY_EDGE.exec(text);
   if (edge?.[0].endsWith('END')) return text.slice(start, edge.index);
-  const range = text.slice(end, Math.min(edge?.index ?? text.length, start + KEY_LIMIT));
+  const range = text.slice(end, edge?.index ?? text.length);
   return [text.slice(start, end), ...(range.match(/[\w+/=]{32,}/g) ?? [])].join('\n');
 }
 

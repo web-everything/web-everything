@@ -472,6 +472,15 @@ describe('address and key shapes: speed and reach', () => {
 
   const word = ['hunter', '2Trombone'].join('');
   const filler = 'a'.repeat(17_000);
+  it('compares an unterminated key block beyond the former fallback limit', () => {
+    const header = ['-----', 'BEGIN PRIV', 'ATE KEY-----'].join('');
+    const prefix = `${header}\n${('Ab1+'.repeat(16) + '\n').repeat(200)}`;
+    const baseline = `${prefix}${'Cd2/'.repeat(16)}\n`;
+    expect(scrub.introducedCredentials(baseline, baseline)).toEqual([]);
+    expect(scrub.introducedCredentials(`${prefix}${'Ef3/'.repeat(16)}\n`, baseline))
+      .toEqual([{ pattern: 'pem', line: 1 }]);
+  });
+
   it('compares a key block up to its end, however long it is', () => {
     const block = (last) => [['-----', 'BEGIN PRIV', 'ATE KEY-----'].join(''), ...Array.from({ length: 200 }, () => 'Ab1+'.repeat(16)), last.repeat(16), ['-----', 'END PRIV', 'ATE KEY-----'].join('')].join('\n');
     expect(scrub.introducedCredentials(block('Cd2/'), block('Cd2/'))).toEqual([]);

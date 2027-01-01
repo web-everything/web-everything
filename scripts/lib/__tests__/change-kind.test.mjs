@@ -63,7 +63,8 @@ describe('changeKind', () => {
 
   it('a missing line or a "no" line does not make it B', () => {
     for (const body of ['could-let-somebody-in: no, styles only', '- **could-let-somebody-in:** no', '`could-let-somebody-in: no`',
-      'text\r\ncould-let-somebody-in: No.\r\nmore', 'could-let-somebody-in: no (styles)']) {
+      'text\r\ncould-let-somebody-in: No.\r\n\r\nmore', 'could-let-somebody-in: no (styles)',
+      'could-let-somebody-in: no\n \t\nA separate paragraph.']) {
       expect(changeKind(facts({ body })).kind, body).toBe('A');
     }
     expect(changeKind(facts({ body: '' })).kind).toBe('A');
@@ -73,6 +74,15 @@ describe('changeKind', () => {
     'no, unless the token is printed', 'no - but it changes who can read', 'no, except the admin page', 'no, not sure',
     'no (maybe)', 'no, I think', 'no. Only if the flag stays off', 'no, probably', 'no, cannot tell', 'no, should be fine',
     'no, safe?', 'no \u2014 unclear', 'no, not checked', 'no, don\u2019t know',
+    'no, as long as the flag stays off', 'no, provided the flag stays off', 'no, until the flag is on',
+    'no, only when the flag is on', 'no, once the key is rotated', 'no, hopefully', 'no, I guess',
+    'no, not tested', 'no, pending a check', 'no, not really', 'no; actually it can',
+    'no, the token stays inside\nunless the flag is on',
+    'no\r\nprovided the flag stays off', 'no\ronce the key is rotated', 'no\u2028hopefully',
+    'no, styles only\nexcept the admin page', 'no, styles only; actually it can',
+    'no, a reason that has not been admitted',
+    'No.\r\nmore', 'no\u2029pending a check', 'no\n> unless the flag is on',
+    'no`\nunless the flag is on', 'no, styles only\n\tactually it can', 'no, styles only\u200b',
   ])('a no that is not clear is kind B: "%s"', (answer) => {
     expect(changeKind(facts({ body: `could-let-somebody-in: ${answer}` })).kind).toBe('B');
   });
@@ -227,6 +237,15 @@ describe('the merge gate', async () => {
     expect(out.status('review-acceptance')).toBe('pass');
     expect(out.lines).toContain(REVIEW_OWED_AFTER_MERGE);
   });
+
+  it.each(['no, provided the flag stays off', 'no, styles only\nunless the flag is on'])
+    ('on retains review before merging a qualified answer: %s', answer => {
+      const pr = { ...gateFacts().pr, author: ours, body: `could-let-somebody-in: ${answer}` };
+      const out = run('on', { pr });
+      expect(out.status('review-acceptance')).toBe('hold');
+      expect(out.lines).toContain('kind B');
+      expect(out.lines).not.toContain(REVIEW_OWED_AFTER_MERGE);
+    });
 
   it.each(['merge_group', null])('on, in a run that is the last before a merge (%s), the owed review has to stand on the request', (event) => {
     const review = (labels) => run('on', { labels: ['ready-to-merge', ...labels] }, event).res.results.find((r) => r.id === 'review-acceptance');
@@ -402,6 +421,8 @@ describe('credentials a change adds', async () => {
   it.each([
     ['a whole block', text => `${pem}\n${text}\n${end}`],
     ['a block cut short', text => `${pem}\n${text}\n`],
+    ['a block cut short beyond 8 KiB', text => `${pem}\n${(body + '\n').repeat(200)}${text}\n`],
+    ['an escaped block cut short beyond 8 KiB', text => `const k = "${pem}\\n${(body + '\\n').repeat(200)}${text}\\n";`],
     ['a block in one string', text => `const k = "${pem}\\n${text}\\n${end}";`],
   ])('another body under a header the base already holds is new: %s', (_, block) => {
     expect(introducedCredentials(block(body), block(body))).toEqual([]);

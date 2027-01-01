@@ -698,6 +698,17 @@ describe('R971 standards producer', () => {
     expect(err.mock.calls).toEqual([[expect.stringContaining('changed.md:2 adds a credential-shaped value'), { kind: 'privacy-terms', file: 'changed.md' }]]);
     expect(gate({ contents: { 'changed.md': content }, baseline: bytes(line) }).err).not.toHaveBeenCalled();
   });
+  it('refuses changed unterminated PEM material beyond 8 KiB through the credential gate', () => {
+    const header = ['-----', 'BEGIN PRIV', 'ATE KEY-----'].join('');
+    const prefix = `neutral\n${header}\n${('Ab1+'.repeat(16) + '\n').repeat(200)}`;
+    const baseline = `${prefix}${'Cd2/'.repeat(16)}\n`;
+    const contents = { 'changed.md': `${prefix}${'Ef3/'.repeat(16)}\n` };
+    expect(gate({ contents, baseline }).err.mock.calls).toEqual([
+      [expect.stringContaining('changed.md:2 adds a credential-shaped value (pem)'),
+        { kind: 'privacy-terms', file: 'changed.md' }],
+    ]);
+    expect(gate({ contents: { 'changed.md': baseline }, baseline }).err).not.toHaveBeenCalled();
+  });
   it.each([
     ['damaged', () => { const bytes = gzipSync('neutral text '.repeat(40)); return bytes.subarray(0, bytes.length - 12); }],
     ['over the size limit', () => gzipSync(Buffer.alloc(33 * 1024 * 1024))],
