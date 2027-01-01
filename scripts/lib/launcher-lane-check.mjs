@@ -32,9 +32,12 @@ function addressRefusal(listing, remote, repo) {
   const urls = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const cut = parts[i + 1].indexOf('\n');
-    const key = (cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut)).toLowerCase();
-    if (key === `remote.${remote}.pushurl`.toLowerCase()) return 'the lane has a separate push address; not pushing from it';
-    if (key === `remote.${remote}.url`.toLowerCase()) urls.push(cut < 0 ? '' : parts[i + 1].slice(cut + 1));
+    // As git reads a setting: the first and the last word in any case, the remote's name between them letter by letter.
+    const words = /^remote\.(.*)\.([^.]*)$/is.exec(cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut));
+    if (words?.[1] !== remote) continue;
+    const key = words[2].toLowerCase();
+    if (key === 'pushurl') return 'the lane has a separate push address; not pushing from it';
+    if (key === 'url') urls.push(cut < 0 ? '' : parts[i + 1].slice(cut + 1));
   }
   if (urls.length !== 1) return 'the lane does not have exactly one address to push to; not pushing from it';
   const slug = GITHUB_ADDRESS_RE.exec(urls[0])?.[1];

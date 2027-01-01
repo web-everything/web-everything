@@ -547,6 +547,11 @@ describe('a lane whose push would not go to its repository', () => {
     ['another repository', (f) => f.git('remote', 'set-url', 'origin', 'https://github.com/someone/else.git'), /not the known address/],
     ['another host', (f) => f.git('remote', 'set-url', 'origin', 'https://example.invalid/web-everything/web-everything.git'), /not the known address/],
     ['no address', (f) => f.git('remote', 'remove', 'origin'), /exactly one address/],
+    ['its address under another spelling of the remote', (f) => {
+      const url = f.git('config', '--get', 'remote.origin.url').toString().trim();
+      f.git('config', '--unset', 'remote.origin.url');
+      f.git('config', 'remote.Origin.url', url);
+    }, /exactly one address/],
   ])('is not published from when it has %s', (_label, plant, why) => {
     const f = makeLane();
     plant(f);
