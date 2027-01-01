@@ -164,7 +164,7 @@ record numbers written as text.
 | `sumUnit` | whether the sum that is seen above the map has the text of the unit after it; the amount in a box may stand with the unit or without it |
 | `boxColours` | by record (and `other`), which of the colours `--series-1` to `--series-6` the box is drawn in, as the number 1 to 6, or `neutral` where it is drawn in none of them; read in a second build in which the driver sets the six to six colours that differ from each other and from every other colour of the page |
 | `boxColoursBefore` | what `boxColours` was before the last step |
-| `boxSeries` | by record, for each box that carries `data-series`, the number that it says; without `other`, and without the box of something unassigned where it says its own number, counted from zero: that box may say it or carry none, and any other number there stands in the result |
+| `boxSeries` | by record, for each box that carries `data-series`, the number that it says; without `other` |
 | `rowSeries` | by record, for each row that carries `data-series`, the number that it says |
 | `looksAsWithoutSeries` | whether every box has the same colour, and on the web also the same `data-series` or none, as in a second build, taken through the same steps, that is given no `series` |
 | `warnings` | how many warnings the developer gets while the case runs |
@@ -1172,7 +1172,7 @@ pass every case for which it has no line.
 | colours by place though a record has a number | `colour/set-later` | `boxColours` |
 | colours by place though a record has a number | `colour/taken-away-later` | `boxColoursBefore` |
 | colours the box for others by a number in it | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` |
-| colours the unassigned by its number | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` |
+| colours the unassigned by its number | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/stays-when-the-order-changes` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/set-later` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/taken-away-later` | `looksAsWithoutSeries` |
@@ -1371,6 +1371,7 @@ pass every case for which it has no line.
 | puts no sum in its table where it is out of sight | `sum/short-and-incomplete-stays-in-sight` | `sumInTable` |
 | leaves the number off beside something unassigned | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
 | counts the number of something unassigned from one | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
+| counts the number of something unassigned from zero | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
 | numbers something unassigned by its place | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
 
 The case names are short for `record-treemap/<name>`.
@@ -1383,8 +1384,7 @@ is hidden) mean the right thing: a person reads them. Each rule below says what 
 Where the rules leave a choice, no case asks: which `data-series` a box without a number has among
 boxes that have one; whether the amount in the box for several records is drawn; whether a part that writes in full, or
 draws no number of the sum in a shorter form, also puts the sum in its table (what it puts there is asked);
-whether the box and the row of something unassigned that has a number say it in `data-series`, as RM-12 asks only that
-it stays neutral.
+whether the row of something unassigned that has a number says it in `data-series`.
 
 What the rules ask and no case looks at: the form of an amount that is drawn in the box for several records, or in a box
 that is itself a sum with something missing below it (RV-19: short, and cut down beside "at least").

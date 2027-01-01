@@ -44,6 +44,21 @@ describe('record treemap on the model', () => {
     expect(cases).toHaveLength(176);
   });
 
+  it('reports the series on an unassigned box instead of filtering it out', () => {
+    const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
+    const got = runVector(v, 'colours the unassigned by its number');
+    expect(got.boxSeries).toEqual({ 0: 1, 1: 4 });
+    expect(broken(v, got)).toContain('boxSeries');
+  });
+
+  it('rejects a zero-based series on an unassigned box even when its colour stays neutral', () => {
+    const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
+    const got = runVector(v, 'counts the number of something unassigned from zero');
+    expect(got.boxSeries).toEqual({ 0: 1, 1: 4 });
+    expect(got.boxColours).toEqual(v.expect.boxColours);
+    expect(broken(v, got)).toEqual(['boxSeries']);
+  });
+
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
     const before = JSON.stringify(v);
     const first = runVector(v);
