@@ -8671,7 +8671,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RecordPlan",
+          "name": "RecordPlanElement",
           "description": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, the kinds of action in each step, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-record-plan",
@@ -9002,9 +9002,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RecordPlan",
+          "name": "RecordPlanElement",
           "declaration": {
-            "name": "RecordPlan",
+            "name": "RecordPlanElement",
+            "module": "@frontierui/blocks/record-plan/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordPlan",
+          "declaration": {
+            "name": "registerRecordPlan",
             "module": "@frontierui/blocks/record-plan/index.ts"
           }
         }
