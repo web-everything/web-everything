@@ -54,6 +54,40 @@ describe('the state of the data on the model', () => {
     expect(cases.filter((v) => broken(v, runVector(v, undefined, way)).length > 0).map((v) => short(v.id))).toEqual([]);
   });
 
+  it.each([
+    ['Europe/Paris', '1900-01-01T23:49:00Z', '1900-01-01T23:51:00Z', ['1900-1-1', '1900-1-2']],
+    ['Europe/Paris', '1900-12-31T23:49:00Z', '1900-12-31T23:51:00Z', ['1900-12-31', '1901-1-1']],
+    ['Africa/Monrovia', '1971-06-01T00:44:00Z', '1971-06-01T00:44:45Z', ['1971-5-31', '1971-6-1']],
+    ['Europe/Paris', '1900-01-02T23:50:38.999Z', '1900-01-02T23:50:39.000Z', ['1900-1-2', '1900-1-3']],
+    ['UTC', '1900-01-01T23:49:00Z', '1900-01-01T23:51:00Z', ['1900-1-1', '1900-1-1']],
+  ] as const)('keeps distinct local days within one UTC quarter-hour: %s %s', (zone, before, after, expectedDays) => {
+    const day = (at: string) => {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric',
+      }).formatToParts(Date.parse(at));
+      const of = (type: string) => parts.find((part) => part.type === type)!.value;
+      return { year: of('year'), day: `${of('year')}-${of('month')}-${of('day')}` };
+    };
+    expect([day(before).day, day(after).day]).toEqual(expectedDays);
+    // Repeat both comparisons so the shared cache is exercised on warm reads too.
+    for (const from of [before, after, after, before]) {
+      const then = day(before);
+      const today = day(from);
+      const shown = then.year !== today.year ? 'year' : then.day !== today.day ? 'day' : 'time';
+      const got = runVector({
+        ...cases[0]!,
+        steps: [{ do: 'render', part: 'data-state', zone, lines: [{
+          id: 'one', attributes: { 'as-of': before, from, full: true },
+        }] }],
+        observeVia: ['seen'],
+        expect: {},
+      });
+      expect(got.seen).toEqual([expect.arrayContaining([
+        { own: 'exact', at: before, shown },
+      ])]);
+    }
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });

@@ -260,7 +260,7 @@ const dates = (lang: string, options: Intl.DateTimeFormatOptions) =>
   kept('date', lang, options, () => new Intl.DateTimeFormat(lang, options));
 const relatives = (lang: string, options: Intl.RelativeTimeFormatOptions) =>
   kept('relative', lang, options, () => new Intl.RelativeTimeFormat(lang, options));
-/** The day of a moment in a zone, kept for each quarter of an hour: no zone changes its day within one. */
+/** The day of an exact moment in a zone, kept without grouping moments across local midnight. */
 const days = new Map<string, { year: string; day: string }>();
 const numbers = (lang: string) => kept('number', lang, {}, () => new Intl.NumberFormat(lang));
 
@@ -571,7 +571,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
 
   /** The day of a moment in a zone. */
   const dayIn = (at: number, zone: string) => {
-    const key = `${zone} ${Math.floor(at / 900_000)}`;
+    const key = `${zone} ${at}`;
     const found = days.get(key);
     if (found) return found;
     const parts = dates('en-US', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(at);
