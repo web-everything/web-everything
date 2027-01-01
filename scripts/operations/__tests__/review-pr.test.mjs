@@ -3054,11 +3054,8 @@ describe('#xqa9ttq — the opt-in Codex advisory seat (judgeAdvisory)', () => {
       expect(codexAdvisoryFromEnv({}, { isOnProbation: () => false })).toBe(false);
     });
 
-    it('when the env var is UNSET and no override is injected, calls the REAL default probation check', () => {
-      // Not stubbed — proves the real wiring reaches `defaultCodexAdvisoryProbationCheck` (and therefore the
-      // real on-disk registry) rather than only ever being exercised through an injected stub.
-      // The committed settings switch the seat off over a registry that would still seat it.
-      expect(defaultCodexAdvisoryProbationCheck()).toBe(true);
+    it('when the env var is UNSET and no override is injected, the committed setting decides over the registry', () => {
+      expect(defaultCodexAdvisoryProbationCheck()).toBe(true); // the registry would still seat it
       expect(codexAdvisoryFromEnv({})).toBe(false);
     });
 
@@ -3361,8 +3358,8 @@ describe('#x8n4crp — the opt-in Codex correctness-advisory seat (judgeCorrectn
       expect(correctnessAdvisoryFromEnv({}, { isOnProbation: () => false })).toBe(false);
     });
 
-    it('when the env var is UNSET and no override is injected, calls the REAL default probation check', () => {
-      expect(defaultCodexAdvisoryProbationCheck()).toBe(true);
+    it('when the env var is UNSET and no override is injected, the committed setting decides over the registry', () => {
+      expect(defaultCodexAdvisoryProbationCheck()).toBe(true); // the registry would still seat it
       expect(correctnessAdvisoryFromEnv({})).toBe(false);
     });
 

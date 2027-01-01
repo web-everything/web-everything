@@ -513,14 +513,14 @@ export function defaultCodexAdvisoryProbationCheck() {
 }
 
 /** The committed seat setting over the probation check: `on` and `off` decide, `probation` asks the registry. */
-function codexSeatCheck(key) {
-  const mode = resolveCodexAdvisorySeat(key);
-  return mode === 'probation' ? defaultCodexAdvisoryProbationCheck() : mode === 'on';
+function codexSeatCheck(key, { settings = {}, probation = defaultCodexAdvisoryProbationCheck } = {}) {
+  const mode = resolveCodexAdvisorySeat(key, settings);
+  return mode === 'probation' ? probation() : mode === 'on';
 }
 /** Default for the third seat (`review.advisorySeats.codexSimplicity`). */
-export function defaultSimplicitySeatCheck() { return codexSeatCheck('codexSimplicity'); }
+export function defaultSimplicitySeatCheck(deps) { return codexSeatCheck('codexSimplicity', deps); }
 /** Default for the fourth seat (`review.advisorySeats.codexCorrectness`). */
-export function defaultCorrectnessAdvisorySeatCheck() { return codexSeatCheck('codexCorrectness'); }
+export function defaultCorrectnessAdvisorySeatCheck(deps) { return codexSeatCheck('codexCorrectness', deps); }
 
 /**
  * #x8n4crp — THE FOURTH SEAT'S LENS: a genuinely NEW, distinct Codex seat judging under a CORRECTNESS-flavoured
@@ -2476,8 +2476,10 @@ export function reviewPrOperation({
   const askedFor = Number(codexAdvisory) + Number(correctnessAdvisory);
   let floorSeats = [];
   if (!seatSettings?.preserveSavedRoster) {
-    if (Number(codexAdvisory) + Number(correctnessAdvisory) < minNonClaudeSeats) { codexAdvisory = true; floorSeats.push(ADVISORY_JUDGE_SEAT.step); }
-    if (Number(codexAdvisory) + Number(correctnessAdvisory) < minNonClaudeSeats) { correctnessAdvisory = true; floorSeats.push(CORRECTNESS_ADVISORY_SEAT.step); }
+    // A seat that is already asked for is never one of them, so it can't stand down.
+    const short = () => Number(codexAdvisory) + Number(correctnessAdvisory) < minNonClaudeSeats;
+    if (short() && !codexAdvisory) { codexAdvisory = true; floorSeats.push(ADVISORY_JUDGE_SEAT.step); }
+    if (short() && !correctnessAdvisory) { correctnessAdvisory = true; floorSeats.push(CORRECTNESS_ADVISORY_SEAT.step); }
   }
   if (cardOnlyLight) { codexAdvisory = false; correctnessAdvisory = false; antigravityReview = false; minNonClaudeSeats = 1; floorSeats = []; }
   const standDown = (request, read, step) => (read?.standDownSeats?.includes(step)

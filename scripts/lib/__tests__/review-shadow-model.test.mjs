@@ -174,7 +174,14 @@ describe('shadow directives', () => {
     const settings = { ...settingsFromRoutingPolicy(DEFAULT_ROUTING_POLICY, { shadowModel: { value: model, source: 'settings' } }), shadowPolicy };
     expect(seatProviderDirective(settings, 'correctness', highCarePr)).toEqual({ mode: 'shadow', model, fallbackModel: routingModel, modelSource: 'settings', onEscape: 'claude', dailyCap: 100 });
     expect(Object.isFrozen(settings.shadowModelOverride)).toBe(true);
-    expect(settings.agyModel).toBeNull(); // the advisory agy seat is off; the override never reaches it
+    expect(settings.agyModel).toBeNull(); // the advisory agy seat is off
+  });
+  it('never reaches the advisory agy seat where that seat is on', () => {
+    const policy = structuredClone(DEFAULT_ROUTING_POLICY);
+    policy.operations['review-seat:advisory:agy-correctness'] = { provider: 'agy-claude', model: 'opus-5-5', effort: { 'agy-claude': 'high' }, fallback: [] };
+    const settings = settingsFromRoutingPolicy(policy, { shadowModel: { value: model, source: 'settings' } });
+    expect(settings.agyCorrectnessAdvisory).toBe(true);
+    expect(settings.agyModel).toBe(routingModel);
   });
   it('ignores override on a non-shadow agy seat', () => {
     const policy = structuredClone(DEFAULT_ROUTING_POLICY);

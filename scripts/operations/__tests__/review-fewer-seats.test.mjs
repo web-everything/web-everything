@@ -1,7 +1,8 @@
 // Seats whose answer decides nothing are off, and a later round reads only the repair.
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   reviewPrOperation, codexAdvisoryFromEnv, correctnessAdvisoryFromEnv, reviewSeatOptionsForRun,
+  defaultCodexAdvisoryProbationCheck, defaultCorrectnessAdvisorySeatCheck, defaultSimplicitySeatCheck,
 } from '../review-pr.mjs';
 import { reviewSeatRoutes } from '../review-dispatch.mjs';
 import { settingsFromRoutingPolicy } from '../../lib/review-seat-provider.mjs';
@@ -36,6 +37,28 @@ describe('advisory seats are off by the committed settings', () => {
     expect(correctnessAdvisoryFromEnv({})).toBe(false);
     expect(codexAdvisoryFromEnv({ REVIEW_PR_CODEX_ADVISORY: '1' })).toBe(true);
     expect(correctnessAdvisoryFromEnv({ REVIEW_PR_CODEX_CORRECTNESS_ADVISORY: '1' })).toBe(true);
+  });
+  describe.each([
+    ['codexSimplicity', defaultSimplicitySeatCheck, codexAdvisoryFromEnv],
+    ['codexCorrectness', defaultCorrectnessAdvisorySeatCheck, correctnessAdvisoryFromEnv],
+  ])('%s', (key, seatCheck, fromEnv) => {
+    const other = key === 'codexSimplicity' ? 'codexCorrectness' : 'codexSimplicity';
+    // The other seat says the opposite, so a check that reads the wrong key is seen.
+    const settings = (mode) => ({ env: {}, platform: {}, readFile: () => JSON.stringify({ advisorySeats: { [key]: mode, [other]: mode === 'on' ? 'off' : 'on' } }) });
+    it.each([['on', true], ['off', false]])('%s decides without the registry', (mode, seated) => {
+      const probation = vi.fn(() => !seated);
+      expect(fromEnv({}, { isOnProbation: () => seatCheck({ settings: settings(mode), probation }) })).toBe(seated);
+      expect(probation).not.toHaveBeenCalled();
+    });
+    it.each([true, false])('probation asks the registry and takes its answer: %s', (answer) => {
+      const probation = vi.fn(() => answer);
+      expect(fromEnv({}, { isOnProbation: () => seatCheck({ settings: settings('probation'), probation }) })).toBe(answer);
+      expect(probation).toHaveBeenCalledTimes(1);
+    });
+    it('probation asks the real registry when nothing is injected', () => {
+      expect(seatCheck({ settings: settings('probation') })).toBe(defaultCodexAdvisoryProbationCheck());
+      expect(defaultCodexAdvisoryProbationCheck()).toBe(true);
+    });
   });
   it('the agy correctness seat is not seated', () => {
     const settings = settingsFromRoutingPolicy(DEFAULT_ROUTING_POLICY, { aiRouting: undefined, operatorKeys: [] });
@@ -98,6 +121,15 @@ describe('the minimum of one non-Claude seat', () => {
   it('a seat somebody asked for runs', () => {
     const run = build(CLAUDE_BUILT, { codexAdvisory: true });
     expect(run.request('judgeAdvisory').skipSpawn).toBeUndefined();
+  });
+  it.each([
+    ['simplicity', { codexAdvisory: true }, 'judgeAdvisory', 'judgeCorrectnessAdvisory'],
+    ['correctness', { correctnessAdvisory: true }, 'judgeCorrectnessAdvisory', 'judgeAdvisory'],
+  ])('a %s seat somebody asked for runs under a minimum of two as well, and the run completes', (_lens, asked, runs, standsDown) => {
+    const run = build(CLAUDE_BUILT, { ...asked, minNonClaudeSeats: 2 });
+    expect(run.request(runs).skipSpawn).toBeUndefined();
+    expect(run.request(standsDown).skipSpawn).toBeDefined();
+    expect(run.reduce().nonClaudeSeatShortfall).toBeNull();
   });
 });
 
