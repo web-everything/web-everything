@@ -961,6 +961,47 @@ describe('both ways: the same meaning, or as it was with a word on it', () => {
     expect(lower(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
   });
 
+  it.each(['resources["user"]', '"user"', '"a" + "b"', String.raw`resources["a\"b"]`, `'a"b'`])(
+    '8780-W11: lower refuses a resource attribute containing a double quote: %s', (from) => {
+      const out = lower(`<Suspense>{use(${from})}<b/></Suspense>`);
+      expect(out.code).toBe(`<Suspense>{{ use(${from}) }}<b/></Suspense>`);
+      expect(out.diagnostics.map(({ rule }) => rule)).toContain('resource-attribute-not-read');
+      expect(out.diagnostics.map(({ rule }) => rule)).not.toContain('resource-suspends-on-read');
+      expect(lift(out.code).code).toBe(`<Suspense>{use(${from})}<b/></Suspense>`);
+    }
+  );
+
+  it.each([
+    '/* {{ value }} */', '/* } {{ value }} */', '/* <b>{{ value }}</b> */',
+    '// {{ value }}\n', '// } {{ value }}\r', '// {{ value }}\u2028', '// {{ value }}\u2029',
+    '/{{ value }}/.source', '/[}{{ value }}]/.source', String.raw`/\/{{ value }}/.source`,
+    String.raw`/<b>{{ value }}<\/b>/.source`, '/[<b>}{{ value }}</b>]/.source',
+    '/* before */ /}{{ value }}/.source', '// before\n /}{{ value }}/.source',
+    `${' '.repeat(80)}/}{{ value }}/.source`, '{a: /* } {{ value }} */ 1}',
+  ])('8780-L23: lift preserves interpolation inside JavaScript comments and regexes: %j', (code) => {
+    const source = `<p>{${code}}</p><b>{{ after }}</b>`;
+    const out = lift(source);
+    expect(out.code).toBe(`<p>{${code}}</p><b>{after}</b>`);
+    expect(out.diagnostics).toContainEqual(expect.objectContaining({ rule: 'interpolation-in-code', fragment: '{{ value }}' }));
+  });
+
+  it.each(['<p>{/* } {{ value }}', '<p>{// } {{ value }}'])('lift leaves interpolation in an unfinished comment: %s', (source) => {
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'interpolation-in-code' }] });
+  });
+
+  it.each(["resources['user']", "'é'", String.raw`'\u0022'`, "'a' + 'b'"])(
+    'lower still converts a resource expression without literal double quotes: %s', (from) => {
+      const out = lower(`<Suspense>{use(${from})}<b/></Suspense>`);
+      expect(out.code).toBe(`<template is="resource" from="${from}"><b/></template>`);
+      expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['resource-suspends-on-read']);
+      expect(lift(out.code).code).toBe(`<Suspense>{use(${from})}<b/></Suspense>`);
+    }
+  );
+
+  it('lift protects repeated unfinished comments in steady time', () => {
+    expectSteady((length) => `<p>{${'/* {{ value }} '.repeat(length / 14)}`, 20_000, lift);
+  });
+
   it.each(['x-é', '_x', '$x', 'x-\u{1F600}'])('a template in an attribute of <%s> is text', (name) => {
     const source = `<${name} title='<template is="if" condition="a">x</template>'>y</${name}>`;
     expect(lift(source)).toEqual({ code: source, lossy: false, diagnostics: [] });

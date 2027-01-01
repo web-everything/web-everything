@@ -616,6 +616,10 @@ function lowerResource(src: string, diags: Diagnostic[]): string {
     (whole, from: string, body: string, offset: number) => {
       const ref = from.trim();
       if (!ref || !own(offset + whole.indexOf('{'))) return whole;
+        if (ref.includes('"')) {
+          diags.push({ rule: 'resource-attribute-not-read', message: 'the resource expression contains a double quote, which cannot stand in its from attribute; the Suspense boundary is left as it is.', fragment: `use(${ref})` });
+          return whole;
+        }
       // `lowerInterpolation` says so.
       if (!asJavaScript(lowerExpression(ref))) return whole;
       // A nested boundary can own the first end tag. Only read its name: JSX or quoted angle brackets
@@ -1088,6 +1092,17 @@ class Lift {
     let quote = '';
     /** Where a comment ends that reaches over tags. */
     let until = 0;
+    const commentStarts = new Map<number, number>();
+    const beforePattern = (at: number): boolean => {
+      // Comments and any length of whitespace separate tokens, not expressions.
+      let before = at;
+      while (before > 0) {
+        if (/\s/.test(src[before - 1])) before--;
+        else if (commentStarts.has(before)) before = commentStarts.get(before)!;
+        else break;
+      }
+      return BEFORE_PATTERN.test(src.slice(Math.max(0, before - 60), before));
+    };
     /** Where each open brace stands, and how much was open before the outermost one. */
     const braceAt: number[] = [];
     let lowest = 0;
@@ -1097,6 +1112,14 @@ class Lift {
     const noteText = (now: number) => {
       const brace = braceAt[open.length - 1];
       if (open.at(-1) === '{' && src.startsWith('{{', now) && src[brace + 1] !== '{' && src[brace - 1] !== '{') this.inCode.add(now);
+    };
+    // Skipping a lexical token must still protect the raw interpolations that text() will see later.
+    let protectedUntil = 0;
+    const protectCode = (from: number, past: number): void => {
+      for (let now = Math.max(from, protectedUntil); now < past; now++) {
+        if (src.startsWith('{{', now)) this.inCode.add(now);
+      }
+      protectedUntil = Math.max(protectedUntil, past);
     };
     return pieces.map(({ kind, at, end, partner }, index) => {
       const place = quote ? 'text' : open.at(-1) === '{' ? 'code' : 'child';
@@ -1139,14 +1162,25 @@ class Lift {
           }
           else if (open.at(-1) !== '{') continue;
           else if (sign === '}') open.pop();
-          else if (src.startsWith('/*', now)) now = Math.max(now, (until = this.ends.after('*/', now + 2)) - 1);
-          else if (src.startsWith('//', now) && src[now - 1] !== ':') {
-            while (now + 1 < src.length && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
-            until = now + 1;
+          else if (src.startsWith('/*', now)) {
+            const past = this.ends.after('*/', now + 2);
+            if (past > 0) commentStarts.set(past, now);
+            protectCode(now, past < 0 ? src.length : past);
+            now = Math.max(now, (until = past) - 1);
           }
-          else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 60), now))) {
+          else if (src.startsWith('//', now) && src[now - 1] !== ':') {
+            const from = now;
+            while (now + 1 < src.length && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
+            protectCode(from, now + 1);
+            until = now + 1;
+            commentStarts.set(until, from);
+          }
+          else if (sign === '/' && beforePattern(now)) {
             const past = this.ends.afterPattern(now);
-            if (past > 0 && past <= end) now = past - 1;
+            if (past > 0) {
+              protectCode(now, past);
+              if (past <= end) now = past - 1;
+            }
           } else if (/["'`]/.test(sign)) {
             // One without a partner on its line begins no string: it may stand in what is not read here.
             const close = this.ends.after(sign, now + 1);
