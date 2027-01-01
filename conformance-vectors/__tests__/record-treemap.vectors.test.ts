@@ -28,6 +28,22 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
   .map(([words, where, keys]) => ({ words: words as Sample, where: quoted(where), keys: quoted(keys) }));
 
 describe('record treemap on the model', () => {
+  // Pin the affected missing-sum fault/case rows from base 59f771a61e882afcc9ea838115135e1fa821562f.
+  // Checking both observations and contract rows prevents weakening them together.
+  it.each([
+    'short/a-hidden-amount-stays-out',
+    'short/a-sub-1e-20-value-stays-nonzero',
+    'sum/short-and-out-of-sight',
+  ])('%s still rejects an omitted table sum', (id) => {
+    const v = cases.find((one) => short(one.id) === id)!;
+    const got = runVector(v, 'puts no full sum in its table');
+    expect(broken(v, got)).toContain('sumInTable');
+    expect(got.sumInTable).toBeNull();
+    expect(lines).toContainEqual({
+      words: 'puts no full sum in its table', where: [id], keys: ['sumInTable'],
+    });
+  });
+
   it('amountText-preserves-sub-1e-20-values', () => {
     for (const n of [1e-20, 1e-21, 1.2345e-25, Number.MIN_VALUE]) {
       for (const lang of ['en', 'de', 'ja']) {
@@ -41,7 +57,22 @@ describe('record treemap on the model', () => {
 
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTreemapSuite)).not.toThrow();
-    expect(cases).toHaveLength(167);
+    expect(cases).toHaveLength(176);
+  });
+
+  it('reports the series on an unassigned box instead of filtering it out', () => {
+    const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
+    const got = runVector(v, 'colours the unassigned by its number');
+    expect(got.boxSeries).toEqual({ 0: 1, 1: 4 });
+    expect(broken(v, got)).toContain('boxSeries');
+  });
+
+  it('rejects a zero-based series on an unassigned box even when its colour stays neutral', () => {
+    const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
+    const got = runVector(v, 'counts the number of something unassigned from zero');
+    expect(got.boxSeries).toEqual({ 0: 1, 1: 4 });
+    expect(got.boxColours).toEqual(v.expect.boxColours);
+    expect(broken(v, got)).toEqual(['boxSeries']);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
