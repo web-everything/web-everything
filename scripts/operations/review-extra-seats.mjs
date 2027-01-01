@@ -691,7 +691,8 @@ const repoIdentity = (name) => repoKeyForSlug(name) ?? String(name ?? '').toLowe
 /** Does this read (or saved call) name the repository and number that were checked? Both must be there. */
 const forRequest = (item, pr, repo) => Number.isInteger(Number(pr)) && repoIdentity(repo) !== ''
   && Number(item?.pr) === Number(pr) && repoIdentity(item?.repo) === repoIdentity(repo);
-/** The red team's form: a replay's read names neither, so only what a read does name must be the checked request. */
+/** What a read does name must be the checked request. The command line, where every job's read comes in from a file,
+ *  also demands both names (`forRequest`) of any read that is not a replay's. */
 const namesOtherRequest = (read, pr, repo) => (read?.pr !== undefined && Number(read.pr) !== Number(pr))
   || (read?.repo !== undefined && repoIdentity(read.repo) !== repoIdentity(repo));
 const OTHER_READ = 'the review read is for another request than the one checked — no call launched';
@@ -1695,6 +1696,12 @@ export function renderRedTeamComment({ pr, rev, provider, model, findings, reche
   return [...head, '', ...lines, '', 'A confirmed break is recorded as a miss for the accepting review and for the builder\'s model.'].join('\n');
 }
 
+/** A publication that has held the head lock longer than this posts nothing; the next run publishes it. */
+export const RED_TEAM_PUBLICATION_HOLD_MS = 300_000;
+/** How often an evidence write waits (150 s each) for a held head lock before it writes without it. Together this is
+ *  longer than a publication may hold the lock and still post (the hold above plus one 60 s comment post). */
+export const RED_TEAM_EVIDENCE_LOCK_TRIES = 3;
+
 /**
  * The effects that follow a pass: the evidence rows, the builder's delegation trial, the ONE comment. Each is
  * idempotent against what is already there (a row in `records`, a `reworked` trial for the PR, a trusted marker
@@ -1724,8 +1731,12 @@ async function finishRedTeamEffects({
         } catch (e) { rowErrors += 1; io.log(`red team: evidence row (${r.missRole ?? r.seat}) NOT written — ${e.message}`); }
       }
     };
-    // Evidence waits for a publication of this head in flight. Without the lock it is written anyway: never lost.
-    io.withRedTeamEvidenceLock?.({ repo, pr, head: rev }, write);
+    // Evidence waits for a publication of this head in flight: a lock still held is waited for again. Only a lock that
+    // cannot be made, or one held past every try, leaves the write without it: never lost.
+    for (let tries = 0; tries < RED_TEAM_EVIDENCE_LOCK_TRIES && !wrote; tries += 1) {
+      const refused = io.withRedTeamEvidenceLock?.({ repo, pr, head: rev }, write);
+      if (!String(refused?.reason).includes('timed out waiting')) break;
+    }
     if (!wrote) write();
   }
 
@@ -1763,9 +1774,12 @@ async function finishRedTeamEffects({
   } else if (!post) {
     comment = { status: 'not-posted', reason: 'replay: comments are never posted', body };
   } else {
+    const clock = () => (io.now ?? Date.now)();
+    const heldTooLong = lockedAt => clock() - lockedAt > RED_TEAM_PUBLICATION_HOLD_MS;
     try {
       if (ruledResult) {
         comment = io.withRedTeamPublicationLock({ repo, pr, head: rev }, () => {
+          const lockedAt = clock();
           const comments = io.listComments({ pr, repo });
           const status = io.readRedTeamStatus({ repo, pr, head: rev });
           const standingRuling = io.readStandingRuling({ repo, pr: { number: pr, headRefOid: rev, comments } });
@@ -1782,30 +1796,45 @@ async function finishRedTeamEffects({
           const releasedBreakKeys = postedBreakKeys({ findings: release.findings });
           if (!seatRow || breakOnAnotherRow(predecessorRows, seatRow, releasedBreakKeys))
             return { status: 'error', reason: 'a stored row of this head records a break the ruling does not cover; not published' };
+          if (heldTooLong(lockedAt)) return { status: 'error', reason: 'ruled rerun publication held its lock too long; not published' };
           io.postComment({ pr, repo, body });
-          // Only now, revalidated and posted, do the released breaks stop holding. A lost proof keeps them held.
-          try {
-            if (record) io.append({ rubricVersion: RED_TEAM_RUBRIC, subjectClass: 'work-agent', criteriaEvaluated: 0, score: null, deductions: [],
-              dispatchKind: RED_TEAM_RELEASE_DISPATCH_KIND, provider, model, pr: Number(pr), repo, rev, redTeamCallId: callId,
-              ruledResult, releasedBreakKeys });
-          } catch (e) { rowErrors += 1; io.log(`red team: release proof NOT written — ${e.message}`); }
+          // Only now, revalidated and posted, do the released breaks stop holding. A lost proof keeps them held, and the
+          // pass is then no success: the check stays blocking until a new commit.
+          let lost = null;
+          for (let tries = 0; record && tries < 3; tries += 1) {
+            try {
+              io.append({ rubricVersion: RED_TEAM_RUBRIC, subjectClass: 'work-agent', criteriaEvaluated: 0, score: null, deductions: [],
+                dispatchKind: RED_TEAM_RELEASE_DISPATCH_KIND, provider, model, pr: Number(pr), repo, rev, redTeamCallId: callId,
+                ruledResult, releasedBreakKeys });
+              lost = null;
+              break;
+            } catch (e) { lost = e; }
+          }
+          if (lost) {
+            rowErrors += 1;
+            io.log(`red team: release proof NOT written — ${lost.message}`);
+            return { status: 'error', reason: 'comment posted, but the release proof was not written; the ruled breaks keep holding' };
+          }
           return { status: 'posted', body };
         });
       }
       else {
         const dedupeOrPost = () => {
-          if (redTeamCommentPosted(io.listComments({ pr, repo }), pr, rev)) return { status: 'deduped', body };
-          // A stored result is read again whole right before it is posted: a row may have landed since admission.
-          if (resumedFrom) {
-            const live = headRedTeamRows(io.readLiveRecords ? io.readLiveRecords() : io.readRecords({ strict: true }), pr, rev, repo);
-            const current = wholeRedTeamPass(live);
-            if (!isDeepStrictEqual(current, resumedFrom) || breakOnAnotherRow(live, current))
-              return { status: 'error', reason: 'stored red-team evidence of this head changed or records another break; not published', body };
-          }
+          const lockedAt = clock();
+          const posted = redTeamCommentPosted(io.listComments({ pr, repo }), pr, rev);
+          // The rows are read again whole, after the comment read and right before the post: another pass on this head
+          // may have recorded a break since admission. A stored result must also still be the newest whole pass.
+          const live = headRedTeamRows(io.readLiveRecords ? io.readLiveRecords() : io.readRecords({ strict: true }), pr, rev, repo);
+          const mine = resumedFrom ? wholeRedTeamPass(live) : seatRow;
+          const others = live.filter(r => !writtenMissRows.some(written => isDeepStrictEqual(r, written)));
+          if ((resumedFrom && !isDeepStrictEqual(mine, resumedFrom)) || breakOnAnotherRow(others, mine))
+            return { status: 'error', reason: 'stored red-team evidence of this head changed or records another break; not published', body };
+          if (posted) return { status: 'deduped', body };
+          if (heldTooLong(lockedAt)) return { status: 'error', reason: 'publication held its lock too long; not published', body };
           io.postComment({ pr, repo, body });
           return { status: 'posted', body };
         };
-        comment = resumedFrom && io.withRedTeamPublicationLock
+        comment = io.withRedTeamPublicationLock
           ? io.withRedTeamPublicationLock({ repo, pr, head: rev }, dedupeOrPost) : dedupeOrPost();
       }
       // The lock reports its own failure, or the section's, in this form.
@@ -1893,6 +1922,8 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
     if (!redTeamOwedFor(loopPayload)) return { status: 'not-owed', reason: notOwedReason(loopPayload) };
     let read = loopPayload?.findings?.read;
+    // A replay is read-only: it records nothing (below) and posts nothing.
+    if (loopPayload?.replay === true) post = false;
     // Asked before the recovery guard can spend the retry.
     if (namesOtherRequest(read, pr, repo)) return { status: 'skipped', reason: OTHER_READ };
     let recovery;
@@ -2495,6 +2526,7 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
     listComments: () => readCompleteComments({ pr, repo }),
     postComment: ({ repo: r, pr: p, body }) => gh(['pr', 'comment', String(p), `--repo=${r}`, '--body-file', '-'], body),
     storePath: storePath ?? resolveScorecardStorePath(env),
+    withHeadLock: (key, fn) => withRedTeamCheckLock({ repo: key.repo, pr: key.pr, headSha: key.head, env }, fn),
   }));
   return {
     ...base,
@@ -2680,7 +2712,13 @@ export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seat
     return runExtraSeats({ pr: Number(flag('pr')), repo: flag('repo'), lanePath: flag('lane'), loopPayload: readPayload() }, seatsIo)
       .then((result) => emit(result, renderSeatSummary));
   } else if (sub === 'red-team' && flag('pr') && flag('repo') && flag('lane') && flag('loop-json')) {
-    return runRedTeam({ pr: Number(flag('pr')), repo: flag('repo'), lanePath: flag('lane'), loopPayload: readPayload(), post: !rest.includes('--no-post'), resumeOnly: rest.includes('--resume-only'),
+    const loopPayload = readPayload();
+    const read = loopPayload?.findings?.read;
+    if (read && loopPayload.replay !== true && !forRequest(read, Number(flag('pr')), flag('repo'))) {
+      emit({ status: 'skipped', reason: OTHER_READ }, renderRedTeamSummary);
+      return Promise.resolve();
+    }
+    return runRedTeam({ pr: Number(flag('pr')), repo: flag('repo'), lanePath: flag('lane'), loopPayload, post: !rest.includes('--no-post'), resumeOnly: rest.includes('--resume-only'),
       redTeamMode: flag('red-team-mode'), redTeamAdmission: flag('red-team-admission') === undefined ? undefined : readAdmission() }, redTeamIo)
       .then((result) => emit(result, renderRedTeamSummary));
   } else if ((sub === 'red-team-speculate' || sub === 'seats-speculate') && flag('pr') && flag('repo') && flag('lane') && flag('read-sink') && flag('out')) {
@@ -2707,6 +2745,7 @@ export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seat
       const readAt = Date.now();
       let result;
       if (!sunk?.read) result = { status: 'no-read', reason: `the review loop wrote no read within ${Math.round(waitMs / 1000)}s` };
+      else if (sub === 'red-team-speculate' && !forRequest(sunk.read, Number(flag('pr')), flag('repo'))) result = { status: 'skipped', reason: OTHER_READ };
       else {
         result = await (sub === 'seats-speculate' ? speculateExtraSeats : speculateRedTeam)({
           pr: Number(flag('pr')), repo: flag('repo'), lanePath: flag('lane'), read: sunk.read, resume: false,

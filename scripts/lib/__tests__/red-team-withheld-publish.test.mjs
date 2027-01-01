@@ -391,3 +391,77 @@ describe('legacy recovery never publishes an unparseable break', () => {
       kind: 'red-team-publish-failed', repo: 'o/n', pr: 42, head }));
   });
 });
+
+describe('the stored publisher reads the rows under the head lock', () => {
+  const passRow = (findings, extra = {}) => ({ dispatchKind: 'review-seat', seat: 'red-team', repo: 'o/n', pr: 42, rev: head,
+    status: 'ok', callId: 'whole-pass', findings, findingsCount: findings.length, confirmedMissCount: 0, foldedVerdict: 'accept', ...extra });
+  const open = { summary: 'an edge case', file: 'scripts/x.mjs', line: 3, category: 'edge-case', confirmedByRecheck: false };
+  const second = { ...open, summary: 'another edge case', line: 9 };
+  const result = findings => ({ repo: 'o/n', pr: 42, head, status: 'finished',
+    result: { status: 'ran', comment: 'withheld', foldedVerdict: 'accept', confirmedMissCount: 0, findings } });
+  const publish = (findings, rows, extra = {}) => {
+    const io = harness(result(findings), { readHeadRows: () => [...rows], withHeadLock: (_key, fn) => fn(), ...extra });
+    return { io, out: publishStoredRedTeamResult(io) };
+  };
+
+  it('holds for a break recorded while the comments were read', () => {
+    const rows = [passRow([open])];
+    const { io, out } = publish([open], rows, { listComments: () => {
+      rows.push(passRow([{ ...confirmedFinding }], { callId: 'late', confirmedMissCount: 1, foldedVerdict: 'changes' }), passRow([open]));
+      return [];
+    } });
+    expect(out).toEqual({ status: 'held' });
+    expect(io.postComment).not.toHaveBeenCalled();
+  });
+
+  it('reads the rows and posts inside the head lock', () => {
+    let locked = false;
+    const seen = [];
+    const { out } = publish([open], [passRow([open])], {
+      withHeadLock: (key, fn) => { expect(key).toEqual({ repo: 'o/n', pr: 42, head }); locked = true; try { return fn(); } finally { locked = false; } },
+      readHeadRows: () => { seen.push(['rows', locked]); return [passRow([open])]; },
+      postComment: () => seen.push(['post', locked]) });
+    expect(out).toEqual({ status: 'posted' });
+    expect(seen).toEqual([['rows', true], ['post', true]]);
+  });
+
+  it('does nothing and is run again when the head lock cannot be taken', () => {
+    const { io, out } = publish([open], [passRow([open])], { withHeadLock: () => ({ ok: false, reason: 'held' }) });
+    expect(out).toEqual({ status: 'retry' });
+    expect(io.postComment).not.toHaveBeenCalled();
+    expect(io.writeStatus).not.toHaveBeenCalled();
+  });
+
+  it('posts nothing once it has held the head lock too long', () => {
+    let time = 0;
+    const { io, out } = publish([open], [passRow([open])], { clock: () => (time += 301_000) });
+    expect(out).toEqual({ status: 'retry' });
+    expect(io.postComment).not.toHaveBeenCalled();
+  });
+
+  it('holds a status that leaves out an unconfirmed finding of the row', () => {
+    const { io, out } = publish([open], [passRow([open, second])]);
+    expect(out).toEqual({ status: 'held' });
+    expect(io.postComment).not.toHaveBeenCalled();
+  });
+
+  it.each([['where the row has no answer', [open]], ['of a finding the row does not list', [second]]])(
+    'holds a status that says "no" about security %s', (_name, stored) => {
+      const { io, out } = publish([{ ...open, couldBeSecurity: false }], [passRow(stored)]);
+      expect(out).toEqual({ status: 'held' });
+      expect(io.postComment).not.toHaveBeenCalled();
+    });
+
+  it('holds a status whose reported security class differs from the row', () => {
+    const { io, out } = publish([{ ...open, reportedSecurityClass: 'security-reachable-today' }],
+      [passRow([{ ...open, reportedSecurityClass: 'attacker-same-user' }])]);
+    expect(out).toEqual({ status: 'held' });
+    expect(io.postComment).not.toHaveBeenCalled();
+  });
+
+  it('does not copy a stored "no" about security into the status', () => {
+    const { io, out } = publish([open], [passRow([{ ...open, couldBeSecurity: false, filesRead: ['scripts/x.mjs'] }])]);
+    expect(out).toEqual({ status: 'posted' });
+    expect(io.status.result.findings[0]).not.toHaveProperty('couldBeSecurity');
+  });
+});

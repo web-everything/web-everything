@@ -20,7 +20,7 @@ import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 import {
   createRedTeamIo, speculateRedTeam, completeRedTeam, finishSpeculativeRedTeam, runRedTeam, redTeamEnabled, redTeamMarker, redTeamCommentPosted, redTeamAlreadyRan, resolveBuilder,
   buildRedTeamTask, buildRecheckRequest, applyRecheck, buildMissRows, renderRedTeamComment, replayPayload,
-  reserveSeatCalls, RED_TEAM_ENV, EXTRA_SEATS_ENV, DAILY_CAP_ENV, PROVIDER_CAP_ENV, RED_TEAM_SEAT, RED_TEAM_MODELS,
+  reserveSeatCalls, runExtraSeatsCli, RED_TEAM_EVIDENCE_LOCK_TRIES, RED_TEAM_PUBLICATION_HOLD_MS, RED_TEAM_ENV, EXTRA_SEATS_ENV, DAILY_CAP_ENV, PROVIDER_CAP_ENV, RED_TEAM_SEAT, RED_TEAM_MODELS,
   RED_TEAM_MISS_DISPATCH_KIND, ACCEPTING_SEAT_MODEL, DEFAULT_PROBE_INTERVAL_MS,
 } from '../review-extra-seats.mjs';
 import { runReviewJob, summarizeRedTeam } from '../review-job.mjs';
@@ -1315,4 +1315,105 @@ describe('R1077 builder company routing', () => {
     await speculateRedTeam(input(builder === 'unknown' ? 'no marker' : marker(builder)), io);
     expect(calls.find(c => c[0] === 'seat')[1]).toMatchObject({ provider: 'codex', model: 'gpt-6-astra' });
   });
+});
+
+describe('a red-team result is posted only on evidence read under the head lock', () => {
+  const clean = { runSeat: seatSays([]), redTeamStatus: () => {} };
+  const otherBreak = { dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', pr: 5, repo: REPO, rev: REV, status: 'ok',
+    callId: 'other-pass', confirmedMissCount: 1, findings: [{ ...BREAK, confirmedByRecheck: true }] };
+  const run = io => runRedTeam({ pr: 5, repo: REPO, loopPayload: payload('accept'), env: {} }, io);
+  const posts = calls => calls.filter(call => call[0] === 'post');
+
+  it('a clean fresh pass is not posted when another pass recorded a break meanwhile', async () => {
+    const landed = [];
+    let locked = false;
+    const { io, rows, calls } = fakeIo({ ...clean, runSeat: async o => { landed.push(otherBreak); return seatSays([])(o); },
+      withRedTeamPublicationLock: (_key, fn) => { locked = true; try { return fn(); } finally { locked = false; } } });
+    const readUnder = [];
+    io.readRecords = () => { readUnder.push(locked); return [...landed, ...rows]; };
+    const result = await run(io);
+    expect(result.comment).toMatchObject({ status: 'error', reason: expect.stringContaining('records another break') });
+    expect(posts(calls)).toEqual([]);
+    expect(readUnder.at(-1)).toBe(true);
+  });
+
+  it('a clean result is not posted while the store cannot be read whole', async () => {
+    const { io, calls } = fakeIo(clean);
+    io.readRecords = options => { if (options?.strict) throw Error('EIO'); return []; };
+    const result = await run(io);
+    expect(result.comment.status).toBe('error');
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it('nothing is posted once the publication has held the lock too long', async () => {
+    let time = NOW;
+    const { io, calls } = fakeIo({ ...clean, now: () => time,
+      listComments: () => { time += RED_TEAM_PUBLICATION_HOLD_MS + 1; return []; } });
+    const result = await run(io);
+    expect(result.comment).toMatchObject({ status: 'error', reason: expect.stringContaining('too long') });
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it.each([['freed on a later try', 2, true], ['held past every try', Infinity, false]])(
+    'an evidence write waits again for a lock %s', async (_name, refusals, inside) => {
+      let tries = 0, locked = false;
+      const seen = [];
+      const { io } = fakeIo({ withRedTeamEvidenceLock: (_key, fn) => {
+        tries += 1;
+        if (tries <= refusals) return { ok: false, reason: 'red-team check lock failed: withFileLock: timed out waiting for x' };
+        locked = true;
+        try { return fn(); } finally { locked = false; }
+      } });
+      const append = io.append;
+      io.append = row => { seen.push(locked); append(row); };
+      expect((await run(io)).status).toBe('ran');
+      expect(tries).toBe(inside ? 3 : RED_TEAM_EVIDENCE_LOCK_TRIES);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every(value => value === inside)).toBe(true);
+    });
+
+  it('a recovery for another request does not spend the retry', async () => {
+    const status = { pr: 5, repo: REPO, head: REV, status: 'finished', result: 'failed', loopPayload: payload('accept') };
+    const attempt = async over => {
+      let stored = status;
+      const redTeamStatus = vi.fn(input => { stored = { ...status, ...input }; });
+      const failedSeat = { dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', pr: 5, repo: REPO, rev: REV, status: 'error' };
+      const { io } = fakeIo({ readRedTeamStatus: () => stored, readRecoveryComments: () => [], redTeamStatus, runSeat: seatSays([]),
+        readRecords: () => [failedSeat] });
+      const loopPayload = payload('accept');
+      Object.assign(loopPayload.findings.read, { pr: 5, repo: REPO }, over);
+      return { out: await runRedTeam({ pr: 5, repo: REPO, loopPayload, redTeamMode: 'fresh', env: {} }, io), redTeamStatus };
+    };
+    const own = await attempt({});
+    expect(own.redTeamStatus).toHaveBeenCalledWith(expect.objectContaining({ status: 'queued', retryCount: 1 }));
+    const other = await attempt({ pr: 6 });
+    expect(other.out).toMatchObject({ status: 'skipped', reason: expect.stringContaining('another request') });
+    expect(other.redTeamStatus).not.toHaveBeenCalled();
+  });
+
+  it.each([['no number', { repo: REPO }], ['no repository', { pr: 5 }]])(
+    'the command line starts no red team from a read with %s', async (_name, named) => {
+      const dir = mkdtempSync(join(tmpdir(), 'red-team-identity-'));
+      // No provider has budget, so no call could start even without the refusal.
+      for (const name of Object.values(PROVIDER_CAP_ENV)) vi.stubEnv(name, '0');
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        const loopPayload = payload('accept');
+        Object.assign(loopPayload.findings.read, named);
+        const file = name => join(dir, name);
+        writeFileSync(file('loop.json'), JSON.stringify(loopPayload));
+        writeFileSync(file('read.json'), JSON.stringify({ read: loopPayload.findings.read }));
+        const flags = ['--pr=5', `--repo=${REPO}`, '--lane=/lane'];
+        const { io, calls } = fakeIo();
+        await runExtraSeatsCli(['red-team', ...flags, `--loop-json=${file('loop.json')}`], { redTeamIo: io, readOwner: () => 'ours' });
+        expect(JSON.parse(out.mock.calls.at(-1)[0])).toMatchObject({ status: 'skipped', reason: expect.stringContaining('another request') });
+        expect(calls.filter(call => ['reserve', 'seat'].includes(call[0]))).toEqual([]);
+        await runExtraSeatsCli(['red-team-speculate', ...flags, `--read-sink=${file('read.json')}`, `--out=${file('out.json')}`], { readOwner: () => 'ours' });
+        expect(JSON.parse(readFileSync(file('out.json'), 'utf8'))).toMatchObject({ status: 'skipped', reason: expect.stringContaining('another request') });
+      } finally {
+        out.mockRestore();
+        vi.unstubAllEnvs();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
 });

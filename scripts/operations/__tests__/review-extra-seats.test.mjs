@@ -666,6 +666,32 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
     if (variant === 'none') expect(proof[0]).toMatchObject({ redTeamCallId: seat.callId, releasedBreakKeys: sealedBreakKeys([f.finding]) });
     expect(locked).toBe(false);
   });
+  it('a ruled rerun whose release proof cannot be written stays failed and blocking', async () => {
+    const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+    const postComment = vi.fn(), redTeamStatus = vi.fn();
+    const { io, rows } = ruledSeatIo({ readRecords: () => f.priorRows, readRedTeamStatus: () => queued,
+      readRecoveryComments: () => f.comments, readRecoveryHead: () => head, listComments: () => f.comments,
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+      cliAvailable: provider => provider === 'codex', writeFile: () => {}, postComment, redTeamStatus,
+      runSeat: async () => ({ exitCode: 0, report: { lastMessage: answer({ 'red-team': { verdict: 'accept', findings: [] } }) } }),
+      withRedTeamPublicationLock: (_key, fn) => fn() });
+    const append = io.append;
+    let proofTries = 0;
+    io.append = row => {
+      if (row.dispatchKind === 'red-team-release') { proofTries += 1; throw Error('disk full'); }
+      return append(row);
+    };
+    const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+      redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+      redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } }, io);
+    expect(postComment).toHaveBeenCalledTimes(1);
+    expect(proofTries).toBe(3);
+    expect(out).toMatchObject({ status: 'failed', comment: { status: 'error', reason: expect.stringContaining('release proof') } });
+    expect(redTeamStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'finished', sendBack: true,
+      result: expect.objectContaining({ status: 'failed' }) }));
+    // The stored rows keep holding: no later run resumes or credits this pass.
+    expect(resumableRedTeamRow([...f.priorRows, ...rows], pr, head, REPO)).toBeNull();
+  });
   it('a ruled rerun with recording off and posting on appends no row', async () => {
     const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
     const postComment = vi.fn();
