@@ -11,6 +11,14 @@ const short = (id: string) => id.replace('press-area/part/', '');
 const cases = pressAreaSuite.vectors;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/** What each faulty sample gives in every case, worked out once: several tests ask for it. */
+const results = new Map<Sample, Record<string, unknown>[]>();
+function resultsOf(words: Sample) {
+  const found = results.get(words) ?? cases.map((v) => runVector(v, words));
+  results.set(words, found);
+  return found;
+}
+
 /** The keys of the case that do not come out as expected. */
 function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
   return v.observeVia.filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key]));
@@ -52,18 +60,18 @@ describe('the press area on the model', () => {
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
     const named = lines.filter((line) => line.words === words).flatMap((line) => line.where);
-    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+    expect(cases.filter((v, at) => broken(v, resultsOf(words)[at]!).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
   });
 
   it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks exactly the keys of its line in %s', (words, _, line) => {
     expect(line.where).toHaveLength(1);
-    const v = cases.find((one) => short(one.id) === line.where[0])!;
-    expect(broken(v, runVector(v, words)).sort()).toEqual([...line.keys].sort());
+    const at = cases.findIndex((one) => short(one.id) === line.where[0]);
+    expect(broken(cases[at]!, resultsOf(words)[at]!).sort()).toEqual([...line.keys].sort());
   });
 
   it('no two samples give the same result everywhere', () => {
-    const results = samples.map((words) => JSON.stringify(cases.map((v) => runVector(v, words))));
-    expect(new Set(results).size).toBe(samples.length);
+    const written = samples.map((words) => JSON.stringify(resultsOf(words)));
+    expect(new Set(written).size).toBe(samples.length);
   });
 
   it('every case has a sample of its own', () => {
