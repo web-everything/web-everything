@@ -35,7 +35,7 @@ describe('contexts on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(contextsSuite)).not.toThrow();
     expect(conformanceSuites).toContain(contextsSuite);
-    expect(cases).toHaveLength(77);
+    expect(cases).toHaveLength(91);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right build passes %s', (_, v) => {
