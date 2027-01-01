@@ -49,6 +49,36 @@ export default {
     // A link inside the clone's own git folder leads elsewhere just as well, and so may a folder that can be
     // entered but not listed. One that cannot be entered leads nowhere.
     const entry = (name, kind) => ({ name, isSymbolicLink: () => kind === 'link', isDirectory: () => kind === 'folder' });
+    // Only directory reads: Git's canonical paths must be inspected to full depth even
+    // when readdir reports another spelling resolved by the filesystem.
+    for (const folder of ['refs', 'logs']) {
+      const cases = [folder, folder.toUpperCase(), `filesystem-alias-${folder}`]
+        .flatMap(spelling => [false, true].map(unreadable => ({ spelling, unreadable })));
+      for (const { spelling, unreadable } of cases) {
+        const dir = join(poolRoot, 'web-everything', 'lane-1');
+        const own = join(dir, '.git');
+        const visited = new Set();
+        const canonical = join(own, folder);
+        const leaf = join(canonical, 'nested', 'deep', 'leaf');
+        const guard = runInNewContext(`(${source})`, {
+          dirname, basename, join, POOL_ROOT: poolRoot, fsConstants: { X_OK: 1 }, accessSync() {},
+          lstatSync(path) { if (path === own) return { isDirectory: () => true }; throw Object.assign(Error('absent'), { code: 'ENOENT' }); },
+          readdirSync(path) {
+            const normalized = path === join(own, spelling) || path.startsWith(`${join(own, spelling)}/`)
+              ? canonical + path.slice(join(own, spelling).length) : path;
+            visited.add(normalized);
+            if (path === own) return [entry(spelling, 'folder')];
+            if (normalized === canonical) return [entry('nested', 'folder')];
+            if (normalized === join(canonical, 'nested')) return [entry('deep', 'folder')];
+            if (normalized === join(canonical, 'nested', 'deep')) return [entry('leaf', 'folder')];
+            if (normalized === leaf && unreadable) throw Object.assign(Error('denied'), { code: 'EACCES' });
+            return [];
+          },
+        });
+        if (guard(dir) !== unreadable) violations.push(`${spelling}: ${unreadable ? 'unreadable directory accepted' : 'ordinary directories refused'}`);
+        if (!visited.has(leaf)) violations.push(`${spelling}: canonical ${folder} path not fully inspected`);
+      }
+    }
     for (const [at, expected] of [['', true], ['refs', true], ['refs/remotes/origin', true], ['logs/refs/heads', true], ['objects', true], ['modules/a', false], ['unlisted', true], ['shut', false]]) {
       const dir = join(poolRoot, 'web-everything', 'lane-1');
       const guard = runInNewContext(`(${source})`, {

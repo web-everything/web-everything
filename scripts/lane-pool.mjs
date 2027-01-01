@@ -2815,12 +2815,14 @@ function leadsOut(own) {
     for (const entry of entries) {
       const path = join(folder, entry.name);
       if (entry.isSymbolicLink()) return { path, link: true };
-      const found = entry.isDirectory() && levels > 1 ? first(path, ['refs', 'logs'].includes(entry.name) ? Infinity : levels - 1) : null;
+      const found = entry.isDirectory() && levels > 1 ? first(path, levels - 1) : null;
       if (found) return found;
     }
     return null;
   };
-  return first(own, 2);
+  // Open the same paths Git opens: the filesystem may resolve refs/logs to a
+  // different spelling than readdir reports (including more than ASCII case).
+  return first(own, 2) || first(join(own, 'refs'), Infinity) || first(join(own, 'logs'), Infinity);
 }
 
 /** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and it, its `.git`, or a link inside that,
