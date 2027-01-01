@@ -28,7 +28,7 @@ import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { isRealHead, safeErrorText, settleRedTeamSkip, noWayInStillHolds, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
 import { PreStartDispatchRefusalError } from './main-staleness.mjs';
 import { runGhSync } from './gh-throttle.mjs';
-import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId, readRedTeamBreakRecords,
+import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId,
   POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { cascadePolicy } from './policy-cascade.mjs';
@@ -649,15 +649,7 @@ export function redTeamSkipMayRestart(status) {
  * May the "not required" result on `from` be carried? The verdict carry's own rule ({@link redTeamResultsToCarry}),
  * and the newest result must still be that "not required" one. IO only through `readUnedited`.
  */
-function noRecordedBreaks({ repo, pr, head, readBreakRecords }) {
-  try {
-    const records = readBreakRecords({ repo, pr, head });
-    return Array.isArray(records) && records.length === 0;
-  } catch { return false; }
-}
-
-function carriedClearCounts({ comments, repo, pr, from, readUnedited, readBreakRecords }) {
-  if (!noRecordedBreaks({ repo, pr, head: from, readBreakRecords })) return false;
+function carriedClearCounts({ comments, repo, pr, from, readUnedited }) {
   let unedited = [];
   try { unedited = readUnedited({ repo, number: pr }); } catch { /* nothing is carried */ }
   const { latest, refused } = redTeamResultsToCarry({ comments, pr, sha: from, unedited });
@@ -844,7 +836,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, readStandingRuling = standingRulingScope, releaseSetting, operatorRulings, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
   headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
-  proveMergeOnlyMove = () => ({ ok: false }), mergeOnlyCarry, carryAcrossRebase, readUnedited = () => [], readBreakRecords = () => null }) {
+  proveMergeOnlyMove = () => ({ ok: false }), mergeOnlyCarry, carryAcrossRebase, readUnedited = () => [] }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
@@ -998,8 +990,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           const move = proveMergeOnlyMove({ fromSha: accepted.sha, toSha: head });
           let unedited = [];
           try { unedited = readUnedited({ repo, number: pr }); } catch { /* unknown edit history: nothing is carried */ }
-          const prior = noRecordedBreaks({ repo, pr, head: accepted.sha, readBreakRecords })
-            ? findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move, unedited }) : null;
+          const prior = findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move, unedited });
           if (move?.ok === true && move.fromSha === accepted.sha && move.toSha === head && prior
             && isPublishableRedTeamResult(parseRedTeamComment(prior.advisoryBody?.replace(redTeamMarker(pr, prior.sha), redTeamMarker(pr, head)))))
             return dispatchDecision({ action: 'review', carryOnly: true, why: `merge-only head move ${prior.sha.slice(0, 12)}→${head.slice(0, 12)}; carry-only job` });
@@ -1030,7 +1021,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           && comment && latestResultAt === rawPr.comments.indexOf(comment) && result && result.findings.length === 0
           // The parser's one canonical policy-clear rule (#6606), the same shape the live check publisher accepts.
           && parsed.policyClear === true
-          && carriedClearCounts({ comments: rawPr.comments, repo, pr, from: source.sha, readUnedited, readBreakRecords })) {
+          && carriedClearCounts({ comments: rawPr.comments, repo, pr, from: source.sha, readUnedited })) {
           const context = { labels: rawPr.labels, acceptance, comments: rawPr.comments, reviews };
           const refusal = publishableClearGuard(context);
           if (refusal) return guardedSkip(refusal);
@@ -1358,8 +1349,6 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     return exec(file, args, { ...options, cwd: targetCwd, env });
   } }),
   mergeOnlyCarry, carryAcrossRebase,
-  readBreakRecords = key => readRedTeamBreakRecords({ repo: key.repo, pr: key.pr, headSha: key.head,
-    appId: resolveWeAppId({ env }).appId, gh: (args, options) => runGhSync(args, { ...options, env }) }),
   readUnedited = isUnderTest() || isUnderTest(env)
     ? ({ number }) => (rawPrs?.find(raw => Number(raw.number) === Number(number))?.comments ?? []).filter(c => c?.lastEditedAt === null).map(c => c.id)
     : key => readUneditedCommentIds(key, { gh: args => runGhSync(args, { env, encoding: 'utf8', timeout: 60_000 }) }),
@@ -1451,7 +1440,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
-      proveMergeOnlyMove, mergeOnlyCarry: mergeCarry, carryAcrossRebase: rebaseCarry, readUnedited, readBreakRecords,
+      proveMergeOnlyMove, mergeOnlyCarry: mergeCarry, carryAcrossRebase: rebaseCarry, readUnedited,
       recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
@@ -1614,7 +1603,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
               if (sealRefusal) throw Error(sealRefusal);
             }
             if (!carriedClearCounts({ comments: readComments({ repo, pr: row.prNumber }), repo, pr: row.prNumber,
-              from: row.from, readUnedited, readBreakRecords })) throw Error('source result no longer counts');
+              from: row.from, readUnedited })) throw Error('source result no longer counts');
             publishPolicyClearCheck(row.prNumber, row.head);
             runGhSync(['pr', 'comment', String(row.prNumber), `--repo=${repo}`, '--body-file', '-'],
               { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 });

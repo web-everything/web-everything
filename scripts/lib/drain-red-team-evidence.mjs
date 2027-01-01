@@ -32,7 +32,6 @@ export function pidExistence(pid, kill = (p, s) => process.kill(p, s)) {
 import { redTeamEnabled, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass } from './review-red-team-policy.mjs';
 import { readRedTeamProbes, redTeamForHead, redTeamResultCommentForHead, readConfirmedBreaks, readRedTeamDisposition, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { readSealedStatus } from './red-team-sealed-status.mjs';
-import { encodeBreakRecord } from './red-team-break-records.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 import { latestAcceptRecord } from './accept-carry-forward.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -929,7 +928,6 @@ export function recordRedTeamStatus(input, options = {}) {
         let hold = null;
         let sendBack = input.sendBack === true;
         let checkStatus = input.status;
-        let breakRecord;
         if (input.status === 'finished') {
           // Seal at finish (#6535, operator ruling R907): the check is written ONCE, from the sealed result. The seat's
           // finished result is a bare `ran` whose evidence is unsealed until sealed; the caller's sealer seals it here,
@@ -951,11 +949,6 @@ export function recordRedTeamStatus(input, options = {}) {
           try {
             const comments = options.comments ?? readCompletePrComments(input.pr, { repo: input.repo,
               exec: (_file, args, opts) => gh(args, opts) });
-            // Persist the original breaks in this round's check BEFORE clearing its publication hold. Checks are
-            // created, never patched: later rounds and edited/deleted comments cannot overwrite this evidence.
-            try { breakRecord = encodeBreakRecord({ repo: input.repo, pr: input.pr, head, comments,
-              sealed: readSealedStatus({ repo: input.repo, pr: input.pr, head, env: writerEnv }) }); }
-            catch { /* The absent record fails closed in the queue; it must not hide the original hold reason. */ }
             source = 'live PR view unreadable';
             const live = JSON.parse(gh(['pr', 'view', String(input.pr), '--repo', input.repo, '--json', 'headRefOid,labels'],
               { encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
@@ -995,7 +988,6 @@ export function recordRedTeamStatus(input, options = {}) {
             || (hold.startsWith(RED_TEAM_NO_RESULT_HOLD_PREFIX) && persistedOwesPublication(path)))) checkStatus = 'running';
         }
         const payload = redTeamCheckRunPayload({ repo: input.repo, pr: input.pr, headSha: head, status: checkStatus, hold, sendBack });
-        if (breakRecord !== undefined) payload.output.text = breakRecord;
         const post = payload => {
           try {
             const result = (options.postCheckRun ?? postRedTeamCheckRun)({ repo: input.repo, pr: input.pr, headSha: head, payload, gh,

@@ -10,7 +10,6 @@ import { sealedStatusPath } from '../red-team-sealed-status.mjs';
 import { redTeamMarker } from '../red-team-gate.mjs';
 import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
 import { readRedTeamGateSource } from '../red-team-check-run.mjs';
-import { encodeBreakRecord } from '../red-team-break-records.mjs';
 import { REVIEW_HOLD_LABELS } from '../review-escalation.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 
@@ -99,8 +98,6 @@ describe('red-team check run contract', () => {
           }
           if (args.includes(`repos/o/r/commits/${HEAD}/check-runs?check_name=red-team&filter=all&per_page=100`))
             return JSON.stringify({ total_count: checkRuns.length, check_runs: checkRuns });
-          if (args.includes(`repos/o/r/commits/${OLD_HEAD}/check-runs?check_name=red-team&filter=all&per_page=100`))
-            return JSON.stringify({ total_count: 0, check_runs: [] });
           throw Error(`unexpected GitHub read: ${JSON.stringify(args)}`);
         }),
       };
@@ -472,32 +469,6 @@ describe('red-team check run contract', () => {
         body: [`<!-- review-verdict-carried from=${OLD_HEAD} to=${HEAD} patch-id=${'c'.repeat(40)} -->`,
           'Review verdict carried across an identical contribution.',
           advisory.replace(`rev=${OLD_HEAD}`, `rev=${HEAD}`)].join('\n') });
-      it.each(['before', 'after', 'unreadable'])('carry publication checks durable source history %s publication', async boundary => {
-        const io = fixture(), gh = io.gh;
-        io.readComments.mockReturnValue([carriedClear()]);
-        const original = { ...resultComment(OLD_HEAD), id: 'IC_break', body: renderRedTeamComment({
-          pr: 7, rev: OLD_HEAD, provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'changes',
-          findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true }],
-        }) };
-        const archived = run({ head_sha: OLD_HEAD, output: { title: 'Red team held',
-          text: encodeBreakRecord({ repo: io.repo, pr: io.pr, head: OLD_HEAD, comments: [original] }) } });
-        let reads = 0;
-        io.gh = vi.fn((args, options) => {
-          if (args[1].includes(`/commits/${OLD_HEAD}/check-runs?`)) {
-            if (boundary === 'unreadable') throw Error('history unavailable');
-            const rows = boundary === 'after' && ++reads === 1 ? [] : [archived];
-            return JSON.stringify({ total_count: rows.length, check_runs: rows });
-          }
-          return gh(args, options);
-        });
-        expect(await publish(io)).toMatchObject({ ok: false });
-        if (boundary === 'after') {
-          expect(payloads(io).map(p => p.conclusion)).toEqual(['success', 'failure']);
-          expect(statusStates()).not.toContain('success');
-        } else expect(posts(io)).toHaveLength(0);
-        // The same checks apply on an outbox retry after the source evidence exists.
-        expect(await publish(io)).toMatchObject({ ok: false });
-      });
       it.each([
         ['a carried policy-clear publishes', () => [carriedClear()]],
         ['a carried card-only policy-clear publishes', () => [carriedClear(clearBody(OLD_HEAD, 'card-only diff (policy redTeam.skipCardOnly)'))]],

@@ -103,7 +103,7 @@ import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipMayRestart, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews, operatorClearanceOwesRedTeam, withoutOperatorClearedHead, clearedPassStateRefusal, clearedNewestReview } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
-import { readRedTeamRecoveryFact, resolveWeAppId, readRedTeamBreakRecords } from '../lib/red-team-check-run.mjs';
+import { readRedTeamRecoveryFact, resolveWeAppId } from '../lib/red-team-check-run.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
@@ -507,8 +507,6 @@ function fetchPinnedPrHead({ lanePath, repo, pr, head, headChangedError, env, ex
 /** The real effects, each one command. `root` is the checkout the arc runs from (the daemon's clone). */
 export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = reviewJobsDir(env, root), readFile = readFileSync, exec = execReadRaw, spawnNode = spawnSync, readConfig = spawnSync, spawnPack = spawnSync, readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readEvidence = readDrainRedTeamEvidence,
   readComments: injectedReadComments, redTeamResultVisible, readRuledEvidence: injectedRuledEvidence, readStandingRuling = standingRulingScope,
-  readBreakRecords = key => readRedTeamBreakRecords({ repo: key.repo, pr: key.pr, headSha: key.head,
-    appId: resolveWeAppId({ env }).appId, gh: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }),
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   readCarry = key => readRedTeamCarry({ ...key, env }),
@@ -774,14 +772,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         '--pr', String(pr), '--repo', repo],
       { cwd, env: laneGitHardeningEnv(env), encoding: 'utf8', timeout: 300_000, maxBuffer: READ_MAX_BUFFER }));
     },
-    readCarryEvidence: ({ pr, repo, sourceHead }) => {
+    readCarryEvidence: ({ pr, repo }) => {
       const view = JSON.parse(exec('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'], { cwd: root, env }));
       const comments = readCompletePrComments(pr, { repo, exec: (f, a, o) => exec(f, a, { ...o, cwd: root, env }) });
-      const source = sourceHead ?? latestAcceptRecord(comments)?.sha;
-      if (source) {
-        const records = readBreakRecords({ repo, pr, head: source });
-        if (!Array.isArray(records) || records.length) throw Error('source head has recorded breaks or unreadable durable history; run a fresh red team');
-      }
       // Read after the comments: an edit between the two reads drops the id, so it refuses rather than passes.
       const unedited = readUneditedCommentIds({ repo, number: pr }, { gh: args => exec('gh', args, { cwd: root, env }) });
       return { headSha: view.headRefOid, comments, labels: view.labels, unedited };
@@ -1582,7 +1575,7 @@ function carryClearedHead({ evidence, expectedHead, pr, repo }, io) {
       'Review verdict carried across an identical contribution.',
       prior.advisoryBody.replace(redTeamMarker(pr, fromSha), redTeamMarker(pr, headSha))].join('\n');
     if (!clearedHeadCarryPrecheck({ ...evidence, reviews: [], pr, fromSha, body })) throw Error('carry envelope precheck refused');
-    const fresh = io.readCarryEvidence({ pr, repo, sourceHead: fromSha });
+    const fresh = io.readCarryEvidence({ pr, repo });
     const current = findClearedHeadCarriableVerdict({ ...fresh, pr });
     if (fresh?.headSha !== headSha || !current.carry || current.prior.sha !== fromSha
       || current.prior.source.comment.id !== prior.source.comment.id || current.prior.source.commentIndex !== prior.source.commentIndex
@@ -1596,7 +1589,7 @@ function carryClearedHead({ evidence, expectedHead, pr, repo }, io) {
     let confirmedPost = true;
     try { io.postCarryComment({ pr, repo, body }); }
     catch (error) {
-      const posted = io.readCarryEvidence({ pr, repo, sourceHead: fromSha });
+      const posted = io.readCarryEvidence({ pr, repo });
       if (!Array.isArray(posted?.comments) || !posted.comments.some(c => c?.body === body && isTrustedMarkerAuthor(c))) throw error;
       confirmedPost = false;
       io.log('review-job: carry post outcome uncertain; exact body found, carried check remains owed');
@@ -1679,8 +1672,7 @@ function runReviewArc({
         if (setting.value === 'on') {
           const evidence = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo });
           if (!/^[0-9a-f]{40}$/.test(evidence?.headSha ?? '') || !Array.isArray(evidence?.comments)) throw Error('carry evidence unreadable');
-          const sourceHead = latestAcceptRecord(evidence.comments)?.sha;
-          const readLive = () => { const live = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo, sourceHead });
+          const readLive = () => { const live = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo });
             if (carryOnly) {
               const state = io.readMergeOnlyCarryState?.({ pr: planned.pr, repo: planned.repo, head: expectedHead });
               const refusal = mergeOnlyCarryStateRefusal(state);
@@ -1700,14 +1692,10 @@ function runReviewArc({
             if (move?.ok !== true) throw Error(move?.reason ?? 'merge-only proof unavailable');
           }
           const prior = findCarriableVerdict({ ...evidence, pr: planned.pr, repo: planned.repo, move });
-          const recheck = () => {
-            // Ordinary rebases need the same durable source-history check at every write boundary and retry.
-            const live = readLive();
-            if (live.headSha !== evidence.headSha) throw Error('live carry head changed');
-            if (!carryOnly) return;
+          const recheck = () => { if (!carryOnly) return;
             // Apply the source provenance rule used by findCarriableVerdict here too. A bare
             // card-queued gate is valid carry evidence even though the general approval guard holds it.
-            const comments = live.comments?.filter(c => !(isTrustedMarkerAuthor(c)
+            const live = readLive(), comments = live.comments?.filter(c => !(isTrustedMarkerAuthor(c)
               && (c.body === ownBody || (!String(c.body ?? '').split('\n').some(isLaterVerdictBody)
                 && informationalProvenance(c.body, prior.sha, planned.pr))))
               && !isHeadBoundNote(c, { oldHead: prior.sha, pr: planned.pr, repo: planned.repo }));

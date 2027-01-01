@@ -17,7 +17,7 @@ export const RED_TEAM_UNREAD = 'red-team evidence unread';
  * The version of the queue's thread rule, printed on the gate's line. The queue count reads only lines of this version:
  * raise it whenever the rule starts to hold something it passed before, so earlier "would pass" lines stop counting.
  */
-export const RED_TEAM_RULE_VERSION = 3;
+export const RED_TEAM_RULE_VERSION = 2;
 
 const STATUS_WIDTH = 17;
 const ID_WIDTH = 22;

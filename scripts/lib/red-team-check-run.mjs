@@ -11,11 +11,10 @@ import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { accountFacts } from './our-account.mjs';
 import { LEGACY_ROLE, ROLE_ENV } from './github-app-identity.mjs';
 import { resolveCascade, platformPreference, formatCascadeSourcesLine } from './policy-cascade.mjs';
-import { isPublishableRedTeamResult, readRedTeamDisposition, redTeamForHead, redTeamResultId, redTeamResultRecordTimes, redTeamResultCommentForHead } from './red-team-gate.mjs';
+import { isPublishableRedTeamResult, readRedTeamDisposition, redTeamForHead, redTeamResultId, redTeamResultRecordTimes } from './red-team-gate.mjs';
 import { redTeamEnqueueHold } from './drain-queue-safety.mjs';
 import { REVIEW_HOLD_LABELS } from './review-escalation.mjs';
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
-import { decodeBreakRecords } from './red-team-break-records.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 
 /** Cutover defaults to both authorities; invalid overrides retain the lower layer. */
@@ -454,11 +453,6 @@ function publishRedTeamCheckFromLiveUnlocked({ repo, pr, headSha, appId, gh = ru
       // decision in review-job reads the same predicate, so it never carries what this refuses.
       if (!isPublishableRedTeamResult(disposition.result))
         throw Error('red-team result lacks completed review content; operator must inspect the full result');
-      // The trusted envelope, not a caller-supplied head, pins the carry's source. inspect runs before and after
-      // publication, and on every outbox retry; a delayed source break must never clear through the target check.
-      const source = redTeamResultCommentForHead(comments, pr, headSha)?.carriedFrom;
-      if (source && readRedTeamBreakRecords({ repo, pr, headSha: source, appId, gh }).length)
-        throw Error('carried source head has recorded breaks; run a fresh red team');
       const hold = holdFn({ repo, pr, head: headSha, comments, standingRuling, env, recorded: true });
       if (hold !== null) throw Error(`red-team publication held: ${hold ?? 'unreadable hold'}`);
       const history = readRedTeamCheckRuns({ repo, pr, headSha, appId, gh });
@@ -782,13 +776,6 @@ function readRedTeamCheckRuns({ repo, pr, headSha, appId, gh = runGhSync } = {})
       return failure('red-team check runs unreadable or incomplete at 100-run bound; operator must inspect full check history');
     return { ok: true, checkRuns: data.check_runs };
   } catch (error) { return failure(`red-team check runs unreadable: ${message(error)}`); }
-}
-
-/** The queue reads every round's break record, even when a later check succeeded. Throws on incomplete history. */
-export function readRedTeamBreakRecords({ repo, pr, headSha, gh = runGhSync, appId = resolveWeAppId().appId } = {}) {
-  const history = readRedTeamCheckRuns({ repo, pr, headSha, gh, appId });
-  if (!history.ok) throw Error(history.reason);
-  return decodeBreakRecords({ repo, pr, head: headSha, appId, checkRuns: history.checkRuns });
 }
 
 /** The reason the result-check recovery reader gives a head whose newest run is a policy-clear success still covered by
