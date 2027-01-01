@@ -1009,18 +1009,24 @@ export function nestedRepositoryReason(state) {
 /**
  * Do the clone's own settings put its work tree somewhere else than `dir`? A git call there would read and report that
  * other folder under this lane's name. `listing` is the output of the {@link LANE_CONFIG_LIST_ARGS} call.
+ * Missing settings evidence also refuses the read.
  * @param {string} dir
- * @param {string} listing
+ * @param {string|null|undefined} listing
  */
 export function workTreeElsewhere(dir, listing) {
-  const parts = String(listing ?? '').split('\0');
+  if (typeof listing !== 'string') return true;
+  const parts = listing.split('\0');
   for (let i = 0; i + 1 < parts.length; i += 2) {
     if (parts[i] !== 'local' && parts[i] !== 'worktree') continue;
     const cut = parts[i + 1].indexOf('\n');
     if (!/^core\.worktree$/i.test(cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut))) continue;
     try {
-      // Git reads a relative value from the git folder. A value that cannot be followed counts as elsewhere.
-      if (cut < 0 || realpathSync(resolve(dir, '.git', parts[i + 1].slice(cut + 1))) !== realpathSync(dir)) return true;
+      if (cut < 0) return true;
+      // Let the filesystem follow each component before processing '..', just as Git does.
+      // join/resolve and non-native realpath normalize first and lose that ordering.
+      const value = parts[i + 1].slice(cut + 1);
+      const path = isAbsolute(value) ? value : `${dir}/.git/${value}`;
+      if (realpathSync.native(path) !== realpathSync.native(dir)) return true;
     } catch { return true; }
   }
   return false;

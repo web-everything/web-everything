@@ -183,7 +183,12 @@ const countGit = makeBoundedCountGit({ cwd: REPO, env: GIT_ENV });
 const tryGit = (args) => { try { return git(args); } catch { return null; } };
 
 // A clone whose own settings put its work tree elsewhere would be checked, and marked, for another folder.
-if (workTreeElsewhere(REPO, tryGit([...LANE_CONFIG_LIST_ARGS]))) {
+const workTreeSettings = tryGit([...LANE_CONFIG_LIST_ARGS]);
+if (workTreeSettings === null) {
+  console.error('verify-lane: refused, the settings of this clone cannot be read');
+  process.exit(2);
+}
+if (workTreeElsewhere(REPO, workTreeSettings)) {
   console.error('verify-lane: refused, the work tree of this clone is another folder');
   process.exit(2);
 }
