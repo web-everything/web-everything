@@ -356,8 +356,8 @@ Each sample MUST fail the keys of each of its lines, and no others, in the case 
 
 ## Rules and cases
 
-The rules are on the block pages of the badge, the button, the card, the disclosure and the meter. PG-7 is the
-progress rule that a meter keeps too. In the third column, "no case yet" marks what a driver could grade and no
+The rules are on the block pages of the badge, the button, the card, the disclosure, the meter and the progress bar.
+A PG rule here is one of the progress bar, not of the pagination; a meter keeps PG-3, PG-4 and PG-7 too. In the third column, "no case yet" marks what a driver could grade and no
 case does.
 
 | Rule | Cases | Not graded |
@@ -398,6 +398,12 @@ case does.
 | DC-7 | | no event of the part's own, and a `toggle` that does not bubble: no case yet |
 | DC-8 | `disclosure/summary/*`, `disclosure/later/element-given` | what the page puts in the summary: the page's duty; a warning for something other than a button that takes the focus, such as a link: no case yet |
 | DC-9 | `disclosure/later/*` | a `name` taken away; a `shown` given later; focus that is elsewhere stays there; the content's elements kept and not rebuilt: no case yet |
+| PG-1 | `progress/value/named-with-words`, `progress/value/none-is-under-way`, `progress/value/empty-is-under-way` | that `max` is 1 when it is not given: no case yet; when the element is defined |
+| PG-2 | `progress/value/named-with-words`, `progress/name/*`, `progress/unreadable/name-hidden-from-sight` | a bar with no label is still drawn, makes up no name and warns the developer: no case yet; that words in sight name the same thing at every width, and a part the page hides from assistive technology: the page's duty |
+| PG-3 | `progress/value/named-with-words` | the words that every reader sees beside the bar: the page's duty |
+| PG-4 | `progress/range/*`, `progress/name/hidden-from-sight` | a value out of range that comes with a `valuetext`: no case yet |
+| PG-5 | `progress/unreadable/*` | a value with a unit or without an end, and a `max` that is no number or is below 0: no case yet for this part |
+| PG-6 | | the page's duty: the part cannot know what the page doesn't tell it |
 | PG-7 | `meter/fill/*`, `progress/fill/*` | the browser's own look, where the part draws or styles nothing; a ring or a gauge, which no case draws; a bar narrower than 2 CSS pixels; whether the filled and the empty colour are far enough apart on a light page or on a page that sets colours of its own (only the dark-page cases ask the 3:1) |
 | MT-1 | `meter/value/named-with-words`, `meter/name/hidden-from-sight`, `meter/limit/max-is-one-by-default` | the tag's name: the driver's choice |
 | MT-2 | `meter/value/named-with-words`, `meter/name/hidden-from-sight`, `meter/name/none-is-still-drawn`, `meter/missing/name-hidden-from-sight`, `meter/unreadable/name-hidden-from-sight` | other widths and zooms: no case yet; when a page may set `label-hidden`: the page's duty |

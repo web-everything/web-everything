@@ -1,0 +1,74 @@
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const pages = join(here, '../../src/_includes/block-descriptions');
+const contracts = join(here, '..');
+
+/** Pages whose rules have the same numbers as those of another page, with the contract that has their rows. */
+const OWN: Record<string, string> = {
+  checkbox: 'checkbox', 'copy-button': 'copy-button', pagination: 'pagination', progress: 'plain-parts',
+};
+
+/** The rules that stand on a page: `<li id="xx-1"><strong>XX-1 …`. */
+const rulesOf = (page: string, html: string) => [...html.matchAll(/<li id="[a-z]+-\d+"[^>]*>\s*<strong>\s*([A-Z]+-\d+)\b/g)]
+  .map((found) => {
+    const from = html.slice(found.index);
+    const text = from.slice(0, from.indexOf('</li>')).split('<').map((part, i) => (i ? part.slice(part.indexOf('>') + 1) : part)).join('');
+    return { rule: found[1]!, page, text: text.replace(/\s+/g, ' ').trim() };
+  });
+
+type Row = { rules: string[]; contract: string; cells: string[] };
+/** The rows of the tables from rule to case. `RC-2 to RC-4` stands for three rules. */
+const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatMap((line) => {
+  if (!/^\|.*\|\s*$/.test(line)) return [];
+  const [first = '', ...cells] = line.split('|').slice(1, -1).map((cell) => cell.trim());
+  const rules = [...first.matchAll(/\b([A-Z]{2})-(\d+)(?: to \1-(\d+))?/g)]
+    .flatMap(([, code, from, to]) => Array.from({ length: Number(to ?? from) - Number(from) + 1 }, (_, i) => `${code}-${Number(from) + i}`));
+  return rules.length ? [{ rules, contract, cells }] : [];
+});
+
+const rules = readdirSync(pages).filter((name) => name.endsWith('.njk') && statSync(join(pages, name)).isFile())
+  .flatMap((name) => rulesOf(name.slice(0, -4), readFileSync(join(pages, name), 'utf8')));
+const rows = readdirSync(contracts).filter((name) => name.endsWith('-harness-contract.md'))
+  .flatMap((name) => rowsOf(name.replace('-harness-contract.md', ''), readFileSync(join(contracts, name), 'utf8')));
+
+/** The pages that have a rule of this number. */
+const standsOn = (rule: string) => rules.filter((one) => one.rule === rule).map((one) => one.page);
+const rowsFor = ({ rule, page }: { rule: string; page: string }) => rows
+  .filter((row) => row.rules.includes(rule) && (standsOn(rule).length === 1 || row.contract === OWN[page]));
+
+describe('the tables from rule to case', () => {
+  it('read a rule, a row, and a row for several rules', () => {
+    expect(rulesOf('x', '<ol>\n<li id="zz-1"><strong>ZZ-1 One.</strong> It <em>holds</em>\n so.</li><li>no rule</li></ol>'))
+      .toEqual([{ rule: 'ZZ-1', page: 'x', text: 'ZZ-1 One. It holds so.' }]);
+    expect(rowsOf('x', '| Rule | Cases |\n| ZZ-1, ZZ-3 to ZZ-4 | `a` | |\nZZ-9 in a sentence\n| `a` | ZZ-8 |'))
+      .toEqual([{ rules: ['ZZ-1', 'ZZ-3', 'ZZ-4'], contract: 'x', cells: ['`a`', ''] }]);
+  });
+
+  it('have a row for every numbered rule', () => {
+    expect(rules.length).toBeGreaterThan(400);
+    expect(rules.filter((one) => !rowsFor(one).length).map((one) => `${one.page} ${one.rule}`), 'rules without a row in a contract').toEqual([]);
+  });
+
+  it('say which page a rule is on where two pages have its number', () => {
+    const shared = rules.filter((one) => standsOn(one.rule).length > 1);
+    expect(shared.filter((one) => !OWN[one.page]).map((one) => `${one.page} ${one.rule}`)).toEqual([]);
+    expect(new Set(shared.map((one) => `${one.rule} ${OWN[one.page]}`)).size).toBe(shared.length);
+  });
+
+  it('name no rule that is not there, and give each a case or a reason', () => {
+    expect([...new Set(rows.flatMap((row) => row.rules))].filter((rule) => !standsOn(rule).length)).toEqual([]);
+    expect(rows.filter((row) => row.cells.every((cell) => !cell)).map((row) => `${row.contract} ${row.rules.join(' ')}`)).toEqual([]);
+  });
+
+  it('are looked at again when the text of a rule changes', async () => {
+    const texts = Object.fromEntries(rules.map(({ rule, page, text }) => [`${page} ${rule}`, createHash('sha256').update(text).digest('hex').slice(0, 12)] as const)
+      .sort(([a], [b]) => (a < b ? -1 : 1)));
+    await expect(`${JSON.stringify(texts, null, 2)}\n`, 'A rule has another text. See whether its row in the contract, and its cases, still fit; then run this test with -u.')
+      .toMatchFileSnapshot('./rule-texts.json');
+  });
+});
