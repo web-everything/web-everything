@@ -34,7 +34,7 @@ never asks for class names or a markup shape.
 - `read`: note now, for `readings`, the keys named in `of`.
 - `unmark`: the page takes every mark of decoration off the element `element`, and waits until the row is drawn.
 - `focus`: put the keyboard focus on the link of the row's title.
-- `render-list`: build one `list` with `attributes`, holding this many `records` before it is connected, and wait until it is
+- `render-list`: build one `list` with `attributes` and, where given, `properties`, holding this many `records` before it is connected, and wait until it is
   drawn: `list` (`we-record-list`), `tiles` (`we-record-tiles`), `group` (`we-record-group`) or `items` (`we-record-items`).
   A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. With `entries`,
   the records are those, in that order: the attributes of each row or tile, which gets no others, or in `items` the
@@ -234,6 +234,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `saidAfter` | the expected texts that those words contain |
 | `headingName` | the visible words of the group's heading, all that assistive technology gets as the heading's name; empty without a heading |
 | `groupName` | the name that assistive technology gets for the list that holds the group's rows, or for an element with a role around it that holds the heading and that list; `null` when neither has one |
+| `groupNamedAsHeading` | whether `groupName` is there and is the same as `headingName`, whatever words the part has for a hidden one |
 | `headingLevel` | the level of that heading, a number; `null` without a heading |
 | `rowsToldAs` | `list` when assistive technology gets the rows of the group as the items of a list, else `null` |
 | `countShown` | the visible words that give the group's count, outside the heading; empty where there are none |
@@ -1219,10 +1220,13 @@ a button that leads nowhere.
 | reads the end before the note | `end-on-the-title-line-from-right-to-left` | `textInOrder` |
 | reads the end before the note | `elements-in-the-four-places` | `textInOrder` `toldInOrder` |
 | leaves the place of a hidden title blank | `a-title-with-hidden-true-has-no-link` | `saysHidden` |
-| leaves the place of a hidden title blank | `list/a-group-heading-hidden-later-goes-at-once` | `saysHidden` |
+| leaves the place of a hidden title blank | `list/a-group-heading-hidden-later-goes-at-once` | `saysHidden` `groupNamedAsHeading` |
+| leaves the place of a hidden title blank | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `saysHidden` `groupNamedAsHeading` |
+| leaves the place of a hidden title blank | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `saysHidden` `groupNamedAsHeading` |
 | keeps the link of a hidden title | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` |
 | shows a hidden title | `a-title-with-hidden-true-has-no-link` | `noText` |
 | hides a title only where the reason is the word hidden | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` `noText` `saysHidden` |
+| hides a title only where the reason is the word hidden | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `noText` `notTold` `nowhere` `saysHidden` |
 | keeps one line on a narrow screen | `an-end-that-does-not-fit-beside-the-state-goes-below` | `sideScroll` |
 | keeps one line on a narrow screen | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `sideScroll` |
 | keeps its first drawing when something is set later | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
@@ -1233,7 +1237,7 @@ a button that leads nowhere.
 | keeps its first drawing when something is set later | `a-field-given-again-keeps-what-was-typed` | `text` |
 | keeps its first drawing when something is set later | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementsKept` `tabStops` |
 | keeps its first drawing when something is set later | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` `countShown` |
-| keeps its first drawing when something is set later | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `saysHidden` |
+| keeps its first drawing when something is set later | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `nowhere` `saysHidden` |
 | keeps its first drawing when something is set later | `current/each-list-has-its-own-current-row` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
 | keeps its first drawing when something is set later | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
 | shows the title without its link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` |
@@ -1247,8 +1251,10 @@ a button that leads nowhere.
 | shows the title without its link | `current/each-list-has-its-own-current-row` | `currentAtBefore` `currentAt` |
 | shows the title without its link | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` `currentAt` |
 | shows the title without its link | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` |
+| shows the title without its link | `a-link-given-another-place-moves-without-a-field` | `tabStopsBefore` `tabStops` |
 | places the elements as the page added them | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `textInOrder` |
 | places the elements as the page added them | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementsKept` `tabStops` |
+| places the elements as the page added them | `a-link-given-another-place-moves-without-a-field` | `tabStops` `elementsKept` |
 | does not read current | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | does not read current | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | does not read current | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
@@ -1411,7 +1417,9 @@ a button that leads nowhere.
 | drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | shows a hidden title | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
 | shows a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` |
-| shows a hidden title | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` |
+| shows a hidden title | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `nowhere` |
+| shows a hidden title | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `noText` `notTold` `nowhere` |
+| shows a hidden title | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `noText` `notTold` `nowhere` |
 | keeps the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
 | says the tone of a hidden title to assistive technology | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `nowhere` |
 | draws the shape of the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
@@ -1442,6 +1450,8 @@ a button that leads nowhere.
 | sorts the records it is given | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
 | sorts the records it is given | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `recordsShown` |
 | sorts the records it is given | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
+| sorts the records it is given | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `recordsShown` |
+| sorts the records it is given | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `recordsShown` |
 | shows two records that are alike once | `list/every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
 | shows two records that are alike once | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
 | shows two records that are alike once | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
@@ -1458,6 +1468,8 @@ a button that leads nowhere.
 | draws the records in another order than it tells them | `list/texts-and-how-many-more` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `recordsShown` |
 | tells the records in another order than it draws them | `list/every-record-in-order` | `recordsTold` |
 | tells the records in another order than it draws them | `list/tiles-every-record-in-order` | `recordsTold` |
 | tells the records in another order than it draws them | `list/texts-and-how-many-more` | `recordsTold` |
@@ -1491,18 +1503,28 @@ a button that leads nowhere.
 | writes no heading for a group with records | `list/a-group-cut-by-a-limit` | `headingName` `groupName` `headingLevel` |
 | writes no heading for a group with records | `list/a-group-with-every-record` | `headingName` `groupName` `headingLevel` |
 | writes no heading for a group with records | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` |
-| writes no heading for a group with records | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-and-then-shown-again` | `headingName` `groupName` |
+| writes no heading for a group with records | `list/a-group-heading-set-twice` | `headingNameBefore` `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-cut-by-a-limit` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-with-every-record` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` |
+| takes the count into the heading | `list/a-group-heading-hidden-and-then-shown-again` | `headingName` `groupName` |
+| takes the count into the heading | `list/a-group-heading-set-twice` | `headingNameBefore` `headingName` `groupName` |
 | writes every group heading at level three | `list/a-group-cut-by-a-limit` | `headingLevel` |
 | writes a heading at level two where no level is given | `list/a-group-with-every-record` | `headingLevel` |
 | holds the rows of a group in no list | `list/a-group-cut-by-a-limit` | `rowsToldAs` |
 | holds the rows of a group in no list | `list/a-group-with-every-record` | `rowsToldAs` |
+| holds the rows of a group in no list | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `rowsToldAs` |
+| holds the rows of a group in no list | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `rowsToldAs` |
 | writes the count alone when a limit cut the group | `list/a-group-cut-by-a-limit` | `countShown` |
 | writes the count alone when a limit cut the group | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `countShown` |
 | writes shown of count although nothing was cut | `list/a-group-with-every-record` | `countShown` |
+| writes shown of count although nothing was cut | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `countShown` |
+| writes shown of count although nothing was cut | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `countShown` |
 | draws no button when a limit cut records | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
 | draws no button when a limit cut records | `more/named-without-a-list` | `buttonCount` `nameHolds` |
 | draws a link in place of the button | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
@@ -1534,6 +1556,11 @@ a button that leads nowhere.
 | leaves a group without a name | `list/a-group-cut-by-a-limit` | `groupName` |
 | leaves a group without a name | `list/a-group-with-every-record` | `groupName` |
 | leaves a group without a name | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `groupName` |
+| leaves a group without a name | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `groupNamedAsHeading` |
+| leaves a group without a name | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `groupNamedAsHeading` |
+| leaves a group without a name | `list/a-group-heading-hidden-later-goes-at-once` | `groupNamedAsHeading` |
+| leaves a group without a name | `list/a-group-heading-hidden-and-then-shown-again` | `groupName` |
+| leaves a group without a name | `list/a-group-heading-set-twice` | `groupName` |
 | draws and tells the records last first | `list/every-record-in-order` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/a-group-cut-by-a-limit` | `recordsShown` |
@@ -1542,6 +1569,8 @@ a button that leads nowhere.
 | draws and tells the records last first | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
 | draws and tells the records last first | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `recordsShown` |
 | draws and tells the records last first | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
+| draws and tells the records last first | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `recordsShown` |
+| draws and tells the records last first | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `recordsShown` |
 | takes the button away once it is pressed | `more/named-with-the-number-and-the-list` | `buttonCount` `buttonOutsideList` |
 | moves the button into the list once it is pressed | `more/named-with-the-number-and-the-list` | `buttonOutsideList` |
 | shows the long name instead of the word | `figure/a-row-with-all-of-them` | `reads` |
@@ -1556,6 +1585,8 @@ a button that leads nowhere.
 | keeps its first drawing when something is set later | `figure/full-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `figure/a-value-hidden-later-takes-them-away` | `reads` `sameAsWithout` `noText` |
+| keeps its first drawing when something is set later | `a-link-given-another-place-moves-without-a-field` | `tabStops` `elementsKept` |
+| keeps its first drawing when something is set later | `list/a-group-heading-set-twice` | `headingNameBefore` `headingName` `groupName` |
 | takes away what is refused or hidden only with the redraw | `figure/a-value-hidden-later-takes-them-away` | `noText` |
 | makes no link in a tile | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
 | makes no link in a tile | `figure/a-bound-alone-in-the-name` | `nameParts` `afterLink` |
@@ -2017,11 +2048,19 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 | counts no current row that is in a group | `current/two-current-rows-in-one-group-are-both-shown` | `warned` |
 | loses the focus when a group draws again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` |
 | loses the focus when a group draws again | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` |
+| loses the focus when a group draws again | `list/a-group-heading-hidden-and-then-shown-again` | `focusOn` |
+| loses the focus when a group draws again | `list/a-group-heading-set-twice` | `focusOn` |
 | gives the focus to the group when it draws again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` |
 | gives the focus to the group when it draws again | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` |
+| gives the focus to the group when it draws again | `list/a-group-heading-hidden-and-then-shown-again` | `focusOn` |
+| gives the focus to the group when it draws again | `list/a-group-heading-set-twice` | `focusOn` |
 | draws the rows of a group anew | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` `nodesKept` |
 | draws the rows of a group anew | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` `nodesKept` |
+| draws the rows of a group anew | `list/a-group-heading-hidden-and-then-shown-again` | `focusOn` `nodesKept` |
+| draws the rows of a group anew | `list/a-group-heading-set-twice` | `focusOn` `nodesKept` |
 | announces that a group was drawn again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `said` |
+| announces that a group was drawn again | `list/a-group-heading-hidden-later-goes-at-once` | `said` |
+| announces that a group was drawn again | `list/a-group-heading-hidden-and-then-shown-again` | `said` |
 | builds the page's field anew over a redraw | `a-field-given-again-keeps-what-was-typed` | `typed` `elementFocused` `elementsKept` |
 | builds the page's field anew over a redraw | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typed` `elementFocused` `elementsKept` |
 | empties a field of the page at a redraw | `a-field-given-again-keeps-what-was-typed` | `typed` |
@@ -2032,12 +2071,18 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 | empties a field that moves to another place | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typed` |
 | loses the focus of a field that moves | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementFocused` |
 | leaves a moved element where it was | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementsKept` `tabStops` |
+| leaves a moved element where it was | `a-link-given-another-place-moves-without-a-field` | `tabStops` `elementsKept` |
 | lets nothing be typed in a field of the page | `a-field-given-again-keeps-what-was-typed` | `typedBefore` `typed` |
 | lets nothing be typed in a field of the page | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typedBefore` `typed` |
 | lets no field of the page keep the focus | `a-field-given-again-keeps-what-was-typed` | `elementFocusedBefore` `elementFocused` |
 | lets no field of the page keep the focus | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementFocusedBefore` `elementFocused` |
 | lets no row of a group keep the focus | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusBefore` `focusOn` |
 | lets no row of a group keep the focus | `list/a-group-heading-hidden-later-goes-at-once` | `focusBefore` `focusOn` |
+| lets no row of a group keep the focus | `list/a-group-heading-hidden-and-then-shown-again` | `focusBefore` `focusOn` |
+| lets no row of a group keep the focus | `list/a-group-heading-set-twice` | `focusBefore` `focusOn` |
+| keeps a group heading hidden once it was | `list/a-group-heading-hidden-and-then-shown-again` | `headingName` `groupName` `saysHidden` |
+| shows a group heading that is hidden from the start | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `noText` `notTold` `nowhere` `saysHidden` |
+| shows a group heading that is hidden from the start | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `noText` `notTold` `nowhere` `saysHidden` |
 
 ## Not graded
 
@@ -2114,7 +2159,7 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RL-14 | the page’s element stands in place of the text of that name, stays the row’s child, several in their order | `elements-in-the-four-places` `two-elements-for-one-place` `the-pages-end-stays-on-the-title-line` |
 | RL-14 | a hidden title shows no element; the element’s words name the action; a tone is still said beside a state element that says nothing | `a-hidden-title-shows-no-element` `the-action-takes-the-elements-words-once` `words-that-change-are-followed` `only-words-of-a-state-element-keep-the-tone` |
 | RL-14 | a tone beside a state element has its shape or word | `a-tone-beside-a-state-element-is-seen-without-colour` |
-| RL-14, RV-18 | an element given again or moved in a redraw stays or moves, with the focus and what was typed in a field | `a-field-given-again-keeps-what-was-typed` `a-field-given-another-place-moves-and-keeps-what-was-typed` |
+| RL-14, RV-18 | an element given again or moved in a redraw stays or moves, with the focus and what was typed in a field | `a-field-given-again-keeps-what-was-typed` `a-field-given-another-place-moves-and-keeps-what-was-typed` `a-link-given-another-place-moves-without-a-field` |
 | RL-14 | one element for two places, a tag not defined yet | Not graded: no case yet |
 | RL-14 | the addresses, names, sizes and colours of the page’s elements | Not graded: the page’s duty |
 | RL-13 | `end` on the title's line as long as all that stands on that line fits there whole, at every width, when the note wraps and from right to left; below when it doesn't, whole and without sideways scrolling; read and told as RL-2 says | `end-stays-on-the-title-line-when-the-note-wraps` `the-pages-end-stays-on-the-title-line` `an-end-too-long-goes-below-whole` `end-beside-the-title-in-a-wide-row` `end-on-the-title-line-from-right-to-left` |
@@ -2136,6 +2181,7 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RV-4 | a hidden value gives no partial count, also one that was in sight before | `tile/a-value-hidden-later` |
 | RV-16 | a refused link and a hidden title of a row take effect at once | `current/a-link-refused-later-leaves-the-mark-on-the-row` `current/a-title-hidden-later-leaves-the-mark-on-the-row` |
 | RV-16 | a group draws again in place, says nothing, and the focus stays on the same row’s link; a hidden heading is gone at once | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` `list/a-group-heading-hidden-later-goes-at-once` |
+| RV-1, RV-16 | a heading hidden from the start, in both forms; shown again once nothing hides it; the last of several changes counts | `list/a-group-heading-hidden-from-the-start-by-a-reason` `list/a-group-heading-hidden-from-the-start-by-hidden-true` `list/a-group-heading-hidden-and-then-shown-again` `list/a-group-heading-set-twice` |
 | RL-16 | a hidden or refused value leaves the note element `tile/an-element-that-leaves-the-note-stays-in-the-document` | `tile/a-hidden-value-leaves-the-note-element` `tile/a-refused-value-link-leaves-a-link-in-the-note` `tile/a-link-in-the-note-where-the-value-opens-nothing` |
 | RL-15 | the part sends no event of its own | Not graded: that no event is sent under any name cannot be observed |
 | RL-17 | the current row is told so on the title's link, and never on the action's | `current/a-current-row-is-marked-on-its-link` `current/the-action-link-is-not-marked` |
