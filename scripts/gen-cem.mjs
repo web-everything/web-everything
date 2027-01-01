@@ -68,6 +68,9 @@ const cemEvents = (events) =>
  * through with only the spec fields kept. Properties become CEM `members` of `kind: 'field'`
  * with `privacy: 'public'`; an attribute-reflected property carries `fieldName`/`reflects` so the
  * props-table can pair it with its attribute.
+ *
+ * `changedByUse: true` marks a name that the page sets and the reader's use changes too, such as `open` of a dialog: what
+ * the page once set need not be what holds now. It goes under `x-webeverything`, as the core schema has no word for it.
  */
 const asEntries = (val) => {
   if (!val) return [];
@@ -76,6 +79,8 @@ const asEntries = (val) => {
   return Object.entries(val).map(([name, e]) => ({ name, ...(e && typeof e === 'object' ? e : {}) }));
 };
 
+const byUse = (e) => (e.changedByUse ? { 'x-webeverything': { changedByUse: true } } : {});
+
 const cemAttributes = (b) =>
   asEntries(b.attributes).map((a) => ({
     name: a.name,
@@ -83,6 +88,7 @@ const cemAttributes = (b) =>
     ...(a.description ? { description: a.description } : {}),
     ...(a.default !== undefined ? { default: String(a.default) } : {}),
     ...(a.fieldName ? { fieldName: a.fieldName } : {}),
+    ...byUse(a),
   }));
 
 /** Authored public properties → CEM members (privacy: public): fields, and methods where the entry says `kind: 'method'`. */
@@ -102,6 +108,7 @@ const cemMembers = (b) =>
     ...(p.reflects ? { reflects: true } : {}),
     ...(p.readonly ? { readonly: true } : {}),
     ...(p.attribute ? { attribute: p.attribute } : {}),
+    ...byUse(p),
   }));
 
 const cemSlots = (b) =>

@@ -21,17 +21,17 @@
     { "name": "variant", "type": "string", "description": "\"icon\" shows the icon alone; the label is then its name." },
     { "name": "href", "type": "string", "description": "An address. With it the button is a link." },
     { "name": "type", "type": "string", "description": "The type of the native button: button (default) or another the page gives." },
-    { "name": "pressed", "type": "string", "description": "Makes it a switch: \"false\" is off, anything else is on." },
+    { "name": "pressed", "type": "string", "changedByUse": true, "description": "Makes it a switch: \"false\" is off, anything else is on." },
     { "name": "controls", "type": "string", "description": "The id of the element it shows and hides." },
-    { "name": "open", "type": "string", "description": "With controls: whether that element is open. \"false\" or not given is closed." },
+    { "name": "open", "type": "string", "changedByUse": true, "description": "With controls: whether that element is open. \"false\" or not given is closed." },
     { "name": "disabled", "type": "boolean", "description": "Goes to the native element, as other native attributes do." },
     { "name": "name", "type": "string", "description": "Goes to the native element: the name a form sends the value under." },
     { "name": "value", "type": "string", "description": "Goes to the native element: the value the form sends." },
     { "name": "form", "type": "string", "description": "Goes to the native element: the id of the form it belongs to." }
   ],
   "properties": [
-    { "name": "pressed", "type": "boolean | null", "description": "The state of a switch; null: it is no switch. Setting it sends no event." },
-    { "name": "open", "type": "boolean", "description": "The state of a control that shows and hides. Setting it sends no event." }
+    { "name": "pressed", "type": "boolean | null", "changedByUse": true, "description": "The state of a switch; null: it is no switch. Setting it sends no event." },
+    { "name": "open", "type": "boolean", "changedByUse": true, "description": "The state of a control that shows and hides. Setting it sends no event." }
   ],
   "slots": [
     { "name": "", "description": "The words, as text, and a drawing if there is one." }
