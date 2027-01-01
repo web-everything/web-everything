@@ -1828,10 +1828,12 @@ process.stdout.write(JSON.stringify(resolveDefaultGate({ env: process.env, fileC
       expect.soft(resolvedGate?.testCommand).toBe(resolved.testCommand);
 
       // Stub git reads and command execution only. No real repository or .git writes are needed.
+      // The config listing succeeds with no settings so the work-tree check reaches gate execution.
       const executable = (name, body) => writeFileSync(join(root, 'bin', name), `#!${process.execPath}\n${body}`, { mode: 0o755 });
       const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
       writeFileSync(join(root, 'bin/git'), `#!/bin/sh
 case " $* " in
+  ' config --show-scope --list --includes -z ') :;;
   *' rev-parse '*) case " $* " in
     *' --absolute-git-dir '*) printf '%s' ${quote(join(root, 'state'))};;
     *) printf '%s' ${quote('a'.repeat(40))};; esac;;
@@ -1859,6 +1861,7 @@ process.exit(1);`);
       const child = spawnSync(process.execPath, [join(checkoutB, 'scripts/verify-lane.mjs'), `--repo=${repo}`, `--gate=${stamped.command}`, '--run-id=cross-checkout', '--json'],
         { env, encoding: 'utf8', timeout: 60000 });
       expect(child.error, child.stderr).toBeUndefined();
+      expect(child.stdout.trim(), child.stderr).not.toBe('');
       const result = JSON.parse(child.stdout.trim().split('\n').at(-1));
       expect.soft(child.status, child.stderr).toBe(2);
       // Phase admission proves the dispatcher's resolvedGate and retryableGate were both set.

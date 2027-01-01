@@ -58,6 +58,8 @@ function fixture(mode = 'unreadable') {
     } else if (command === 'merge-base') console.log('a'.repeat(40));
     else if (command === 'symbolic-ref' || command === 'branch') console.log('lane-fixture');
     else if (['status', 'diff', 'ls-files', 'log', 'show', 'rev-list'].includes(command)) {}
+    // A readable, empty config passes the work-tree check before the watchdog runs.
+    else if (command === 'config' && args.join(' ') === '--show-scope --list --includes -z') {}
     else if (command === 'config' || command === 'remote') process.exit(1);
     else {
       fs.appendFileSync(${JSON.stringify(join(root, 'unexpected-git'))}, JSON.stringify([command, ...args]) + '\\n');
