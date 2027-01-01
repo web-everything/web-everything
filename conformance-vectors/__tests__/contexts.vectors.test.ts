@@ -35,7 +35,7 @@ describe('contexts on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(contextsSuite)).not.toThrow();
     expect(conformanceSuites).toContain(contextsSuite);
-    expect(cases).toHaveLength(76);
+    expect(cases).toHaveLength(77);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right build passes %s', (_, v) => {
@@ -55,11 +55,33 @@ describe('contexts on the model', () => {
   });
 
   it.each([
+    'a-script-address-with-repeated-characters-is-refused',
+    'a-script-address-in-a-condition-is-refused',
+  ])('CX-8 repeats each address control character in %s', (name) => {
+    const vector = cases.find((v) => short(v.id) === `cx-8/${name}`)!;
+    const contexts = vector.steps[0].contexts as { value: { link: string } }[];
+    const address = contexts[0].value.link;
+    for (const character of ['\t', '\n', '\r']) {
+      expect(address.split(character).length - 1).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it.each([
+    'a-script-address-with-repeated-characters-is-refused',
+    'a-script-address-in-a-condition-is-refused',
+  ])('CX-8 rejects one removal per character type in %s', (name) => {
+    const vector = cases.find((v) => short(v.id) === `cx-8/${name}`)!;
+    expect(broken(vector, runVector(vector, 'removes only one of each address control character')))
+      .toEqual(['readings', 'attributes']);
+  });
+
+  it.each([
     'reads the first text as markup', 'only trims a script address',
     'checks addresses only after the first drawing', 'checks no address in a row',
     'reads the first row text as markup', 'reads an updated row text as markup',
     'reads the first conditional text as markup', 'reads an updated conditional text as markup',
     'removes only the first address control character',
+    'removes only one of each address control character',
     'checks no address on first conditional drawing', 'checks no address on conditional update',
   ] as const)('CX-8 distinguishes %s from a right build', (fault) => {
     expect(cases.filter((v) => broken(v, runVector(v, fault)).length > 0).map((v) => short(v.id))).not.toEqual([]);

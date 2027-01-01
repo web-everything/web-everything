@@ -40,6 +40,7 @@ export const samples = [
   'reads the first row text as markup', 'reads an updated row text as markup',
   'reads the first conditional text as markup', 'reads an updated conditional text as markup',
   'removes only the first address control character',
+  'removes only one of each address control character',
   'checks no address on first conditional drawing', 'checks no address on conditional update',
   'refuses every address', 'keeps the old address when it refuses one',
   // CX-9: letting go
@@ -219,8 +220,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         ? is('checks no address on conditional update') : is('checks no address on first conditional drawing')));
     if (value !== null && name === 'href' && !unchecked) {
       const small = is('knows a script address only as written in small letters');
+      const removed = new Set<string>();
       const seen = small ? value : is('only trims a script address') ? value.trim().toLowerCase()
         : is('removes only the first address control character') ? value.replace(/[\u0000-\u0020]/, '').toLowerCase()
+        : is('removes only one of each address control character') ? value.replace(/[\u0000-\u0020]/g, (character) => {
+          if (removed.has(character)) return character;
+          removed.add(character);
+          return '';
+        }).toLowerCase()
         : value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
       if (is('refuses every address')) value = null;
       else if (seen.startsWith('javascript:')) {

@@ -123,7 +123,7 @@ const leaving = (kind: 'row' | 'condition' | 'box') => {
 const subscribed = () => render(page(words('words')), [note()]);
 const link1 = 'https://example.com/a';
 const link2 = 'https://example.com/b';
-const repeatedScriptAddress = ' \tJaVa\nScRi\rPt:void(0)';
+const repeatedScriptAddress = ' Ja\tVa\tSc\nRi\nP\rt\r:void(0)';
 const address = (value: string) => render(page(link), [note({ link: value })]);
 const asking = () => render(
   page(box('near', { boxes: [box('here')] })),
@@ -412,6 +412,7 @@ export const contextsSuite: ConformanceVectorSuite = {
       ['newline', 'java\nscript:alert(1)'],
       ['carriage-return', 'java\rscript:alert(1)'],
       ['leading-control-character', '\u001fjavascript:alert(1)'],
+      ['mixed-control-characters', 'Ja\tVa\nScRi\rPt:void(0)'],
     ] as const).map(([spelling, value]) => one('cx-8', `a-script-address-with-${spelling}-is-refused`, [
       address(value), read('attributes'), assign(give('n', { link: link1 })), read('attributes'),
       assign(give('n', { link: value })),
