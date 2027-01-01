@@ -910,10 +910,12 @@ async function runCli() {
   let releaseDraftLock = null, draftObserved = 'unknown';
   // The read of BASE that the checks compare with, by its destination.
   const baseRefspec = `+refs/heads/${BASE}:refs/remotes/${REMOTE}/${BASE}`;
+  // Set once the lane check has refused, and once the local merge has reached main; `refusedAs` is the reason a
+  // refusal is told with. The result says all three.
+  let laneRefused = false, landed = false, refusedAs = 'push-failed';
   const gitC = (args) => {
-    // The one push made through here is the lane ref's. In a lane the read of BASE asks what that push asks and runs
-    // under its settings.
-    const env = args[0] === 'push' || args.at(-1) === baseRefspec ? pushEnv(REF) : process.env;
+    // In a lane every call that reaches a remote asks the check again and runs under the settings of a push.
+    const env = ['fetch', 'push', 'ls-remote'].includes(args[0]) ? pushEnv(REF) : process.env;
     const output = execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
     return args.includes('-z') ? output : output.trim();
   };
@@ -922,12 +924,33 @@ async function runCli() {
   // otherwise the strict-lock hook would block pr-land's own legitimate landing. Scoped to THESE calls only, so
   // any OTHER (rogue/buggy) push to main stays blocked. The initial lane/* push does NOT use this (not main).
   // A push from a lane asks the launcher's own questions first and then runs under its own settings.
+  // A lane by either name: the folder as given, or the folder it really is.
+  const inLane = () => isLanePath(resolve(REPO)) || isLanePath(laneRealPath(REPO));
   const pushEnv = (branch, { override } = {}) => {
-    // A lane by either name: the folder as given, or the folder it really is.
-    if (!isLanePath(resolve(REPO)) && !isLanePath(laneRealPath(REPO))) return process.env;
-    const push = launcherPush({ laneDir: REPO, branch, override, remote: REMOTE });
-    if (push.refusal) throw Object.assign(new Error(push.refusal), { stderr: push.refusal });
+    if (!inLane()) return process.env;
+    let push;
+    try { push = launcherPush({ laneDir: REPO, branch, override, remote: REMOTE }); }
+    catch (error) { push = { refusal: redactPushStderr(error?.message || error) }; }
+    // A refusal ends the run here, whoever asked: nothing more is run in the lane, and no caller can take it for a
+    // git call that failed and go on.
+    if (push.refusal) {
+      laneRefused = true;
+      let open = null;
+      try { open = prNum; } catch { /* refused before a request was looked for */ }
+      emit({ repo: REPO, merged: landed, reason: refusedAs, ref: REF, ...(open ? { pr: Number(open) } : {}),
+        detail: redactPushStderr(push.refusal) }, 3);
+    }
     return push.env;
+  };
+  // The audit gate reads its own settings from the caller's home and runs git in the lane. In a lane every git call of
+  // it, the ones of its helpers too, therefore runs under the checked settings, whatever environment it was given.
+  const auditAccess = () => {
+    if (!inLane()) return {};
+    const checked = pushEnv(REF);
+    return {
+      exec: (cmd, args, opts) => execFileSync(cmd, args, { ...opts, env: checked }),
+      fetchMain: () => { execFileSync('git', ['fetch', '--no-recurse-submodules', 'origin', 'main'], { cwd: REPO, env: pushEnv(REF), encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000 }); },
+    };
   };
   const gitPushMain = (args) => execFileSync('git', ['push', ...args], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...pushEnv(BASE, { override: true }), MAIN_PUSH_OK: '1' } }).toString().trim();
   const tryGit = (args) => { try { return gitC(args); } catch { return null; } };
@@ -971,7 +994,8 @@ async function runCli() {
     // NO label of any kind; once the fix daemon healed the red the PR sat green and label-less forever.
     let handOff = null;
     try { handOff = unlabelledHandOffLabel({ mode: PLAN.mode, reason: result?.reason, labelApplied, prNum }); } catch { /* emitted before the PR/plan existed (TDZ) — nothing to hand off */ }
-    if (handOff) {
+    // The forge's own tool runs in the lane as well: after a refusal the request is left to the drain's pass.
+    if (handOff && !laneRefused) {
       try { forge.ensureLabel(handOff, { color: 'FBCA04', description: 'Review pending — an independent review is owed once required checks are green' }); } catch { /* already exists — fine */ }
       try { forge.addLabel(prNum, handOff); result = { ...result, handOffLabel: handOff }; }
       catch (e) { if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not hand #${prNum} off with "${handOff}" (${String(e.message || e).split('\n')[0]})\n`); }
@@ -1055,6 +1079,9 @@ async function runCli() {
   const ciOnly = ciOnlyDecision({ verify: flags.verify, mode: PLAN.mode });
   if (ciOnly && !ciOnly.ok) emit({ repo: REPO, merged: false, reason: ciOnly.reason, detail: ciOnly.detail }, 3);
 
+  // A lane is checked before anything else is asked of it, in every mode. A folder that is no lane is not asked.
+  pushEnv(REF);
+
   initializeVerifierIdentity(); // Freeze once before repository work; invalid flags run no Git.
 
   // 1. Resolve the SOURCE commit to publish (the lane clone's HEAD, or an explicit --sha). No local
@@ -1073,7 +1100,7 @@ async function runCli() {
   };
   if (!refSha) emit({ repo: REPO, merged: false, reason: 'no-such-src', detail: `source commit "${SRC}" not found — pass --sha=<commit> or run from a checkout whose HEAD carries the lane work` }, 3);
 
-  admitCanonicalAudit({ repo: REPO, ref: REF, sha: refSha, refreshMain: CHECK }, {
+  admitCanonicalAudit({ repo: REPO, ref: REF, sha: refSha, refreshMain: CHECK, ...auditAccess() }, {
     refuse: DRY_RUN ? emit : result => collect('canonical-audit', result.reason, result.detail, refSha),
   });
 
@@ -1314,8 +1341,8 @@ async function runCli() {
   }
 
   // The lane's own record of BASE can be moved, so it is read from the remote before the checks below compare with it.
-  // A lane that is refused leaves the base unread.
-  const baseRead = tryGit(['fetch', '--quiet', REMOTE, baseRefspec]) !== null;
+  // A lane that is refused here ends the run.
+  const baseRead = tryGit(['fetch', '--no-recurse-submodules', '--quiet', REMOTE, baseRefspec]) !== null;
 
   // 1c. #2331 — PRODUCER locus-prefix re-check. The #2170 pre-PR review can edit an item body AFTER the
   //     author's write-time gate ran (and via a route the PostToolUse hook does not see), leaking a bare
@@ -1581,7 +1608,16 @@ async function runCli() {
   };
   const applyReviewEscalationLabel = () => {
     assertPrHeadMatches();
-    const exec = (cmd, args, opts) => execFileSync(cmd, args, { cwd: REPO, ...opts });
+    // The net-diff read fetches: in a lane that fetch runs under the checked settings, plus what the read itself pins.
+    const exec = (cmd, args, opts) => {
+      const at = cmd === 'git' ? args.indexOf('fetch') : -1;
+      const run = at < 0 ? { args, opts } : {
+        args: args.toSpliced(at + 1, 0, '--no-recurse-submodules'),
+        opts: { ...opts, env: { ...pushEnv(REF), ...Object.fromEntries(['GIT_NO_REPLACE_OBJECTS', 'GIT_GRAFT_FILE', 'GIT_ATTR_NOSYSTEM', 'GIT_ATTR_SOURCE']
+          .filter((key) => opts?.env?.[key] !== undefined).map((key) => [key, opts.env[key]])) } },
+      };
+      return execFileSync(cmd, run.args, { cwd: REPO, ...run.opts });
+    };
     // xnsk54v — prefer the SCRATCH manifest (--manifest-file, the new off-tree carrier); fall back to the
     // legacy tree-committed `.lane-manifest.json` off the ref for a lane that still commits it. Loaded BEFORE
     // the net diff so #2390's per-repo `base` can seed the diff basis.
@@ -1918,8 +1954,9 @@ async function runCli() {
       assertMayMerge({ caller: 'pr-land', pr: null, repo: REPO });
       // Only the break-glass operator gets here: not bound by the merge owner command, but told its answer.
       askMergeOwner({ operator: true });
+      refusedAs = 'fallback-failed';
       const preMergeBaseSha = tryGit(['rev-parse', `${REMOTE}/${BASE}`]) || null;
-      tryGit(['fetch', REMOTE, `${REF}`, '--quiet']);
+      tryGit(['fetch', '--no-recurse-submodules', REMOTE, `${REF}`, '--quiet']);
       gitC(['checkout', BASE]);
       gitC(['merge', '--no-ff', `${REMOTE}/${REF}`, '-m', `merge ${REF} (pr-land git fallback)`]);
       // JIT numbering (#2288 / #xzxc92d): the fallback-git merge is a LAND path too — the last one #2288 left
@@ -1930,10 +1967,12 @@ async function runCli() {
       // surfaced but never unwinds the successful merge (the post-land heal is the collision backstop).
       // #2391 — number+publish is the NUMBERING CRITICAL SECTION (sole-serial-writer, #2288/#2290). Wrap it in
       // the TTL-bounded numbering mutex so this break-glass land never races a concurrent drain onto the same NNN.
+      pushEnv(BASE, { override: true }); // a refusal ends the run, so it is asked for before the lock is taken
       const numLock = withNumberingLock(() => {
         const n = numberPendingHashes(REPO);
         if (n && n.error) process.stderr.write(`pr-land [${REPO}] ⚠ JIT numbering skipped (${n.error}) — a provisional hash may reach ${BASE} un-numbered; run the drain's numbering by hand\n`);
         gitPushMain([REMOTE, `${BASE}:${BASE}`]);
+        landed = true; refusedAs = 'merged-git-fallback';
         return n;
       });
       const numbered = numLock.result;
@@ -1979,7 +2018,7 @@ async function runCli() {
     // on a genuinely TRACKED-dirty tree (a detached checkout could carry those edits into the heal commit).
     if (isPostLandTreeDirty(tryGit(['status', '--porcelain', '--untracked-files=no']))) return { skipped: true, warning: `skipped id-collision heal — the checkout at ${REPO} has TRACKED local changes (won't reset a dirty working tree); if the gate flags "ids must be unique", run scripts/backlog-renumber-collisions.mjs on ${BASE} by hand` };
     try {
-      gitC(['fetch', REMOTE, BASE, '--quiet']);
+      gitC(['fetch', '--no-recurse-submodules', REMOTE, BASE, '--quiet']);
       gitC(['checkout', '--detach', `${REMOTE}/${BASE}`]);
     } catch (e) { return { warning: `skipped id-collision heal — could not sync to ${REMOTE}/${BASE} (${firstLine(e)})` }; }
     let plan;
@@ -2035,7 +2074,7 @@ async function runCli() {
     // symlink is irrelevant; a tracked-dirty tree could be generating against uncommitted input, which is wrong.
     if (isPostLandTreeDirty(tryGit(['status', '--porcelain', '--untracked-files=no']))) return { done: [], failed: [], skipped: true, warning: `skipped derived-artifact regen — the checkout at ${REPO} has TRACKED local changes; run npm run gen:inventory && npm run gen:reference-index on ${BASE} by hand` };
     try {
-      gitC(['fetch', REMOTE, BASE, '--quiet']);
+      gitC(['fetch', '--no-recurse-submodules', REMOTE, BASE, '--quiet']);
       gitC(['checkout', '--detach', `${REMOTE}/${BASE}`]);
     } catch (e) { return { done: [], failed: [], warning: `skipped derived-artifact regen — could not sync to ${REMOTE}/${BASE} (${firstLine(e)})` }; }
     const done = [];
