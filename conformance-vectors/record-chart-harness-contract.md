@@ -60,12 +60,12 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
-| `rows` | per record, its name and the value of each part, or its one value where the chart is not split, as written (a number when it is digits alone or with group signs), or `null` where the value or the name is said to be missing or unreadable (`data-missing`) |
+| `rows` | per record, its name and the value of each part, or its one value where the chart is not split, as written (a number when it is digits alone, or digits with group signs or a minus sign as the page's language writes them), or `null` where the value or the name is said to be missing or unreadable (`data-missing`) |
 | `totals` | per record, the written total, or `null` when none is given |
 | `partial` | per record, `[used, of]` of the count of parts beside the total (RC-17), or `null`; always `null` for a record with no total, whether or not a count of parts is written there |
 | `covered` | per record, `[used, of]` of the host's partial count (`coverage`) beside the total, or beside the value where the chart is not split, or in its place when there is none, or `null` |
 | `countsToldApart` | whether, in each record with both counts, each count is written with words of its own that differ from those of the other |
-| `namedBeside` | the pairs of record and part named in the visible words beside the drawing, without the sentence of RC-19 and without the words that a record is drawn longer than its total or that only name a mark shorter, from the baseline outward, than its sign (RC-16), in order; a record named as a whole stands alone, and so does every record of a chart that is not split; a record that is said without a name, as one with a hidden name is, stands as `null`; a part named once for several records comes last, as their number and the part |
+| `namedBeside` | the pairs of record and part named in the visible words beside the drawing, without the sentence of RC-19, without the latest value of a line and the name written with it, and without the words that a record is drawn longer than its total or that only name a mark shorter, from the baseline outward, than its sign (RC-16), in order; a record named as a whole stands alone, and so does every record of a chart that is not split; a record that is said without a name, as one with a hidden name is, stands as `null`; a part named once for several records comes last, as their number and the part |
 | `patternsClear` | whether the two shades of each pattern are at least 3:1 to each other, each pattern repeats within its column, and no two differ only by the width of stripes; one plain part passes, as it has no two shades |
 | `drawnLonger` | the records that the visible words say are drawn longer than their total |
 | `longerSaid` | whether every record whose stack, as measured, is more than one CSS pixel longer than its total on the scale of the others is named in words that say so, and no record whose stack is not longer is; a record longer by one pixel or less may be named or not; `true` when no stack is longer |
@@ -91,9 +91,9 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `targetRefused` | whether the words say that the target is not shown |
 | `restTakesNoToned` | whether every record with a tone has an item of its own in the list and a part of its own in the drawing |
 | `restAfterSix` | whether each of the first six records without a tone has an item and a part of its own |
-| `restNamed` | whether each part drawn for several records is named as the rest (*Other*, or the implementation's wording for it) with a number equal to the number of records that have no item of their own in the list; `true` when no part is drawn so |
-| `restCounted` | whether, when a record without an item of its own has no value, the rest gives its partial count, with the numbers that those records give; `true` otherwise |
-| `toneWithoutColour` | per record, its tone when it can be told, without opening anything and without colour, from what is visible (the tone word or the implementation's wording for it, or a shape or pattern that stands for that tone alone and that the chart explains), else `null` |
+| `restNamed` | whether each part drawn for several records is named as the rest (*Other*, or the implementation's wording for it) with a number equal to the number of records that have no part of their own in the drawing; `true` when no part is drawn so |
+| `restCounted` | whether, when a record without a part of its own in the drawing has no value, the rest gives its partial count, with the numbers that those records give; `true` otherwise |
+| `toneWithoutColour` | per record, its tone when it can be told, without opening anything and without colour, from what is visible (the tone word or the implementation's wording for it, or a shape or pattern that stands for that tone alone), else `null` |
 | `text` | the expected texts that the visible words of the chart contain |
 | `linkNames` | by record, the name that assistive technology gets for the record's link in the list or the table, the same in both; `null` where the name is the words that say, in the place of the name, that the record has none; a tone word that the part writes before the record's name is left out |
 | `linkTargets` | by record, the full address that a press on the record's link in the text follows; a record without a link is not in the answer |
@@ -339,6 +339,12 @@ this section names and for which it has no line here.
 | says nothing when there is no record | `no-record-says-the-name-and-the-empty-text-bars` | `text` |
 | says nothing when there is no record | `no-record-says-the-name-and-the-empty-text-line` | `text` |
 | writes a hidden name into an attribute | `a-missing-name-is-said-with-its-reason` | `nowhere` |
+| calls every missing part no value | `a-hidden-value-keeps-its-partial-count-back-bars` | `whyNot` |
+| calls every missing part no value | `a-hidden-value-keeps-its-partial-count-back-columns` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-value-keeps-its-partial-count-back-bars` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-value-keeps-its-partial-count-back-columns` | `whyNot` |
+| gives the partial count of a hidden value | `a-hidden-value-keeps-its-partial-count-back-bars` | `covered` `nowhere` |
+| gives the partial count of a hidden value | `a-hidden-value-keeps-its-partial-count-back-columns` | `covered` `nowhere` |
 
 ### Records that open
 
@@ -1051,6 +1057,7 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-6 | split columns say which records have missing values without opening the table | `columns-missing-part-is-not-zero` `coverage-on-columns-names-the-record` |
 | RC-6 | the partial count stands with the value where the chart is not split | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` |
 | RC-6 | line and columns that are not split say which records have missing values; a hidden name is not said there | `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` `a-hidden-name-is-not-said-among-those-with-a-missing-value` |
+| RC-6 | the partial count of a hidden value is withheld with it (RV-4) | `a-hidden-value-keeps-its-partial-count-back-bars` `a-hidden-value-keeps-its-partial-count-back-columns` |
 | RC-6 | parts say which records have missing values | Not graded: no case yet |
 | RC-7 | the rest takes in no toned record and none of the first six without a tone, is named Other with its number, and gives its partial count | `the-rest-takes-no-toned-record` |
 | RC-7 | records after the sixth may be drawn as one part | Not graded: it permits |

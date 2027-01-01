@@ -400,6 +400,12 @@ const unsplitVectors = [
     tones: [null, null, null, null, null, null, null, 'warning', null],
   }, { restTakesNoToned: true, restAfterSix: true, restNamed: true, restCounted: true }),
 
+  // A hidden value's partial count says something of it, so it is withheld as well (RV-4, RC-6).
+  ...(['bars', 'columns'] as Form[]).map((form) => unsplit(`a-hidden-value-keeps-its-partial-count-back-${form}`, form, {
+    labels: days, values: [80, null, 100], absences: [null, { reason: 'hidden' }, null],
+    coverage: [null, { used: 37, of: 59, missing: 22 }, null],
+  }, { covered: [null, null, null], whyNot: ['hidden'], nowhere: ['37', '59', '22'] })),
+
   // A tone is told without colour (RC-9).
   ...every.map((form) => unsplit(`a-tone-is-told-without-colour-${form}`, form,
     { labels: fourDays, values: [8, null, 6, 4], tones: ['error', null, 'success', null] },
