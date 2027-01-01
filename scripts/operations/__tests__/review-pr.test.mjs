@@ -30,6 +30,8 @@ import { reviewedHeadsOf } from '../../conveyor/mechanical-round-cap.mjs';
  */
 
 import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
+// The canned security seat of this file answers a clear no to the let-in question.
+vi.mock('../../lib/let-in-answer.mjs', async (original) => (await import('./helpers/clear-no-seat.mjs')).clearNoSeat(await original()));
 
 import { advance, advanceWhileRunning, projectReads, runStatus, startRun } from '../engine.mjs';
 import { applyPendingEffects } from '../effect-executor.mjs';

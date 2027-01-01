@@ -118,10 +118,15 @@ export function isHighEntropyToken(tok) {
 }
 
 // ── scrub: reject a VALUE that carries a secret / path / code / PII string ──────────────────────────
+// A URL with a login before its host, the scheme in any letter case. The scheme is read up to 256 characters, so a
+// long run of letters and dots costs linear time; a longer run is recognised from its `://`. The login splits at its
+// first colon, which keeps a long run of colons linear too.
+const URL_CRED_RE = /(?:\b[A-Za-z][A-Za-z0-9+.-]{0,255}:\/\/|:\/\/(?<=[A-Za-z0-9+.-]{256}:\/\/))[^\s/@][^\s/@:]*:[^\s/@]+@/;
 // Deny-at-the-write-seam (the #883 write-time-gate precedent). Each matcher returns a human reason.
 export const SECRET_PATTERNS = [
   [new RegExp('-----' + 'BEGIN [A-Z ]*(?:PRIVATE' + ' KEY|CERTIFICATE)'), 'PEM key/cert block'],
-  [/\b(?:sk|pk|rk)-(?:(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})/, 'api-key-shaped token (sk-/pk-/rk-)'],
+  // npm tokens (`npm_` + 36) are reported by this rule too.
+  [/\b(?:(?:sk|pk|rk)-(?:(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})|npm_[A-Za-z0-9]{36,})/, 'api-key-shaped token (sk-/pk-/rk-)'],
   [/\bgh[posru]_[A-Za-z0-9]{16,}/, 'GitHub token (ghp_/gho_/…)'],
   [/\bgithub_pat_[A-Za-z0-9_]{40,}/, 'GitHub fine-grained PAT (github_pat_…)'],
   [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, 'Slack token (xox…)'],
@@ -140,10 +145,10 @@ export const PATH_PATTERNS = [
   [/(?:^|[^A-Za-z0-9._/-])~\/[A-Za-z0-9._/-]+/, 'home-relative absolute path (~/…)'],
   [/\b[A-Za-z]:\\[A-Za-z0-9._\\-]+/, 'absolute Windows path (C:\\…)'],
   [/\bfile:\/\//, 'file:// URL (filesystem path)'],
-  [/\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@/, 'URL with inline credentials (user:pass@host)'],
+  [URL_CRED_RE, 'URL with inline credentials (user:pass@host)'],
 ];
 /** The ONE path rule that survives to the publish seam: inline credentials are a credential, not a path. */
-const INLINE_CRED_URL = [/\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@/, 'URL with inline credentials (user:pass@host)'];
+const INLINE_CRED_URL = [URL_CRED_RE, 'URL with inline credentials (user:pass@host)'];
 // Single-line code smells too (not just fenced/multi-line): a one-liner `const x = fetch(…)` or inline SQL
 // must not slip through. Kept narrow to spare domain prose — see the should-pass fixtures in the tests.
 export const CODE_PATTERNS = [
@@ -279,8 +284,29 @@ function isPersonalMailbox(local, domain) {
   return !SERVICE_LOCALS.test(local) && !domain.includes('..')
     && local.length >= 2 && (domain.split('.')[0] || '').length >= 2;
 }
+const EMAIL_AT_START_RE = new RegExp(EMAIL_RE.source, 'y');
+const LOCAL_CHAR = /[A-Za-z0-9._%+-]/;
+const BOUNDARY = /\b/y;
+/** The matches of `EMAIL_RE`, read back from each `@` so a long run of letters and dots is read once. */
+function* emailMatches(value) {
+  let done = 0;
+  for (let at = value.indexOf('@'); at !== -1; at = value.indexOf('@', at + 1)) {
+    let start = at;
+    while (start > done && LOCAL_CHAR.test(value[start - 1])) start--;
+    for (; start < at; start++) {
+      BOUNDARY.lastIndex = start;
+      if (BOUNDARY.test(value)) break;
+    }
+    if (start === at) continue;
+    EMAIL_AT_START_RE.lastIndex = start;
+    const match = EMAIL_AT_START_RE.exec(value);
+    if (!match) continue;
+    done = start + match[0].length;
+    yield match;
+  }
+}
 function emailReasons(value) {
-  for (const m of value.matchAll(EMAIL_RE)) {
+  for (const m of emailMatches(value)) {
     if (isPersonalMailbox(m[1], m[2])) return ['email address (personal mailbox)'];
   }
   return [];
@@ -366,7 +392,7 @@ const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) 
 // code holds hashes and `token = …` lines all over, and this check can stop a merge.
 const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
 
-// How far one address is read. An unreadable expression is reported using this entire bounded range.
+// How far one address is read. Where its end is not found, everything from there on is compared.
 const LOGIN_LIMIT = 16_384;
 /** Where the `${` at `from` closes, read with its quotes; -1 when it does not within `limit`. */
 function expressionEnd(text, from, limit) {
@@ -390,33 +416,47 @@ function expressionEnd(text, from, limit) {
 function sourceCredentialUrls(text) {
   const urls = [];
   let done = 0;
+  // One fingerprint of the text from the first uncertain address to the end covers every later one, in linear time.
+  let rest = null;
+  const stop = /[\s/]/g;
+  let stopAt = -1;
   for (let mark = text.indexOf('://'); mark !== -1; mark = text.indexOf('://', mark + 3)) {
     // The scheme is read back from its mark, so a long text of letters and dots is read once.
     let start = -1;
-    for (let i = mark - 1; i >= done && /[a-z0-9+.-]/.test(text[i]); i--) {
-      if (/[a-z]/.test(text[i]) && !/\w/.test(text[i - 1] ?? '')) start = i;
+    for (let i = mark - 1; i >= done && /[a-z0-9+.-]/i.test(text[i]); i--) {
+      if (/[a-z]/i.test(text[i]) && !/\w/.test(text[i - 1] ?? '')) start = i;
     }
     if (start === -1) continue;
     const limit = Math.min(text.length, mark + 3 + LOGIN_LIMIT);
     let separator = -1;
     let unsure = false;
     let end = -1;
-    for (let i = mark + 3; i < limit; i++) {
+    let i = mark + 3;
+    for (; i < limit; i++) {
       const char = text[i];
       if (char === '$' && text[i + 1] === '{') {
         const close = expressionEnd(text, i, limit);
         if (close === -1) { unsure = true; break; }
         i = close - 1;
-      } else if (char === '@') { end = i; break; }
-      else if (/[\s/]/.test(char)) break;
+      } else if (char === '@') end = i; // the login goes up to the last @ of the address, as address readers take it
+      else if (/[\s/]/.test(char) || (end !== -1 && /[?#"'`<>\\]/.test(char))) break;
       else if (char === ':' && separator === -1) separator = i;
     }
-    if (end !== -1) {
-      if (separator !== -1 && end > separator + 1) urls.push({ start, value: text.slice(start, end + 1), password: text.slice(separator + 1, end) });
-    } else if (unsure) {
-      // No delimiter is trustworthy after parsing fails, including newlines, colons and early @ signs.
-      // Compare the full read range so a changed default cannot hide behind an unchanged prefix.
-      urls.push({ start, value: text.slice(start, limit), password: null });
+    // The limit cut the address short if an `@` was seen, or one (or an expression) still follows in the same run.
+    if (!unsure && i >= limit && limit < text.length) {
+      if (stopAt < limit) {
+        stop.lastIndex = limit;
+        stopAt = stop.exec(text)?.index ?? text.length;
+      }
+      unsure = end !== -1 || /@|\$\{/.test(text.slice(limit, stopAt));
+    }
+    if (unsure) {
+      // No delimiter is trustworthy here, including newlines, colons and early @ signs, and no later point is
+      // known to end the address. Compare the whole rest so a changed value cannot hide behind an unchanged prefix.
+      rest ??= text.slice(start);
+      urls.push({ start, to: limit, value: rest, password: null });
+    } else if (end !== -1 && separator !== -1 && end > separator + 1) {
+      urls.push({ start, to: end + 1, value: text.slice(start, end + 1), password: text.slice(separator + 1, end) });
     }
     // An uncertain range may contain more URLs: count those separately instead of skipping the range.
     done = Math.max(done, mark + 3, end + 1);
@@ -432,6 +472,16 @@ function passwordIsPlaceholder(password) {
   return password !== null && /^\0+$/.test(password.replace(PLACEHOLDER, '\0'));
 }
 
+const KEY_EDGE = /-----(?:END|BEGIN)/g;
+/** PURE: a key block's value is its body, not the header every key shares: the block up to its end, however long it is, or, where the next header or the text's end comes first, the long runs after the header. */
+function keyBlock(text, start, end) {
+  KEY_EDGE.lastIndex = end;
+  const edge = KEY_EDGE.exec(text);
+  if (edge?.[0].endsWith('END')) return text.slice(start, edge.index);
+  const range = text.slice(end, edge?.index ?? text.length);
+  return [text.slice(start, end), ...(range.match(/[\w+/=]{32,}/g) ?? [])].join('\n');
+}
+
 /**
  * Credential-shaped values in `current` that `baseline` did not already hold (counted, so a copy is new too).
  * Returns `{pattern, line}` only, never the matched text. A URL counts as code only when its whole password is made of
@@ -442,11 +492,13 @@ export function introducedCredentials(current, baseline = '') {
     const urls = sourceCredentialUrls(text);
     const urlStarts = new Set(urls.map(match => match.start));
     const other = (findPublishMatches(text) ?? []).filter(({ pattern }) => CREDENTIAL_SHAPES.has(pattern))
-      .map(({ pattern, start, end }) => ({ pattern, start, value: text.slice(start, end) }))
+      .map(({ pattern, start, end }) => ({ pattern, start, value: pattern === 'pem' ? keyBlock(text, start, end) : text.slice(start, end) }))
       .filter(({ pattern, start, value }) => {
         if (pattern !== 'url-inline-cred') return true;
         // Prefer the complete source login, but retain legacy hits for malformed/non-template URL text.
         if (urlStarts.has(start)) return false;
+        // A hit that begins at its `://` (a very long scheme) lies inside the same address.
+        if (value.startsWith('://') && urls.some(url => url.start < start && url.to >= start + value.length)) return false;
         const login = value.slice(value.indexOf('://') + 3, -1);
         return !passwordIsPlaceholder(login.slice(login.indexOf(':') + 1));
       });
@@ -455,12 +507,22 @@ export function introducedCredentials(current, baseline = '') {
       .sort((a, b) => a.start - b.start);
   };
   const known = new Map();
-  for (const { pattern, value } of found(baseline)) known.set(`${pattern}\0${value}`, (known.get(`${pattern}\0${value}`) ?? 0) + 1);
+  // One map per pattern, keyed by the value itself: a value can be the whole rest of a text, so none is joined or copied.
+  for (const { pattern, value } of found(baseline)) {
+    if (!known.has(pattern)) known.set(pattern, new Map());
+    known.get(pattern).set(value, (known.get(pattern).get(value) ?? 0) + 1);
+  }
+  // Hits come ordered by start, so one newline counter goes through the text once.
+  let line = 1;
+  let newline = current.indexOf('\n');
   return found(current).filter(({ pattern, value }) => {
-    const left = known.get(`${pattern}\0${value}`) ?? 0;
-    if (left) known.set(`${pattern}\0${value}`, left - 1);
+    const left = known.get(pattern)?.get(value) ?? 0;
+    if (left) known.get(pattern).set(value, left - 1);
     return !left;
-  }).map(({ pattern, start }) => ({ pattern, line: current.slice(0, start).split('\n').length }));
+  }).map(({ pattern, start }) => {
+    for (; newline !== -1 && newline < start; newline = current.indexOf('\n', newline + 1)) line++;
+    return { pattern, line };
+  });
 }
 
 /**
@@ -488,7 +550,7 @@ export function findPublishMatches(value) {
   for (const { text, start, end } of publishSegmentSpans(value)) {
     if (isOpaquePublishToken(text)) add(11, start, end);
   }
-  for (const match of value.matchAll(EMAIL_RE)) {
+  for (const match of emailMatches(value)) {
     if (isPersonalMailbox(match[1], match[2])) addMatch(12, match);
   }
   for (const match of value.matchAll(IPV4_RE)) {

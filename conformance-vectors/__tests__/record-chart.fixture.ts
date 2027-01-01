@@ -101,6 +101,13 @@ export const samples = [
   'keeps the old address of a link that stays', 'knows a hidden name by its reason alone',
   'names a record with a hidden name among those not drawn', 'names a record with a hidden name beside its latest value',
   'names a record with a hidden name among those with a missing value',
+  // The caption, the parts, the control of a line and the scale.
+  'shows the name of a chart whose caption is hidden', 'takes the name from assistive technology with the caption',
+  'reads the caption setting only at the first drawing', 'never shows the caption',
+  'names only the first record whose value is missing', 'leaves a record of the rest that has no value unsaid',
+  'counts no toned part in the place of a part', 'starts the places again after the sixth part',
+  'gives the list items another place than their parts', 'puts the sign on the part and not on its list item',
+  'cannot close the values table again', 'keeps its first drawing when a value is set later',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -476,16 +483,87 @@ function recordTones(p: LinkInputs, form: string, fault?: Sample) {
 export function runVector(
   vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
 ): Record<string, unknown> {
-  // What is drawn is that of the lists as they stand after the last step.
-  type AnyStep = { do: string; attributes: object; properties: object };
+  // What is drawn is that of the lists and attributes as they stand after the last step.
+  type AnyStep = { do: string; attributes?: Record<string, string | null>; properties?: object };
   const [first, ...later] = vector.steps as unknown as [AnyStep, ...AnyStep[]];
-  const properties = later.filter((one) => one.do === 'set').reduce((all, one) => ({ ...all, ...one.properties }), first.properties);
-  const base = runDrawing({ ...vector, steps: [{ ...first, properties }, ...later] } as ConformanceVector, fault, kind, drawing);
-  const toned = recordTones(properties as LinkInputs, (first.attributes as { form: string }).form, fault);
+  const sets = later.filter((one) => one.do === 'set');
+  const properties = sets.reduce((all, one) => ({ ...all, ...one.properties }), first.properties as object);
+  const atFirst = first.attributes as Record<string, string>;
+  // An attribute that a `set` gives as null is taken away.
+  const attributes = Object.fromEntries(Object.entries(sets.reduce(
+    (all, one) => ({ ...all, ...one.attributes }), atFirst as Record<string, string | null>,
+  )).filter(([, value]) => value !== null)) as Record<string, string>;
+  const base = runDrawing(
+    { ...vector, steps: [{ ...first, attributes, properties }, ...later] } as ConformanceVector, fault, kind, drawing,
+  );
+  const toned = recordTones(properties as LinkInputs, attributes.form!, fault);
   const observed = runLinks(vector, base, fault, kind);
   // A text is nowhere only when neither the drawing, the links nor what is written of the tones holds it.
   const nowhere = (observed.nowhere as string[]).filter((text) => !toned.wrote.includes(text));
-  return { ...observed, ...toned.keys, nowhere };
+  const due = (vector.expect as { heightsBefore?: (number | null)[] }).heightsBefore;
+  const plot = drawing.plot ?? (kind === 'a taller plot' ? 2000 : kind === 'number signs on a low plot' ? 40 : 100);
+  return {
+    ...observed,
+    ...toned.keys,
+    ...caption(atFirst, attributes, fault),
+    ...fold(attributes.form!, fault),
+    heightsBefore: heightsBefore(first.properties as Inputs, properties as Inputs, fault, due, plot),
+    nowhere,
+  };
+}
+
+/** The name of the chart and whether its caption is in sight (RC-1), before the last `set` and after it. */
+function caption(atFirst: Record<string, string>, now: Record<string, string>, fault?: Sample) {
+  const is = (sample: Sample) => fault === sample;
+  const seen = (attributes: Record<string, string>) => !is('never shows the caption')
+    && (attributes['caption-hidden'] === undefined || is('shows the name of a chart whose caption is hidden'));
+  const read = is('reads the caption setting only at the first drawing') ? atFirst : now;
+  const lost = is('gives the chart no name')
+    || (read['caption-hidden'] !== undefined && is('takes the name from assistive technology with the caption'));
+  return { captionSeen: seen(read), captionSeenBefore: seen(atFirst), chartName: lost ? null : now.label ?? null };
+}
+
+/** The control that keeps the table of columns and of a line (RC-2). */
+function fold(form: string, fault?: Sample) {
+  const opens = (form === 'columns' || form === 'line') && fault !== 'shows the values table without a control';
+  return { foldKeyboard: opens, foldCloses: opens && fault !== 'cannot close the values table again' };
+}
+
+/**
+ * How high each point of a line stood before the last `set`, measured against the point of the record that the `set`
+ * gives the value zero (RC-3). Both heights are taken below the highest point, which the `set` leaves where it is.
+ */
+function heightsBefore(
+  before: Inputs, after: Inputs, fault: Sample | undefined, due: (number | null)[] | undefined, plot: number,
+): (number | null)[] | null {
+  // A page that gives no layout has no heights to tell of.
+  if (!plot) return null;
+  const is = (sample: Sample) => fault === sample;
+  const zero = after.values.findIndex((value, i) => value === 0 && before.values[i] !== 0);
+  if (zero < 0) return [];
+  /** The height of each point as a share of the plot, or null where there is none. */
+  const drawn = (values: unknown[]) => {
+    const points = values.map((value) => {
+      if (value === null) return is('takes a missing record for zeros') || is('draws a mark for a missing record') ? 0 : null;
+      if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+      return value >= 0 || is('draws a value below zero like one above it') ? Math.abs(value) : null;
+    });
+    const there = points.filter((one): one is number => one !== null);
+    const top = Math.max(0, ...there);
+    const low = is('starts the scale at the lowest value') ? Math.min(...there) : 0;
+    return points.map((one) => (one === null ? null
+      : is('scales each record to the full length') || top === low ? 1 : (one - low) / (top - low)));
+  };
+  const first = drawn(before.values);
+  const second = drawn(is('keeps its first drawing when a value is set later') ? before.values : after.values);
+  const highest = (heights: (number | null)[]) => Math.max(0, ...heights.map((one) => one ?? 0));
+  const toZero = highest(second) - (second[zero] ?? 0);
+  return first.map((one, i) => {
+    if (one === null || !toZero) return null;
+    const share = 1 - (highest(first) - one) / toZero;
+    const expected = due?.[i];
+    return typeof expected === 'number' && limits.lengthAsDue(share, expected, plot) ? expected : Math.round(share * 100) / 100;
+  });
 }
 
 function runDrawing(
@@ -627,7 +705,53 @@ function runUnsplit(
   });
 
   const empty = count === 0 && !is('says nothing when there is no record') ? a.empty : undefined;
+
+  // The records that words in sight say have no value, or a partial count (RC-6). A list item that says so counts.
+  const onlyBehind = is('says what is missing only behind the control') && form !== 'bars';
+  let saidMissing = onlyBehind ? [] : p.labels.flatMap((_, i) => {
+    const missing = allRows[i]?.[1] === null && !hiddenAt(i) && !is('names no record whose value is missing');
+    const partial = (p.coverage?.[i]?.missing ?? 0) > 0 && !is("names no record for the host's count");
+    if (!missing && !partial) return [];
+    if (grouped.includes(i) && is('leaves a record of the rest that has no value unsaid')) return [];
+    return [nameIn(i, 'names a record with a hidden name among those with a missing value')];
+  });
+  if (is('names only the first record whose value is missing')) saidMissing = saidMissing.slice(0, 1);
+
+  // In parts each record that has a part and an item of its own has a place, toned parts counted (RC-9).
+  const inParts = form === 'parts';
+  const untonedBefore = (i: number) => p.labels.slice(0, i).filter((_, n) => !p.tones?.[n]).length;
+  const place = (i: number) => (is('counts no toned part in the place of a part') ? untonedBefore(i)
+    : is('starts the places again after the sixth part') ? i % 6 : i);
+  const marks = p.labels.map((_, i) => {
+    if (!inParts || !drawn[i] || grouped.includes(i)) return [];
+    return [is('numbers the marks by what is drawn') ? drawn.slice(0, i).filter(Boolean).length : place(i)];
+  });
+  const itemSeries = p.labels.map((_, i) => {
+    if (!inParts || grouped.includes(i)) return null;
+    return is('gives the list items another place than their parts') ? untonedBefore(i) : place(i);
+  });
+  const tones = (p.tones ?? []).filter(Boolean);
+  const partSigns = inParts && !(is('tells the parts apart by colour alone')
+    || is('puts the sign on the part and not on its list item')
+    || (new Set(tones).size < tones.length && is('gives two parts of one tone the same sign'))
+    || (count > 6 && is('repeats a sign after the sixth part')));
+
+  // The share of the whole that each part takes: its length among the lengths of all parts (RC-3).
+  const taken = height.map((one, i) => (!drawn[i] ? 0 : is('scales each record to the full length') ? 1 : one - low));
+  const whole = taken.reduce((sum, one) => sum + one, 0);
+  // A page that gives no layout has no lengths to tell of.
+  const shares = !plot ? null : taken.map((one, i) => {
+    const exact = whole ? one / whole : 0;
+    const share = kind === 'marks on whole pixels' ? Math.round(exact * 113) / 113 : exact;
+    const due = (expected.shares as number[] | undefined)?.[i];
+    return due !== undefined && limits.lengthAsDue(share, due, plot) ? due : Math.round(share * 100) / 100;
+  });
   return {
+    saidMissing,
+    marks,
+    itemSeries,
+    partSigns,
+    shares,
     keys: 0,
     rows,
     whyNot: allRows.flatMap(([, one], i) => {
@@ -643,7 +767,6 @@ function runUnsplit(
     strokes: is('does not mark a value alone between two gaps') ? strokes.filter((one) => one.length > 1) : strokes,
     latestValue: written === undefined ? null : (value(written) ?? null),
     latestName,
-    chartName: is('gives the chart no name') ? null : a.label ?? null,
     nameWhy: is('drops a record without a name') ? [] : p.labels.flatMap((label, i) => {
       const entry = p.labelAbsences?.[i];
       const hidden = nameIsHidden(entry, fault);
@@ -1040,6 +1163,5 @@ function runSplit(
       if (is('says values are missing when none is')) return [s.used, records.length];
       return s.used < records.length && !is('gives a partial sum as if complete') ? [s.used, records.length] : null;
     }),
-    foldKeyboard: columns && !is('shows the values table without a control'),
   };
 }

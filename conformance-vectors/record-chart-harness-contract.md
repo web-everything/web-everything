@@ -20,7 +20,8 @@ never asks for class names or a markup shape.
   `saysOpensBeside` are about the first chart.
 - `focus`: open what keeps the values from sight, with the keyboard, and put the keyboard focus on the link of the
   record at place `record`, counted from zero.
-- `set`: with the part in place, set these `properties` in one turn of the script, and wait until it is drawn again.
+- `set`: with the part in place, set these `properties` and `attributes` (attribute name to text; `null` takes the
+  attribute away) in one turn of the script, and wait until it is drawn again.
   A control that the reader opened stays open.
 
 A case named `link/...` is on records that open. In it the text of the chart is read with every control open. The page
@@ -79,12 +80,20 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `recordToneSaid` | per record, its tone when assistive technology gets words that say it with that record, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null` |
 | `recordLooksToned` | per record, whether what a sighted reader gets of the record, its mark and its item or row, differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
 | `foldKeyboard` | whether the values table opens with the keyboard from a closed control |
+| `foldCloses` | whether, once the table was opened so, the keyboard alone can put it out of sight again, by that control or by one that the chart then gives in its place; `false` where `foldKeyboard` is `false` |
 | `recordMarks` | per record, how many marks are drawn for it, whatever their length; on a line, its points |
 | `saidNotDrawn` | of the records that have a number, the names of those that the chart's words say are not drawn, with every control open, in record order; `null` for one that is said without a name |
 | `strokes` | on a line, for each unbroken stroke, in record order, the places of the records it joins; a lone mark is a stroke of one record |
 | `latestValue` | the number that a line writes as its latest value, read without opening anything, or `null` |
 | `latestName` | the record name written with that latest value, or `null` where none is |
 | `chartName` | the name that assistive technology gets for the chart as one figure, or `null` |
+| `captionSeen` | whether the name that `label` gives is in sight as the chart's caption: drawn larger than one CSS pixel each way, not clipped away, not off the screen and not transparent. Other words that repeat the name, those of a control say, don't count. It is judged by what is drawn, not by what the chart says of itself |
+| `captionSeenBefore` | `captionSeen` as read before the last `set` |
+| `saidMissing` | the records that words in sight, with nothing opened, say have no value or only a partial count, by name, in record order, each once; a list item that says so counts, and so does a line beside the drawing; `null` for one that is said without a name |
+| `itemSeries` | per record, the `data-series` of its list item, `null` where it has none |
+| `partSigns` | in the form `parts`, whether each part drawn and the list item of its record show one and the same sign (a pattern, a shape or a number, not colour alone), seen whole with nothing opened, and no two records have the same sign |
+| `heightsBefore` | on a line, per record, how high its point stood before the last `set`, with zero where the point of the record to which that `set` gives the value 0 stands afterwards: one less the distance of its point below the highest point before the `set`, divided by the distance of that zero point below the highest point after it; distances are vertical, between the middles of the points; rounded to two decimals; `null` where the record had no point; a height within 0.015 of the expected one, or less than one CSS pixel from it (the difference times the distance of zero below the highest point), is returned as that one. Where the page gives no layout, the case is reported as not run |
+| `shares` | per record, the length of its part along the drawing, or its angle on a round one, divided by that of all parts together, gaps not counted, rounded to two decimals; `0` where it has no part; a share within 0.015 of the expected one, or less than one CSS pixel from it along the drawing, is returned as that one. A driver that can't read the drawing's lengths or angles reports the case as incomplete, naming the key. Where the page gives no layout, the case is reported as not run |
 | `nameWhy` | for each record whose text says that it has no name, in record order, the reason given: `hidden`, `unknown` or `none` |
 | `targetDrawn` | whether a target is drawn |
 | `targetWritten` | the name and the number that the chart's words give for the target, with every control open, as `[name, number]`, or `null`; a name it lacks is `null` |
@@ -132,7 +141,7 @@ never as passed.
 A case on `line` or `parts`, or with an empty `partLabels`, reads `rows` as each record's name and its one value, or
 `null` where that value is said to be missing or unreadable, and `keys` as for any chart.
 
-**Web only:** `keys`, `marks`, `markTones`, `recordTonesMarked`, `noElement`, `drawingStops`, `noHandle`, `originOnly`. A case with a key that a driver on another
+**Web only:** `keys`, `marks`, `itemSeries`, `markTones`, `recordTonesMarked`, `noElement`, `drawingStops`, `noHandle`, `originOnly`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
@@ -345,6 +354,76 @@ this section names and for which it has no line here.
 | calls a missing part unreadable | `a-hidden-value-keeps-its-partial-count-back-columns` | `whyNot` |
 | gives the partial count of a hidden value | `a-hidden-value-keeps-its-partial-count-back-bars` | `covered` `nowhere` |
 | gives the partial count of a hidden value | `a-hidden-value-keeps-its-partial-count-back-columns` | `covered` `nowhere` |
+| gives the chart no name | `a-hidden-caption-still-names-the-chart-bars` | `chartName` |
+| shows the name of a chart whose caption is hidden | `a-hidden-caption-still-names-the-chart-bars` | `captionSeen` |
+| takes the name from assistive technology with the caption | `a-hidden-caption-still-names-the-chart-bars` | `chartName` |
+| gives the chart no name | `a-hidden-caption-still-names-the-chart-parts` | `chartName` |
+| shows the name of a chart whose caption is hidden | `a-hidden-caption-still-names-the-chart-parts` | `captionSeen` |
+| takes the name from assistive technology with the caption | `a-hidden-caption-still-names-the-chart-parts` | `chartName` |
+| gives the chart no name | `a-hidden-caption-still-names-the-chart-columns` | `chartName` |
+| shows the name of a chart whose caption is hidden | `a-hidden-caption-still-names-the-chart-columns` | `captionSeen` |
+| takes the name from assistive technology with the caption | `a-hidden-caption-still-names-the-chart-columns` | `chartName` |
+| gives the chart no name | `a-hidden-caption-still-names-the-chart-line` | `chartName` |
+| shows the name of a chart whose caption is hidden | `a-hidden-caption-still-names-the-chart-line` | `captionSeen` |
+| takes the name from assistive technology with the caption | `a-hidden-caption-still-names-the-chart-line` | `chartName` |
+| gives the chart no name | `a-caption-hidden-later-still-names-the-chart` | `chartName` |
+| shows the name of a chart whose caption is hidden | `a-caption-hidden-later-still-names-the-chart` | `captionSeen` |
+| takes the name from assistive technology with the caption | `a-caption-hidden-later-still-names-the-chart` | `chartName` |
+| reads the caption setting only at the first drawing | `a-caption-hidden-later-still-names-the-chart` | `captionSeen` |
+| never shows the caption | `a-caption-hidden-later-still-names-the-chart` | `captionSeenBefore` |
+| gives the chart no name | `a-caption-shown-again-is-seen` | `chartName` |
+| shows the name of a chart whose caption is hidden | `a-caption-shown-again-is-seen` | `captionSeenBefore` |
+| reads the caption setting only at the first drawing | `a-caption-shown-again-is-seen` | `captionSeen` |
+| never shows the caption | `a-caption-shown-again-is-seen` | `captionSeen` |
+| gives the chart no name | `a-hidden-caption-still-names-a-chart-with-no-record` | `chartName` |
+| says nothing when there is no record | `a-hidden-caption-still-names-a-chart-with-no-record` | `text` |
+| shows the name of a chart whose caption is hidden | `a-hidden-caption-still-names-a-chart-with-no-record` | `captionSeen` |
+| takes the name from assistive technology with the caption | `a-hidden-caption-still-names-a-chart-with-no-record` | `chartName` |
+| takes a missing record for zeros | `parts-say-which-record-has-no-value` | `saidMissing` `rows` |
+| draws a mark for a missing record | `parts-say-which-record-has-no-value` | `recordMarks` |
+| says what is missing only behind the control | `parts-say-which-record-has-no-value` | `saidMissing` |
+| names no record whose value is missing | `parts-say-which-record-has-no-value` | `saidMissing` |
+| takes a missing record for zeros | `parts-say-which-records-have-missing-values` | `saidMissing` |
+| draws a mark for a missing record | `parts-say-which-records-have-missing-values` | `recordMarks` |
+| says what is missing only behind the control | `parts-say-which-records-have-missing-values` | `saidMissing` |
+| drops the partial count of the host | `parts-say-which-records-have-missing-values` | `covered` |
+| shows the host's count when nothing is missing | `parts-say-which-records-have-missing-values` | `covered` |
+| names no record for the host's count | `parts-say-which-records-have-missing-values` | `saidMissing` |
+| names no record whose value is missing | `parts-say-which-records-have-missing-values` | `saidMissing` |
+| names only the first record whose value is missing | `parts-say-which-records-have-missing-values` | `saidMissing` |
+| takes a missing record for zeros | `parts-with-no-value-at-all-say-every-record` | `saidMissing` `rows` |
+| draws a mark for a missing record | `parts-with-no-value-at-all-say-every-record` | `recordMarks` |
+| says what is missing only behind the control | `parts-with-no-value-at-all-say-every-record` | `saidMissing` |
+| names no record whose value is missing | `parts-with-no-value-at-all-say-every-record` | `saidMissing` |
+| names only the first record whose value is missing | `parts-with-no-value-at-all-say-every-record` | `saidMissing` |
+| takes a missing record for zeros | `parts-name-a-record-of-the-rest-that-has-no-value` | `saidMissing` |
+| says what is missing only behind the control | `parts-name-a-record-of-the-rest-that-has-no-value` | `saidMissing` |
+| names no record whose value is missing | `parts-name-a-record-of-the-rest-that-has-no-value` | `saidMissing` |
+| leaves a record of the rest that has no value unsaid | `parts-name-a-record-of-the-rest-that-has-no-value` | `saidMissing` |
+| tells the parts apart by colour alone | `parts-carry-one-place-and-a-sign` | `partSigns` |
+| gives two parts of one tone the same sign | `parts-carry-one-place-and-a-sign` | `partSigns` |
+| counts no toned part in the place of a part | `parts-carry-one-place-and-a-sign` | `marks` `itemSeries` |
+| gives the list items another place than their parts | `parts-carry-one-place-and-a-sign` | `itemSeries` |
+| puts the sign on the part and not on its list item | `parts-carry-one-place-and-a-sign` | `partSigns` |
+| tells the parts apart by colour alone | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `partSigns` |
+| repeats a sign after the sixth part | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `partSigns` |
+| takes a toned record into the rest | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `marks` `itemSeries` |
+| groups the rest after the third record | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `marks` `itemSeries` |
+| counts no toned part in the place of a part | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `marks` `itemSeries` |
+| starts the places again after the sixth part | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `marks` `itemSeries` |
+| gives the list items another place than their parts | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `itemSeries` |
+| puts the sign on the part and not on its list item | `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` | `partSigns` |
+| shows the values table without a control | `a-line-keeps-its-table-behind-a-keyboard-control` | `foldKeyboard` `foldCloses` |
+| takes a missing record for zeros | `a-line-keeps-its-table-behind-a-keyboard-control` | `rows` |
+| cannot close the values table again | `a-line-keeps-its-table-behind-a-keyboard-control` | `foldCloses` |
+| scales each record to the full length | `a-line-is-drawn-from-zero` | `heightsBefore` |
+| takes a missing record for zeros | `a-line-is-drawn-from-zero` | `heightsBefore` `recordMarks` `rows` |
+| draws a mark for a missing record | `a-line-is-drawn-from-zero` | `heightsBefore` `recordMarks` |
+| starts the scale at the lowest value | `a-line-is-drawn-from-zero` | `heightsBefore` |
+| keeps its first drawing when a value is set later | `a-line-is-drawn-from-zero` | `heightsBefore` |
+| scales each record to the full length | `parts-show-shares-of-the-whole` | `shares` |
+| draws a mark for a missing record | `parts-show-shares-of-the-whole` | `recordMarks` |
+| starts the scale at the lowest value | `parts-show-shares-of-the-whole` | `shares` |
 
 ### Records that open
 
@@ -1037,16 +1116,18 @@ stand after `record-chart/split/`, or begin with `link/`.
 |---|---|---|
 | RC-1 | the lists are matched by position | `an-empty-list-of-part-names-is-none` |
 | RC-1 | a figure named by `label` | `a-missing-name-is-said-with-its-reason` `no-record-says-the-name-and-the-empty-text-bars` `no-record-says-the-name-and-the-empty-text-line` |
-| RC-1 | `caption-hidden` hides the name from sight only | Not graded: no case yet |
+| RC-1 | `caption-hidden` hides the name from sight only | `a-hidden-caption-still-names-the-chart-bars` `a-hidden-caption-still-names-the-chart-parts` `a-hidden-caption-still-names-the-chart-columns` `a-hidden-caption-still-names-the-chart-line` `a-caption-hidden-later-still-names-the-chart` `a-caption-shown-again-is-seen` `a-hidden-caption-still-names-a-chart-with-no-record` |
 | RC-1 | a missing label is said to be missing, with its reason | `a-missing-name-is-said-with-its-reason` |
 | RC-2 | the drawing is hidden from assistive technology | `columns-one-order-one-key` `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` |
 | RC-2 | label and value of every record as text, in order; columns behind a keyboard control | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-line-ignores-part-names` `parts-ignore-part-names` |
 | RC-2 | parts with over six records, a note or a partial count have a table too | `link/a-record-in-the-rest-is-linked-in-the-table-parts` `link/a-note-gives-a-table-too-parts` `link/a-partial-count-gives-a-table-too-parts` |
-| RC-2 | the table of a line is behind a keyboard control | Not graded: no case yet |
+| RC-2 | the table of a line is behind a keyboard control | `a-line-keeps-its-table-behind-a-keyboard-control` |
 | RC-2 | a line writes its latest value, with its label when it is not the last record, and no label that is hidden | `a-line-breaks-at-a-gap` `a-line-says-which-records-have-missing-values` `a-hidden-name-is-not-said-beside-the-latest-value` |
 | RC-3 | split bars and columns are drawn from zero on one scale | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-very-small-part-is-seen-and-signed-or-named` |
 | RC-3 | bars and columns that are not split are drawn from zero on one scale | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `columns-not-split-with-a-value-below-zero` |
-| RC-3 | lines and the target are drawn from zero; parts show shares of the whole | Not graded: no case yet; no key reads a height on a line, the height of a target or a share of a whole |
+| RC-3 | a line is drawn from zero | `a-line-is-drawn-from-zero` |
+| RC-3 | parts show shares of the whole | `parts-show-shares-of-the-whole` |
+| RC-3 | the target is drawn from zero, on the scale of the records | Not graded: the pages give no data name for the target's mark, so a driver can't tell in every browser which drawn line it is and read its height |
 | RC-3 | a very small value may get a smallest size | Not graded: it permits |
 | RC-4 | a missing part or record of a split chart has no mark, and the text tells it from zero | `columns-missing-part-is-not-zero` `bars-missing-part-is-not-zero` `whole-record-missing` |
 | RC-4 | where the chart is not split, a missing value is said to be missing | `link/a-missing-or-unreadable-value-keeps-the-link-bars` `a-list-without-a-hidden-item-gives-no-reason` |
@@ -1058,14 +1139,15 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-6 | the partial count stands with the value where the chart is not split | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` |
 | RC-6 | line and columns that are not split say which records have missing values; a hidden name is not said there | `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` `a-hidden-name-is-not-said-among-those-with-a-missing-value` |
 | RC-6 | the partial count of a hidden value is withheld with it (RV-4) | `a-hidden-value-keeps-its-partial-count-back-bars` `a-hidden-value-keeps-its-partial-count-back-columns` |
-| RC-6 | parts say which records have missing values | Not graded: no case yet |
+| RC-6 | parts say which records have missing values | `parts-say-which-record-has-no-value` `parts-say-which-records-have-missing-values` `parts-with-no-value-at-all-say-every-record` `parts-name-a-record-of-the-rest-that-has-no-value` |
 | RC-7 | the rest takes in no toned record and none of the first six without a tone, is named Other with its number, and gives its partial count | `the-rest-takes-no-toned-record` |
 | RC-7 | records after the sixth may be drawn as one part | Not graded: it permits |
 | RC-8 | columns and line draw the target of `mark` and write it with `mark-label` | `a-target-is-drawn-and-written-columns` `a-target-is-drawn-and-written-line` |
 | RC-8 | a mark it cannot use is said to be not shown | `a-target-that-cannot-be-used-is-said` |
 | RC-8 | which marks cannot be used besides a text that is no number | Not graded: the rule does not say |
 | RC-9 | each part is told apart without colour, and a mark too narrow for its sign is explained beside (split charts) | `toned-parts` `two-parts-of-one-tone` `a-very-small-part-is-seen-and-signed-or-named` `a-part-small-in-three-records-is-signed-or-named` |
-| RC-9 | in the form `parts`, each part and its list item carry one `data-series` and a visible sign | Not graded: no case yet |
+| RC-9 | in the form `parts`, each part and its list item carry one `data-series` and a visible sign | `parts-carry-one-place-and-a-sign` `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` |
+| RC-9 | in the form `parts`, a line beside the drawing explains a mark too narrow for its sign | Not graded: the rule does not say what that line has to name or say |
 | RC-9 | what the colour of a record’s tone says is visible in words or a shape | `a-tone-is-told-without-colour-bars` `a-tone-is-told-without-colour-parts` `a-tone-is-told-without-colour-columns` `a-tone-is-told-without-colour-line` |
 | RC-10 | marks, items, rows and points of a line carry `data-record` | Not graded: no case yet; no key reads it |
 | RC-11 | a host wording replaces the written number | `host-wording` |
@@ -1140,5 +1222,5 @@ stand after `record-chart/split/`, or begin with `link/`.
 
 The implementation writes one binding: `render` maps to its tag or factory and `observe` returns the values above. A
 runner drives each case of the suite and judges it. A JavaScript implementation imports `recordChartSuite` from
-`@webeverything/conformance-vectors`. Grade `lengths`, `partLengths`, `scaleKept`, `signsMatch`, `signOrName` and
-`longerSaid` in a real browser.
+`@webeverything/conformance-vectors`. Grade `lengths`, `partLengths`, `scaleKept`, `signsMatch`, `signOrName`,
+`longerSaid`, `captionSeen`, `captionSeenBefore`, `partSigns`, `heightsBefore`, `shares`, `foldKeyboard` and `foldCloses` in a real browser.

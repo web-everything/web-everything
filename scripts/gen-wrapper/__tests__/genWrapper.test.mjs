@@ -698,6 +698,16 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect([element.value, element.size]).toEqual([9, 1]);
   });
 
+  it.each([['no element registry', undefined], ['a registry that knows the element', { get: () => class {}, whenDefined: () => { throw new Error('asked'); } }]])(
+    'the wrapper loads and sets its properties where there is %s', (_, registry) => {
+      vi.stubGlobal('customElements', registry);
+      try {
+        const element = { size: 1 };
+        mounted(['value', 'size'], element, { value: 5, size: 2 })({ value: 5 });
+        expect([element.value, element.size]).toEqual([5, 1]);
+      } finally { vi.unstubAllGlobals(); }
+    });
+
   describe('when the browser tells of the definition', () => {
     let define;
     let defined;
@@ -2021,6 +2031,18 @@ describe('attributes and properties of different names', () => {
     refused({ attributes: [{ name: 'entries', type }] }, /attribute "entries"/);
     refused({ members: [{ kind: 'field', name: 'entries', type }] }, 'the property "entries" of <view-sample> has a type that is not one TypeScript type');
     refused({ events: [{ name: 'done', type }] }, 'the event "done" of <view-sample> has a type that is not one TypeScript type');
+  });
+
+  it.each([['a line separator', '\u2028'], ['a paragraph separator', '\u2029']])('refuses a type with %s, also inside its quotes', (_, mark) => {
+    const type = { text: `'a${mark}b' | 'c'` };
+    for (const [declaration, named] of [
+      [{ attributes: [{ name: 'entries', type }] }, 'the attribute "entries"'],
+      [{ members: [{ kind: 'field', name: 'entries', type }] }, 'the property "entries"'],
+      [{ events: [{ name: 'done', type }] }, 'the event "done"'],
+    ]) {
+      expect(() => generateWrapper({ ...view, attributes: [], members: [], events: [], ...declaration }, 'react'))
+        .toThrow(`${named} of <view-sample> has a type that is not one TypeScript type`);
+    }
   });
 
   it('writes a type without the notes around it, and a name as it is', () => {

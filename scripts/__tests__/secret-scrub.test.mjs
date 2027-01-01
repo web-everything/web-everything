@@ -437,3 +437,97 @@ describe('publish match API (OPS-BROKER-V1.S0.1)', () => {
     }
   });
 });
+
+describe('address and key shapes: speed and reach', () => {
+  const URL_REASON = 'URL with inline credentials (user:pass@host)';
+  const login = (scheme) => [`${scheme}://admin`, ['hunter2', 'Trombone', '@db.internal/app'].join('')].join(':');
+  const patterns = (text) => scrub.introducedCredentials(text).map((hit) => hit.pattern);
+
+  it('reads 160 kB of letters and dots in under two seconds', () => {
+    const text = 'a.'.repeat(80_000);
+    const started = Date.now();
+    expect(scrubPublish(text)).toEqual([]);
+    expect(scrub.introducedCredentials(text)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(2000);
+  }, 200_000);
+
+  it('reads a long run of colons after a scheme in under two seconds', () => {
+    const text = 'x://' + 'z:'.repeat(80_000);
+    const started = Date.now();
+    expect(scrubPublish(text)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(2000);
+  }, 200_000);
+
+  it('finds a login whatever the case of the scheme', () => {
+    for (const scheme of ['HTTPS', 'Postgres']) {
+      expect(scrubPublish(login(scheme)), scheme).toContain(URL_REASON);
+      expect(patterns(login(scheme)), scheme).toEqual(['url-inline-cred']);
+    }
+  });
+
+  it('still finds a login after a scheme run longer than the bound', () => {
+    expect(scrubPublish(login('x'.repeat(600)))).toContain(URL_REASON);
+    expect(patterns(login('x'.repeat(600)))).toEqual(['url-inline-cred']);
+  });
+
+  const word = ['hunter', '2Trombone'].join('');
+  const filler = 'a'.repeat(17_000);
+  it('compares an unterminated key block beyond the former fallback limit', () => {
+    const header = ['-----', 'BEGIN PRIV', 'ATE KEY-----'].join('');
+    const prefix = `${header}\n${('Ab1+'.repeat(16) + '\n').repeat(200)}`;
+    const baseline = `${prefix}${'Cd2/'.repeat(16)}\n`;
+    expect(scrub.introducedCredentials(baseline, baseline)).toEqual([]);
+    expect(scrub.introducedCredentials(`${prefix}${'Ef3/'.repeat(16)}\n`, baseline))
+      .toEqual([{ pattern: 'pem', line: 1 }]);
+  });
+
+  it('compares a key block up to its end, however long it is', () => {
+    const block = (last) => [['-----', 'BEGIN PRIV', 'ATE KEY-----'].join(''), ...Array.from({ length: 200 }, () => 'Ab1+'.repeat(16)), last.repeat(16), ['-----', 'END PRIV', 'ATE KEY-----'].join('')].join('\n');
+    expect(scrub.introducedCredentials(block('Cd2/'), block('Cd2/'))).toEqual([]);
+    expect(scrub.introducedCredentials(block('Ef3/'), block('Cd2/'))).toEqual([{ pattern: 'pem', line: 1 }]);
+  });
+  it.each([
+    ['a template expression', (tail) => ['postgres://app', `\${ '${filler}' || '${tail}' }@db.internal/x`].join(':')],
+    ['a login with an early at sign', (tail) => ['postgres://app', `pw@${filler}${tail}@db.internal/x`].join(':')],
+    ['an expression it cannot read', (tail) => ['postgres://app', `\${ a/b } ${filler} ${tail}@db.internal/x`].join(':')],
+  ])('compares all that is left uncertain after the read limit: %s', (_, make) => {
+    expect(scrub.introducedCredentials(make(`${word}x`), make(word))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(scrub.introducedCredentials(make(word), make(word))).toEqual([]);
+  });
+
+  it('reads many uncertain addresses with a long rest in under five seconds', () => {
+    const text = `${['x://u', '${a/b}@h\n'].join(':').repeat(2_000)}${'z\n'.repeat(500_000)}`;
+    const started = Date.now();
+    expect(scrub.introducedCredentials(text, text)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 200_000);
+
+  it('does not take a long run with no at sign for a login', () => {
+    expect(scrub.introducedCredentials(`see https://${filler}${filler}`)).toEqual([]);
+  });
+
+  it('numbers the lines of many hits late in a long file in under five seconds', () => {
+    const line = `key = ${['gh', 'p_', 'a1B2'.repeat(9)].join('')}\n`;
+    const text = '\n'.repeat(1_000_000) + line.repeat(2_000);
+    const started = Date.now();
+    const hits = scrub.introducedCredentials(text);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect([hits.length, hits[0].line, hits.at(-1).line]).toEqual([2000, 1_000_001, 1_002_000]);
+  }, 200_000);
+
+  it('finds an npm token with the other key shapes', () => {
+    const token = ['npm', '_', 'a1B2'.repeat(9)].join('');
+    expect(scrubPublish(`registry ${token}`)).toContain('api-key-shaped token (sk-/pk-/rk-)');
+    expect(patterns(`const k = '${token}';`)).toContain('api-key-sk');
+    expect(patterns(['npm', '_', 'a'.repeat(35)].join(''))).toEqual([]);
+    expect(patterns('npm_config_cache and npm_package_version')).toEqual([]);
+  });
+
+  it('gives the same mailbox spans for a local part that starts in punctuation or follows another address', () => {
+    const first = mailbox('real.person', 'example.org');
+    const text = `..${first}.x${mailbox('', 'example.org')} é.${first}`;
+    const spans = scrub.findPublishMatches(text).filter((span) => span.pattern === 'email');
+    expect(spans.map(({ start, end }) => text.slice(start, end)))
+      .toEqual([first, mailbox('.x', 'example.org'), first]);
+  });
+});

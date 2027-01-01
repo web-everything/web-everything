@@ -1,0 +1,33 @@
+{
+  "id": "arrange",
+  "attributes": [
+    { "name": "data-arrange", "type": "'stack' | 'cluster' | 'grid' | 'switcher' | 'sidebar'", "description": "The role in which the element's children are arranged. With none, or an unknown one, nothing changes, and the attributes below count for nothing." },
+    { "name": "data-gap", "type": "'none' | 'xs' | 'sm' | 'md' | 'lg' | 'xl'", "default": "md", "description": "The space between the children." },
+    { "name": "data-justify", "type": "'start' | 'center' | 'end' | 'space-between'", "default": "start", "description": "Cluster: where the children of a line stand." },
+    { "name": "data-align", "type": "'start' | 'center' | 'end' | 'baseline'", "default": "center", "description": "Cluster: how the children of a line are aligned with each other." },
+    { "name": "data-min-cell", "type": "'xs' | 'sm' | 'md' | 'lg' | 'xl'", "default": "md", "description": "Grid: the least width of a cell." },
+    { "name": "data-equal-height", "type": "'true' | 'false'", "default": "true", "description": "Grid: whether the cells of a row are equally high." },
+    { "name": "data-threshold", "type": "'xs' | 'sm' | 'md' | 'lg' | 'xl'", "default": "md", "description": "Switcher: the room from which the children stand beside each other." },
+    { "name": "data-limit", "type": "'2' | '3' | '4' | '5'", "default": "3", "description": "Switcher: with more children than this they stand below each other." },
+    { "name": "data-side", "type": "'start' | 'end'", "default": "start", "description": "Sidebar: which of the two children has the fixed width, the first or the second." },
+    { "name": "data-side-width", "type": "'xs' | 'sm' | 'md' | 'lg' | 'xl'", "default": "md", "description": "Sidebar: the fixed width." }
+  ],
+  "events": [],
+  "name": "Arrange",
+  "status": "draft",
+  "type": "Behavior",
+  "summary": "An attribute on a plain element that names how its children are arranged: stack, cluster, grid, switcher or sidebar, each with named steps for its settings. It needs no script. The page's rules LA-1 to LA-9 hold.",
+  "designDecisions": [
+    "The markup names what the author wants, a role of the layout intents; how it is done is the builder's.",
+    "Settings are named steps, never lengths: the theme says how large a step is.",
+    "The page's own rule goes before the role's, so that a single value can be changed without leaving the role."
+  ],
+  "webStandards": {
+    "dataAttributes": {
+      "status": "HTML Living Standard",
+      "pattern": "Custom data attributes",
+      "usage": "The role and its settings stand as `data-` attributes on a plain element.",
+      "reference": "https://html.spec.whatwg.org/multipage/dom.html#embedding-custom-non-visible-data-with-the-data-*-attributes"
+    }
+  }
+}

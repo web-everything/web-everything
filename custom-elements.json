@@ -331,6 +331,120 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/arrange/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "Arrange",
+          "description": "An attribute on a plain element that names how its children are arranged: stack, cluster, grid, switcher or sidebar, each with named steps for its settings. It needs no script. The page's rules LA-1 to LA-9 hold.",
+          "attributes": [
+            {
+              "name": "data-arrange",
+              "type": {
+                "text": "'stack' | 'cluster' | 'grid' | 'switcher' | 'sidebar'"
+              },
+              "description": "The role in which the element's children are arranged. With none, or an unknown one, nothing changes, and the attributes below count for nothing."
+            },
+            {
+              "name": "data-gap",
+              "type": {
+                "text": "'none' | 'xs' | 'sm' | 'md' | 'lg' | 'xl'"
+              },
+              "description": "The space between the children.",
+              "default": "md"
+            },
+            {
+              "name": "data-justify",
+              "type": {
+                "text": "'start' | 'center' | 'end' | 'space-between'"
+              },
+              "description": "Cluster: where the children of a line stand.",
+              "default": "start"
+            },
+            {
+              "name": "data-align",
+              "type": {
+                "text": "'start' | 'center' | 'end' | 'baseline'"
+              },
+              "description": "Cluster: how the children of a line are aligned with each other.",
+              "default": "center"
+            },
+            {
+              "name": "data-min-cell",
+              "type": {
+                "text": "'xs' | 'sm' | 'md' | 'lg' | 'xl'"
+              },
+              "description": "Grid: the least width of a cell.",
+              "default": "md"
+            },
+            {
+              "name": "data-equal-height",
+              "type": {
+                "text": "'true' | 'false'"
+              },
+              "description": "Grid: whether the cells of a row are equally high.",
+              "default": "true"
+            },
+            {
+              "name": "data-threshold",
+              "type": {
+                "text": "'xs' | 'sm' | 'md' | 'lg' | 'xl'"
+              },
+              "description": "Switcher: the room from which the children stand beside each other.",
+              "default": "md"
+            },
+            {
+              "name": "data-limit",
+              "type": {
+                "text": "'2' | '3' | '4' | '5'"
+              },
+              "description": "Switcher: with more children than this they stand below each other.",
+              "default": "3"
+            },
+            {
+              "name": "data-side",
+              "type": {
+                "text": "'start' | 'end'"
+              },
+              "description": "Sidebar: which of the two children has the fixed width, the first or the second.",
+              "default": "start"
+            },
+            {
+              "name": "data-side-width",
+              "type": {
+                "text": "'xs' | 'sm' | 'md' | 'lg' | 'xl'"
+              },
+              "description": "Sidebar: the fixed width.",
+              "default": "md"
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "dataAttributes": {
+                "status": "HTML Living Standard",
+                "pattern": "Custom data attributes",
+                "usage": "The role and its settings stand as `data-` attributes on a plain element.",
+                "reference": "https://html.spec.whatwg.org/multipage/dom.html#embedding-custom-non-visible-data-with-the-data-*-attributes"
+              }
+            },
+            "blockType": "Behavior",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "Arrange",
+          "declaration": {
+            "name": "Arrange",
+            "module": "@frontierui/blocks/arrange/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/renderers/audit-timeline/renderAuditTimeline.ts",
       "declarations": [
         {

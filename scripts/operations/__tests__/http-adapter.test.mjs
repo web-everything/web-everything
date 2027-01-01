@@ -36,6 +36,8 @@ vi.mock('../../lib/operator-override-store.mjs', async importOriginal => {
 
 import { types } from 'node:util';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+// The canned security seat of this file answers a clear no to the let-in question.
+vi.mock('../../lib/let-in-answer.mjs', async (original) => (await import('./helpers/clear-no-seat.mjs')).clearNoSeat(await original()));
 import { createServer } from 'node:http';
 import { get as httpGet, request as httpRequest } from 'node:http';
 import { existsSync, mkdtempSync, mkdirSync, statSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

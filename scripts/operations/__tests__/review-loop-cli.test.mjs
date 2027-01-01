@@ -33,6 +33,8 @@ import * as debugFs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 import { describe, it, expect, vi, onTestFinished } from 'vitest';
+// The canned security seat of this file answers a clear no to the let-in question.
+vi.mock('../../lib/let-in-answer.mjs', async (original) => (await import('./helpers/clear-no-seat.mjs')).clearNoSeat(await original()));
 
 import { createRegistry, op } from '../registry.mjs';
 import { compute, judge, effect } from '../step-kinds.mjs';

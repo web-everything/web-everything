@@ -58,7 +58,9 @@ export function resolveReviewAfterMerge({ platform, repo, env, readErrors = [] }
 /** IO: read the three layers and resolve. Never throws. */
 export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFORM_PATH, readFile = readFileSync, readDeclared = readDeclaredSettingsStrict, settingsAt } = {}) {
   const readErrors = [];
-  const valueOf = (block, name) => {
+  const valueOf = (settings, name) => {
+    if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) { readErrors.push(`${name} settings are not an object`); return undefined; }
+    const block = settings.mergeGate;
     if (block === undefined) return undefined;
     if (block === null || typeof block !== 'object' || Array.isArray(block)) { readErrors.push(`${name} mergeGate block is not an object`); return undefined; }
     return block.reviewAfterMerge;
@@ -66,7 +68,7 @@ export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFOR
   let platform, repo;
   try {
     const text = String(readFile(platformPath, 'utf8'));
-    platform = valueOf(JSON.parse(text)?.mergeGate, 'platform');
+    platform = valueOf(JSON.parse(text), 'platform');
     if (hasRepeatedKey(text)) readErrors.push('platform file writes a key twice');
   }
   catch (e) { if (e?.code !== 'ENOENT') readErrors.push('platform file unreadable'); }
@@ -74,15 +76,15 @@ export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFOR
     const { settings, errors, duplicates } = readDeclared(settingsAt);
     if (errors?.length) readErrors.push('repo settings unreadable');
     if ((duplicates || []).some((d) => /^mergeGate(\.|$)/.test(String(d?.path)))) readErrors.push('mergeGate set by more than one settings file');
-    repo = valueOf(settings?.mergeGate, 'repo');
+    repo = valueOf(settings, 'repo');
   } catch { readErrors.push('repo settings unreadable'); }
   return resolveReviewAfterMerge({ platform, repo, env: env?.[REVIEW_AFTER_MERGE_ENV], readErrors });
 }
 
-// Any line of the request text that names the question, whatever stands around it. Only a plain "no" is a no: the word
-// at the start of the answer, then nothing or a reason after a comma, dot, dash or bracket.
+// Any line of the request text that names the question, whatever stands around it. Only a bare "no" or one of
+// these fixed styles-only forms is clear. Read through the next blank line so a wrapped qualifier cannot be lost.
 const BODY_LINE = /^.*could[-_\u2010-\u2015\u2212]let[-_\u2010-\u2015\u2212]somebody[-_\u2010-\u2015\u2212]in.*$/gim;
-const PLAIN_NO = /^[ \t>*_`-]*could-let-somebody-in[ \t*_`]*:[ \t*_`]*no[ \t*_`]*(?:$|[,.;(\u2013\u2014-](?!.*\byes\b))/i;
+const PLAIN_NO = /^[ \t>*_\x60-]*could-let-somebody-in[ \t*_\x60]*:[ \t*_\x60]*no(?:[.!]|,[ \t]*styles only|[ \t]*\(styles\))?[ \t*_\x60]*$/i;
 
 /** The request's label names, or null when they cannot be read. */
 function labelNamesOf(labels) {
@@ -104,7 +106,9 @@ export function changeKind({ repo, paths, complete, owner, body, labels } = {}) 
   if (way.answer) return B(way.reason);
   if (owner !== 'ours') return B(owner === 'not-ours' ? 'author is not one of our accounts' : 'author unreadable');
   if (typeof body !== 'string') return B('request text unreadable');
-  if ([...body.matchAll(BODY_LINE)].some(([line]) => !PLAIN_NO.test(line.trimEnd()))) return B('the request says it could let somebody in');
+  const paragraphs = body.replace(/\r\n?|[\u2028\u2029]/g, '\n').split(/\n[ \t]*\n/);
+  if (paragraphs.some(paragraph => [...paragraph.matchAll(BODY_LINE)]
+    .some(({ index }) => !PLAIN_NO.test(paragraph.slice(index).trimEnd())))) return B('the request says it could let somebody in');
   const names = labelNamesOf(labels);
   if (!names) return B('request labels unreadable');
   if (names.includes(COULD_LET_IN_LABEL)) return B('a review says it could let somebody in');
@@ -143,10 +147,10 @@ export function judgeChange({ mode, score, num = '?', readFacts }) {
   return { score: mode === 'on' ? next.score : score, kind: verdict.kind, line, reviewOwed: mode === 'on' && verdict.kind === 'A' };
 }
 
-/** The repository's own request record, as `gh api repos/<slug>/pulls/<num>` returns it → `{owner, body, labels}`. Throws. */
+/** The repository's own request record, as `gh api repos/<slug>/pulls/<num>` returns it → `{owner, body, labels, head}`. Throws. */
 export function readRequestFacts({ slug, num, gh }) {
   const request = gh(['api', `repos/${slug}/pulls/${Number(num)}`]);
-  return { owner: requestOwner(request), body: request?.body === null ? '' : request?.body, labels: request?.labels };
+  return { owner: requestOwner(request), body: request?.body === null ? '' : request?.body, labels: request?.labels, head: request?.head?.sha };
 }
 
 const runGh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });

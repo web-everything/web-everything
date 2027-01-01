@@ -20,6 +20,8 @@ import { reviewLoopAutoConfirm } from '../../lib/review-loop-policy.mjs';
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+// The canned security seat of this file answers a clear no to the let-in question.
+vi.mock('../../lib/let-in-answer.mjs', async (original) => (await import('./helpers/clear-no-seat.mjs')).clearNoSeat(await original()));
 import { drainScoredGit } from '../../__tests__/fixtures/drain-scored-git.mjs';
 import { mkdtempSync, symlinkSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync, writeFileSync, realpathSync, statSync, truncateSync } from 'node:fs';
 import { checkBodyFileLocation, bodyFileRoots } from '../../review-set-label.mjs';

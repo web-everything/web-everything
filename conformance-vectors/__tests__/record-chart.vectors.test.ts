@@ -30,7 +30,7 @@ const lines = contract
 describe('split bars, columns and records that open of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(172);
+    expect(cases).toHaveLength(188);
   });
 
   it('no list or object of one case is shared with its expected values or with another case', () => {
@@ -271,6 +271,16 @@ describe('split bars, columns and records that open of record chart on the model
     for (const v of scaleCases) {
       expect(runVector(v, undefined, undefined, { plot: 0 }).scaleKept, short(v.id)).toBeNull();
       expect(broken(v, runVector(v, undefined, undefined, { plot: 0 })), short(v.id)).toContain('scaleKept');
+    }
+  });
+
+  it.each(['heightsBefore', 'shares'])('a page with no layout cannot tell %s, and does not pass', (key) => {
+    const asked = cases.filter((v) => v.observeVia.includes(key));
+    expect(asked.length).toBeGreaterThan(0);
+    for (const v of asked) {
+      const got = runVector(v, undefined, undefined, { plot: 0 });
+      expect(got[key], short(v.id)).toBeNull();
+      expect(broken(v, got), short(v.id)).toContain(key);
     }
   });
 

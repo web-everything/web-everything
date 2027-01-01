@@ -1,0 +1,78 @@
+<h2>Arrange — layout roles in the markup</h2>
+<p><strong>Arrange</strong> lets a plain element say how its children are arranged, by naming one of five layout roles: <a href="/intents/stack/">stack</a>, <a href="/intents/cluster/">cluster</a>, <a href="/intents/grid/">grid</a>, <a href="/intents/switcher/">switcher</a> or <a href="/intents/sidebar/">sidebar</a>.</p>
+
+<h3 id="layout-rules">Rules</h3>
+<ul>
+  <li id="la-1"><strong>LA-1 Where.</strong> <code>data-arrange</code> stands on a plain element and names one role. Its children are what is arranged; a second role needs an element inside. On a part's own element nothing is promised: don't put it there. The other attributes below count only beside it.</li>
+  <li id="la-2"><strong>LA-2 Only named steps.</strong> Each setting takes a step from its list, never a length. The theme says how large a step is; it may be a share of the room with an upper limit. In the same room a larger step is never smaller than the one before.</li>
+  <li id="la-3"><strong>LA-3 What is missing or unknown.</strong> A missing setting, or one with an unknown step, has the default. An unknown role changes nothing on the page.</li>
+  <li id="la-4"><strong>LA-4 Space.</strong> Space stands between children only: <code>data-gap</code> is <code>none</code>, <code>xs</code>, <code>sm</code>, <code>md</code> (default), <code>lg</code> or <code>xl</code>. A hidden or removed child leaves no hole. The margins that a browser gives a child, such as a paragraph's, don't count, so nothing is added at the outer edge; a margin that the page sets does count. With more height than they need, the children stay together at the start.</li>
+  <li id="la-5"><strong>LA-5 What it never changes.</strong> The order of the children, their roles and names, and the marks of a list. What is hidden stays hidden, also a closed dialog or popover that carries a role, and an open one stays where the browser puts it.</li>
+  <li id="la-6"><strong>LA-6 The room decides.</strong> What changes with the width follows the room of the element, not of the window. Nothing is cut off, and the page doesn't get wider than the window, down to 320 px, as long as no child alone needs more.</li>
+  <li id="la-7"><strong>LA-7 The page wins.</strong> A value that the page's own rule sets for the element or a child goes before the role's, whatever its weight; the other values stay. If the page uses cascade layers, the layer of the roles comes first.</li>
+  <li id="la-8"><strong>LA-8 Without a script.</strong> All of it holds when no script runs. So the sheet is a file that the page links.</li>
+  <li id="la-9"><strong>LA-9 The roles.</strong> Children without <code>hidden</code> count.
+    <ul>
+      <li><strong>stack</strong>: children below each other, each as wide as the element; a picture keeps its size.</li>
+      <li><strong>cluster</strong>: children beside each other, as wide as they need, on to the next line when there is no room. <code>data-justify</code>: <code>start</code> (default), <code>center</code>, <code>end</code>, <code>space-between</code>. <code>data-align</code>: <code>start</code>, <code>center</code> (default), <code>end</code>, <code>baseline</code>.</li>
+      <li><strong>grid</strong>: cells of one width, as many in a row as fit; fewer children than fit share the whole row. <code>data-min-cell</code>: <code>xs</code>, <code>sm</code>, <code>md</code> (default), <code>lg</code>, <code>xl</code>. In a narrower room than one cell, the cell is as wide as the room. Cells of a row are equally high, unless <code>data-equal-height="false"</code>.</li>
+      <li><strong>switcher</strong>: all children beside each other in equal widths, or all below each other; never some of each. <code>data-threshold</code>: <code>xs</code> to <code>xl</code> (default <code>md</code>), the room from which they stand beside each other. <code>data-limit</code>: 2, 3 (default), 4 or 5; with more children they stand below each other.</li>
+      <li><strong>sidebar</strong>: two children. One has a fixed width and the other takes the rest, and that one keeps at least half of the room; without room for both they stand below each other, each as wide as the element. <code>data-side</code> says which child is the fixed one: <code>start</code>, the first (default), or <code>end</code>, the second. <code>data-side-width</code>: <code>xs</code> to <code>xl</code> (default <code>md</code>). One child alone takes the whole room. With more than two nothing is promised.</li>
+    </ul>
+  </li>
+</ul>
+<p>A grid or switcher inside a cluster gets only the width it needs; give it one of its own.</p>
+
+<h3>Usage</h3>
+<p>A stack: the parts of a form below each other.</p>
+{% highlight "html" %}
+<form data-arrange="stack" data-gap="sm">
+  <label for="name">Name</label>
+  <input id="name" name="name">
+  <button>Save</button>
+</form>
+{% endhighlight %}
+<p>A cluster: a title at one side and its buttons at the other, on two lines where there is no room for one.</p>
+{% highlight "html" %}
+<div data-arrange="cluster" data-gap="sm" data-justify="space-between">
+  <h2>Orders</h2>
+  <button type="button">New order</button>
+</div>
+{% endhighlight %}
+<p>A grid: cards, as many in a row as fit.</p>
+{% highlight "html" %}
+<ul data-arrange="grid" data-min-cell="sm">
+  <li>Chairs</li>
+  <li>Tables</li>
+  <li>Lamps</li>
+</ul>
+{% endhighlight %}
+<p>A switcher: three numbers beside each other, or all three below each other.</p>
+{% highlight "html" %}
+<div data-arrange="switcher" data-threshold="sm">
+  <p>14 sent</p>
+  <p>7 open</p>
+  <p>2 late</p>
+</div>
+{% endhighlight %}
+<p>A sidebar: filters of a fixed width beside a list.</p>
+{% highlight "html" %}
+<div data-arrange="sidebar" data-side-width="sm">
+  <form data-arrange="stack">
+    <label><input type="checkbox" name="open"> Open only</label>
+  </form>
+  <ul>
+    <li>Order 1041</li>
+    <li>Order 1042</li>
+  </ul>
+</div>
+{% endhighlight %}
+
+<h3>When not to use it</h3>
+<ul>
+  <li>A part that arranges itself: the role goes on a plain element round it, never on the part.</li>
+  <li>A table: its rows and columns arrange it.</li>
+  <li>Anything that needs an exact size: a step is as large as the theme makes it.</li>
+</ul>
+
+<p class="text-sm text-gray-600"><em>Status: draft standard.</em></p>

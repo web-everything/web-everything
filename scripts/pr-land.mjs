@@ -717,6 +717,17 @@ export function classifyChecks(rows) {
   return { status: 'passed', reason: 'all required checks passed' };
 }
 
+/** IO on demand: what `judgeChange` reads about the lane's request. `exec` runs under the lane's checked settings. */
+export function laneChangeKindInput({ mode, num, slug, headSha, base, cwd, exec, gh }) {
+  return { mode, num,
+    readFacts: () => {
+      // Pinned and `--no-renames`, so both names of a rename are in it.
+      const list = readPinnedChangedFiles({ headSha, base, cwd, exec });
+      return { repo: slug, paths: list.files, complete: Array.isArray(list.files), ...readRequestFacts({ slug, num, gh }) };
+    },
+  };
+}
+
 /**
  * #2307 — resolve the review-escalation label pr-land should apply AT PR-OPEN (deterministically, never
  * lazily left to a later drain sweep — #2281's rule applied to the review dimension), from signals the
@@ -1688,15 +1699,8 @@ async function runCli() {
     const sig = computeNetDiffSignals({ exec, remote: REMOTE, base: BASE, baseRev, rev: refSha });
     if (sig.netDiffText.scored) process.stderr.write(`pr-land net-diff basis: base=${sig.netDiffText.base} head=${sig.netDiffText.rev}\n`);
     // What the rubric needs to tell the kind of change; read only when `mergeGate.reviewAfterMerge` is not `off`.
-    sig.changeKindInput = {
-      mode: loadReviewAfterMerge().value, num: prNum,
-      readFacts: () => {
-        // Pinned and `--no-renames`, so both names of a rename are in it. Read under the lane's checked settings.
-        const list = readPinnedChangedFiles({ headSha: refSha, base: BASE, cwd: REPO, exec });
-        return { repo: originSlug, paths: list.files, complete: Array.isArray(list.files),
-          ...readRequestFacts({ slug: originSlug, num: prNum, gh: parsedGh(execFileSync) }) };
-      },
-    };
+    sig.changeKindInput = laneChangeKindInput({ mode: loadReviewAfterMerge().value, num: prNum, slug: originSlug,
+      headSha: refSha, base: BASE, cwd: REPO, exec, gh: parsedGh(execFileSync) });
     const changedFiles = sig.changedFiles;
     const diffLines = sig.diffLines;
     // #2390-review-fix — the CUMULATIVE origin/main…head basis the gate-self/human trigger scores over; a

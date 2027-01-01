@@ -486,14 +486,16 @@ function* pathsByPattern(text, from) {
  * The files that `paths`, read in `from`, name, each with the line of its first path and the package.json files asked on the way to it.
  * `asked` gets each package.json that a `require` asks.
  */
-function importsOf(from, paths, fileSet, resolveRequire, asked) {
+function importsOf(from, paths, fileSet, gone, resolveRequire, asked) {
   const found = new Map();
   for (const { path, line, call } of paths) {
     const look = (spec) => {
-      const known = call === 'require' ? resolveRequire(from, spec) : { files: [] };
-      if (known.manifest) asked.add(known.manifest);
+      const { files, manifest: tried } = call === 'require' ? resolveRequire(from, spec) : { files: [] };
+      // Check the source before normalization can remove its query or fragment with a ".." segment.
+      const manifest = tried && (!/[?#]/.test(spec) || fileSet.has(tried) || gone.has(tried)) ? tried : undefined;
+      if (manifest) asked.add(manifest);
       // A package.json that gave no file still counts: a change in it can be why the file is now found another way.
-      return known.files.length ? known : { files: [resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet)].filter(Boolean), manifest: known.manifest };
+      return { files: files.length ? files : [resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet)].filter(Boolean), manifest };
     };
     // For `require` a "?" or "#" is first a part of the name; for every other form a query or fragment comes first.
     // An import drops tabs and line breaks, and at the end every sign up to the blank.
@@ -562,16 +564,17 @@ function testCodeInUse(imports, homes) {
 /**
  * Every import between two homes, sorted. An untracked file without a home is left out: it gets one when it is added. One
  * with two homes is a failure at that file, like a tracked one.
- * @param {{tracked: string[], untracked?: string[], readText: (path: string) => string|null, map: object, roots?: string[], computed?: object[], asked?: Map<string, Set<string>>}} input
+ * @param {{tracked: string[], untracked?: string[], gone?: Set<string>, readText: (path: string) => string|null, map: object, roots?: string[], computed?: object[], asked?: Map<string, Set<string>>}} input
  *   `readText` gives null for a listed file that is not there. `tracked` must hold only files that are there: a file that is
  *   deleted but still listed would count as imported. `roots`: the absolute path of the repository, for a package.json whose
  *   `main` is absolute; more than one if a link leads to it. `computed`: a list that gets each import that cannot be followed, each
- *   place that runs a text as code, and each file that cannot be parsed. `asked`: a map that gets, for each file, the package.json files that its `require`s ask, there or not
+ *   place that runs a text as code, and each file that cannot be parsed. `asked`: a map that gets, for each file, the package.json files that its `require`s ask, there or not;
+ *   one asked from a path with a "?" or "#" only if it is there or in `gone`, the files that git still lists or main has
  * @returns {{from: string, to: string, pair: string, test: boolean, way: string[], line: number, manifests: string[]}[]}
  *   `way`: for test code that other code imports, the files that lead to it. `manifests`: the package.json files
  *   asked on the way to `to` and to the files that lead to it
  */
-export function collectEdges({ tracked, untracked = [], readText, map, roots = ['/'], computed = [], asked = new Map() }) {
+export function collectEdges({ tracked, untracked = [], gone = new Set(), readText, map, roots = ['/'], computed = [], asked = new Map() }) {
   const fileSet = new Set([...tracked, ...untracked]);
   const imports = [];
   // What looks like an import to the text patterns. Only for testCodeInUse.
@@ -588,8 +591,8 @@ export function collectEdges({ tracked, untracked = [], readText, map, roots = [
       const paths = [];
       for (const one of pathsIn(text, from)) (one.path === null ? places : paths).push(one);
       paths.sort((a, b) => a.place - b.place);
-      for (const [to, where] of importsOf(from, paths, fileSet, resolveRequire, manifests)) imports.push({ from, to, ...where });
-      for (const [to, { manifests: chose }] of importsOf(from, pathsByPattern(text, from), fileSet, resolveRequire, new Set())) alike.push({ from, to, manifests: chose });
+      for (const [to, where] of importsOf(from, paths, fileSet, gone, resolveRequire, manifests)) imports.push({ from, to, ...where });
+      for (const [to, { manifests: chose }] of importsOf(from, pathsByPattern(text, from), fileSet, gone, resolveRequire, new Set())) alike.push({ from, to, manifests: chose });
     });
     if (manifests.size) asked.set(from, manifests);
     for (const { line, unreadable, code } of places.sort((a, b) => a.place - b.place)) unfollowed.push({ from, line, unreadable, code });
@@ -778,9 +781,11 @@ function repositoryReader(root, options) {
   const lookAt = looker(root);
   // The commit that this change shares with main.
   const base = 'base' in options ? options.base : pinnedMergeBase({ runGit: read });
+  const listed = [...new Set(list())];
   return {
     roots: [root, realpathSync(root)],
-    tracked: [...new Set(list())].filter((path) => at(path, () => lookAt(path))),
+    tracked: listed.filter((path) => at(path, () => lookAt(path))),
+    gone: new Set([...listed, ...(base ? read(['ls-tree', '-r', '-z', '--name-only', base]).split('\0') : [])]),
     untracked: list('--others', '--exclude-standard'),
     readText: (path) => readRegular(root, path, { ...FILES, ...options.files }),
     readMain(path) {
@@ -799,11 +804,11 @@ function repositoryReader(root, options) {
  */
 export function scanConstellationBoundary(root, options = {}) {
   try {
-    const { roots, tracked, untracked, readText, readMain } = repositoryReader(root, options);
+    const { roots, tracked, untracked, gone, readText, readMain } = repositoryReader(root, options);
     const map = at(OWNERSHIP_PATH, () => parseConfig(readConfig(readText, OWNERSHIP_PATH)));
     const computed = [];
     const asked = new Map();
-    const edges = collectEdges({ tracked, untracked, readText, map, roots, computed, asked });
+    const edges = collectEdges({ tracked, untracked, gone, readText, map, roots, computed, asked });
     const pairs = at(ALLOWLIST_PATH, () => parseAllowlist(readConfig(readText, ALLOWLIST_PATH)));
     const mainText = readMain(ALLOWLIST_PATH);
     const findings = checkEdges({ edges, computed, asked, pairs, mainPairs: mainText === null ? null : at(ALLOWLIST_PATH, () => parseAllowlist(mainText)) });

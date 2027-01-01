@@ -278,7 +278,7 @@ import { resolveRedMainHoldSetting, resolveRedMainMode, decideRedMainHold, RED_M
 import { resolveAcceptCarryForward, latestAcceptRecord, decideAcceptCarryForward, laterReviewHold } from './lib/accept-carry-forward.mjs'; // card xu7kxtt (#5472) — an identical net diff keeps the accept
 import { decideQuarantineHold, resolveFixFiles, listedPrFiles } from './lib/red-main-quarantine.mjs'; // mode `quarantine` (OFF by default until its red-team review)
 import { readPinnedChangedFiles, workflowEditHold } from './lib/merge-queue-enqueue.mjs';
-import { judgeChange, loadReviewAfterMerge, markReviewOwed, readRequestFacts, REVIEW_OWED_AFTER_MERGE, REVIEW_OWED_LABEL } from './lib/change-kind.mjs';
+import { changeKind, judgeChange, loadReviewAfterMerge, markReviewOwed, readRequestFacts, REVIEW_OWED_AFTER_MERGE, REVIEW_OWED_LABEL } from './lib/change-kind.mjs';
 import { decideDrainWorkflowEditHold, decideWorkflowHoldRepark, resolveDrainWorkflowEditHuman } from './lib/drain-workflow-edit-hold.mjs';
 import { readQuarantine } from './lib/red-main-quarantine-io.mjs'; // the "contain" third of the red-main safety net: while main is red only the main-fix PR(s) land
 export { remoteManifestApiArgs };
@@ -1299,6 +1299,25 @@ export function revalidateForMerge(freshPr, { requiredCheck = 'test', allowPendi
   }
   const verdict = classifyPr(freshPr, { requiredCheck, allowPendingReview, defaultBranch, queueRequiredChecks });
   return expectedHeadSha !== undefined && verdict.decision === 'merge' ? { ...verdict, headSha: expectedHeadSha } : verdict;
+}
+
+/**
+ * Right before a DIRECT merge of a request that owes its review after it: the request is read again and its kind judged
+ * again. Only the same head, still kind A and with no hold label goes on; a read that fails is a refusal. `paths` and
+ * `complete` are the file list judged for that head. IO is injected (`read` → `readRequestFacts`).
+ * @returns {{ok:boolean, reason?:string}}
+ */
+export function revalidateOwedReview({ read, headSha, repo, paths, complete, allowPendingReview = false } = {}) {
+  const refuse = (reason) => ({ ok: false, reason });
+  let facts;
+  try { facts = read(); } catch { return refuse('the request could not be read again right before the merge'); }
+  if (!headSha || facts?.head !== headSha) return refuse('the head changed or could not be read right before the merge');
+  const verdict = changeKind({ ...facts, repo, paths, complete });
+  if (verdict.kind !== 'A') return refuse(`no longer kind A right before the merge: ${verdict.reason}`);
+  // `changeKind` answered A, so every label name is readable.
+  const held = facts.labels.map((l) => String(l?.name ?? l).toLowerCase())
+    .find((name) => isReviewHoldLabel(name) && !(allowPendingReview && name === REVIEW_LABELS.pending));
+  return held ? refuse(`the label ${held} was found right before the merge`) : { ok: true };
 }
 
 /**
@@ -6723,6 +6742,11 @@ async function runPass(argv, { env, stdout, exit }) {
   // `review:human` (human-only, never waivable — #2285) and `review:changes` (reviewer rejected). A blunt gate
   // that refused all three under the override would strand the very PR the operator invoked the flag to land;
   // one that relaxed all three would let an un-reviewed gate-self edit merge — both are wrong.
+  // With `mergeGate.reviewAfterMerge` on, a pass that runs no escalation (bare sweep, pass-wide relief) still runs the
+  // pass below over each request it would merge, writing nothing: what the gate would hold is held, and an owed review
+  // is known before the merge.
+  const reviewAfterMerge = loadReviewAfterMerge({ env });
+  const owedOnly = !REVIEW_ESCALATION && reviewAfterMerge.value === 'on';
   if (!REVIEW_ESCALATION) {
     const allowPending = !!label; // `--label ... --no-review-escalation`: explicit operator override, honor review:pending
     for (const v of verdicts) {
@@ -6771,12 +6795,12 @@ async function runPass(argv, { env, stdout, exit }) {
   // Best-effort, exactly like every other label write here: the merge gate re-checks the hold directly and parks
   // a held PR whether or not `ready-to-merge` is present, so the label is a collection filter, never the land gate.
   const stripReadyOnPark = (v, { applyLabel = null, staleAcceptance = false } = {}) => {
-    if (DRY_RUN || v.prestagePendingCi) return;
+    if (DRY_RUN || owedOnly || v.prestagePendingCi) return;
     if (!decideParkReadyStrip(v.prLabels, { applyLabel, staleAcceptance })) return;
     try { execFileSync('gh', ['pr', 'edit', String(v.num), ...repoFlag(v.repo), '--remove-label', READY_TO_MERGE_LABEL], { stdio: ['ignore', 'ignore', 'pipe'] }); }
     catch { /* label best-effort */ }
   };
-  if (REVIEW_ESCALATION) {
+  if (REVIEW_ESCALATION || owedOnly) {
     // #2262 fix (1/2) — the `review:*` verdict labels are never minted anywhere (unlike `ready-to-merge`,
     // which `pr-land.mjs` `gh label create`s before first use), so `gate.applyLabel` below silently no-ops:
     // `gh` returns "not found" and the catch swallows it — the park applies NO visible label. Mint every
@@ -6786,7 +6810,7 @@ async function runPass(argv, { env, stdout, exit }) {
     // #2279 — color + description are single-sourced from REVIEW_LABEL_META (review-escalation.mjs) so the
     // provisioner and the applier never drift, and EVERY verdict label (incl. review:human, #2285) is minted
     // with its real color/description, not a placeholder — no label silently no-ops on a fresh repo.
-    if (!DRY_RUN) {
+    if (!DRY_RUN && !owedOnly) {
       // #2257 — a multi-repo sweep scores candidates from several repos in one pass; a label lives per-repo on
       // GitHub, so mint it in EVERY repo actually carrying a candidate this pass (not just the local repo).
       // #2820-review-fix (round-2 finding, the FIFTH `!== 'merge'` site) — this mint set MUST use the SAME
@@ -6818,7 +6842,6 @@ async function runPass(argv, { env, stdout, exit }) {
     let baselineState = emptyBaselineState();
     try { baselineState = parseBaselineState(readFileSync(REVIEW_BASELINE_STATE_PATH, 'utf8')); } catch { /* no file yet — fresh baselines */ }
     let baselineStateChanged = false;
-    const reviewAfterMerge = loadReviewAfterMerge({ env });
     for (const v of verdicts) {
       // #2820-review-fix — a `reviewHeld` PR is `decision:'skip'` (classifyPr refuses it regardless of
       // ready-to-merge, closing the #956 hold-integrity hole), but it MUST still flow through this pass so
@@ -6829,11 +6852,14 @@ async function runPass(argv, { env, stdout, exit }) {
       // (fixture #103). It still never merges: `toMerge` filters on `decision === 'merge'`, which a held PR is
       // not, and decideReviewGate never returns `merge` for it (an uncleared, non-accepted review label always
       // parks). Accepted PRs with a failed merge-gate may also enter solely to restore a proven workflow hold.
+      if (owedOnly && v.decision !== 'merge') continue;
       if (v.decision !== 'merge' && !v.reviewHeld && !v.workflowHoldRepark) continue;
       const candidateDryRun = DRY_RUN || v.prestagePendingCi;
+      // An `owedOnly` pass judges and holds, and writes nothing. Its holds never reach the park writes further down.
+      const noWrite = candidateDryRun || owedOnly;
       const reviewReadOptions = { pr: v.num, repo: v.repo,
         cwd: isLocalRepo(v.repo) ? undefined : siblingCloneDir(v.repo),
-        local: isLocalRepo(v.repo), dryRun: candidateDryRun, ...workflowReadOptions(v) };
+        local: isLocalRepo(v.repo), dryRun: noWrite, ...workflowReadOptions(v) };
       // Re-admission is only for this hold. Verify before scoring can mutate labels/comments;
       // a cleared head, plain diff or unreadable proof leaves the original skip untouched.
       const workflowReparkGate = v.workflowHoldRepark ? decideDrainReviewGate(
@@ -6927,7 +6953,9 @@ async function runPass(argv, { env, stdout, exit }) {
           const slug = v.repo || localSlug;
           // Pinned and `--no-renames`, so both names of a rename are in it. No clone, no list.
           const list = netScored ? readPinnedChangedFiles({ headSha: v.listedHeadSha, base: v.baseRefName || 'main', cwd: escCwd ?? process.cwd() }) : { error: 'no clone' };
-          return { repo: slug, paths: list.files, complete: Array.isArray(list.files),
+          // Kept for the judgement right before a direct merge (`revalidateOwedReview`).
+          v.reviewOwedFacts = { repo: slug, paths: list.files, complete: Array.isArray(list.files) };
+          return { ...v.reviewOwedFacts,
             ...readRequestFacts({ slug, num: v.num, gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }) };
         },
       });
@@ -6964,7 +6992,7 @@ async function runPass(argv, { env, stdout, exit }) {
       // durable per-PR signal, so it is not defended here (see review-baseline-state.mjs's cache-loss residual).
       const liveManifestValues = { hasManifest: !!v.hasManifest, dismissedFindings: v.dismissedFindings, crossRepo: v.crossRepo, blockedBy: v.blockedBy };
       const priorBaseline = getBaseline(baselineState, { repo: v.repo, num: v.num });
-      if (!priorBaseline && !candidateDryRun) {
+      if (!priorBaseline && !noWrite) {
         const nextBaseline = recordBaseline(baselineState, { repo: v.repo, num: v.num }, liveManifestValues);
         if (nextBaseline !== baselineState) { baselineState = nextBaseline; baselineStateChanged = true; }
       }
@@ -6979,7 +7007,7 @@ async function runPass(argv, { env, stdout, exit }) {
         v.humanRequired = true;
         v.escalateReasons = tamper.reasons;
         v.reason = `manifest baseline mismatch — post-review tamper suspected: ${tamper.reasons.join('; ')}`;
-        if (!candidateDryRun) {
+        if (!noWrite) {
           // #2766/#2767 — same mutual-exclusivity target as the test-gaming park below, but this site has no
           // `humanClearedSha` proof of its own (no fetch — the manifest-tamper trigger never checked comments),
           // so `keepHumanClearance: true` UNCONDITIONALLY: a co-present `review:accepted` is left standing
@@ -7073,7 +7101,7 @@ async function runPass(argv, { env, stdout, exit }) {
               setting: resolveAcceptCarryForward().value, comments: evidence.comments, reviews: evidence.reviews,
               humanClearedSha, headSha: tamperHeadSha, pinnedHeadSha: v.listedHeadSha || v.headSha || null,
               readHeadDiff: (sha) => (diffExec ? readNetDiffAtHead({ exec: diffExec, headSha: sha, headRef: v.headRef }) : null),
-              applyNumberingCarry: createTamperParkCarryCallback({ pr: v.num, repo: slug, exec: diffExec, dryRun: candidateDryRun }),
+              applyNumberingCarry: createTamperParkCarryCallback({ pr: v.num, repo: slug, exec: diffExec, dryRun: noWrite }),
             });
             humanClearedSha = carried.humanClearedSha;
             carryRetryable = carried.retryable === true;
@@ -7105,7 +7133,7 @@ async function runPass(argv, { env, stdout, exit }) {
         v.reason = netDiffText.scored === true
           ? buildTestGamingParkReason(tamperReasons, stackedOrigin, stackedBase?.num)
           : tamperReasons.join('; ');
-        if (!candidateDryRun) {
+        if (!noWrite) {
           // #2766/#2767 — MUTUAL EXCLUSIVITY. `keepHumanClearance` is `true` ONLY when the humanClearedSha
           // read above never ran/succeeded (including an account lookup miss) — the fail-
           // closed-toward-PRESERVATION direction (see `decideParkToHuman`'s own docstring). It successfully
@@ -7206,6 +7234,10 @@ async function runPass(argv, { env, stdout, exit }) {
         v.reliefWaived = true;
         if (!AS_JSON) process.stderr.write(`  🔓 ${repoTag(v.repo)}${v.num} relieved — ${relief.reason}: ${score.reasons.join('; ') || 'agent-reviewable'}\n`);
         // leave v.decision === 'merge' → falls through to the land cascade below.
+      } else if (owedOnly && gate.action !== 'merge') {
+        v.decision = 'skip';
+        v.reason = `no merge without its review: ${gate.reason}${score.reasons.length ? ` [${score.reasons.join('; ')}]` : ''}`;
+        process.stderr.write(`  ⏸ ${repoTag(v.repo)}${v.num} ${v.reason}\n`);
       } else if (gate.action === 'park' || gate.action === 'wait-author') {
         v.decision = 'skip';
         // #2820-review-fix (de-dup, corrected round 3) — the final skip-stamp loop must NOT double-post a
@@ -8088,18 +8120,23 @@ async function runPass(argv, { env, stdout, exit }) {
           // left untouched. The call itself (`mergePr` / `enqueuePr`) asks again.
           if (!askMergeOwner({ env, repo: c.repo ?? localSlug, num: c.num }).allowed) { mergeOwnerRefused.add(ownerKey(c)); noteSplit('not this service\'s turn to merge'); continue; }
           // A request that owes its review after the merge carries that on itself before it is merged or queued, or it
-          // waits for the next pass. A WE carrier is written with its impl half, so a couple is held whole.
-          const carrierToo = isImplHalf(c) ? coupleStep.ordered.find((x) => candKey(x) === `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}` && !merged.some((m) => candKey(m) === candKey(x))) : null;
-          const unwritten = [c, carrierToo].find((x) => x?.reviewOwedAfterMerge === true && !markReviewOwed({ slug: x.repo || localSlug, num: x.num }));
+          // waits for the next pass. Every half of its couple that is not merged yet is written before the first one
+          // lands, so a couple is held whole.
+          const coupleKeyOf = (x) => (isImplHalf(x) ? `${x.coupleCarrier.repo || 'cwd'}::${x.coupleCarrier.num}` : candKey(x));
+          const otherHalves = coupleStep.ordered.filter((x) => coupleKeyOf(x) === coupleKeyOf(c) && candKey(x) !== candKey(c) && !merged.some((m) => candKey(m) === candKey(x)));
+          const carrierToo = isImplHalf(c) ? otherHalves.find((x) => candKey(x) === coupleKeyOf(c)) : null;
+          const unwritten = [c, ...otherHalves].find((x) => x.reviewOwedAfterMerge === true && !markReviewOwed({ slug: x.repo || localSlug, num: x.num }));
           if (unwritten) {
             const why = `the label ${REVIEW_OWED_LABEL} could not be set and read back on ${repoTag(unwritten.repo)}${unwritten.num}`;
             recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: 'review-owed-label', reason: why });
             process.stderr.write(`  ⏸ ${repoTag(c.repo)}${c.num} held: ${why} — retried next pass\n`);
             const cc = remaining.find((x) => sameCand(x, c)); if (cc) { cc.decision = 'skip'; cc.reason = why; }
             noteSplit(why);
-            if (carrierToo) holdCouple(carrierToo, 'carrier', `its impl half ${repoTag(c.repo)}${c.num} was held with it (${why})`);
+            for (const x of otherHalves) holdCouple(x, x === carrierToo ? 'carrier' : 'impl', `held with ${repoTag(c.repo)}${c.num} (${why})`);
             continue;
           }
+          // Carried on the candidate, which is all the land block below is given.
+          if (carrierToo) c.owedCarrier = carrierToo;
           const preread = fetchPrComments(c.repo, c.num);
           if (c.hasManifest) {
             const posted = postDrainReasonComment(c.repo, c.num, 'land', LAND_REASON, auditLineFor(c), preread.comments);
@@ -8156,6 +8193,15 @@ async function runPass(argv, { env, stdout, exit }) {
             // xym8nt4 — re-check group ownership under the mutex: a group may have claimed this PR since the pre-pass hold.
             const groupHeld = cardGrouping.holdFor(c);
             if (groupHeld) return { skipped: 'card-group-hold', reason: groupHeld.reason };
+            // A direct merge is judged once more for an owed review; a WE carrier with its impl half, so a couple is held whole.
+            for (const x of mergeStrategy.enqueues(c.repo) ? [] : [c, c.owedCarrier]) {
+              if (x?.reviewOwedAfterMerge !== true || mergeStrategy.enqueues(x.repo)) continue;
+              const again = revalidateOwedReview({ ...x.reviewOwedFacts,
+                headSha: x === c ? traceHeadSha : x.listedHeadSha || x.headSha,
+                allowPendingReview: (escalationRelief.prs || []).includes(Number(x.num)) || (!!escalationRelief.passWide && !!label),
+                read: () => readRequestFacts({ slug: x.repo || localSlug, num: x.num, gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }) });
+              if (!again.ok) return { skipped: 'owed-review-recheck', reason: `${repoTag(x.repo)}${x.num}: ${again.reason}` };
+            }
             if (mergeStrategy.enqueues(c.repo)) return enqueueWithSameHeadGuard(c, traceHeadSha, { comments: preread.read ? preread.comments : null }, approvedHeadHold, undefined, mqFailureRoutes); // xtpxusq — never the merge API; throws on failure
             // x2e120n — the actual `gh pr merge` round-trip, timed on its own (a sub-component of the wider
             // "mergeCascade" step below, which also covers the pre-merge stamps/retarget for every candidate).
@@ -8168,6 +8214,15 @@ async function runPass(argv, { env, stdout, exit }) {
             if (!AS_JSON) process.stderr.write(`  ⏸ ${repoTag(c.repo)}${c.num} not landed: ${landLock.result.reason} — claimed by a card group after the pass-start check (xym8nt4)\n`);
             c.decision = 'skip'; c.reason = landLock.result.reason;
             const cc = remaining.find((x) => sameCand(x, c)); if (cc) { cc.decision = 'skip'; cc.reason = landLock.result.reason; }
+            continue;
+          }
+          if (landLock.result?.skipped === 'owed-review-recheck') {
+            const why = landLock.result.reason;
+            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: 'owed-review-recheck', reason: why });
+            process.stderr.write(`  ⏸ ${repoTag(c.repo)}${c.num} held: ${why} — retried next pass\n`);
+            const cc = remaining.find((x) => sameCand(x, c)); if (cc) { cc.decision = 'skip'; cc.reason = why; }
+            noteSplit(why);
+            if (carrierToo) holdCouple(carrierToo, 'carrier', `its impl half ${repoTag(c.repo)}${c.num} was held with it (${why})`);
             continue;
           }
           if (landLock.contended && !AS_JSON) process.stderr.write(`  ⚠ merge-write mutex not acquired (held by ${landLock.heldBy || '?'}) — merged under the per-PR idempotency guard instead (#2683)\n`);

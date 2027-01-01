@@ -75,7 +75,7 @@
 ## Repository inventory
 <!-- AUTO-GENERATED:inventory — run `npm run gen:inventory`; do not edit by hand -->
 - **Plugs** 60 — 26 concept · 1 draft · 33 experimental
-- **Blocks** 109 — 39 active · 12 concept · 58 draft
+- **Blocks** 110 — 39 active · 12 concept · 59 draft
 - **Intents** 103 — 6 active · 39 concept · 58 draft
 - **Glossary terms** 347 · **Research topics** 334 (330 open)
 - **Projects** 46: range-anchor, suggested-edit, webadapters, webanalytics, webaudit, webbehaviors, webblocks, webcases, webcharts, webcompliance, webcomponents, webcontexts, webdecisions, webdirectives, webdocs, webediting, webevents, webexpressions, webgraph, webguards, webidentity, webinjectors, webintents, webintl, webisolation, weblayout, weblifecycle, webmanifests, webnotifications, webplugs, webpolicy, webportals, webpositioning, webprocess, webrealtime, webregistries, webreliability, webreporting, webresources, webrouting, webstates, webtheme, webtraces, webtraits, webvalidation, webworkflows

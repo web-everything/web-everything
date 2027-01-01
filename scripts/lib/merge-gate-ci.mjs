@@ -237,13 +237,19 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
     const reviewOwed = judged.reviewOwed && !hasReviewLabel(labels, REVIEW_LABELS.accepted);
     if (reviewOwed) write(`merge-gate: #${num} kind A — review owed after the merge\n`);
     // The merge service writes the label right before it queues a request. One queued another way would merge with
-    // nobody knowing that it owes a review. A request's own run comes before the label, so that one only says it.
-    const owedUnmarked = reviewOwed && mergeEvent !== 'pull_request' && !hasReviewLabel(labels, REVIEW_OWED_LABEL);
+    // nobody knowing that it owes a review. Under the merge queue a request's own run comes before the label and the
+    // queue's run follows, so that one only says it. Under drain-direct, or a strategy that is not known, that run can
+    // be the last one before the merge.
+    const markedLater = mergeEvent === 'pull_request' && policy?.strategy === 'github-merge-queue';
+    const owedUnmarked = reviewOwed && !markedLater && !hasReviewLabel(labels, REVIEW_OWED_LABEL);
     const inputs = drainGateInputs({ score, labels, deviation: v.deviation });
     if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && gateAcceptance?.error) {
       set('review-acceptance', 'fail-closed', `review acceptance verification unreadable: ${gateAcceptance.error}`);
     } else if (owedUnmarked) {
-      set('review-acceptance', 'hold', `a review is owed after the merge and the label ${REVIEW_OWED_LABEL} is not on the request`);
+      // On a request's own run neither the drain placement nor the candidacy deferral (which takes `hold` rows only)
+      // may drop this: nothing after that run is sure to look again.
+      kept.add('review-acceptance');
+      set('review-acceptance', mergeEvent === 'pull_request' ? 'fail-closed' : 'hold', `a review is owed after the merge and the label ${REVIEW_OWED_LABEL} is not on the request`);
     } else {
       const gate = decideReviewGate({ ...inputs, labels, ...(gateAcceptance && !gateAcceptance.error ? gateAcceptance : {}) });
       set('review-acceptance', gate.action === 'merge' ? 'pass' : 'hold', `${gate.action}: ${gate.reason || ''}${score.reasons?.length ? ` [${score.reasons.join('; ')}]` : ''}`);

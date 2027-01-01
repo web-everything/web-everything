@@ -31,7 +31,7 @@ const lines = contract
 describe('a record list row, a tile that opens and an empty list on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(289);
+    expect(cases).toHaveLength(294);
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {

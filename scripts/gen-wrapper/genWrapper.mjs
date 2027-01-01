@@ -718,7 +718,8 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         if ($node.el !== $last) {
           $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $lost.clear(); $looked = false; $last = $node.el;
           $gone();
-          // What a definition changes is noted at once: what differs later is somebody else's change.
+          // What a definition changes is noted as soon as the browser tells of it: what differs later is somebody else's change.
+          // What a page set before that looks the same as what the definition changed, and is written over once.
           $told = () => {
             if (!$defined()) return;
             $kind = Object.getPrototypeOf($element);

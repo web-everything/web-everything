@@ -655,7 +655,7 @@ function gate({ changes = { changedFiles: ['changed.md'], deletedFiles: [] }, lo
     if (!(file in contents)) throw new Error('unreadable text');
     return contents[file];
   });
-  runInNewContext(block, { ROOT: '', join: (...parts) => parts.filter(Boolean).join('/'),
+  runInNewContext(block, { Buffer, ROOT: '', join: (...parts) => parts.filter(Boolean).join('/'),
     localChangedSet: () => changes, execFileSync: vi.fn((_cmd, args) => {
       if (gitError) throw new Error('baseline read failed or exceeded output bound');
       return args[0] === 'ls-tree' ? (baseline ? 'changed.md' : '') : baseline;
@@ -663,7 +663,7 @@ function gate({ changes = { changedFiles: ['changed.md'], deletedFiles: [] }, lo
     introducedPrivacyFindings: introducedFindings, SCOPE_TO_FILES: local && localFiles !== null,
     LOCAL_FILES_LIST: localFiles, privacyChangedFiles: selectChangedFiles, loadPrivacyAllowlist: loadAllowlist,
     scanPrivacyText: scanText, readFileSync: read, lstatSync: file => ({ isSymbolicLink: () => file in symlinks }),
-    readlinkSync: readlink, scanUnrealpathedCliGuards, introducedCredentials, err });
+    readlinkSync: readlink, scanUnrealpathedCliGuards, introducedCredentials, decodePrivacyContent, err });
   return { err, read, readlink };
 }
 describe('R971 standards producer', () => {
@@ -685,6 +685,41 @@ describe('R971 standards producer', () => {
       { kind: 'privacy-terms', file: 'changed.md' });
     expect(added.err.mock.calls[0][0]).not.toContain('a1B2');
     expect(gate({ contents: { 'changed.md': `neutral\n${line}` }, baseline: line }).err).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['UTF-8', text => Buffer.from(text)],
+    ['UTF-16LE', text => Buffer.from(`\ufeff${text}`, 'utf16le')],
+    ['UTF-16BE', text => Buffer.from(`\ufeff${text}`, 'utf16le').swap16()],
+    ['gzip', text => gzipSync(text)],
+  ])('refuses an added credential in %s once, and not one the same file already held', (_, bytes) => {
+    const line = `key = ${['gh', 'p_', 'a1B2'.repeat(9)].join('')}`;
+    const content = bytes(`neutral\n${line}`);
+    const { err } = gate({ contents: { 'changed.md': content } });
+    expect(err.mock.calls).toEqual([[expect.stringContaining('changed.md:2 adds a credential-shaped value'), { kind: 'privacy-terms', file: 'changed.md' }]]);
+    expect(gate({ contents: { 'changed.md': content }, baseline: bytes(line) }).err).not.toHaveBeenCalled();
+  });
+  it('refuses changed unterminated PEM material beyond 8 KiB through the credential gate', () => {
+    const header = ['-----', 'BEGIN PRIV', 'ATE KEY-----'].join('');
+    const prefix = `neutral\n${header}\n${('Ab1+'.repeat(16) + '\n').repeat(200)}`;
+    const baseline = `${prefix}${'Cd2/'.repeat(16)}\n`;
+    const contents = { 'changed.md': `${prefix}${'Ef3/'.repeat(16)}\n` };
+    expect(gate({ contents, baseline }).err.mock.calls).toEqual([
+      [expect.stringContaining('changed.md:2 adds a credential-shaped value (pem)'),
+        { kind: 'privacy-terms', file: 'changed.md' }],
+    ]);
+    expect(gate({ contents: { 'changed.md': baseline }, baseline }).err).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['damaged', () => { const bytes = gzipSync('neutral text '.repeat(40)); return bytes.subarray(0, bytes.length - 12); }],
+    ['over the size limit', () => gzipSync(Buffer.alloc(33 * 1024 * 1024))],
+  ])('reports new or changed compressed content that is %s, and not an unchanged file', (_, make) => {
+    const content = make();
+    const unread = [expect.stringContaining('changed.md:1 adds compressed content that cannot be read for credentials'),
+      { kind: 'privacy-terms', file: 'changed.md' }];
+    const options = { contents: { 'changed.md': content } };
+    expect(gate(options).err).toHaveBeenCalledWith(...unread);
+    expect(gate({ ...options, baseline: Buffer.from('neutral') }).err).toHaveBeenCalledWith(...unread);
+    expect(gate({ ...options, baseline: content }).err).not.toHaveBeenCalledWith(...unread);
   });
   it.each(['||', '??', '? token :'])('refuses a URL password default using spaced %s through the standards producer', operator => {
     const file = 'scripts/example.mjs';
