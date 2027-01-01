@@ -27,7 +27,7 @@ export const samples = [
   'writes the count of a hidden figure in short', 'gives the partial count of a hidden value where a number is given',
   'gives the partial count of a hidden value in a line and parts', 'drops the partial count beside every missing value',
   'hides the count only where the last part is hidden',
-  'says of a hidden value that a part of it is missing',
+  'says of a hidden value that a part of it is missing', 'writes the count of a hidden figure as a share',
   "writes its own number over the host's wording", 'takes the tone of the record',
   'names every small mark of many records', 'does not say where the small marks are read',
   'draws patterns that differ only in the width of stripes', 'keeps the old key when the marks change to patterns',
@@ -117,7 +117,8 @@ export type Sample = (typeof samples)[number];
 
 /** A right part that is built another way. It must pass every case too. */
 export const rightKinds = [
-  'marks on whole pixels', 'compact patterns', 'a taller plot', 'a plot of another height after a change', 'number signs on a low plot', 'a gap between marks',
+  'marks on whole pixels', 'compact patterns', 'a taller plot', 'a plot of another height after a change',
+  'a plot of another height with margins that stay', 'number signs on a low plot', 'a gap between marks',
   'the origin beside every link', 'every record as a part of its own',
 ] as const;
 export type RightKind = (typeof rightKinds)[number];
@@ -154,9 +155,10 @@ const bare = (text: string) => {
 
 /**
  * Another drawing of the same part, in CSS pixels: the plot's height, a hole before each later mark, and how much shorter
- * the longest stack of the case as built comes out than that of the second build (below zero: longer).
+ * the longest stack of the case as built comes out than that of the second build (below zero: longer); on a plot of another
+ * height after a change, how many times as high it is then.
  */
-export interface Drawing { plot?: number; hole?: number; shorter?: number }
+export interface Drawing { plot?: number; hole?: number; shorter?: number; grown?: number }
 
 /** Every limit that the contract sets on a measure of the split chart, as the model grades it. */
 export const limits = {
@@ -169,6 +171,18 @@ export const limits = {
   partAsDue: (share: number, due: number, plot: number) => toHundredth((Math.abs(share - due) - 0.005) * plot) <= 1,
   /** `partLengths`: what each of two marks gets of the gap between them. */
   halfGap: (between: number) => Math.min(between, 2) / 2,
+  /**
+   * `heightsBefore`: how far zero was below the highest point before a change, in CSS pixels; `null` where nobody can say.
+   * Each place is given from the plot's upper edge. Where the plot has another height afterwards, the room above the highest
+   * point tells whether what lies around the points stayed as it was or changed with the height.
+   */
+  zeroBelow: (highest: number, highestAfter: number, zeroAfter: number, plot: number, plotAfter: number) => {
+    if (zeroAfter <= highestAfter) return null;
+    if (plot === plotAfter) return zeroAfter - highestAfter;
+    if (toHundredth(Math.abs(highestAfter - highest)) < 1) return plot - (plotAfter - zeroAfter) - highest;
+    if (toHundredth(Math.abs(highestAfter - (highest / plot) * plotAfter)) < 1) return (zeroAfter / plotAfter) * plot - highest;
+    return null;
+  },
   /** `marksSeen`: a mark is at least 2 CSS pixels long. */
   markSeen: (length: number) => toHundredth(length) >= smallest,
   /** `longerSaid`: whether saying, or not saying, that a record is drawn longer is right. */
@@ -189,6 +203,9 @@ const nameIsHidden = (entry: Absence | undefined, fault?: Sample) =>
 
 /** A partial count as a tooltip may give it, in thousands. */
 const short = (one?: { used: number; of: number } | null) => one && [one.used, one.of].map((n) => `${Math.round(n / 1000)}K`);
+
+/** The same as a share of the whole. */
+const asShare = (one?: { used: number; of: number } | null) => one && `${Math.round((one.used / one.of) * 100)}%`;
 
 /** Whether a chart that is not split draws a mark for this value: from zero up, and nothing where there is none. */
 function markOf(value: unknown, fault?: Sample): boolean {
@@ -515,7 +532,7 @@ export function runVector(
     ...caption(atFirst, attributes, fault),
     ...fold(attributes.form!, fault),
     heightsBefore: heightsBefore(first.properties as Inputs, properties as Inputs, fault, due, plot,
-      kind === 'a plot of another height after a change' ? plot * 1.5 : plot),
+      kind?.startsWith('a plot of another height') ? plot * (drawing.grown ?? 1.5) : plot, kind),
     nowhere,
   };
 }
@@ -539,12 +556,12 @@ function fold(form: string, fault?: Sample) {
 
 /**
  * How high each point of a line stood before the last `set`, measured against the point of the record that the `set`
- * gives the value zero (RC-3). Both are taken below the highest point, which the `set` leaves the highest, and each as a
- * share of the plot of its own drawing, as a plot may have another height after the `set`.
+ * gives the value zero (RC-3). Both are taken below the highest point, which the `set` leaves the highest. A plot may have
+ * another height after the `set`: what lies around the points then grows with it, or it stays as it was.
  */
 function heightsBefore(
   before: Inputs, after: Inputs, fault: Sample | undefined, due: (number | null)[] | undefined, plot: number,
-  plotAfter: number,
+  plotAfter: number, kind?: RightKind,
 ): (number | null)[] | null {
   // A page that gives no layout has no heights to tell of.
   if (!plot) return null;
@@ -564,17 +581,22 @@ function heightsBefore(
     return points.map((one) => (one === null ? null
       : is('scales each record to the full length') || top === low ? 1 : (one - low) / (top - low)));
   };
-  /** The same in pixels on a plot of this height, as a driver reads them. */
-  const onPlot = (heights: (number | null)[], height: number) => heights.map((one) => (one === null ? null : one * height));
+  /** How far below the plot's upper edge each point is, in pixels, as a driver reads it: with as much room above as below. */
+  const onPlot = (heights: (number | null)[], height: number) => {
+    const room = !kind?.startsWith('a plot of another height') ? 0
+      : 0.15 * (kind === 'a plot of another height with margins that stay' ? plot : height);
+    return heights.map((one) => (one === null ? null : room + (1 - one) * (height - 2 * room)));
+  };
   const first = onPlot(drawn(before.values), plot);
   const second = onPlot(drawn(is('keeps its first drawing when a value is set later') ? before.values : after.values), plotAfter);
-  const highest = (heights: (number | null)[]) => Math.max(0, ...heights.map((one) => one ?? 0));
-  const toZero = (highest(second) - (second[zero] ?? 0)) / plotAfter;
+  const highest = (places: (number | null)[]) => Math.min(...places.filter((one): one is number => one !== null));
+  const zeroAfter = second[zero];
+  const toZero = typeof zeroAfter === 'number' ? limits.zeroBelow(highest(first), highest(second), zeroAfter, plot, plotAfter) : null;
   return first.map((one, i) => {
-    if (one === null || !toZero) return null;
-    const share = 1 - (highest(first) - one) / plot / toZero;
+    if (one === null || toZero === null || toZero <= 0) return null;
+    const share = 1 - (one - highest(first)) / toZero;
     const expected = due?.[i];
-    return typeof expected === 'number' && limits.lengthAsDue(share, expected, plot) ? expected : Math.round(share * 100) / 100;
+    return typeof expected === 'number' && limits.lengthAsDue(share, expected, toZero) ? expected : Math.round(share * 100) / 100;
   });
 }
 
@@ -695,7 +717,8 @@ function runUnsplit(
     ? null : nameIn(written, 'names a record with a hidden name beside its latest value');
   // Everything this part writes with a record's name, to search for what must be nowhere.
   const inShort = is('writes the count of a hidden figure in short') ? p.labels.map((_, i) => (hiddenAt(i) ? short(p.coverage?.[i]) : null)) : [];
-  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered, inShort]);
+  const inShares = is('writes the count of a hidden figure as a share') ? p.labels.map((_, i) => (hiddenAt(i) ? asShare(p.coverage?.[i]) : null)) : [];
+  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered, inShort, inShares]);
 
   // A target.
   const mark = a.mark;
@@ -1119,7 +1142,8 @@ function runSplit(
     ? records.filter((r) => r.cells.some((c) => c.hidden)).map((r) => r.entry) : [];
   const wrote = JSON.stringify([key, partOrder, rows, totals, sentence, named, toneSaid, markTones, hostCounts, hiddenInALabel,
     hiddenInALabel.length ? records.map((r) => r.text) : [],
-    is('writes the count of a hidden figure in short') ? records.map((_, i) => (withheld[i] ? short(p.coverage?.[i]) : null)) : []]);
+    is('writes the count of a hidden figure in short') ? records.map((_, i) => (withheld[i] ? short(p.coverage?.[i]) : null)) : [],
+    is('writes the count of a hidden figure as a share') ? records.map((_, i) => (withheld[i] ? asShare(p.coverage?.[i]) : null)) : []]);
   const made = [
     ...(is('reads a part name as markup') ? p.partLabels.flatMap(tagsIn) : []),
     ...(is('reads a host wording as markup') ? records.flatMap((r) => (r.text ?? []).flatMap(tagsIn)) : []),

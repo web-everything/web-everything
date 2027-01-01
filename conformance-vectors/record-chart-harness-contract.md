@@ -57,7 +57,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `signOrName` | whether RC-16 holds for small marks, sign or name: every mark shows its sign whole, as `signsMatch` counts it, or is named beside the drawing with its record and part; a part with such marks in more than three records is named once instead, with their number and where their numbers are read; and no words name a mark that is not there |
 | `noElement` | the expected element names of which the chart has no element made from a host text, in the page or inside a drawing (SVG) |
 | `images` | how many images assistive technology finds in the chart |
-| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws, nor where one of its links goes (the full address that a press would follow); what assistive technology is told, as a name, a description or an announcement, counts as words |
+| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws, nor where one of its links goes (the full address that a press would follow); what assistive technology is told, as a name, a description or an announcement, counts as words; a text that ends in `%` or `percent` counts only where no other digit or decimal sign stands before it |
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
@@ -92,7 +92,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `saidMissing` | the records that words in sight, with nothing opened, say have no value or only a partial count, by name, in record order, each once; a list item that says so counts, and so does a line beside the drawing; `null` for one that is said without a name. A record whose value is said to be hidden is not one of them, also where the lists hold a partial count for it |
 | `itemSeries` | per record, the `data-series` of its list item, `null` where it has none |
 | `partSigns` | in the form `parts`, whether each part drawn and the list item of its record show one and the same sign (a pattern, a shape or a number, not colour alone), seen whole with nothing opened, and no two records have the same sign |
-| `heightsBefore` | on a line, per record, how high its point stood before the last `set`, with zero where the point of the record to which that `set` gives the value 0 stands afterwards: one less the distance of its point below the highest point before the `set`, divided by the distance of that zero point below the highest point after it; distances are vertical, between the middles of the points, and each is first divided by the height, in the same drawing, of the element that the points are drawn in, as the plot may have another height after the `set`; rounded to two decimals; `null` where the record had no point; a height within 0.015 of the expected one, or less than one CSS pixel from it (the difference times the distance of zero below the highest point), is returned as that one. Where the page gives no layout, the case is reported as not run |
+| `heightsBefore` | on a line, per record, how high its point stood before the last `set`, with zero where the point of the record to which that `set` gives the value 0 stands afterwards: one less the distance of its point below the highest point before the `set`, divided by the distance of that zero point below the highest point after it; distances are vertical, between the middles of the points. Where the element that the points are drawn in has another height after the `set`, zero before it is a place in that element as it was: where the highest point is as many pixels below the element's upper edge as before, to less than one, zero is as many pixels above the lower edge as afterwards; else, where it is at the same share of the element's height, to less than one pixel, zero is at the same share as afterwards; else every record gives `null`. The distance of zero is then that of this place below the highest point before the `set`. Where zero isn't below the highest point in both drawings, every record gives `null`; rounded to two decimals; `null` where the record had no point; a height within 0.015 of the expected one, or less than one CSS pixel from it (the difference times the distance of zero below the highest point), is returned as that one. Where the page gives no layout, the case is reported as not run |
 | `shares` | per record, the length of its part along the drawing, or its angle on a round one, divided by that of all parts together, gaps not counted, rounded to two decimals; `0` where it has no part; a share within 0.015 of the expected one, or less than one CSS pixel from it along the drawing, is returned as that one. A driver that can't read the drawing's lengths or angles reports the case as incomplete, naming the key. Where the page gives no layout, the case is reported as not run |
 | `nameWhy` | for each record whose text says that it has no name, in record order, the reason given: `hidden`, `unknown` or `none` |
 | `targetDrawn` | whether a target is drawn |
@@ -1162,6 +1162,28 @@ records that open for which it has no line here.
 | writes a hidden name into an attribute | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `nowhere` |
 | knows a hidden name by its reason alone | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `saidMissing` `rows` `nowhere` |
 | names a record with a hidden name among those with a missing value | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-value-keeps-its-partial-count-back-bars` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-number-keeps-its-partial-count-back-bars` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-value-keeps-its-partial-count-back-parts` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-number-keeps-its-partial-count-back-parts` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-value-keeps-its-partial-count-back-columns` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-number-keeps-its-partial-count-back-columns` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-value-keeps-its-partial-count-back-line` | `saidMissing` |
+| says of a hidden value that a part of it is missing | `a-hidden-number-keeps-its-partial-count-back-line` | `saidMissing` |
+| writes the count of a hidden figure as a share | `a-hidden-record-shows-no-count` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-part-hides-the-count-of-its-record` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-first-part-hides-the-count-of-its-record` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-null-shows-no-count` | `nowhere` |
+| writes the count of a hidden figure as a share | `columns-give-no-count-of-a-hidden-record` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-value-keeps-its-partial-count-back-bars` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-number-keeps-its-partial-count-back-bars` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-value-keeps-its-partial-count-back-parts` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-number-keeps-its-partial-count-back-parts` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-value-keeps-its-partial-count-back-columns` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-number-keeps-its-partial-count-back-columns` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-value-keeps-its-partial-count-back-line` | `nowhere` |
+| writes the count of a hidden figure as a share | `a-hidden-number-keeps-its-partial-count-back-line` | `nowhere` |
+| writes the count of a hidden figure as a share | `parts-do-not-say-that-a-hidden-value-is-partial` | `nowhere` |
 
 A case name that starts with `link/` is short for `record-chart/<name>`; every other one is short for
 `record-chart/split/<name>`. The sample "says nothing of opening, whatever words it adds for records with links" may,

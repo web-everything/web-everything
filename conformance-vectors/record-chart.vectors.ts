@@ -15,7 +15,9 @@ const spelled = (...counts: [whole: string, short: string, closer: string][]) =>
   whole, `${whole.slice(0, -3)},${whole.slice(-3)}`,
   ...[short, closer].flatMap((one) => [`${one}K`, `${one}k`, `${one} thousand`]),
 ]);
-const keptBack = () => spelled(['40095', '40', '40.1'], ['70154', '70', '70.2'], ['30059', '30', '30.1']);
+/** What a count says as a share of the whole, too. */
+const shares = ['57', '57.2', '43', '42.8'].flatMap((one) => [`${one}%`, `${one} %`, `${one} percent`]);
+const keptBack = () => [...spelled(['40095', '40', '40.1'], ['70154', '70', '70.2'], ['30059', '30', '30.1']), ...shares];
 const withheldCount = () => ({ used: 40095, of: 70154, missing: 30059 });
 
 const split = (
@@ -416,11 +418,11 @@ const unsplitVectors = [
   ...every.flatMap((form) => [
     unsplit(`a-hidden-value-keeps-its-partial-count-back-${form}`, form, {
       labels: days, values: [80, null, 100], absences: [null, { reason: 'hidden' }, null], coverage: [null, withheldCount(), null],
-    }, { covered: [null, null, null], whyNot: ['hidden'], nowhere: keptBack() }),
+    }, { saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], nowhere: keptBack() }),
     // A number that is given all the same is hidden too (RV-1).
     unsplit(`a-hidden-number-keeps-its-partial-count-back-${form}`, form, {
       labels: days, values: [80, 60, 100], absences: [null, { hidden: true }, null], coverage: [null, withheldCount(), null],
-    }, { covered: [null, null, null], whyNot: ['hidden'], nowhere: keptBack() }),
+    }, { saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], nowhere: keptBack() }),
     // Absent for another reason, a value keeps its count (RV-4).
     unsplit(`a-value-absent-for-another-reason-keeps-its-partial-count-${form}`, form, {
       labels: days, values: [80, null, 100], absences: [null, { reason: 'unknown' }, null],

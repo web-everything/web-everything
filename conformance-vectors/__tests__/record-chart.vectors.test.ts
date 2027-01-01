@@ -79,14 +79,70 @@ describe('split bars, columns and records that open of record chart on the model
       const step = v.steps[0] as unknown as { properties: unknown };
       for (const text of nowhere) {
         // The inputs give a number whole and without grouping; a chart may write it with, or in thousands.
+        // A partial count may be written as a share too, of what is there or of what is missing.
         const given = JSON.stringify(step.properties);
         const inShort = /^([\d.]+)(?:k| thousand)$/i.exec(text)?.[1];
+        const inShare = /^([\d.]+)(?: ?%| percent)$/.exec(text)?.[1];
+        const counts = [...given.matchAll(/"used":(\d+),"of":(\d+)/g)].map(([, used, of]) => (Number(used) / Number(of)) * 100);
         const stands = given.includes(text) || given.includes(text.replaceAll(',', ''))
+          || counts.flatMap((share) => [share, 100 - share]).some((share) => share.toFixed(inShare?.split('.')[1]?.length ?? 0) === inShare)
           || (given.match(/\d{4,}/g) ?? []).some((n) => (Number(n) / 1000).toFixed(inShort?.split('.')[1]?.length ?? 0) === inShort);
         expect(stands, `${short(v.id)} ${text}`).toBe(true);
         expect(JSON.stringify(others), `${short(v.id)} ${text}`).not.toContain(text);
       }
     }
+  });
+
+  it('a case that keeps a count back looks for it whole, in short and as a share', () => {
+    const written = (n: number, options: Intl.NumberFormatOptions) => new Intl.NumberFormat('en-US', options).format(n);
+    const due = ({ used, of, missing }: { used: number; of: number; missing: number }) => [
+      ...[used, of, missing].flatMap((n) => [String(n), written(n, {}), ...[0, 1].flatMap((maximumFractionDigits) => {
+        const inShort = written(n, { notation: 'compact', maximumFractionDigits });
+        return [inShort, inShort.replace('K', 'k'), written(n, { notation: 'compact', compactDisplay: 'long', maximumFractionDigits })];
+      })]),
+      ...[used / of, missing / of].flatMap((n) => [0, 1].flatMap((maximumFractionDigits) => {
+        const share = written(n, { style: 'percent', maximumFractionDigits });
+        return [share, share.replace('%', ' %'), share.replace('%', ' percent')];
+      })),
+    ];
+    const keeping = cases.filter((v) => (v.expect as { nowhere?: string[] }).nowhere?.includes('40095'));
+    expect(keeping.length).toBeGreaterThan(12);
+    for (const v of keeping) {
+      expect(new Set((v.expect as { nowhere: string[] }).nowhere), short(v.id)).toEqual(new Set(due({ used: 40095, of: 70154, missing: 30059 })));
+    }
+  });
+
+  it.each(['a plot of another height after a change', 'a plot of another height with margins that stay'] as const)(
+    'a line that is not drawn from zero fails also on %s', (kind) => {
+      const line = cases.find((v) => short(v.id) === 'a-line-is-drawn-from-zero')!;
+      // On a plot of a few dozen pixels one pixel, which the contract allows, is as much as such a fault makes.
+      for (const plot of [100, 400, 1600]) {
+        // Higher and lower than before.
+        for (const grown of [1.5, 3, 0.9, 0.5]) {
+          expect(broken(line, runVector(line, undefined, kind, { plot, grown })), `${plot} ${grown}`).toEqual([]);
+          for (const fault of ['starts the scale at the lowest value', 'scales each record to the full length',
+            'keeps its first drawing when a value is set later'] as const) {
+            expect(broken(line, runVector(line, fault, kind, { plot, grown })), `${fault} ${plot} ${grown}`).toContain('heightsBefore');
+          }
+        }
+      }
+    });
+
+  it('zero before a change is found by what is measured, never by what is expected', () => {
+    // With room that stays, room that changes with the height, and none at all: from 100 to 150 and from 150 to 100 pixels.
+    expect(limits.zeroBelow(30, 30, 120, 100, 150)).toBe(40);
+    expect(limits.zeroBelow(30, 45, 105, 100, 150)).toBe(40);
+    expect(limits.zeroBelow(0, 0, 150, 100, 150)).toBe(100);
+    expect(limits.zeroBelow(30, 30, 70, 150, 100)).toBe(90);
+    expect(limits.zeroBelow(45, 30, 70, 150, 100)).toBe(60);
+    // The room above is neither the same nor changed with the height.
+    expect(limits.zeroBelow(30, 10, 140, 100, 150)).toBeNull();
+    expect(limits.zeroBelow(10, 30, 90, 150, 100)).toBeNull();
+    // The point of the value zero stands as high as the highest one.
+    expect(limits.zeroBelow(6, 5.4, 5.4, 40, 36)).toBeNull();
+    // A first drawing in the upper half of its plot only: the points fit a zero in its middle, which no reading gives.
+    const shares = [4.545, 0, 2.273].map((below) => Math.round((1 - below / limits.zeroBelow(0, 0, 150, 100, 150)!) * 100) / 100);
+    expect(shares).toEqual([0.95, 1, 0.98]);
   });
 
   it('every host wording in thousands states the number it stands for (RC-11)', () => {
