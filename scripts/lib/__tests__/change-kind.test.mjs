@@ -365,6 +365,22 @@ describe('credentials a change adds', async () => {
     expect(introducedCredentials('https://${host}/docs contact name@example.test')).toEqual([]);
   });
 
+  it.each([
+    ['a path after a default, and a tag further down', ["const u = `https://${host ?? 'x'}/a`;", '/**', ' * @param u'].join('\n')],
+    ['a path after a default, and an address on the line', "`https://${host ?? 'x'}:${port || 1}/a` name@example.test"],
+    ['a quoted default before a path', "see http://${h || 'local'}:80/x and {b} @c"],
+    ['a slash inside the expression', "`https://${a.split('/')[0]}:80/x/${name}/` @scope"],
+    ['an expression that never ends', [['https://$', '{'].join(''), 'next: @x'].join('\n')],
+  ])('an address with no login is none: %s', (_, text) => {
+    expect(introducedCredentials(text)).toEqual([]);
+  });
+
+  it('reads a long text of dots once', () => {
+    const started = performance.now();
+    for (const text of ['a.'.repeat(4000) + '://', "ab://x:${'".repeat(2000)]) introducedCredentials(text);
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+
   it('reports oversized unknown logins conservatively and still counts repeated occurrences', () => {
     const user = `\${{ secrets.USER ${' '.repeat(9000)}`;
     const url = [`postgres://${user}`, `${word}@db.example/x`].join(':');

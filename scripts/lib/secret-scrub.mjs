@@ -366,52 +366,76 @@ const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) 
 // code holds hashes and `token = …` lines all over, and this check can stop a merge.
 const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
 
-// Parse the expressions we understand to preserve pure-password exemptions, including quoted
-// @ and colons in the user. Unknown expression syntax goes through the conservative scan below.
-const LOGIN_EXPRESSION = /\$\{(?:\{\s*[\w$.()[\]]+\s*\}|(?:[^{}"'`/@\\]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)*)\}/.source;
-const SOURCE_CREDENTIAL_URL = new RegExp(String.raw`\b[a-z][a-z0-9+.-]*:\/\/(?:${LOGIN_EXPRESSION}|[^\s/@:$]|\$(?!\{))+:((?:${LOGIN_EXPRESSION}|[^\s/@$]|\$(?!\{))+)@`, 'y');
-const SOURCE_PLACEHOLDER = /\$\{(?:\s*[\w$.()[\]]+\s*|\{\s*[\w$.()[\]]+\s*\})\}/y;
-// Parsing is only an exemption: overlong or unsupported logins fall back to a finding at @.
-// Bound speculative parsing, and never rescan a consumed login for nested URL starts.
-const LOGIN_PARSE_LIMIT = 8192;
+// How far one address is read: a login longer than this is none.
+const LOGIN_LIMIT = 16_384;
+/** Where the `${` at `from` closes, read with its quotes; -1 when it does not within `limit`. */
+function expressionEnd(text, from, limit) {
+  let depth = 0;
+  for (let i = from + 1; i < limit; i++) {
+    const char = text[i];
+    if (char === '{') depth++;
+    else if (char === '}') { if (--depth === 0) return i + 1; }
+    else if (char === '"' || char === "'" || char === '`') {
+      for (i++; i < limit && text[i] !== char; i++) {
+        if (text[i] === '\\') i++;
+        else if (text[i] === '\n' && char !== '`') return -1; // only a template goes on over the line
+      }
+    }
+  }
+  return -1;
+}
+/**
+ * The end of a login whose expression can't be read for certain (a lone quote, a regular expression, a comment, no
+ * closing brace): the first `@` of the line that follows a closing brace with no space or slash between, or that
+ * comes before any closing brace. -1 when there is none.
+ */
+function uncertainEnd(text, from, limit) {
+  let closed = false;
+  let apart = false; // a space or a slash since the last brace that closed
+  for (let i = from; i < limit; i++) {
+    const char = text[i];
+    if (char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029') break;
+    if (char === '}') { closed = true; apart = false; }
+    else if (char === '@') { if (!closed || !apart) return i + 1; }
+    else if (closed && !apart && /[\s/]/.test(char)) apart = true;
+  }
+  return -1;
+}
+/** PURE: every address in `text` with a login that has a password; `password` is null when it can't be told apart. */
 function sourceCredentialUrls(text) {
   const urls = [];
-  const schemes = /\b[a-z][a-z0-9+.-]*:\/\//g;
-  let scannedThrough = 0;
-  for (const scheme of text.matchAll(schemes)) {
-    const start = scheme.index;
-    if (start < scannedThrough) continue;
-    SOURCE_CREDENTIAL_URL.lastIndex = 0;
-    const parsed = SOURCE_CREDENTIAL_URL.exec(text.slice(start, start + LOGIN_PARSE_LIMIT));
-    if (parsed && passwordIsPlaceholder(parsed[1]) && !parsed[0].slice(scheme[0].length).includes('://')) {
-      urls.push({ start, value: parsed[0], password: parsed[1] });
-      scannedThrough = start + parsed[0].length;
-      continue;
+  let done = 0;
+  for (let mark = text.indexOf('://'); mark !== -1; mark = text.indexOf('://', mark + 3)) {
+    // The scheme is read back from its mark, so a long text of letters and dots is read once.
+    let start = -1;
+    for (let i = mark - 1; i >= done && /[a-z0-9+.-]/.test(text[i]); i--) {
+      if (/[a-z]/.test(text[i]) && !/\w/.test(text[i - 1] ?? '')) start = i;
     }
-    let unknown = false;
+    if (start === -1) continue;
+    const limit = Math.min(text.length, mark + 3 + LOGIN_LIMIT);
     let separator = -1;
-    for (let i = start + scheme[0].length; i < text.length; i++) {
+    let unsure = -1; // the first expression that holds a slash or has no end: it may have been read wrongly
+    let end = -1;
+    for (let i = mark + 3; i < limit; i++) {
       const char = text[i];
-      scannedThrough = i + 1;
-      if (char === '@') {
-        if (unknown || (separator !== -1 && i > separator + 1)) {
-          urls.push({ start, value: text.slice(start, i + 1),
-            password: unknown ? null : text.slice(separator + 1, i) });
-        }
-        break;
-      }
-      if (unknown) continue;
       if (char === '$' && text[i + 1] === '{') {
-        SOURCE_PLACEHOLDER.lastIndex = i;
-        const placeholder = SOURCE_PLACEHOLDER.exec(text);
-        if (placeholder) i += placeholder[0].length - 1;
-        else unknown = true;
-      } else if (/[\s/]/.test(char)) {
-        break;
-      } else if (char === ':' && separator === -1) {
-        separator = i;
-      }
+        const close = expressionEnd(text, i, limit);
+        if (unsure === -1 && (close === -1 || text.slice(i, close).includes('/'))) unsure = i;
+        if (close === -1) break;
+        i = close - 1;
+      } else if (char === '@') { end = i; break; }
+      else if (/[\s/]/.test(char)) break;
+      else if (char === ':' && separator === -1) separator = i;
     }
+    if (end !== -1) {
+      if (separator !== -1 && end > separator + 1) urls.push({ start, value: text.slice(start, end + 1), password: text.slice(separator + 1, end) });
+    } else if (unsure !== -1) {
+      end = uncertainEnd(text, unsure, limit) - 1;
+      if (end < 0 || !text.slice(mark + 3, end).includes(':')) continue;
+      urls.push({ start, value: text.slice(start, end + 1), password: null });
+    }
+    done = Math.max(done, end + 1);
+    if (done > mark + 3) mark = done - 3;
   }
   return urls;
 }
