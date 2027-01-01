@@ -53,6 +53,22 @@ beforeEach(() => {
 });
 afterEach(() => { rmSync(base, { recursive: true, force: true }); });
 
+describe('remove with a linked git folder', () => {
+  it.each([false, true])('remove --discard=%s leaves the linked repository unchanged', (discard) => {
+    const head = git(['rev-parse', 'HEAD'], one);
+    writeFileSync(join(one, 'file.txt'), 'only in the linked repository\n');
+    const index = readFileSync(join(one, '.git', 'index'));
+    rmSync(join(two, '.git'), { recursive: true });
+    symlinkSync(join(one, '.git'), join(two, '.git'));
+    const r = run(['remove', '--lane=2', ...(discard ? ['--discard'] : [])]);
+    expect(existsSync(two), r.text).toBe(!discard);
+    if (!discard) expect(r.text).toContain('unsaved or unpushed work in it cannot be checked');
+    expect(readFileSync(join(one, 'file.txt'), 'utf8')).toBe('only in the linked repository\n');
+    expect(readFileSync(join(one, '.git', 'index'))).toEqual(index);
+    expect(git(['rev-parse', 'HEAD'], one)).toBe(head);
+  });
+});
+
 describe('a lane whose settings name another work tree', () => {
   it.each([
     ['refresh', ['refresh', '--lane=2']],

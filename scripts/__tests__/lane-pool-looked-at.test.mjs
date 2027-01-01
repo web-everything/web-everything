@@ -71,6 +71,15 @@ describe('reclaim --override', () => {
 });
 
 describe('refresh', () => {
+  it('leaves a lane whose content cannot be compared', () => {
+    git(['update-index', '--assume-unchanged', 'file.txt'], lane(1));
+    writeFileSync(join(lane(1), 'file.txt'), 'hidden edit\n');
+    advanceOrigin();
+    const r = runPool(['refresh'], failingGit('ls-files -v -z'));
+    expect(r.err).toContain('lane-1: SKIPPED');
+    expect(file(1)).toBe('hidden edit\n');
+  });
+
   it('leaves a lane with an edit in a file marked to be skipped', () => {
     git(['update-index', '--assume-unchanged', 'file.txt'], lane(1));
     writeFileSync(join(lane(1), 'file.txt'), 'hidden edit\n');
@@ -92,6 +101,13 @@ describe('refresh', () => {
 });
 
 describe('trim', () => {
+  it('the clean-up refuses the lane when its first read of the settings fails', () => {
+    const r = runPool(['trim', '--max=0'], failingGit('config --show-scope --list --includes -z'));
+    expect(r.code, r.err).toBe(0);
+    expect(existsSync(lane(1))).toBe(true);
+    expect(file(1)).toBe('initial\n');
+  });
+
   it('keeps a lane with a repository made in the folder of a registered worktree', () => {
     for (const n of [1, 2]) {
       writeFileSync(join(lane(n), '.git', 'info', 'exclude'), 'side/\n', { flag: 'a' });

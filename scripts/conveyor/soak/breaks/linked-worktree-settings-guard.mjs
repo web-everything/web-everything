@@ -41,6 +41,7 @@ export default {
         for (const entry of ['laneRemovalEligibility', 'newWorkIn']) {
           const configReads = [], contentReads = [];
           const context = {
+            cmd: 'trim',
             existsSync: () => true,
             hidingLaneSettings,
             releaseEvidenceGit: (args, dir) => {
@@ -89,7 +90,41 @@ export default {
         }
       }
     }
-    return { violations, cases: cases.length * 4 };
+    // A plain tracking ref has no second local ref to rescue it when origin rewrites its branch.
+    const old = 'old-commit', now = 'unknown-remote-tip';
+    const live = new Set([now]);
+    live.byName = new Map([['refs/heads/side', now]]);
+    const trackingGuard = runInNewContext(`(${functionSource('holdsOtherWork')})`, {
+      laneDir: () => 'fixture/lane', acquireBlockingWork: () => ({ commits: '' }),
+      releaseEvidenceGit: (args, _dir, options) => {
+        if (args[0] === 'for-each-ref') return `refs/remotes/origin/side ${old} commit  `;
+        if (args[0] === 'worktree') return '';
+        if (args[0] === 'rev-list') return options.input.split('\n').includes(old) ? old : '';
+        throw Error(`unexpected probe: ${args[0]}`);
+      },
+      parseWorktreeList: () => [{}], submoduleRepository: () => null, goneWorktreesHolding: () => [],
+      findRepositories: () => [], realpathSync: p => p, leadsToOwnRecord: () => true,
+      notInStore: (_dir, entries) => entries, resolveSalvageRoot: () => 'fixture/saves', basename: () => 'pool',
+      commitsPresent: () => [], TRACKING: 'refs/remotes/origin/', OTHER_WORK: 'unsaved tracking commit',
+    });
+    if (!trackingGuard({ branch: 'main' }, 3, () => live)) violations.push('unknown rewritten tip excused a tracking-only commit');
+
+    // Missing optional proof must never turn an ordinary removal into discard.
+    for (const discard of [false, true]) {
+      let moved = false, checks = 0;
+      const removal = runInNewContext(`(${functionSource('moveUnborrowedToTrash')})`, {
+        whyBorrowed: () => () => null, trimTestBarrier: () => {}, laneDir: () => 'fixture/lane',
+        heldRepositoryReason: () => null,
+        newWorkIn: () => { checks++; return { kind: 'work', reason: 'only here' }; },
+        stillHeld: () => true, moveClaimedLaneToTrash: () => { moved = true; return { trashDir: 'fixture/trash' }; },
+        dropOwnClaim: () => {},
+      });
+      const result = removal({}, [{ lane: 3, lease: { session: 'owner' } }], undefined, { discard });
+      if (moved !== discard || result.kept.has(3) === discard || checks !== (discard ? 0 : 1)) {
+        violations.push(`removal discard=${discard}: missing preservation check or opt-out`);
+      }
+    }
+    return { violations, cases: cases.length * 4 + 3 };
   },
   judge(report) { return report.violations; },
 };

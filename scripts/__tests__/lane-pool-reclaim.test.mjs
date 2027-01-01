@@ -427,13 +427,15 @@ describe('reclaim --salvage and the lane’s own settings', () => {
   });
 
   it.each([
-    ['has moved on since the lane fetched it', () => {
+    ['has moved on with its new tip available locally', () => {
       const other = join(base, 'elsewhere');
       git(['clone', '--quiet', '--branch', 'side', originDir, other], base);
       writeFileSync(join(other, 'more.txt'), 'more\n');
       git(['add', 'more.txt'], other);
       git([...own, 'commit', '--quiet', '-m', 'more'], other);
       git(['push', '--quiet', 'origin', 'side'], other);
+      // Supply ancestry evidence without moving the lane's old tracking ref.
+      git(['fetch', '--quiet', 'origin', git(['rev-parse', 'HEAD'], other)], lanePath(3));
     }],
     ['is where the lane last saw it', () => {}],
   ])('trim still removes a lane whose tracking ref names a branch that %s', (_name, later) => {
@@ -442,6 +444,65 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     later();
     expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
     expect(existsSync(dir)).toBe(false);
+  });
+
+  it('trim keeps a forward tracking ref until the new remote tip can be compared', () => {
+    const dir = lanePath(3);
+    onlyHere(dir, () => git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], dir));
+    const other = join(base, 'elsewhere');
+    git(['clone', '--quiet', '--branch', 'side', originDir, other], base);
+    git([...own, 'commit', '--quiet', '--allow-empty', '-m', 'forward'], other);
+    git(['push', '--quiet', 'origin', 'side'], other);
+    const r = runPool(['trim', '--max=2', ...poolArgs()]);
+    expect(r.code, r.err).toBe(0);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it.each([['side', 'unknown'], ['side', 'present'], ['main', 'unknown'], ['main', 'present']])(
+    'trim keeps a tracking ref after origin rewrites %s to a %s commit', (branch, tip) => {
+    const dir = lanePath(3);
+    const start = git(['rev-parse', 'HEAD'], dir);
+    onlyHere(dir, () => git(['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], dir));
+    const saved = git(['rev-parse', `refs/remotes/origin/${branch}`], dir);
+    const other = join(base, 'elsewhere');
+    git(['clone', '--quiet', '--branch', 'main', originDir, other], base);
+    git(['reset', '--quiet', '--hard', start], other);
+    writeFileSync(join(other, 'more.txt'), 'replacement\n');
+    git(['add', 'more.txt'], other);
+    git([...own, 'commit', '--quiet', '-m', 'instead'], other);
+    const replacement = git(['rev-parse', 'HEAD'], other);
+    git(['push', '--quiet', 'origin', 'HEAD:refs/heads/instead'], other);
+    git(['update-ref', `refs/heads/${branch}`, replacement], originDir);
+    git(['update-ref', '-d', 'refs/heads/instead'], originDir);
+    if (tip === 'present') git(['fetch', '--quiet', 'origin', branch], dir);
+    git(['update-ref', `refs/remotes/origin/${branch}`, saved], dir);
+    expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
+    expect(existsSync(dir)).toBe(true);
+    expect(git(['show', `${saved}:here.txt`], dir)).toBe('only here');
+  });
+
+  it.each([
+    ['remove', ['remove', '--lane=3']],
+    ['remove --all', ['remove', '--all']],
+    ['trim', ['trim', '--max=2']],
+  ])('%s keeps each kind of work held only in this lane', (_name, args) => {
+    const dir = lanePath(3);
+    const variants = [
+      () => writeFileSync(join(dir, 'file.txt'), 'edited only here\n'),
+      () => {
+        git(['checkout', '--', 'file.txt'], dir);
+        writeFileSync(join(dir, 'here.txt'), 'unpushed content\n');
+        git(['add', 'here.txt'], dir);
+        git([...own, 'commit', '--quiet', '-m', 'only here'], dir);
+      },
+      () => { git(['reset', '--quiet', '--hard', 'origin/main'], dir); git([...own, 'tag', '-a', 'noted', '-m', 'only here'], dir); },
+      () => { git(['tag', '-d', 'noted'], dir); onSide(dir, 'refs/remotes/origin/gone'); },
+    ];
+    for (const setUp of variants) {
+      setUp();
+      runPool([...args, ...poolArgs()]);
+      expect(existsSync(dir)).toBe(true);
+    }
   });
 
   it('trim leaves a lane whose own symbolic ref names a tracking ref that origin has rewritten since', () => {
@@ -1087,7 +1148,8 @@ describe('trim and an earlier save', () => {
     const when = new Date(2001, 0, 1);
     utimesSync(bundle, when, when);
     const refs = [{ ref: REF, sha: git(['rev-parse', REF], dir) }];
-    const look = () => notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3 });
+    const look = () => notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3,
+      liveShas: () => git(['for-each-ref', '--format=%(objectname)', 'refs/heads'], originDir).split('\n') });
     expect(look()).toEqual([]);
     const bytes = readFileSync(bundle);
     bytes[bytes.length - 1] ^= 0xff;
@@ -1159,7 +1221,8 @@ describe('trim and an earlier save', () => {
   it('a bundle that restored before counts no longer in the same run once origin lost what it builds on', () => {
     const { dir } = saved(whole);
     const refs = [{ ref: REF, sha: git(['rev-parse', REF], dir) }];
-    const rest = () => notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3 });
+    const rest = () => notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3,
+      liveShas: () => git(['for-each-ref', '--format=%(objectname)', 'refs/heads'], originDir).split('\n') });
     expect(rest()).toEqual([]);
     expect(rest()).toEqual([]);
     rewriteOrigin(dir);

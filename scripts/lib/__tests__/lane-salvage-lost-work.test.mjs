@@ -90,7 +90,9 @@ const sweep = () => sweepPoolLeftovers({ poolDir: pool, pool: 'p', salvageRoot, 
 describe('what a save of a whole clone takes from, and leaves to, earlier saves', () => {
   const HOUR_MS = 60 * 60 * 1000;
   const whole = (after, more = {}) => salvageLane({
-    dir: lane, lane: 5, pool: 'p', branchRef: 'origin/main', salvageRoot, includeLocalBranches: true, now: new Date(NOW.getTime() + after), ...more,
+    dir: lane, lane: 5, pool: 'p', branchRef: 'origin/main', salvageRoot, includeLocalBranches: true,
+    liveShas: () => git(origin, 'for-each-ref', '--format=%(objectname)', 'refs/heads').split('\n'),
+    now: new Date(NOW.getTime() + after), ...more,
   });
   /** One save, after which only the save's own ref in the clone still names the unpushed commit. */
   const savedOnce = () => {
@@ -181,13 +183,25 @@ describe('when an earlier save is not relied on', () => {
   const saveRefs = () => git(lane, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/salvage').split('\n').filter(Boolean)
     .map((line) => { const [sha, ref] = line.split(' '); return { sha, ref, type: 'commit' }; });
   /** The refs a new save would still have to carry, `after` ms from the first one. */
-  const stillWanted = (after = HOUR_MS) => notInStore(lane, saveRefs(), { salvageRoot, pool: 'p', lane: 5, now: new Date(NOW.getTime() + after) });
+  const stillWanted = (after = HOUR_MS) => notInStore(lane, saveRefs(), {
+    salvageRoot, pool: 'p', lane: 5, now: new Date(NOW.getTime() + after),
+    liveShas: () => git(origin, 'for-each-ref', '--format=%(objectname)', 'refs/heads').split('\n'),
+  });
   const editRows = (edit) => writeFileSync(indexPath(), rows().map((row) => `${JSON.stringify(edit(row))}\n`).join(''));
   const unsummed = ({ bundleSha256: _sum, ...row }) => row;
 
   it('relies on it within a day of its date', () => {
     savedOnce();
     expect(stillWanted()).toEqual([]);
+  });
+
+  it('keeps a save whose prerequisite is only on a stale integration tracking ref', () => {
+    savedOnce();
+    const stale = git(lane, 'rev-parse', 'origin/main');
+    const replacement = git(lane, 'commit-tree', 'origin/main^{tree}', '-m', 'rewritten');
+    git(lane, 'push', '-q', '--force', 'origin', `${replacement}:refs/heads/main`);
+    git(lane, 'update-ref', 'refs/remotes/origin/main', stale);
+    expect(stillWanted()).toEqual(saveRefs());
   });
 
   it.each([['before its date', -2 * 24 * HOUR_MS], ['more than a day after it', 25 * HOUR_MS]])('does not when the time now is %s', (_name, after) => {
@@ -638,18 +652,93 @@ describe('what a repository\'s own files may do to a save', () => {
   });
 });
 
+it('the sweep preserves a commit held only by a remote-tracking ref', () => {
+  const dir = join(pool, 'stray');
+  clone(dir);
+  writeFileSync(join(dir, 'a.txt'), 'tracking only\n');
+  git(dir, 'commit', '-qam', 'tracking only');
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'update-ref', 'refs/remotes/origin/gone', sha);
+  git(dir, 'reset', '-q', '--hard', 'origin/main');
+  fault.exec = (real, file, args, opts) => file === 'lsof' ? '' : real(file, args, opts);
+  expect(sweep().actions[0]).toMatchObject({ done: true });
+  expect(existsSync(dir)).toBe(false);
+  const [record] = rows();
+  const restored = join(root, 'restored');
+  clone(restored);
+  git(restored, 'bundle', 'unbundle', record.bundle);
+  expect(git(restored, 'show', `${sha}:a.txt`)).toBe('tracking only');
+});
+
 describe('a copied nested repository with a linked store', () => {
-  it.each(['objects', join('objects', 'pack')])(
+  it.each(['absolute inside', 'relative inside', 'relative sibling', 'relative via absolute'])(
+    'refuses an object link whose copied topology is unproven (%s)', (shape) => {
+      const nested = join(lane, 'nested');
+      execFileSync('git', ['init', '-q', '-b', 'main', nested]);
+      writeFileSync(join(nested, 'n.txt'), 'nested only\n');
+      git(nested, 'add', '.');
+      git(nested, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'nested');
+      const sha = git(nested, 'rev-parse', 'HEAD');
+      const object = join(nested, '.git', 'objects', sha.slice(0, 2), sha.slice(2));
+      const held = shape === 'relative sibling' ? join(lane, 'sibling', 'held') : join(nested, '.git', 'held');
+      mkdirSync(dirname(held), { recursive: true });
+      renameSync(object, held);
+      if (shape === 'relative via absolute') {
+        symlinkSync(held, join(nested, '.git', 'held-link'));
+        symlinkSync('../../held-link', object);
+      } else {
+        symlinkSync(shape === 'absolute inside' ? held : shape === 'relative inside' ? '../../held' : '../../../../sibling/held', object);
+      }
+      expect(save).toThrow(/"nested"/);
+      expect(rows()).toEqual([]);
+    });
+
+  it('copies an ordinary nested repository independently of the source', () => {
+    const nested = join(lane, 'nested');
+    execFileSync('git', ['init', '-q', '-b', 'main', nested]);
+    writeFileSync(join(nested, 'n.txt'), 'nested only\n');
+    git(nested, 'add', '.');
+    git(nested, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'nested');
+    const sha = git(nested, 'rev-parse', 'HEAD');
+    const record = save();
+    rmSync(lane, { recursive: true });
+    expect(git(record.nestedRepos[0].dest, 'show', `${sha}:n.txt`)).toBe('nested only');
+  });
+
+  it('refuses a linked nested worktree whose common store has a loose-object link', () => {
+    const parent = join(lane, '.git', 'parent');
+    execFileSync('git', ['init', '-q', '-b', 'main', parent]);
+    writeFileSync(join(parent, 'n.txt'), 'common store only\n');
+    git(parent, 'add', '.');
+    git(parent, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'nested');
+    git(parent, 'worktree', 'add', '-q', '--detach', join(lane, 'nested'));
+    const sha = git(parent, 'rev-parse', 'HEAD');
+    const object = join(parent, '.git', 'objects', sha.slice(0, 2), sha.slice(2));
+    const held = join(lane, '.git', 'uncopied');
+    renameSync(object, held);
+    symlinkSync(held, object);
+    expect(save).toThrow(/nested/);
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(['objects', join('objects', 'pack'), 'loose object', 'loose folder', 'pack file'])(
     'refuses a copied nested repository whose objects are linked to a place outside the copy (%s)', (part) => {
       const nested = join(lane, 'nested');
       execFileSync('git', ['init', '-q', '-b', 'main', nested]);
       writeFileSync(join(nested, 'n.txt'), 'nested only\n');
       git(nested, 'add', '.');
       git(nested, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'nested');
-      git(nested, 'repack', '-adq');
+      let linkedPart = part;
+      if (part.startsWith('loose')) {
+        const sha = git(nested, 'rev-parse', 'HEAD');
+        linkedPart = join('objects', sha.slice(0, 2), ...(part === 'loose object' ? [sha.slice(2)] : []));
+      } else {
+        git(nested, 'repack', '-adq');
+        if (part === 'pack file') linkedPart = join('objects', 'pack', readdirSync(join(nested, '.git', 'objects', 'pack')).find((name) => name.endsWith('.pack')));
+      }
       const held = join(lane, '.git', 'held');
-      renameSync(join(nested, '.git', part), held);
-      symlinkSync(held, join(nested, '.git', part));
+      renameSync(join(nested, '.git', linkedPart), held);
+      symlinkSync(held, join(nested, '.git', linkedPart));
       expect(save).toThrow(/"nested"/);
       expect(rows()).toEqual([]);
     });

@@ -522,26 +522,31 @@ function dataInCopies(folder, copied) {
   }
   const objects = join(target, 'objects');
   if (existsSync(join(objects, 'info', 'alternates'))) return false;
-  if (storeLinkedOut(objects, copied)) return false;
+  if (storeLinkedOut(objects)) return false;
   return copied.some((base) => isIn(target, base));
 }
 
-/** A link is copied as a link. Is the object store `objects`, or a part of it (its pack folder included), a link to a
- *  place outside every copy? A store that cannot be read throws. */
-function storeLinkedOut(objects, copied) {
-  const outside = (path) => Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
-    && !(existsSync(path) && copied.some((base) => isIn(realpathSync(path), base)));
+/** A link is copied verbatim, including intermediate links outside objects/. Until the entire copied link
+ *  topology is verified, any object-store link is unproven. Check fanout leaves and pack/info children too. */
+function storeLinkedOut(objects) {
+  const outside = (path) => Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
   if (outside(objects)) return true;
   if (!existsSync(objects)) return false;
-  const entries = (folder) => (existsSync(folder) ? readdirSync(folder).map((name) => join(folder, name)) : []);
-  return [...entries(objects), ...entries(join(objects, 'pack'))].some(outside);
+  for (const entry of readdirSync(objects, { withFileTypes: true })) {
+    const path = join(objects, entry.name);
+    if (outside(path)) return true;
+    if (entry.isDirectory()) {
+      for (const name of readdirSync(path)) if (outside(join(path, name))) return true;
+    }
+  }
+  return false;
 }
 
 /** `storeLinkedOut` for the repository in `folder`. */
-function objectsLinkedOut(folder, copied) {
+function objectsLinkedOut(folder) {
   const dotGit = join(folder, '.git');
   const st = lstatSync(dotGit, { throwIfNoEntry: false });
-  return storeLinkedOut(join(!st ? folder : st.isDirectory() ? dotGit : nestedGitdir(folder).dir, 'objects'), copied);
+  return storeLinkedOut(join(!st ? folder : st.isDirectory() ? dotGit : nestedGitdir(folder).dir, 'objects'));
 }
 
 /** The first submodule repository folder that holds anything in the git folder the clone owns (`modules`, and that of
@@ -641,7 +646,7 @@ function refuseUncarriedRepositories(dir, { saved, nested, litter, branchRef, on
   for (const folder of found) {
     if (done.has(folder)) continue;
     if (whole.has(folder)) { // writeSave copies a nested repository with its git data, or throws
-      if (objectsLinkedOut(folder, copied)) throw refuse(folder);
+      if (objectsLinkedOut(folder)) throw refuse(folder);
       continue;
     }
     if (copied.some((base) => isIn(folder, base)) && dataInCopies(folder, copied)) continue;
@@ -1113,6 +1118,8 @@ export function nestedGitMeta(repoDir, { within = repoDir } = {}) {
   const g = nestedGitdir(repoDir);
   const guardAlternates = (d) => {
     if (existsSync(join(d, 'objects', 'info', 'alternates'))) throw new Error(`nested repo ${repoDir}: ${d} borrows objects via objects/info/alternates — not salvaging`);
+    // External gitdirs and common dirs are each relocated independently of the nested work tree.
+    if (storeLinkedOut(join(d, 'objects'))) throw new Error(`nested repo ${repoDir}: linked object store cannot survive relocation — not salvaging`);
   };
   guardAlternates(g.dir);
   let commondir = null;
@@ -1406,8 +1413,8 @@ function bundleHeader(bundle) {
 
 /** Throws unless each commit that a bundle builds on is on origin: one that only the clone has goes away with it. */
 function refusePrerequisitesOffOrigin(dir, bundle, prerequisites, left, { branchRef, liveShas }) {
-  // Only the integration branch and what origin lists now count; a tracking ref can outlive its branch.
-  const origin = [originRef(branchRef), ...commitsPresent(dir, [...liveShas()], { timeout: left() })].map((rev) => `^${rev}\n`).join('');
+  // Even the integration tracking ref can outlive a rewrite. Only live origin tips prove prerequisites.
+  const origin = commitsPresent(dir, [...liveShas()], { timeout: left() }).map((rev) => `^${rev}\n`).join('');
   if (prerequisites.length && execFileSync('git', ['rev-list', '--max-count=1', '--stdin'],
     { ...readIn(dir, { timeout: left(), input: `${prerequisites.join('\n')}\n${origin}` }), maxBuffer: READ_MAX }).trim()) {
     throw new Error(`${bundle} needs a commit that is not on origin`);
@@ -1609,7 +1616,7 @@ function tagObjects(dir, refs, limit) {
   return found;
 }
 
-function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false, tagTextLimit = TAG_TEXT_LIMIT }, found) {
+function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false, tagTextLimit = TAG_TEXT_LIMIT, liveShas = () => [] }, found) {
   refuseUnsavable(dir);
   const worktrees = listLitterWorktrees(dir);
   for (const w of worktrees) if (existsSync(w.path)) refuseUnsavable(w.path);
@@ -1649,7 +1656,8 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
     if (trouble) throw kept(dir, `its refs cannot be read cleanly (${trouble}),`);
   }
   const onOrigin = onOriginLines(dir, branchRef, includeLocalBranches);
-  const refs = includeLocalBranches ? notInStore(dir, namedRefs(dir), { salvageRoot, pool, lane, branchRef, now }) : [];
+  // Reusing an incremental save requires caller-supplied live origin evidence. Without it, carry the refs again.
+  const refs = includeLocalBranches ? notInStore(dir, namedRefs(dir), { salvageRoot, pool, lane, branchRef, now, liveShas }) : [];
   for (const { sha, ref, type, peeledType } of refs) {
     if (type !== 'commit' && peeledType !== 'commit') continue; // refuseUnaccounted's case
     // No catch: the clone is deleted after this save, so a failed query must never read as "nothing unique".

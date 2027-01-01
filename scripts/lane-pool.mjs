@@ -46,7 +46,7 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  *   node scripts/lane-pool.mjs adopt   --lane=N [--force] [--json]   # #2997 r2 the dispatcher → worker OCCUPANCY hand-off: declare the CALLING session the agent working in lane-N (stamps `workerSession`), which is what arms guard-lane.mjs's Edit/Write refusal against every OTHER session. `ownerSession` cannot do this job — it records whoever RAN `acquire`, which for a dispatched lane is the dispatcher, not the worker. Idempotent; a lane already declared-occupied by a different LIVE session needs --force (a deliberate takeover, which names who is displaced).
  *   node scripts/lane-pool.mjs renew   --lane=N --session=<holder> [--ttl-minutes=M] [--exact-ttl] [--json] # extend the current holder's lease, even if expired; marker only, no reset or acquire. TTL overrides cap at 1440 and floor at 240 unless --exact-ttl.
  *   node scripts/lane-pool.mjs release (--lane=N | --all | --all-pools (--session=<slug> | --item=<num>)) [--session=<slug>] [--pool=<name>] [--force] [--release-reserved] [--discard]   # #2275 hand a leased lane back to the pool (own lease, or --force); refuses unpushed commits or tracked changes unless --discard explicitly accepts their loss; #2350 --release-reserved is the deliberate un-reserve for a PERMANENT reserved lane (--force alone never drops one); #2667 --all-pools --session sweeps EVERY pool under POOL_ROOT and releases that session's leases (cross-locus couple cleanup in one call), and --pool=<name> selects a pool by dir-name (no checkout path needed); #2748 --all-pools --item=<num> is the by-ITEM sweep the drain's release-on-land uses (matches every lease whose session encodes that item number — needs no exact slug); #2997 a CONTESTED lease (another live lease — in ANY pool under POOL_ROOT, per r2 — shares its ownerSession, i.e. a sibling agent of yours holds a lane) is never released on the ownerSession match alone — pass `--session=<the holder slug acquire printed>` or `--force`. A STALE lease is never contested (r2): a dead holder has nothing to prove, so an expired lease releases without --force exactly as on main.
- *   node scripts/lane-pool.mjs remove  (--lane=N | --all) [--dry-run] # tear down lane(s); #2350 REFUSES a reserved lane (even --all/--force) — deliberate teardown is `remove --lane=N --release-reserved`; keeps a lane another copy still borrows from (exit 1), and one whose .git is not wholly its own unless --discard
+ *   node scripts/lane-pool.mjs remove  (--lane=N | --all) [--dry-run] [--discard] # tear down lane(s) only when their work is preserved; --discard explicitly gives up the lane's own work; #2350 REFUSES a reserved lane (even --all/--force) — deliberate teardown is `remove --lane=N --release-reserved`; keeps a lane another copy still borrows from (exit 1), and one whose .git is not wholly its own unless --discard
  *   node scripts/lane-pool.mjs salvage-unpushed [--dry-run]  # park free lanes’ branch/HEAD/stash tips on origin, verify all SHAs, then reset; never touches live leases
  *   node scripts/lane-pool.mjs trim    [--max=N] [--dry-run] [--json]  # #4025 shrink the pool toward a cap (default per-repo, `LANE_POOL_TRIM_MAX` overridable): deletes HIGHEST-numbered lane dirs first among those with no live (or provably dead) lease, never reserved, nothing uncommitted beyond the scratch allowlist, and every ahead commit provably pushed — a lane with real unpushed/uncommitted work is reported, never removed. Crash-safe (rename to `.trash-<n>` then delete). Wired into `scripts/conveyor/lane-pool-health-watch.mjs`'s periodic pass.
  *   node scripts/lane-pool.mjs map     --lane=N --item=NNN[,NNN…]   # register item(s) → lane page-port (#2139 proxy)
@@ -5548,9 +5548,10 @@ function cmdRemove(repo) {
     if (!dryRun) process.exitCode = 1;
   };
   const why = whyBorrowed(repo, present);
+  const remoteShasBox = { value: null };
   const free = present.filter((n) => {
     if (unreadableLeases.has(n)) { keep(n, unreadableLeases.get(n)); return false; }
-    // Asked first, so that no git call runs in such a lane to find out what it holds.
+    // Without --discard, refuse a foreign git folder before asking git what the lane holds.
     if (!flags.discard && foreignGitDir(laneDir(repo, n))) {
       keep(n, `${FOREIGN_GIT_DIR}, so unsaved or unpushed work in it cannot be checked; --discard deletes it anyway`);
       return false;
@@ -5562,6 +5563,13 @@ function cmdRemove(repo) {
       try { laneEnvWithoutOwnFilters(laneDir(repo, n), LANE_GIT_ENV); } catch { nested = 'its work tree is another folder, or its settings cannot be read'; }
     }
     if (nested) { keep(n, nested); return false; }
+    if (!flags.discard) {
+      const work = newWorkIn(repo, n, remoteShasBox);
+      if (work || remoteShasBox.failed) {
+        keep(n, work?.reason ?? ORIGIN_UNASKED);
+        return false;
+      }
+    }
     const borrowed = why(n);
     if (borrowed) keep(n, borrowed.reason);
     return !borrowed;
@@ -5575,7 +5583,7 @@ function cmdRemove(repo) {
   const { trashed, kept } = moveUnborrowedToTrash(repo, free.map((lane) => {
     const lease = leases.get(lane);
     return isLeaseStale(lease, Date.now(), ttlMsFromFlags()) ? { lane, expired: lease } : { lane, lease };
-  }));
+  }), remoteShasBox, { discard: !!flags.discard });
   for (const [n, { reason }] of kept) keep(n, reason);
   // A torn-down lane must stop receiving proxied page requests (#2139); a kept lane still serves.
   unmapLanes(repo, removable.filter((n) => trashed.has(n) || !present.includes(n)));
@@ -5648,13 +5656,17 @@ export function heldRepositoryReason(dir, lease) {
  *  come off again from every lane that stays, also when something throws.
  *  @param {Array<{lane: number, expired?: object|null, lease?: object|null}>} picks
  *  @returns {{trashed: Map<number, string>, kept: Map<number, {kind: string, reason: string}>, failed: string|null}} */
-function moveUnborrowedToTrash(repo, picks, remoteShasBox = null) {
+function moveUnborrowedToTrash(repo, picks, remoteShasBox = { value: null }, { discard = false } = {}) {
+  // Omitting proof is safe by default. Only remove's explicit --discard opts out.
+  if (!discard && !remoteShasBox) throw new Error('removal requires preservation evidence');
+  // Selection may already have asked origin. The checks under our claims need their own fresh answer.
+  if (!discard) remoteShasBox.value = null;
   const trashed = new Map();
   const kept = new Map();
   const held = [];
   try {
     for (const { lane, expired = null, lease = null } of picks) {
-      const claim = lease ? { lease } : claimLaneForRemoval(repo, lane, expired, remoteShasBox);
+      const claim = lease ? { lease } : claimLaneForRemoval(repo, lane, expired, discard ? null : remoteShasBox);
       if (claim.keep) kept.set(lane, claim.keep);
       else { held.push({ lane, ...claim }); trimTestBarrier('claimed'); }
     }
@@ -5664,9 +5676,9 @@ function moveUnborrowedToTrash(repo, picks, remoteShasBox = null) {
       const { lane } = hold;
       const pick = picks.find((p) => p.lane === lane);
       const holds = heldRepositoryReason(laneDir(repo, lane), pick.lease ?? pick.expired);
-      const stays = why(lane) || (holds && { kind: 'work', reason: holds }) || (remoteShasBox && newWorkIn(repo, lane, remoteShasBox))
+      const stays = why(lane) || (holds && { kind: 'work', reason: holds }) || (!discard && newWorkIn(repo, lane, remoteShasBox))
         // Also after a later lane's question: once origin could not be asked, the run removes nothing more.
-        || (remoteShasBox?.failed ? { kind: 'unknown', reason: ORIGIN_UNASKED } : null)
+        || (!discard && remoteShasBox.failed ? { kind: 'unknown', reason: ORIGIN_UNASKED } : null)
         || (stillHeld(laneDir(repo, lane), hold) ? null : TRIM_REACQUIRED);
       const moved = stays ? { keep: stays } : moveClaimedLaneToTrash(repo, lane, hold);
       if (moved.keep) kept.set(lane, moved.keep);
@@ -5997,8 +6009,10 @@ function newWorkIn(repo, n, remoteShasBox) {
     return remoteShasBox.value;
   };
   const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas);
-  return laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas)
-    ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
+  const work = laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas);
+  if (remoteShasBox.failed) return { kind: 'unknown', reason: ORIGIN_UNASKED };
+  return work
+    ? { kind: 'work', reason: `work appeared after ${cmd} evaluated it (uncommitted or unpushed), kept` } : null;
 }
 
 const OTHER_WORK = 'a stash, another branch or another ref holds commits that are not on origin';
@@ -6022,8 +6036,6 @@ function stoppedOperation(dir) {
 const WORKTREE_WORK = 'a linked worktree holds changes of its own';
 
 const TAG_TEXT = 'an annotated tag is not on origin';
-
-const TRACKING = 'refs/remotes/origin/';
 
 /** Is `folder` a worktree of the lane at `root` as it was registered: its `.git` a file that leads to a record of the
  *  lane, and that record back to it? Anything else there is a repository of its own. */
@@ -6104,19 +6116,15 @@ function holdsOtherWork(repo, n, getRemoteShas) {
     if (annotated.some((entry) => !listed.has(entry.sha))) return TAG_TEXT;
   }
   const heads = linked.map((tree) => tree.head).filter(Boolean);
-  // Proof is the integration branch and what origin lists now; a tracking ref can outlive its branch.
+  // Only what origin lists now is proof: even the integration tracking ref can outlive a rewrite.
   const leftOver = (entries, remoteShas) => entries.length + heads.length > 0 && releaseEvidenceGit(['rev-list', '--max-count=1', '--stdin'], dir, {
     stdio: ['pipe', 'pipe', 'pipe'],
-    input: [...entries.map((entry) => entry.sha), ...heads, ...[`refs/remotes/origin/${repo.branch}`, ...commitsPresent(dir, [...remoteShas])].map((sha) => `^${sha}`)].map((line) => `${line}\n`).join(''),
+    input: [...entries.map((entry) => entry.sha), ...heads, ...commitsPresent(dir, [...remoteShas]).map((sha) => `^${sha}`)].map((line) => `${line}\n`).join(''),
   }) !== '';
   if (!leftOver(unsaved, [])) return null;
   const live = getRemoteShas();
-  // A branch origin still has, moved on past what this lane has fetched, is not the lane's own work.
-  const movedOn = (ref) => {
-    const now = ref.startsWith(TRACKING) && live.byName?.get(`refs/heads/${ref.slice(TRACKING.length)}`);
-    return !!now && !commitsPresent(dir, [now]).length;
-  };
-  if (!leftOver(unsaved.filter((entry) => !movedOn(entry.ref)), live)) return null;
+  // Unknown remote tips prove no ancestry: a rewrite and a fast-forward look alike until their objects are read.
+  if (!leftOver(unsaved, live)) return null;
   return overLimit ? UNCHECKED_SAVES : OTHER_WORK;
 }
 
@@ -6157,7 +6165,7 @@ function takeMarkerIf(dir, isMine, n) {
  * removeClaimedLane} then re-confirms the marker is still trim's own after the directory is out of reach, since
  * `tryClaimLane`'s stale-reclaim and own-lease rewrite paths can replace a marker without O_EXCL.
  * A trim killed after claiming leaves only an ordinary TTL lease, which expires like any other.
- * `remove` passes no `remoteShasBox`: it takes the lane whatever work is in it.
+ * `remove --discard` alone passes no `remoteShasBox`: its operator explicitly gives up the lane's own work.
  * @returns {{session:string} | {keep:{kind:'leased'|'work', reason:string}}}
  */
 function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {
