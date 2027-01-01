@@ -47,7 +47,11 @@ export type Fault =
   | 'eightAhead' | 'eightAtOpen' | 'readsUnderPointer' | 'readsAfterClose' | 'readsUnderFocus'
   | 'toldTooEarly' | 'aheadWhileFiltered' | 'readsLaterRows' | 'allOnLateLoad' | 'aheadOfUnlisted' | 'countsFromTheTop'
   | 'clearsOnMark' | 'clearsOnClose' | 'dropsShared' | 'oneForEachRecord' | 'noteTaken' | 'actionTaken'
-  | 'firstOwnsOnly' | 'hostMark';
+  | 'firstOwnsOnly' | 'hostMark'
+  | 'idNotDecoded' | 'idDecodedTwice' | 'idDecodedAsAddress' | 'rowByRawId' | 'openDecodes' | 'prefixNotAsked'
+  | 'fragmentHidesList' | 'countsFirstOrder' | 'ownTitleMissed' | 'ownTitleLink' | 'silentOnEsc' | 'keepDropsFocus'
+  | 'drawerNoAsk' | 'backControlNoAsk' | 'boxUnwatched' | 'listUnwatched' | 'fileUnwatched' | 'unitAsPixels'
+  | 'unitNoNumber' | 'sizesReadOnce' | 'forwardTakes';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -178,7 +182,7 @@ export function kindOf(fault: Fault | undefined, given: Kind): Kind {
 }
 
 /** A row of a list of marks, by what its title, the link in its note and the link of its action lead to. */
-type MarkedRow = { title: string; note?: string; action?: string };
+type MarkedRow = { title: string; note?: string; action?: string; own?: boolean };
 
 /** The rows that one or two panels on a list mark (DP-10): no more of a panel than which record it shows. */
 function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
@@ -190,7 +194,7 @@ function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
   /** The row that each panel marked itself. */
   const own: Array<number | null> = prefixes.map(() => null);
   const marks = new Set<number>();
-  const rowOf = (target: string) => list.findIndex((row) => row.title === target
+  const rowOf = (target: string) => list.findIndex((row) => (row.title === target && !(row.own && f('ownTitleMissed')))
     || (f('noteTaken') && row.note === target) || (f('actionTaken') && row.action === target));
   const release = (panel: number) => {
     const row = own[panel] ?? null;
@@ -226,11 +230,14 @@ function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
     } else throw new Error(`no call ${step.call}`);
   }
   /** Where each row is told as current: on the link of its title, or for a part that marks the row, on the row. */
-  const currentAt = list.map((_, i) => (told && marks.has(i) ? [f('hostMark') ? 'row' : 'title'] : []));
+  // A title that is the page's own link: the row itself carries the mark (RL-17).
+  const place = (row: MarkedRow) => (row.own ? (f('ownTitleLink') ? 'element' : 'row') : f('hostMark') ? 'row' : 'title');
+  const currentAt = list.map((row, i) => (told && marks.has(i) ? [place(row)] : []));
   return {
     markedRows: seen(), markedRowsBefore: before, panelShows: shows, panelShowsBefore: showsBefore, currentAt,
     currentValues: currentAt.flat().map(() => (f('currentAsPage') ? 'page' : 'true')),
-    currentProperty: list.map((_, i) => !f('noCurrent') && !f('currentEmpty') && !f('hostMark') && marks.has(i)),
+    currentProperty: list.map((row, i) => !f('noCurrent') && !f('currentEmpty') && !f('hostMark')
+      && !(row.own && f('ownTitleLink')) && marks.has(i)),
   };
 }
 
@@ -262,7 +269,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   let failed = false;
   let goOn = () => {};
   let readsAfterTyping = 0;
-  let base: Array<string | null> = [null, null];
+  let base: Array<string | boolean | null> = [null, null, false, 'one', null];
+  /** The box, the list and the file field of the record, where the page has them. */
+  let box = false;
+  let choice = 'one';
+  let file: string | null = null;
   const touched = new Set<string>();
   let mode = 'normal';
   const held: string[] = [];
@@ -300,6 +311,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   let firstRoom = 0;
   let windowWidth = 0;
   let sizes: Record<string, string> = {};
+  let sizesAtOpen: Record<string, string> = {};
   /** `answered`: the page has given its answer, so nothing is left to stop. */
   type Read = { id: string; aborted: boolean; answered: boolean; beside?: boolean; used?: boolean;
     /** The row shown when the read began. */
@@ -325,9 +337,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   let goesTo: string | null = null;
   let wentOnTo: string | null = null;
   /** The part gives up every read that is out. */
-  const abort = (kept: string[] = []) => {
+  const abort = (kept: string[] = [], moving = false) => {
     if (f('neverAborts')) return;
     for (const one of reads) {
+      const apart = Math.abs(Number(one.id) - Number(shown));
+      if (moving && f('countsFirstOrder') && apart >= 2 && apart <= 5) continue;
       if (kept.includes(one.id) && !one.aborted) continue;
       if (kind.stopsOnlyTheRowLeft && one.id !== left) continue;
       if (f('keepsMiddleReads') && Number(one.id) >= 3 && Number(one.id) <= 7) continue;
@@ -353,8 +367,14 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     if (f('eventOnDocumentToo')) changes.push('not from the panel');
   };
 
+  /** The id that an address must encode: the row that the page adds for it. */
+  const odd = steps[0]?.also as string | undefined;
+  /** The id a part reads from an address, which holds it percent-encoded. */
+  const fromAddress = (id: string) => (id !== odd ? id : f('idNotDecoded') ? encodeURIComponent(id)
+    : f('idDecodedTwice') ? decodeURIComponent(id) : f('idDecodedAsAddress') ? decodeURI(encodeURIComponent(id)) : id);
   const inPanel = () => ['title', 'note', 'panel-field', 'tool', 'close', 'link', 'back'].includes(focus);
-  const rowThere = (id: string) => !noRows && /^\d+$/.test(id) && Number(id) >= 1 && Number(id) <= loaded && !removed.has(id);
+  const rowThere = (id: string) => !noRows && (id === odd
+    || (/^\d+$/.test(id) && Number(id) >= 1 && Number(id) <= loaded && !removed.has(id)));
   /** A faulty part reads these rows ahead, each as a read of its own. */
   const readAhead = (rows: number[]) => {
     for (const row of rows) reads.push({ id: String(row), aborted: false, answered: mode !== 'held', shown });
@@ -394,17 +414,22 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     says = message;
     if (!f('noStatusRole')) messages.add(message);
   };
-  const fresh = () => { base = [note, region]; touched.clear(); };
+  const values = () => [note, region, box, choice, file] as const;
+  const NAMES = ['note', 'region', 'box', 'list', 'file'] as const;
+  const fresh = () => { base = [...values()]; touched.clear(); };
+  const emptyFields = () => { box = false; choice = 'one'; file = null; };
   const unsaved = () => {
     if (shown === null) return false;
-    return [note, region].some((now, i) => {
-      const name = i === 0 ? 'note' : 'region';
+    return values().some((now, i) => {
+      const name = NAMES[i]!;
       if (name === 'region' && f('noRegion')) return false;
+      if ((name === 'box' && f('boxUnwatched')) || (name === 'list' && f('listUnwatched'))
+        || (name === 'file' && f('fileUnwatched'))) return false;
       if (f('touchedCounts')) return touched.has(name);
       return (f('anyDifference') || touched.has(name)) && now !== base[i];
     });
   };
-  const hide = () => { abort(); shown = title = note = region = contentOf = null; says = null; fresh(); };
+  const hide = () => { abort(); shown = title = note = region = contentOf = null; says = null; emptyFields(); fresh(); };
 
   /** `which`: the reads the page answers. An `answer-read` step answers every read of the record. */
   const answer = (id: string, what: string, which: Read[] = reads.filter((one) => one.id === id)) => {
@@ -441,6 +466,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     title = f('noRowTitle') ? 'Loading' : `Job ${id}`;
     note = region = contentOf = null;
     says = null;
+    emptyFields();
     fresh();
     if (!f('saysNothing') && !(f('noLoadNotThere') && !loadGiven)) tell('loading');
     if (!loadGiven) {
@@ -467,7 +493,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     const keepsLeft = f('leavesRowBeside') && left !== null && Math.abs(Number(id) - Number(left)) === 1;
     const keepsAfter = f('leavesRowAfter') && left !== null && Number(left) - Number(id) === 1;
     if (!((f('returnsEarly') || f('lateReturnsEarly')) && running)) {
-      abort([...(readsBeside ? [...(anew || f('showsStopped') ? [] : [id]), ...beside] : []), ...(keepsLeft || keepsAfter ? [left!] : [])]);
+      abort([...(readsBeside ? [...(anew || f('showsStopped') ? [] : [id]), ...beside] : []), ...(keepsLeft || keepsAfter ? [left!] : [])], true);
     }
     /** A read of the record that the part still holds and may show. */
     const inHand = (wanted: string, ahead = false) => reads.find((one) => one.id === wanted && !one.aborted
@@ -574,7 +600,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   };
   const row = (chosen: string, using = 'click') => {
     const onRow = kind.clickGivesNoFocus && using === 'click' ? 'nothing' : `row:${chosen}`;
-    const id = f('wrongRow') ? String(Number(chosen) + 1) : chosen;
+    const id = f('wrongRow') ? String(Number(chosen) + 1) : fromAddress(chosen);
     if (blind()) return void push(chosen);
     const open = shown !== null;
     lastRow = chosen;
@@ -626,6 +652,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     if (shown === null) return;
     const used = focus === 'tool' || focus === 'list-tool';
     if (used && !f('escTaken')) return;
+    if (width < 960 && f('silentOnEsc')) return leave();
     if (width >= 960) {
       const inList = focus.startsWith('row:') || focus === 'list-tool' || focus === 'list-field';
       if (focus === 'elsewhere' && !f('escAnywhere')) return;
@@ -641,10 +668,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   const called = (step: Step) => {
     if (step.call === 'open') {
       if (f('openNothing')) return;
+      const id: string = f('openDecodes') && step.id === odd ? decodeURIComponent(step.id) : step.id;
       const openIt = () => {
-        if (shown === null) push(step.id);
-        else history[at].id = step.id;
-        show(step.id);
+        if (shown === null) push(id);
+        else history[at].id = id;
+        show(id);
       };
       if (f('callsNeverAsk')) openIt();
       else guard(openIt);
@@ -678,10 +706,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
           ? ownWidths.pane - Math.min(step.less, (ownWidths.pane - ownWidths.drawer) / 2)
           : step.own ? ownWidths.drawer - step.less : step.width;
         windowWidth = step.window ?? width;
-        sizes = step.sizes ?? {};
+        sizes = sizesAtOpen = step.sizes ?? {};
         prefixGiven = step.prefix !== undefined;
         prefix = step.prefix ?? 'item-';
         history.push({ id: 'other', q: '' }, entry(step.record ?? null));
+        // A fragment without the prefix names no record.
+        if (step.fragment !== undefined && f('prefixNotAsked')) history[1].id = step.fragment;
         at = 1;
         loadGiven = step.load !== 'not-yet';
         loaded = step.firstRows ?? 24;
@@ -708,7 +738,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
           }
         }
         onAddress = !!step.record;
-        open(step.record ?? null);
+        open(step.record !== undefined ? fromAddress(step.record) : history[1].id);
         onAddress = false;
         if (step.record && f('allThenFarAgain')) {
           for (let row = 1; row <= loaded; row += 1) reads.push({ id: String(row), aborted: false, answered: true, shown });
@@ -760,7 +790,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         if (step.with === 'Escape') {
           if (f('alwaysAsks')) ask(leave);
           else escape();
-        } else if (step.with === 'drag' && f('dragOneStep')) goBack();
+        } else if (f('drawerNoAsk') && width >= 700 && width < 960 && step.with !== 'drag') leave();
+        else if (step.with === 'drag' && f('dragOneStep')) goBack();
         else if (step.with === 'Close' && f('closeIsBack')) goBack();
         else if (step.with === 'Close' && f('closeBackTwo')) { at = Math.max(at - 2, 0); hide(); }
         else if (step.with === 'beside' && f('besideNothing')) break;
@@ -780,7 +811,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         break;
       case 'panel-back':
         focus = 'back';
-        panelBack();
+        // It takes the record away as Back does, so unsaved text is asked about first.
+        if (backControl() && hasBefore() && !f('backControlNoAsk')) guard(panelBack);
+        else panelBack();
         break;
       case 'resize':
         width = step.width;
@@ -818,6 +851,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         break;
       case 'forward': {
         if (at === history.length - 1) break;
+        // The browser has moved: the record and its step come back, then the part asks.
+        if (f('forwardTakes')) { at += 1; const other = recordHere(); if (other === null) hide(); else show(other); break; }
+        if (!kind.forwardStays && mustAsk()) {
+          ask(() => { at += 1; const next = recordHere(); if (next === null) hide(); else show(next); });
+          break;
+        }
         at += 1;
         const to = recordHere();
         if (f('forwardUnheard')) break;
@@ -831,7 +870,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         hide();
         filter = history[at].q;
         const id = recordHere();
-        if (id !== null && !f('goneAfterReload')) show(id);
+        if (id !== null && !f('goneAfterReload')) show(fromAddress(id));
         break;
       }
       case 'dismiss':
@@ -867,6 +906,25 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         readsAfterTyping = 0;
         break;
       case 'page-sets': note = step.text; break;
+      case 'set':
+        if (note === null) break;
+        touched.add(step.field);
+        if (step.field === 'box') box = step.to === 'ticked';
+        else if (step.field === 'list') choice = step.to;
+        else file = step.to;
+        focus = 'panel-field';
+        readsAfterTyping = 0;
+        break;
+      case 'set-size': sizes = { ...sizes, [step.property]: step.value }; break;
+      case 'sort': {
+        // The page moves one row to the end of the list and calls `markRow()`.
+        if (f('noMark') || f('neverAborts') || f('countsFirstOrder')) break;
+        const order = [...Array.from({ length: 24 }, (_, i) => String(i + 1)).filter((id) => id !== step.last), step.last];
+        for (const one of reads) {
+          if (underWay(one) && Math.abs(order.indexOf(one.id) - order.indexOf(shown as string)) > 5) one.aborted = true;
+        }
+        break;
+      }
       case 'call':
         if (['open', 'close', 'markRow'].includes(step.call)) {
           called(step);
@@ -886,6 +944,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         const then = goOn;
         if (!f('questionStays')) asking = false;
         if (step.with === 'keep' && !f('keepIgnored')) {
+          if (f('keepDropsFocus')) focus = 'nothing';
           if (f('keepForgets')) fresh();
           if (f('keepReads')) read(shown as string);
           if (f('keepStep')) push(shown as string);
@@ -1005,10 +1064,21 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   const isLinkCase = steps[0]?.record in LINKS;
 
   /** In a case without `own` the sample page sets the example widths; the part's own count for a value that is no length. */
+  /** A length in CSS pixels, from pixels or inches; `null` for a value that is no length. */
+  const pixels = (value: string) => {
+    const parts = /^(\d+(?:\.\d+)?)(px|in)$/.exec(value);
+    return parts ? Number(parts[1]) * (parts[2] === 'in' ? 96 : 1) : null;
+  };
+  const used = f('sizesReadOnce') ? sizesAtOpen : sizes;
   const length = (name: string, example: number, own: number) => {
-    const given = f('fixedBreaks') ? undefined : sizes[name];
+    const given = f('fixedBreaks') ? undefined : used[name];
     if (given === undefined) return example;
-    if (/^\d+px$/.test(given)) return parseInt(given, 10);
+    if (given.endsWith('in')) {
+      if (f('unitAsPixels')) return parseFloat(given);
+      if (f('unitNoNumber')) return Infinity;
+    }
+    const known = pixels(given);
+    if (known !== null) return known;
     return f('invalidAsZero') ? 0 : own;
   };
   const room = f('byWindow') ? windowWidth : f('roomOnce') ? firstRoom : width;
@@ -1024,11 +1094,13 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     : room >= least('--detail-drawer-min', 700, ownWidths.drawer) + over ? 'drawer' : 'sheet';
   const followed = steps.some((step) => ['follow', 'back'].includes(step.do))
     || steps.filter((step) => step.do === 'choose').length > 1;
+  const panelWidth = sizes['--detail-width'];
   const layoutKeys = {
     form,
-    widthAsSet: !f('fixedWidth'),
+    widthAsSet: !(f('fixedWidth') || (f('sizesReadOnce') && panelWidth !== sizesAtOpen['--detail-width'])
+      || (!!panelWidth?.endsWith('in') && (f('unitAsPixels') || f('unitNoNumber')))),
     sameAsUnset: !((f('invalidAsZero') || (f('noLengthNeverWide') && width >= 800))
-      && Object.values(sizes).some((value) => !/^\d+px$/.test(value))),
+      && Object.values(sizes).some((value) => pixels(value) === null)),
     listCovered: f('paneOver') || (form !== 'pane' && !f('drawerBeside')),
     panelOverList: f('paneOver') || (form !== 'pane' && !f('drawerBeside') && !f('dimmedBeside')),
     behindDimmed: f('paneOver') || (form !== 'pane' && !f('noDim')),
@@ -1040,7 +1112,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     modal: form === 'pane' ? f('paneModal') : !f('notModal'),
     namedByTitle: !(f('nameFixed') || (f('nameStale') && followed) || (f('nameWaits') && says === 'loading')
       || (form === 'pane' && ((f('paneNameLost') && followed) || (f('paneNameWaits') && says === 'loading')))),
-    currentRows: shown === null ? (f('currentAfterClose') ? 1 : 0)
+    currentRows: shown === null ? (f('currentAfterClose') && openedFirst !== null ? 1 : 0)
       : f('noCurrent') || f('currentEmpty') ? 0 : f('oldCurrent') && followed ? 2 : 1,
     movedWithSwipe: steps.some((step) => step.do === 'swipe') && (f('edgeFollows') || f('edgeDrags')),
     currentValue: f('currentAsPage') ? 'page' : 'true',
@@ -1106,14 +1178,17 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     addressRecord: named,
     fragment: named === null ? '' : `${f('noPrefixWritten') ? '' : prefix}${named}`,
     agrees: shown === named,
-    currentRow: marked && !f('noCurrent') && !f('currentEmpty') ? shown : null,
+    currentRow: marked && !f('noCurrent') && !f('currentEmpty')
+      // A row is found by the link that leads to its record: a wrong id has no row.
+      && !(odd !== undefined && shown !== null && (!rowThere(shown) || (shown === odd && f('rowByRawId')))) ? shown : null,
     onPageBefore: here() === 'other',
     stepsAdded: at - 1,
     entriesAdded: history.length - 2,
     newTab,
     newTabAddress,
     restKept: !f('restDropped'),
-    listDrawn: !(f('recordAlone') && steps[0]?.record !== undefined),
+    listDrawn: !(f('recordAlone') && steps[0]?.record !== undefined)
+      && !(f('fragmentHidesList') && steps[0]?.fragment !== undefined),
     filterInList: filter,
     filterInAddress: history[at].q || null,
     backControl: backControl(),
@@ -1123,6 +1198,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     asking,
     noteText: note,
     regionText: region,
+    boxTicked: note === null ? null : box,
+    listChoice: note === null ? null : choice,
+    fileName: note === null ? null : file,
     readsAfterTyping,
     title,
     contentOf,
@@ -1451,4 +1529,25 @@ export const samples: Record<string, Fault> = {
   'each event is sent from the panel and once more on the window': 'eventOnDocumentToo',
   '`reload()` does nothing': 'reloadDead',
   'a refused address opens only by `Enter`, on words outside the keyboard\'s order': 'enterOnRefused',
+  'the part takes the id as the address writes it, without decoding it': 'idNotDecoded',
+  'the part decodes the id of an address twice': 'idDecodedTwice',
+  'the part decodes the id as a whole address is decoded, so that a slash stays encoded': 'idDecodedAsAddress',
+  'the part looks for a row by the id as it stands, not as its link writes it': 'rowByRawId',
+  'the part decodes the id given to `open()` as if it came from an address': 'openDecodes',
+  'a fragment without the prefix is taken for a record\'s id': 'prefixNotAsked',
+  'a fragment that names no record leaves the page without its list': 'fragmentHidesList',
+  'a read two to five rows away is left running, and after a sort the rows are still counted in the first order': 'countsFirstOrder',
+  'a row whose title is the page\'s own link is not found': 'ownTitleMissed',
+  'the mark is written on the page\'s own title link and not on the row': 'ownTitleLink',
+  'after `Esc` in a drawer or a sheet the part does not ask': 'silentOnEsc',
+  'keeping leaves the focus on nothing': 'keepDropsFocus',
+  'in a drawer the part does not ask before it closes': 'drawerNoAsk',
+  'the control for the record before takes the record away without asking': 'backControlNoAsk',
+  'boxes to tick are not watched': 'boxUnwatched',
+  'lists to choose from are not watched': 'listUnwatched',
+  'file fields are not watched': 'fileUnwatched',
+  'a width in inches is read as that many pixels': 'unitAsPixels',
+  'a width in inches is read as not a number, so that no room is wide enough': 'unitNoNumber',
+  'the widths are read when the record opens and then kept': 'sizesReadOnce',
+  'a Forward takes the record away without asking': 'forwardTakes',
 };

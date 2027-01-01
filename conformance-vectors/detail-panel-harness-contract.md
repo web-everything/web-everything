@@ -40,6 +40,15 @@ state and the fragment.
 It adds no entry, hides no row, and reads `q` only when it loads. For these cases the address of the list page has the
 path `/app/list` and the query word `view=all`, which the page neither reads nor changes.
 
+**For an id that an address holds only encoded.** With `also`, the list holds one more row, at its end, for the record
+with that id: `a/é %41` (a slash, a space, a letter outside ASCII, and a percent sign before two digits). The row's link
+and every address the driver opens for it hold the prefix and then the id percent-encoded, as `encodeURIComponent` does
+it. Its record is like a numbered one, with the id in the place of `N`.
+
+**For the cases that change a field of another kind.** With `fields`, the content of each numbered record also holds a
+box to tick labelled `Urgent`, not ticked; a list to choose from labelled `Kind` with the options `one` and `two`, `one`
+chosen; and a file field labelled `Attachment` with no file.
+
 The driver's author declares these before the run, and reports them with the result:
 
 - `shownWithin`: the longest the part may take, from an action of the driver or an answer it gives, until what follows
@@ -79,8 +88,10 @@ The driver's author declares these before the run, and reports them with the res
   `read-ahead-with-load-given-late` gives `load` after a row is chosen, and `read-ahead-on-a-record-address` opens
   the page on the address of record `12`. Reading ahead is free to a part, so none of these cases asks for it: a part
   that reads nothing ahead passes them.
-  Limits of this: a part that reads farther only after some other way through the list is not seen; no case sorts the
-  list, none shows a row of the list again after the row shown was taken out, none can tell a reading of all the rows
+  `abort-after-a-sort` sorts the list while reads run, and asks that the read of a row then more than five rows from the
+  row shown is given up.
+  Limits of this: a part that reads farther only after some other way through the list is not seen; no case reads what
+  is read ahead after a sort or a filter, none shows a row of the list again after the row shown was taken out, none can tell a reading of all the rows
   made later from the first one on a page opened on a record's address; and a read left running within five rows of the row shown is,
   by choice, not looked for in `readsBegun`, since the rule allows it. So, also by choice, a part that reads its
   neighbours ahead and is late to stop the read of a row two to five rows away is not caught. A list in `readsBegun`
@@ -139,14 +150,16 @@ keys now says. One that returns no `readAnew` returns it (it takes the place of 
 the whole run), reads `abortedReads` and `liveReads` over the reads that the page has not answered, handles
 `Enter` as the `activate` step says, and listens for the event twice, one time on the window in the capture phase. Either
 is proven again with the faulty samples added to the tables, in the first table with every key of
-a line.
+a line. One that knows no `also`, `fields`, `fragment`, `own`, `set`, `set-size` or `sort` adds them, and returns
+`boxTicked`, `listChoice` and `fileName`.
 
 ## Steps
 
 - `render`: open the other page, then the list, in a window of this `width`. With `record`, open the list on the
   address of that record. With `textSize`, the text is that many percent of its normal size. With `prefix`, the page
   gives the part that prefix and its rows and links use it; without, the page gives none, and its rows and links use
-  `#item-`, as the rule page's list of attributes has it. With `firstRows`, the list loads page by page: its first
+  `#item-`, as the rule page's list of attributes has it. With `fragment`, open the list on its address with that
+  fragment. `also` and `fields` are said under "The sample page". With `firstRows`, the list loads page by page: its first
   drawing holds the rows `1` to that number, and the others come with `more-rows`. Wait until drawn. Wait in
   the same way after every step.
 - `choose`: bring the row `row` into sight, note the list's place, and activate its link (`with`: `click`; `Enter`,
@@ -197,6 +210,12 @@ a line.
   gesture to dismiss (`screen-reader`).
 - `type`: as a reader, replace all that the `Note` field (`into`: `note`), the editable region (`region`) or the
   `Filter` field (`filter`) holds with `text`, and leave the focus there. The region is left holding exactly that text and no other markup.
+- `set`: as a reader, put the field `field` of the record into the state `to`, and leave the focus there: `box`,
+  `ticked` or `unticked`, by a press on it; `list`, the option `one` or `two`, chosen as a reader chooses it; `file`, a
+  small file of that name, given the way the driver's tool gives a file field a file.
+- `set-size`: the page sets the custom property `property` on the panel itself to `value`.
+- `sort`: the page draws its list with the row `last` moved to the end, the others in their order, and then tells the
+  part that the list is drawn again (on the web `markRow()`).
 - `page-sets`: the page's own script sets the `Note` field to `text`, with no act of the reader.
 - `decide`: press the control of the question that keeps editing (`with`: `keep`) or discards (`discard`). With no
   question on screen, do nothing and go on.
@@ -289,7 +308,8 @@ as a record table does (RT-3); and `send`, with content longer than the window, 
   the case has not been run.
 - `render-marks`: open the other page, then, in a window of this `width`, a record list (RL-17) with the rows of `list`,
   in order, and on it one panel for each entry of `panels`, in order, each with that entry as its `prefix`. A row has a
-  title that links to the fragment `title` and, where given, a note that is a link to the fragment `note` and an action
+  title that links to the fragment `title` (with `own`, the title is the page's own `title` element, RL-14, holding that
+  link, and the list draws no link of its own there) and, where given, a note that is a link to the fragment `note` and an action
   that is a link to the fragment `action`. Every id has its record. In these cases a `call` has `panel`, the place of
   the panel counted from one, and only that panel is told. No row or link is pressed and the address is not read. After
   each call, before the next step or the keys, the driver checks that every panel the call did not name still shows what
@@ -382,6 +402,9 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `asking` | whether that question is on screen now |
 | `noteText`, `regionText` | what the `Note` field, or the editable region, of the record in the panel holds, or `null` when there is none. Read them also while the question covers them |
 | `contentOf` | the `N` of the line `Words of job N.` that the panel shows, or `null` |
+| `boxTicked` | whether the box to tick of the record in the panel is ticked, or `null` when there is none. Read it also while the question covers it |
+| `listChoice` | the option chosen in the list to choose from of the record in the panel, or `null` when there is none. Read it also while the question covers it |
+| `fileName` | the name of the file that the file field of the record in the panel holds, or `null` when it holds none or there is no such field. Read it also while the question covers it |
 | `readsAfterTyping` | how many times the part has asked the page to read the record since the last `type` step |
 | `title` | the words of the panel's title, without spaces at the ends |
 | `statusHas` | the list: an entry holds when a status message of that kind was given since `render`: its words were in a region whose role is `status`, `alert` or `log`, written or built in (the role of `output` is `status`), or in one with `aria-live` other than `off` |
@@ -965,6 +988,171 @@ As above, in the cases with a `render-marks`.
 | the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `currentAt` `currentProperty` |
 | the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `currentAt` `currentProperty` |
 
+### Cases for what a reader of a page in use would meet
+
+As above. A fault of the tables above has a line here only with the keys that it breaks in every allowed way of being
+right in which the case is run; where in one of them it breaks none, it has no line.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| the record's own content is left out | `address/ids-that-need-encoding/chosen-and-reloaded` | `contentOf` |
+| after a reload the panel is not there | `address/ids-that-need-encoding/chosen-and-reloaded` | `shown`, `contentOf`, `currentRow` |
+| a row chosen shows another record than its own | `address/ids-that-need-encoding/chosen-and-reloaded` | `shown`, `contentOf`, `currentRow` |
+| only an answer given at once is read | `address/ids-that-need-encoding/chosen-and-reloaded` | `contentOf` |
+| no row is marked as current | `address/ids-that-need-encoding/chosen-and-reloaded` | `currentRow` |
+| the row of the record shown is marked with an empty value | `address/ids-that-need-encoding/chosen-and-reloaded` | `currentRow` |
+| the part takes the id as the address writes it, without decoding it | `address/ids-that-need-encoding/chosen-and-reloaded` | `shown`, `contentOf`, `currentRow` |
+| the part decodes the id of an address twice | `address/ids-that-need-encoding/chosen-and-reloaded` | `shown`, `contentOf`, `currentRow` |
+| the part decodes the id as a whole address is decoded, so that a slash stays encoded | `address/ids-that-need-encoding/chosen-and-reloaded` | `shown`, `contentOf`, `currentRow` |
+| the part looks for a row by the id as it stands, not as its link writes it | `address/ids-that-need-encoding/chosen-and-reloaded` | `currentRow` |
+| the record's own content is left out | `address/ids-that-need-encoding/shared` | `contentOf` |
+| the default prefix is another than `item-` | `address/ids-that-need-encoding/shared` | `shown`, `contentOf`, `currentRow` |
+| a page opened on a record's address shows the list alone | `address/ids-that-need-encoding/shared` | `shown`, `contentOf`, `currentRow` |
+| only an answer given at once is read | `address/ids-that-need-encoding/shared` | `contentOf` |
+| no row is marked as current | `address/ids-that-need-encoding/shared` | `currentRow` |
+| the row of the record shown is marked with an empty value | `address/ids-that-need-encoding/shared` | `currentRow` |
+| the part takes the id as the address writes it, without decoding it | `address/ids-that-need-encoding/shared` | `shown`, `contentOf`, `currentRow` |
+| the part decodes the id of an address twice | `address/ids-that-need-encoding/shared` | `shown`, `contentOf`, `currentRow` |
+| the part decodes the id as a whole address is decoded, so that a slash stays encoded | `address/ids-that-need-encoding/shared` | `shown`, `contentOf`, `currentRow` |
+| the part looks for a row by the id as it stands, not as its link writes it | `address/ids-that-need-encoding/shared` | `currentRow` |
+| the record's own content is left out | `address/ids-that-need-encoding/opened-by-the-page` | `contentOf` |
+| only an answer given at once is read | `address/ids-that-need-encoding/opened-by-the-page` | `contentOf` |
+| `open()` does nothing | `address/ids-that-need-encoding/opened-by-the-page` | `shown`, `contentOf`, `currentRow` |
+| no row is marked as current | `address/ids-that-need-encoding/opened-by-the-page` | `currentRow` |
+| the row of the record shown is marked with an empty value | `address/ids-that-need-encoding/opened-by-the-page` | `currentRow` |
+| the part looks for a row by the id as it stands, not as its link writes it | `address/ids-that-need-encoding/opened-by-the-page` | `currentRow` |
+| the part decodes the id given to `open()` as if it came from an address | `address/ids-that-need-encoding/opened-by-the-page` | `shown`, `contentOf`, `currentRow` |
+| a fragment without the prefix is taken for a record's id | `address/fragment-that-names-no-record/without-the-prefix` | `shown`, `currentRows` |
+| a fragment that names no record leaves the page without its list | `address/fragment-that-names-no-record/without-the-prefix` | `listDrawn` |
+| the default prefix is another than `item-` | `api/load-lifecycle/abort-after-a-sort` | `liveReads` |
+| another row leaves the record in the panel | `api/load-lifecycle/abort-after-a-sort` | `abortedReads`, `liveReads` |
+| no signal is ever aborted | `api/load-lifecycle/abort-after-a-sort` | `abortedReads` |
+| every signal is aborted | `api/load-lifecycle/abort-after-a-sort` | `liveReads` |
+| a read two to five rows away is left running, and after a sort the rows are still counted in the first order | `api/load-lifecycle/abort-after-a-sort` | `abortedReads` |
+| `open()` does nothing | `accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link` | `markedRows`, `panelShows`, `currentAt`, `currentValues`, `currentProperty` |
+| no row is marked as current | `accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link` | `markedRows`, `currentAt`, `currentValues`, `currentProperty` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link` | `currentValues` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link` | `markedRows`, `currentAt`, `currentValues`, `currentProperty` |
+| the mark is written on the row itself and `current` is never set | `accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link` | `currentProperty` |
+| a row whose title is the page's own link is not found | `accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link` | `markedRows`, `currentAt`, `currentValues`, `currentProperty` |
+| the mark is written on the page's own title link and not on the row | `accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link` | `currentAt`, `currentProperty` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `asked`, `shown`, `addressRecord`, `noteText`, `focusOn` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `shown`, `addressRecord`, `noteText`, `focusOn` |
+| keeping reads the record again | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `noteText` |
+| the question stays on screen after an answer | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `asking` |
+| the question is put twice | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `asked` |
+| the default prefix is another than `item-` | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `asked`, `shown`, `noteText`, `focusOn` |
+| a row chosen shows another record than its own | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `shown`, `addressRecord` |
+| `Esc` is taken for the platform's Back | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `asked`, `shown`, `addressRecord`, `noteText`, `focusOn` |
+| after `Esc` in a drawer or a sheet the part does not ask | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `asked`, `shown`, `addressRecord`, `noteText`, `focusOn` |
+| keeping leaves the focus on nothing | `unsaved/navigation-outcomes/escape-in-a-sheet-keep` | `focusOn` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `asked`, `shown`, `addressRecord`, `noteText`, `focusOn` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `shown`, `addressRecord`, `noteText`, `focusOn` |
+| keeping reads the record again | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `noteText` |
+| the question stays on screen after an answer | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `asking` |
+| the question is put twice | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `asked` |
+| the default prefix is another than `item-` | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `asked`, `shown`, `noteText`, `focusOn` |
+| a row chosen shows another record than its own | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `shown`, `addressRecord` |
+| `Esc` is taken for the platform's Back | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `asked`, `shown`, `addressRecord`, `noteText`, `focusOn` |
+| after `Esc` in a drawer or a sheet the part does not ask | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `asked`, `shown`, `addressRecord`, `noteText`, `focusOn` |
+| keeping leaves the focus on nothing | `unsaved/navigation-outcomes/escape-in-a-drawer-keep` | `focusOn` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| keeping reads the record again | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| the question stays on screen after an answer | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asking` |
+| the question is put twice | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked` |
+| the default prefix is another than `item-` | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked`, `shown`, `noteText` |
+| a press beside does nothing | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked` |
+| keeping forgets that the text is unsaved | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| a row chosen shows another record than its own | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `shown`, `addressRecord` |
+| in a drawer the part does not ask before it closes | `unsaved/navigation-outcomes/drawer-close-and-beside-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/back-control-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/navigation-outcomes/back-control-keep` | `shown`, `addressRecord`, `noteText` |
+| keeping reads the record again | `unsaved/navigation-outcomes/back-control-keep` | `noteText` |
+| the question stays on screen after an answer | `unsaved/navigation-outcomes/back-control-keep` | `asking` |
+| a link inside replaces the step | `unsaved/navigation-outcomes/back-control-keep` | `asked` |
+| the question is put twice | `unsaved/navigation-outcomes/back-control-keep` | `asked` |
+| the default prefix is another than `item-` | `unsaved/navigation-outcomes/back-control-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| a row chosen shows another record than its own | `unsaved/navigation-outcomes/back-control-keep` | `shown`, `addressRecord` |
+| there is no control for the record before | `unsaved/navigation-outcomes/back-control-keep` | `asked` |
+| a link inside leaves the record in the panel | `unsaved/navigation-outcomes/back-control-keep` | `shown` |
+| the control for the record before takes the record away without asking | `unsaved/navigation-outcomes/back-control-keep` | `asked`, `shown`, `addressRecord`, `noteText` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/back-control-discard` | `asked` |
+| discarding does nothing | `unsaved/navigation-outcomes/back-control-discard` | `shown`, `addressRecord`, `noteText` |
+| the question stays on screen after an answer | `unsaved/navigation-outcomes/back-control-discard` | `asking` |
+| a link inside replaces the step | `unsaved/navigation-outcomes/back-control-discard` | `asked`, `shown`, `addressRecord`, `noteText` |
+| the question is put twice | `unsaved/navigation-outcomes/back-control-discard` | `asked` |
+| the default prefix is another than `item-` | `unsaved/navigation-outcomes/back-control-discard` | `asked`, `shown`, `noteText` |
+| a row chosen shows another record than its own | `unsaved/navigation-outcomes/back-control-discard` | `shown`, `addressRecord` |
+| there is no control for the record before | `unsaved/navigation-outcomes/back-control-discard` | `asked`, `shown`, `addressRecord`, `noteText` |
+| the control for the record before goes to the list | `unsaved/navigation-outcomes/back-control-discard` | `shown`, `addressRecord`, `noteText` |
+| the control for the record before goes back two steps | `unsaved/navigation-outcomes/back-control-discard` | `shown`, `addressRecord`, `noteText` |
+| a link inside leaves the record in the panel | `unsaved/navigation-outcomes/back-control-discard` | `noteText` |
+| the control for the record before takes the record away without asking | `unsaved/navigation-outcomes/back-control-discard` | `asked` |
+| a link inside replaces the step | `unsaved/navigation-outcomes/forward-keeps-the-text` | `shown`, `addressRecord`, `noteText` |
+| the default prefix is another than `item-` | `unsaved/navigation-outcomes/forward-keeps-the-text` | `noteText` |
+| Back leaves the panel as it is | `unsaved/navigation-outcomes/forward-keeps-the-text` | `shown` |
+| Back is undone: the record is put back into the address | `unsaved/navigation-outcomes/forward-keeps-the-text` | `shown`, `addressRecord` |
+| Back goes to the list, past the record before the link | `unsaved/navigation-outcomes/forward-keeps-the-text` | `noteText` |
+| a row chosen shows another record than its own | `unsaved/navigation-outcomes/forward-keeps-the-text` | `shown`, `addressRecord` |
+| a Forward takes the record away without asking | `unsaved/navigation-outcomes/forward-keeps-the-text` | `shown`, `addressRecord`, `noteText` |
+| the part does not ask, and takes the record away | `unsaved/change-detection-and-saved/box` | `asked`, `shown`, `boxTicked` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/change-detection-and-saved/box` | `shown`, `boxTicked` |
+| keeping reads the record again | `unsaved/change-detection-and-saved/box` | `boxTicked` |
+| the question is put twice | `unsaved/change-detection-and-saved/box` | `asked` |
+| the default prefix is another than `item-` | `unsaved/change-detection-and-saved/box` | `asked`, `shown`, `boxTicked` |
+| a row chosen shows another record than its own | `unsaved/change-detection-and-saved/box` | `shown` |
+| boxes to tick are not watched | `unsaved/change-detection-and-saved/box` | `asked`, `shown`, `boxTicked` |
+| the part does not ask, and takes the record away | `unsaved/change-detection-and-saved/box-changed-back` | `asked` |
+| the question is put twice | `unsaved/change-detection-and-saved/box-changed-back` | `asked` |
+| a field once touched counts as changed | `unsaved/change-detection-and-saved/box-changed-back` | `asked`, `shown` |
+| the default prefix is another than `item-` | `unsaved/change-detection-and-saved/box-changed-back` | `asked`, `shown` |
+| keeping forgets that the text is unsaved | `unsaved/change-detection-and-saved/box-changed-back` | `asked`, `shown` |
+| a row chosen shows another record than its own | `unsaved/change-detection-and-saved/box-changed-back` | `shown` |
+| another row leaves the record in the panel | `unsaved/change-detection-and-saved/box-changed-back` | `shown` |
+| boxes to tick are not watched | `unsaved/change-detection-and-saved/box-changed-back` | `asked` |
+| the part does not ask, and takes the record away | `unsaved/change-detection-and-saved/list` | `asked`, `shown`, `listChoice` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/change-detection-and-saved/list` | `shown`, `listChoice` |
+| keeping reads the record again | `unsaved/change-detection-and-saved/list` | `listChoice` |
+| the question is put twice | `unsaved/change-detection-and-saved/list` | `asked` |
+| the default prefix is another than `item-` | `unsaved/change-detection-and-saved/list` | `asked`, `shown`, `listChoice` |
+| a row chosen shows another record than its own | `unsaved/change-detection-and-saved/list` | `shown` |
+| lists to choose from are not watched | `unsaved/change-detection-and-saved/list` | `asked`, `shown`, `listChoice` |
+| the part does not ask, and takes the record away | `unsaved/change-detection-and-saved/list-changed-back` | `asked` |
+| the question is put twice | `unsaved/change-detection-and-saved/list-changed-back` | `asked` |
+| a field once touched counts as changed | `unsaved/change-detection-and-saved/list-changed-back` | `asked`, `shown` |
+| the default prefix is another than `item-` | `unsaved/change-detection-and-saved/list-changed-back` | `asked`, `shown` |
+| keeping forgets that the text is unsaved | `unsaved/change-detection-and-saved/list-changed-back` | `asked`, `shown` |
+| a row chosen shows another record than its own | `unsaved/change-detection-and-saved/list-changed-back` | `shown` |
+| another row leaves the record in the panel | `unsaved/change-detection-and-saved/list-changed-back` | `shown` |
+| lists to choose from are not watched | `unsaved/change-detection-and-saved/list-changed-back` | `asked` |
+| the part does not ask, and takes the record away | `unsaved/change-detection-and-saved/file` | `asked`, `shown`, `fileName` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/change-detection-and-saved/file` | `shown`, `fileName` |
+| keeping reads the record again | `unsaved/change-detection-and-saved/file` | `fileName` |
+| the question is put twice | `unsaved/change-detection-and-saved/file` | `asked` |
+| the default prefix is another than `item-` | `unsaved/change-detection-and-saved/file` | `asked`, `shown`, `fileName` |
+| a row chosen shows another record than its own | `unsaved/change-detection-and-saved/file` | `shown` |
+| file fields are not watched | `unsaved/change-detection-and-saved/file` | `asked`, `shown`, `fileName` |
+| the default prefix is another than `item-` | `forms/container-and-property-boundaries/just-under-a-pane-width-in-inches` | `form` |
+| the widths of the rule page's example are written into the part | `forms/container-and-property-boundaries/just-under-a-pane-width-in-inches` | `form` |
+| a width in inches is read as that many pixels | `forms/container-and-property-boundaries/just-under-a-pane-width-in-inches` | `form` |
+| the default prefix is another than `item-` | `forms/container-and-property-boundaries/at-a-pane-width-in-inches` | `form` |
+| a form starts one pixel after its width | `forms/container-and-property-boundaries/at-a-pane-width-in-inches` | `form` |
+| a width in inches is read as not a number, so that no room is wide enough | `forms/container-and-property-boundaries/at-a-pane-width-in-inches` | `form` |
+| the width given is not used | `forms/container-and-property-boundaries/width-given-in-inches` | `widthAsSet` |
+| a width in inches is read as that many pixels | `forms/container-and-property-boundaries/width-given-in-inches` | `widthAsSet` |
+| a width in inches is read as not a number, so that no room is wide enough | `forms/container-and-property-boundaries/width-given-in-inches` | `widthAsSet` |
+| the default prefix is another than `item-` | `forms/container-and-property-boundaries/pane-width-changed-while-open` | `shown`, `form` |
+| a row chosen shows another record than its own | `forms/container-and-property-boundaries/pane-width-changed-while-open` | `shown` |
+| a change of size closes the record | `forms/container-and-property-boundaries/pane-width-changed-while-open` | `shown`, `form` |
+| the widths of the rule page's example are written into the part | `forms/container-and-property-boundaries/pane-width-changed-while-open` | `form` |
+| the widths are read when the record opens and then kept | `forms/container-and-property-boundaries/pane-width-changed-while-open` | `form` |
+| the default prefix is another than `item-` | `forms/container-and-property-boundaries/width-changed-while-open` | `shown` |
+| a row chosen shows another record than its own | `forms/container-and-property-boundaries/width-changed-while-open` | `shown` |
+| a change of size closes the record | `forms/container-and-property-boundaries/width-changed-while-open` | `shown` |
+| the width given is not used | `forms/container-and-property-boundaries/width-changed-while-open` | `widthAsSet` |
+| the widths are read when the record opens and then kept | `forms/container-and-property-boundaries/width-changed-while-open` | `widthAsSet` |
+
 ### Where a right part may differ
 
 A right part may put the list under a shared record, so that Back leads from the record to the list
@@ -1028,13 +1216,15 @@ The rules do not decide these, so no case asks for them:
 
 These have no vector here either, so a passing run says nothing about them:
 
-- **DP-1:** which widths the part has of its own (the cases ask only that it has them), a width given in another unit than CSS
-  pixels, a property changed while a record is open, how tall the strip of the list must be, a sheet that is up to 96 CSS
+- **DP-1:** which widths the part has of its own (the cases ask only that it has them), a width given in another unit than
+  CSS pixels and inches (one that goes by a text size, for one), whether a changed property takes effect before the room
+  next changes (the rule does not say when it is read), how tall the strip of the list must be, a sheet that is up to 96 CSS
   pixels taller than its content (the tolerance of `blankBelow`), and another platform's page of its own;
 - **DP-2:** the drawer as the form before or after a change of size; where the focus goes when a form that covers takes
   over while it was in the list (only that it does not stay behind);
-- **DP-3:** an id that needs encoding in an address, a fragment that names no record of the list's kind, and an address
-  whose fragment changes while the page is open without a step of history;
+- **DP-3:** how the part writes an id into an address that it writes itself, and how a page may encode an id in its link
+  other than by percent-encoding (the rule says neither; only that the address leads back is asked); a fragment with the
+  prefix and nothing after it; an address whose fragment changes while the page is open without a step of history;
 - **DP-4:** whether a Forward opens the record again or takes it out of the address (only that the two agree); where a
   Forward leads after a dropped step; whether opening a shared address adds a step before Close;
 - **DP-5:** the path of the address and other words of its query besides the page's filter in other cases than those
@@ -1043,9 +1233,11 @@ These have no vector here either, so a passing run says nothing about them:
 - **DP-6:** a platform that moves the history itself on its Back (the `back` step stands for it); a close request that
   arrives while the question about unsaved text is open;
 - **DP-7:** the warning when the reader leaves the page: DP-7 gives it to the page ("the page asks the browser to
-  warn"), so no part can be graded by it. Also: asking in the drawer form, after `Esc` in a sheet or a drawer, for a
-  drag, the panel's own back control, a Forward and the platform's own Back; the focus while the question is open and
-  after its answer; other kinds of field than a text field (boxes, lists, files); closing the question without an answer;
+  warn"), so no part can be graded by it. Also: asking for a drag and for the platform's own Back; whether a Forward
+  over unsaved text asks (the rule does not say whether a Forward opens the record; only that the text stays is asked);
+  the focus while the question is open and after its answer, but for `Esc` kept in a drawer or a sheet, where the dialog
+  family says that a stopped closing keeps the focus; radio buttons, a list with several choices and other kinds of field
+  than those above; a file taken out of its field again; closing the question without an answer;
 - **DP-8:** which element inside the panel has the focus when the record did not have it before it was replaced (the
   focus on any control of the panel counts as the record's); the focus after a closing by the platform's own Back or a
   drag, or one that happens while the focus is outside both the list and the panel; a list that scrolls sideways;
@@ -1053,11 +1245,10 @@ These have no vector here either, so a passing run says nothing about them:
   closed; what is shown when a record is opened again while its first read is still out; a missing value in the trail or the title;
   the order of what is inside the page's own content; whether the control that tries again works, in a part that keeps
   trying by itself;
-- **DP-10:** the name of a panel for a record that is not there or could not be read; the name of the control for the
+- **DP-10:** the name of a panel for a record that is not there or could not be read (the rule names the panel by the
+  record's title and does not say what the title then is); the name of the control for the
   record before, beyond the case that asks for it; the name of the Close control of a drawer or a sheet; a link to a
   record elsewhere in a row than its note and its action (no driver page has a place for one that every list builds);
-  a panel beside a record row whose title is the page's own link, where the row itself has the mark (no driver page
-  builds one);
 - **DP-11:** other gestures than a touch that starts at an edge; a handle's look and place; a gesture that starts at the
   dimmed page; a gesture from the bottom edge of a sheet or from the side edge of a drawer (there is no room to move the
   way that closes, so no case could tell). That the Close control closes with no gesture is graded by
@@ -1074,7 +1265,8 @@ These have no vector here either, so a passing run says nothing about them:
   words (see "Words: for a reader"). The suites of the plain parts grade none of this on the panel: each builds its own
   part alone;
 - **the element:** the `title`, `trail`, `state` and `page` of an answer beyond what the cases above read; a `trail`
-  entry that leads nowhere;
+  entry that leads nowhere; the count of rows after the list is filtered while a read runs (a filter only brings rows
+  closer, so it makes no read unwanted), and which rows are read ahead after a sort;
 - **words:** whether they mean the right thing: see "Words: for a reader".
 
 ## Coverage
@@ -1106,17 +1298,18 @@ The tables of faulty samples above name the rules DP-2, DP-4, DP-5, DP-8, DP-9 a
 | Rule | What it asks | Cases, or why it is not graded |
 |---|---|---|
 | DP-1 | the room picks the form; widths from the three custom properties; a pane covers nothing, a drawer and a sheet lie over the list and dim it; a sheet is as tall as its content | `forms/container-and-property-boundaries/*` `forms/coverage-and-sheet-height/*` `api/binding-and-reflected-state/pane` `api/binding-and-reflected-state/drawer` `api/binding-and-reflected-state/sheet` |
-| DP-1 | the part’s own widths, other units, a property changed while open, the height of the strip, another platform | Not graded: no case yet; see DP-1 under "Not graded" |
-| DP-3 | a row is a link to its record’s address, it opens in a new tab, a shared address shows list and record, the record stands in the fragment | `address/new-tab/*` `address/shared-record-opens/*` `address/default-and-custom-prefix/*` |
-| DP-3 | an id that needs encoding, a fragment that names no record, a fragment changed without a step | Not graded: no case yet; see DP-3 under "Not graded" |
+| DP-1 | the part’s own widths, units but inches and pixels, when a changed property takes effect without a change of room, the height of the strip, another platform | Not graded: see DP-1 under "Not graded" |
+| DP-3 | a row is a link to its record’s address, it opens in a new tab, a shared address shows list and record, the record stands in the fragment | `address/new-tab/*` `address/shared-record-opens/*` `address/default-and-custom-prefix/*` `address/ids-that-need-encoding/*` `address/fragment-that-names-no-record/*` |
+| DP-3 | how a part writes an id into an address, a fragment changed without a step | Not graded: see DP-3 under "Not graded" |
 | DP-3 | a page keeps its own addresses in the path or the query | Not graded: the page’s duty |
 | DP-6 | the platform’s Back that arrives as a close request undoes one step; a desktop `Esc` is Close | `closing/platform-back-versus-escape/*` `closing/screen-reader-dismissal/*` |
 | DP-6 | a platform that moves the history itself, a close request while the question is open | Not graded: no case yet; a real device or a screen reader is needed besides, as said under "Not graded" |
 | DP-7 | the part asks before unsaved text is lost, not when nothing changed; `saved()`, `reload()`, and a record the platform already moved comes back | `unsaved/navigation-outcomes/*` `unsaved/change-detection-and-saved/*` `unsaved/reload-preserves-edits/*` `unsaved/restore-before-confirmation/*` `api/methods-and-row-refresh/reload` `api/methods-and-row-refresh/close-asks-first` `api/methods-and-row-refresh/open-asks-first` `api/methods-and-row-refresh/close-asks-then-keeps` `api/methods-and-row-refresh/open-asks-then-keeps` |
-| DP-7 | some ways of closing and kinds of field, the focus around the question | Not graded: no case yet; see DP-7 under "Not graded" |
+| DP-7 | a drag, the platform’s own Back, some kinds of field, most of the focus around the question | Not graded: see DP-7 under "Not graded" |
 | DP-7 | the warning when the reader leaves the page | Not graded: the page’s duty |
 | DP-10 | a pane is a region and a drawer or sheet a modal dialog, named by the title; the row of the shown record is marked; in a pane, `Close` is named | `accessibility/roles-names-current-row/*` `api/binding-and-reflected-state/list-in-the-same-tree` `api/methods-and-row-refresh/mark-row` |
-| DP-10 | the name for a record that is not there, a link in a row outside its notes and action, the name of `Close` in a drawer or sheet, a title that is the page’s own link | Not graded: no case yet; see DP-10 under "Not graded" |
+| DP-10 | the name for a record that is not there, a link in a row outside its notes and action, the name of `Close` in a drawer or sheet | Not graded: see DP-10 under "Not graded" |
+| reading ahead | the rows are counted in the order that the list shows: after a sort, a read of a row then far away is given up | `api/load-lifecycle/abort-after-a-sort` |
 | DP-11 | a gesture is never the only way; no handle that does nothing; no gesture from the left, right or bottom edge | `unsaved/change-detection-and-saved/untouched` `gestures/control-handle-and-edges/*` |
 | DP-11 | other gestures, a handle’s look and place | Not graded: no case yet; see DP-11 under "Not graded" |
 
