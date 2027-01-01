@@ -159,6 +159,31 @@ export const samples = [
   'takes a silent state element for state words', 'says no tone beside a silent state element',
   'does not take the name of a state element for state words',
   "keeps a hidden title's tone beside any words of the page",
+  // Every record, a group with records, a list of texts, the control for more (RL-1, RL-3, RL-6 to RL-9).
+  'sorts the records it is given', 'shows two records that are alike once', 'leaves out a record that has a tone',
+  'leaves out a record that lacks a value or a name', 'draws the records in another order than it tells them',
+  'tells the records in another order than it draws them', 'names each item of a list',
+  'leaves a list with records without its name', 'calls a list or tile set with records a group',
+  'calls a set of tiles with records a group', 'says the words for nothing beside records',
+  'has words of its own for nothing in a record list only',
+  'does not say how many texts are not listed', 'says how many are not listed only beside a listed text',
+  'calls a list of texts empty although some are not listed', 'says how many are not listed although all are',
+  'drops a text it cannot show', 'writes a text it cannot show as it comes', 'says after the others that it cannot show a text',
+  'takes a number not listed that it cannot read for none', 'writes a number not listed that it cannot read as a number',
+  'writes how many are not listed as one more listed text',
+  'writes no heading for a group with records', 'takes the count into the heading',
+  'writes every group heading at level three', 'writes a heading at level two where no level is given',
+  'holds the rows of a group in no list', 'writes the count alone when a limit cut the group',
+  'writes shown of count although nothing was cut',
+  'draws no button when a limit cut records', 'draws a link in place of the button', 'names the button without the number',
+  'names the button without the list', 'names a list that was not given', 'offers the button when nothing was cut',
+  'drops the button when the count cannot be read', 'takes a count it cannot read for none',
+  'writes a count it cannot read as a number', 'puts the button into the list it belongs to',
+  'sends an event that stays inside its shadow root', 'sends a detail with the event', 'sends the event twice for one press',
+  'sends an event of another name',
+  // The tone beside a state element, and the action of a row without a title (RL-14, RL-11).
+  'marks the tone beside a state element by colour alone', 'draws no tone beside a state element',
+  'names the action of a row without a title after nothing',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -377,32 +402,145 @@ export const rightKinds = [
 ] as const;
 export type RightKind = (typeof rightKinds)[number];
 
-/** What a right list, or one with a named fault, says when it holds no record (RL-5). */
+/** A record of a list, as the part draws and tells it. */
+interface Entry { name: string | null; tone?: string; lacks: boolean; unreadable: boolean; given: string }
+
+/**
+ * What a right list, tile set, group or list of texts, or one with a named fault, shows and tells (RL-1, RL-3, RL-5 to
+ * RL-7).
+ */
 function runList(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
-  const steps = vector.steps as unknown as Array<{ do: string; list?: string; attributes?: Record<string, string>; records: number }>;
-  const { attributes = {} } = steps[0];
+  const steps = vector.steps as unknown as Array<{
+    do: string; list?: string; attributes?: Record<string, string>; records: number; entries?: unknown[];
+  }>;
+  const { attributes = {}, list, entries: listed } = steps[0]!;
+  const more = attributes.more;
+  const notListed = Number(more ?? 0);
+  const unknownMore = !Number.isFinite(notListed);
   let role = 'group';
   let words = 0; // how often the words for nothing stand in the list
   steps.forEach(({ records }, i) => {
-    const before = i > 0 ? steps[i - 1].records : null;
+    const before = i > 0 ? steps[i - 1]!.records : null;
     if (records > 0) {
       if (!is('keeps the words for nothing beside a record')) words = 0;
+      if (is('says the words for nothing beside records')) words = 1;
       if (before !== 0 || !is('is no list again once a record comes')) role = 'list';
+      if (is('calls a list or tile set with records a group')
+        || (list === 'tiles' && is('calls a set of tiles with records a group'))) role = 'group';
       return;
     }
     const emptied = before !== null && before > 0;
     const timesEmpty = steps.slice(0, i + 1).filter((one) => one.records === 0).length;
     words = is('says nothing of a list with no record') || (emptied && is('says nothing once the last record goes')) ? 0
       : is('says the words for nothing once more each time') ? timesEmpty : 1;
+    // Texts that are not listed are something.
+    if (more !== undefined && !is('calls a list of texts empty although some are not listed')) words = 0;
+    if (attributes.empty === undefined && list !== 'list' && is('has words of its own for nothing in a record list only')) words = 0;
     role = is('calls a list with no record a list') || (emptied && is('stays a list once the last record goes')) ? 'list' : 'group';
   });
-  const { records } = steps[steps.length - 1];
+  const { records } = steps[steps.length - 1]!;
+
+  const read = (one: unknown, i: number): Entry => {
+    const given = JSON.stringify(one);
+    if (list === 'items') {
+      const text = typeof one === 'string' ? one : is('writes a text it cannot show as it comes') ? String(one) : null;
+      return { name: text, lacks: text === null, unreadable: text === null, given };
+    }
+    const a = (one ?? { [list === 'tiles' ? 'label' : 'title']: `Record ${i + 1}` }) as Record<string, string>;
+    const name = (list === 'tiles' ? a.label : a.title) ?? null;
+    return { name, tone: a.tone, lacks: name === null || (list === 'tiles' && !a.value), unreadable: false, given };
+  };
+  let drawn = (listed ?? Array.from({ length: records }, () => null)).map(read);
+  if (is('drops a text it cannot show')) drawn = drawn.filter((one) => !one.unreadable);
+  if (is('says after the others that it cannot show a text')) {
+    drawn = [...drawn.filter((one) => !one.unreadable), ...drawn.filter((one) => one.unreadable)];
+  }
+  if (is('sorts the records it is given')) drawn = [...drawn].sort((a, b) => (a.name ?? '~').localeCompare(b.name ?? '~'));
+  if (is('shows two records that are alike once')) {
+    drawn = drawn.filter((one, i) => drawn.findIndex((other) => other.given === one.given) === i);
+  }
+  if (is('leaves out a record that has a tone')) drawn = drawn.filter((one) => !one.tone);
+  if (is('leaves out a record that lacks a value or a name')) drawn = drawn.filter((one) => !one.lacks);
+  const names = drawn.map((one) => one.name);
+  const shownNames = is('draws the records in another order than it tells them') ? [...names].reverse() : names;
+  const toldNames = is('tells the records in another order than it draws them') ? [...names].reverse() : names;
+
+  // What a list of texts says after them, of those that are not listed (RL-7).
+  let after = notListed > 0 ? (drawn.length ? `and ${more} more` : `${more} not shown`) : '';
+  if (unknownMore) {
+    after = is('takes a number not listed that it cannot read for none') ? ''
+      : is('writes a number not listed that it cannot read as a number') ? 'and NaN more' : 'and an unknown number more';
+  }
+  if (is('does not say how many texts are not listed')) after = '';
+  if (!drawn.length && is('says how many are not listed only beside a listed text')) after = '';
+  if (list === 'items' && more === undefined && is('says how many are not listed although all are')) after = 'and 0 more';
+
+  // The heading of a group and the count beside it (RL-3).
+  const { count, shown } = attributes;
+  const cut = shown !== undefined && Number(shown) < Number(count);
+  const countShown = count === undefined ? ''
+    : (cut && !is('writes the count alone when a limit cut the group'))
+      || (!cut && shown !== undefined && is('writes shown of count although nothing was cut')) ? `${shown} of ${count}` : count;
+  const headless = records > 0 && is('writes no heading for a group with records');
+  const heading = headless ? '' : [attributes.heading ?? '', is('takes the count into the heading') ? countShown : '']
+    .filter(Boolean).join(' ');
+  const level = attributes['heading-level'];
+  const headingLevel = headless ? null : is('writes every group heading at level three') ? 3
+    : level === undefined ? (is('writes a heading at level two where no level is given') ? 2 : 3) : Number(level);
+
+  const seen = [heading, countShown, ...shownNames.map((name) => name ?? 'Not readable'), after].join(' ');
+  const expected = vector.expect as Record<string, unknown>;
+  const wanted = (key: string) => (expected[key] as string[] | undefined) ?? [];
   return {
     emptyTimes: attributes.empty === undefined || is('says words of its own although the page gives some') ? 0 : words,
     saysNothingThere: words > 0,
     toldAs: role,
-    toldName: records === 0 && is('leaves a list with no record without its name') ? '' : attributes.label ?? '',
+    toldName: (records === 0 && is('leaves a list with no record without its name'))
+      || (records > 0 && is('leaves a list with records without its name')) ? '' : attributes.label ?? '',
+    recordsShown: after && is('writes how many are not listed as one more listed text') ? [...shownNames, after] : shownNames,
+    recordsTold: toldNames,
+    itemNames: drawn.map((one) => (is('names each item of a list') ? one.name ?? 'item' : null)),
+    unreadableItems: drawn.filter((one) => one.unreadable).length,
+    wordsAfter: after !== '',
+    saidAfter: wanted('saidAfter').filter((part) => after.includes(part)),
+    noText: wanted('noText').filter((part) => !seen.includes(part)),
+    headingName: heading,
+    headingLevel,
+    rowsToldAs: records > 0 && !is('holds the rows of a group in no list') ? 'list' : null,
+    countShown,
+  };
+}
+
+/** What a right control for the records a limit cut, or one with a named fault, shows and sends (RL-8, RL-9). */
+function runMore(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  const [first, ...later] = vector.steps as unknown as [{ do: string; attributes: Record<string, string> }, ...{ do: string }[]];
+  const { count, of } = first.attributes;
+  const number = Number(count);
+  const unknown = !Number.isFinite(number);
+  const offered = unknown ? !is('drops the button when the count cannot be read')
+    : number > 0 ? !is('draws no button when a limit cut records') : is('offers the button when nothing was cut');
+  const said = !unknown ? count : is('takes a count it cannot read for none') ? '0'
+    : is('writes a count it cannot read as a number') ? 'NaN' : 'an unknown number of';
+  const where = of === undefined ? (is('names a list that was not given') ? 'in undefined' : '')
+    : is('names the button without the list') ? '' : `in ${of}`;
+  const full = ['Show', is('names the button without the number') ? '' : said, 'more', where].filter(Boolean).join(' ');
+  const button = offered && !is('draws a link in place of the button');
+  const name = button ? full : '';
+  const pressed = offered && later.some((step) => step.do === 'press');
+  const sent = is('sends an event of another name') ? 'show-more' : 'record-more';
+  const events = !pressed || is('sends an event that stays inside its shadow root') ? []
+    : is('sends the event twice for one press') ? [sent, sent] : [sent];
+  const expected = vector.expect as Record<string, unknown>;
+  const wanted = (key: string) => (expected[key] as string[] | undefined) ?? [];
+  return {
+    buttonCount: button ? 1 : 0,
+    nameHolds: wanted('nameHolds').filter((part) => name.includes(part)),
+    nameLacks: wanted('nameLacks').filter((part) => !name.includes(part)),
+    buttonOutsideList: button ? !is('puts the button into the list it belongs to') : null,
+    events,
+    eventDetails: events.map(() => (is('sends a detail with the event') ? { of } : null)),
   };
 }
 
@@ -784,7 +922,9 @@ function rowTone(row: RowGiven, fault?: Sample) {
     marked: tone,
     // Where a state word stands beside the title, the tone needs no words of its own (RV-5).
     said: a.state || element || unsaid ? null : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : null),
-    looks: tone !== null || (under !== null && is('draws the shape of the tone of a row with a hidden title')),
+    looks: (tone !== null && !(element && is('draws no tone beside a state element')))
+      || (under !== null && is('draws the shape of the tone of a row with a hidden title')),
+    byColourAlone: element && is('marks the tone beside a state element by colour alone'),
     tooltip: is('keeps the tone of a hidden title in a tooltip') ? under : null,
   };
 }
@@ -990,6 +1130,7 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
     tonesMarked: tones.map((one) => one.marked),
     toneSaid: tones.map((one) => one.said),
     looksToned: tones.map((one) => one.looks),
+    looksTonedUncoloured: tones.map((one) => one.looks && !one.byColourAlone),
     nowhere: (((vector.expect as Record<string, unknown>).nowhere as string[] | undefined) ?? [])
       .filter((text) => !toneWritten.includes(text))
       .filter((text) => !(is('keeps a refused address in a tooltip') && addressesGiven.includes(text))),
@@ -1050,7 +1191,8 @@ function widened(vector: ConformanceVector, fault?: Sample): ConformanceVector {
 function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const vector = widened(given, fault);
   if (vector.steps[0]?.do === 'render-rows') return runCurrent(vector, fault, kind);
-  if (vector.steps[0].do === 'render-list') return runList(vector, fault);
+  if (vector.steps[0]?.do === 'render-list') return runList(vector, fault);
+  if (vector.steps[0]?.do === 'render-more') return runMore(vector, fault);
   if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault, kind);
   if (!('elements' in vector.steps[0])) return runRow(vector, fault, kind).observed;
   const observed = runElements(vector, fault, kind);
@@ -1119,7 +1261,8 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     : given;
   const titleHidden = hides(step.properties.absence, is('hides a title only where the reason is the word hidden'));
   const hiddenWord = titleHidden && !is('leaves the place of a hidden title blank') ? 'Hidden' : '';
-  const titleShown = titleHidden && !is('shows a hidden title') ? hiddenWord : a.title;
+  // A title that is not there is said to be missing (RL-4).
+  const titleShown = titleHidden && !is('shows a hidden title') ? hiddenWord : a.title || 'No value';
   const p = { notes: step.properties.notes, actionLink };
   const narrow = step.width <= 320;
 
@@ -1161,7 +1304,8 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const hidden = narrow && is('hides the action on a narrow screen');
   // The name is made from the title as it is shown, so a hidden one is not in it.
   const named = is('names the action after a title that is hidden') ? a.title : titleShown;
-  const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? named}`;
+  const untitled = !a.title && !titleHidden && is('names the action of a row without a title after nothing');
+  const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? (untitled ? '' : named)}`;
   const shown = is('shows the long name instead of the word') ? stop : word;
   const droppedRefusal = refused && is('drops a refused action without a word');
   // A text address that may not be linked is a refused one (RV-8).
@@ -1237,6 +1381,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     saysRefused: refusedNote !== '',
     saysHidden: hiddenWord !== '',
     actionShown: wordShown && !hidden,
+    actionNamedAsShown: actionStop[0] === `${word}: ${titleShown}`,
     sideScroll: (narrow && is('keeps one line on a narrow screen')) || scrolls,
   };
   return { observed, lines, hiddenWord, titleStop, actionStop, refusedNote, origin, actionWord: wordShown && !hidden ? shown : '' };

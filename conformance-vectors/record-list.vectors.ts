@@ -69,6 +69,14 @@ const waits = 'In checkout, a change that waits for one person to read it before
 const counted = { title, note: waits, end: '12' };
 const beside = { endOnTitleLine: true, noteWraps: true, textInOrder: [title, waits, '12'] };
 const tooLong = 'Waiting for a second reviewer since Monday morning, and for the release notes after that';
+/** The same row without the attribute `title`. */
+const untitled = (vector: ReturnType<typeof row>) => ({
+  ...vector,
+  steps: vector.steps.map((step) => {
+    const { title: _, ...attributes } = step.attributes as Record<string, string>;
+    return { ...step, attributes };
+  }),
+});
 const fromTheRight = (vector: ReturnType<typeof row>) => ({
   ...vector, steps: vector.steps.map((step) => ({ ...step, direction: 'rtl' })),
 });
@@ -87,6 +95,76 @@ const holding = (id: string, list: 'list' | 'tiles' | 'group' | 'items', counts:
   expect,
   observeVia: Object.keys(expect),
 });
+/**
+ * A list, tile set, group or list of texts that holds these records, in this order: the attributes of each row or tile,
+ * or the values of `items`.
+ */
+const full = (
+  id: string, list: 'list' | 'tiles' | 'group' | 'items', attributes: Record<string, string>, entries: unknown[],
+  expect: Record<string, unknown>,
+) => ({
+  id: `record-list/list/${id}`,
+  contract,
+  steps: [{ do: 'render-list', width: 800, list, records: entries.length, entries, attributes }],
+  expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect)
+    .filter((key) => Array.isArray(expect[key])).map((key) => [key, 'deep-equal' as const])) },
+  observeVia: Object.keys(expect),
+});
+
+/** The control for the records a limit cut, and whether its button is then pressed (RL-8, RL-9). */
+const more = (id: string, attributes: Record<string, string>, expect: Record<string, unknown>, press = false) => ({
+  id: `record-list/more/${id}`,
+  contract,
+  steps: [{ do: 'render-more', width: 800, attributes }, ...(press ? [{ do: 'press' }] : [])],
+  expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect)
+    .filter((key) => Array.isArray(expect[key])).map((key) => [key, 'deep-equal' as const])) },
+  observeVia: Object.keys(expect),
+});
+
+const named = { label: 'Open tasks', empty: 'No open tasks' };
+/** A record list or tile set with these records is a list by its name, and each item has no name but its own words. */
+const listOf = (records: (string | null)[]) => ({
+  recordsShown: records, recordsTold: records, toldAs: 'list', toldName: 'Open tasks', itemNames: records.map(() => null),
+});
+const alike = { title: 'Zed clinic', tone: 'warning', state: 'Late' };
+const alikeTile = { label: 'Zed clinic', value: '2', tone: 'warning' };
+const twoRows = [{ title: 'Zed clinic' }, { title: 'Alpha ward' }];
+const threeTexts = ['Tax table', 'Price rounding', 'Tax table'];
+
+const recordVectors = [
+  full('every-record-in-order', 'list', named, [alike, {}, { title: 'Alpha ward' }, alike],
+    listOf(['Zed clinic', null, 'Alpha ward', 'Zed clinic'])),
+  full('tiles-every-record-in-order', 'tiles', named, [alikeTile, { label: 'Alpha ward' }, alikeTile],
+    listOf(['Zed clinic', 'Alpha ward', 'Zed clinic'])),
+  full('a-group-cut-by-a-limit', 'group', { heading: 'Open tasks', 'heading-level': '2', count: '12', shown: '2' }, twoRows, {
+    headingName: 'Open tasks', headingLevel: 2, rowsToldAs: 'list', recordsShown: ['Zed clinic', 'Alpha ward'],
+    countShown: '2 of 12',
+  }),
+  full('a-group-with-every-record', 'group', { heading: 'Open tasks', count: '2', shown: '2' }, twoRows, {
+    headingName: 'Open tasks', headingLevel: 3, rowsToldAs: 'list', countShown: '2',
+  }),
+  full('texts-and-how-many-more', 'items', { ...named, more: '3' }, threeTexts, {
+    recordsShown: threeTexts, recordsTold: threeTexts, saidAfter: ['3'], emptyTimes: 0,
+  }),
+  full('texts-with-none-listed', 'items', { ...named, more: '3' }, [], {
+    recordsShown: [], saidAfter: ['3'], emptyTimes: 0,
+  }),
+  full('a-text-that-cannot-be-shown', 'items', named, ['Tax table', { count: 3 }, 'Price rounding'], {
+    recordsShown: ['Tax table', null, 'Price rounding'], unreadableItems: 1, noText: ['[object'], wordsAfter: false,
+  }),
+  full('a-number-not-listed-that-cannot-be-read', 'items', { ...named, more: 'several' }, ['Tax table', 'Price rounding'], {
+    recordsShown: ['Tax table', 'Price rounding'], wordsAfter: true, noText: ['NaN'],
+  }),
+  more('named-with-the-number-and-the-list', { count: '3', of: 'Open' }, {
+    buttonCount: 1, nameHolds: ['3', 'Open'], buttonOutsideList: true, events: ['record-more'], eventDetails: [null],
+  }, true),
+  more('named-without-a-list', { count: '3' }, { buttonCount: 1, nameHolds: ['3'], nameLacks: ['undefined', 'null'] }),
+  more('nothing-cut', { count: '0', of: 'Open' }, { buttonCount: 0 }),
+  more('a-count-that-cannot-be-read', { count: 'several', of: 'Open' }, {
+    buttonCount: 1, nameHolds: ['Open'], nameLacks: ['NaN', '0'],
+  }),
+];
+
 const nothingThere = { emptyTimes: 1, saysNothingThere: true };
 const emptyGroup = { ...nothingThere, toldAs: 'group', toldName: 'Open tasks' };
 
@@ -526,6 +604,10 @@ export const recordListSuite: ConformanceVectorSuite = {
       actionLink: { kind: 'record', state: 'resolved', standard: 'review', id: '7' },
     }, { tabStops: [], noText: ['Review'] }),
     row('no-word-no-action', { action: '', 'action-href': '/reviews/7' }, {}, { tabStops: [] }),
+    // The page gives no title, so the row says in its place that none is there, and the action is named by those words.
+    untitled(row('a-row-without-a-title-names-its-action-by-what-it-says', review, {}, {
+      actionNamedAsShown: true, pressAction: '/reviews/7',
+    })),
     row('refused-action-says-so', review, { actionLink: { kind: 'address', state: 'refused', reason: 'policy' } }, {
       tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
     }),
@@ -732,6 +814,10 @@ export const recordListSuite: ConformanceVectorSuite = {
     holding('a-group-emptied-later', 'group', [2, 0], nothingThere),
     holding('texts-empty-from-the-start', 'items', [0], nothingThere),
     holding('texts-emptied-later', 'items', [2, 0], nothingThere),
+    holding('tiles-empty-without-words', 'tiles', [0], { saysNothingThere: true, toldAs: 'group', toldName: 'Open tasks' }, false),
+    holding('a-group-empty-without-words', 'group', [0], { saysNothingThere: true }, false),
+    holding('texts-empty-without-words', 'items', [0], { saysNothingThere: true }, false),
+    ...recordVectors,
     ...tileVectors,
     ...currentVectors,
 
@@ -762,5 +848,10 @@ export const recordListSuite: ConformanceVectorSuite = {
       tonesMarked: [null, null, null, 'warning', 'success'], toneSaid: [null, null, null, null, 'success'],
       looksToned: [false, false, false, true, true], nowhere: ['error', 'Zed clinic'],
     }),
+    // Beside a state element that says something, the tone still has its shape or word, not only its colour.
+    toned('a-tone-beside-a-state-element-is-seen-without-colour', [
+      { attributes: { title: 'Zed clinic', tone: 'error' }, properties: {}, elements: [el('a', 'state', 'badge', { words: 'Late' })] },
+      { attributes: { title: 'Yew ward' }, properties: {}, elements: [el('b', 'state', 'badge', { words: 'Late' })] },
+    ], { looksToned: [true, false], looksTonedUncoloured: [true, false] }),
   ],
 };
