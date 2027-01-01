@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { arrangeSuite } from '../arrange.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { conformanceSuites } from '../index.js';
-import { runVector, samples, unread, type Sample } from './arrange.fixture.js';
+import { otherThemes, runVector, samples, unread, type Sample } from './arrange.fixture.js';
 
 const short = (id: string) => id.replace('arrange/roles/', '');
 const cases = arrangeSuite.vectors;
@@ -38,7 +38,7 @@ describe('the layout roles on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(arrangeSuite)).not.toThrow();
     expect(conformanceSuites).toContain(arrangeSuite);
-    expect(cases).toHaveLength(154);
+    expect(cases).toHaveLength(158);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right implementation passes %s', (_, v) => {
@@ -47,10 +47,28 @@ describe('the layout roles on the model', () => {
     expect(broken(v, got)).toEqual([]);
   });
 
+  it.each(Object.entries(otherThemes))('a right implementation passes every case with a theme of %s', (_, theme) => {
+    expect(cases.filter((v) => broken(v, runVector(v, undefined, theme)).length > 0).map((v) => short(v.id))).toEqual([]);
+  });
+
+  it('a theme with two steps alike, or a smaller one after a larger, fails the case of its list', () => {
+    const [usual] = Object.values(otherThemes) as [NonNullable<Parameters<typeof runVector>[2]>];
+    const of = { gaps: 'gap-steps-never-get-smaller', cells: 'grid-larger-min-cell-never-narrower', thresholds: 'switcher-larger-threshold-never-narrower', sides: 'sidebar-larger-width-never-narrower' } as const;
+    for (const [list, name] of Object.entries(of) as [keyof typeof of, string][]) {
+      for (const less of [0, 1]) {
+        const theme = { ...usual, [list]: { ...usual[list], xl: usual[list]['lg']! - less } };
+        const v = cases.find((one) => short(one.id) === name)!;
+        expect([list, less, broken(v, runVector(v, undefined, theme))]).toEqual([list, less, ['readings']]);
+      }
+    }
+  });
+
   it('reports a key that it cannot read as incomplete, by its name', () => {
     const first = cases[0]!;
     const got = runVector({ ...first, observeVia: [...first.observeVia, 'colour'] });
     expect(unread(got)).toEqual(['colour']);
+    const onTheWay = runVector({ ...first, steps: [...first.steps, { do: 'read', of: ['lines', 'colour'] }] });
+    expect(unread(onTheWay)).toEqual(['colour']);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

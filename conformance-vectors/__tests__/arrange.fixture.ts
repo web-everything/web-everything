@@ -33,7 +33,7 @@ export const samples = [
   'shows a closed dialog among the children',
   // LA-6 and LA-8
   'takes the window for the room', 'cuts off a child that is too wide', 'lets the widest child widen the others', 'stops narrowing at 400 pixels',
-  'keeps a cell wider than the room', 'arranges only with a script',
+  'keeps a cell wider than the room', 'arranges only with a script', 'arranges only a cluster without a script',
   // LA-7
   'keeps its own value over the page', 'drops all its values where the page sets one', 'ignores the width of a child',
   'yields only to a page rule with more weight',
@@ -77,14 +77,26 @@ type Step = {
 type Box = { id: string; kind: Kind; x: number; y: number; w: number; h: number; given: Child; cut?: boolean };
 type Drawn = { width: number; height: number; boxes: Box[]; inside: Box[]; flow: boolean };
 
-const gaps: Record<string, number> = { none: 0, xs: 4, sm: 8, md: 16, lg: 24, xl: 32 };
-const cells: Record<string, number> = { xs: 100, sm: 160, md: 220, lg: 300, xl: 380 };
-const thresholds: Record<string, number> = { xs: 200, sm: 320, md: 480, lg: 640, xl: 900 };
-const sides: Record<string, number> = { xs: 80, sm: 140, md: 220, lg: 300, xl: 420 };
+/** The sizes of a theme's steps. */
+type Theme = Record<'gaps' | 'cells' | 'thresholds' | 'sides', Record<string, number>>;
+const usual: Theme = {
+  gaps: { none: 0, xs: 4, sm: 8, md: 16, lg: 24, xl: 32 },
+  cells: { xs: 100, sm: 160, md: 220, lg: 300, xl: 380 },
+  thresholds: { xs: 200, sm: 320, md: 480, lg: 640, xl: 900 },
+  sides: { xs: 80, sm: 140, md: 220, lg: 300, xl: 420 },
+};
+/** Themes that the contract allows too: every case passes with them as well. */
+export const otherThemes: Record<string, Theme> = {
+  'steps that grow by 1 px': {
+    gaps: { none: 0, xs: 4, sm: 8, md: 16, lg: 24, xl: 25 }, cells: { xs: 220, sm: 221, md: 222, lg: 223, xl: 224 },
+    thresholds: { xs: 480, sm: 481, md: 482, lg: 483, xl: 484 }, sides: { xs: 220, sm: 221, md: 222, lg: 223, xl: 224 },
+  },
+};
+let theme = usual;
 const allowed: Record<Setting, string[]> = {
-  gap: Object.keys(gaps), justify: ['start', 'center', 'end', 'space-between'], align: ['start', 'center', 'end', 'baseline'],
-  'min-cell': Object.keys(cells), 'equal-height': ['true', 'false'], threshold: Object.keys(thresholds),
-  limit: ['2', '3', '4', '5'], side: ['start', 'end'], 'side-width': Object.keys(sides),
+  gap: Object.keys(usual.gaps), justify: ['start', 'center', 'end', 'space-between'], align: ['start', 'center', 'end', 'baseline'],
+  'min-cell': Object.keys(usual.cells), 'equal-height': ['true', 'false'], threshold: Object.keys(usual.thresholds),
+  limit: ['2', '3', '4', '5'], side: ['start', 'end'], 'side-width': Object.keys(usual.sides),
 };
 const fallback: Record<Setting, string> = {
   gap: 'md', justify: 'start', align: 'center', 'min-cell': 'md', 'equal-height': 'true', threshold: 'md', limit: '3',
@@ -128,7 +140,8 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
   let name = settings.arrange ?? null;
   if (name === null && sample === 'arranges by the settings without a role' && Object.keys(settings).length) name = 'cluster';
   if (name !== null && !known.includes(name) && sample === 'arranges an unknown role as a stack') name = 'stack';
-  const off = !state.script && sample === 'arranges only with a script';
+  const off = !state.script
+    && (sample === 'arranges only with a script' || (sample === 'arranges only a cluster without a script' && name !== 'cluster'));
   const flow = state.opened && sample === 'puts an open dialog or popover in the flow of the page';
   const height = room.height;
   if (name === null || !known.includes(name) || off) {
@@ -145,7 +158,7 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
 
   let step = dropped ? 'md' : settingOf(settings, 'gap', sample);
   if (sample === 'ignores the gap') step = 'md';
-  let gap = gaps[step]!;
+  let gap = theme.gaps[step]!;
   if (sample === 'draws none as a small gap' && step === 'none') gap = 4;
   if (sample === 'keeps a gap at none' && step === 'none') gap = 16;
   if (sample === 'makes one step of the gap smaller than the one before' && step === 'lg') gap = 12;
@@ -241,7 +254,7 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
   } else if (name === 'grid') {
     let cellStep = sample === 'ignores min-cell' ? 'md' : setting('min-cell');
     if (sample === 'takes a larger min-cell for a smaller one') cellStep = ({ md: 'lg', lg: 'md' } as Record<string, string>)[cellStep] ?? cellStep;
-    const least = cells[cellStep]!;
+    const least = theme.cells[cellStep]!;
     let n = Math.max(1, Math.floor((width + gap) / (least + gap)));
     if (sample === 'fits one cell fewer than fit') n = Math.max(1, n - 1);
     if (sample === 'fits one cell more than fit' && width >= least) n += 1;
@@ -277,9 +290,9 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
     const stillCounted = (c: Child, i: number) => (c.gone ? sample === 'counts a child that was taken away'
       : !!c.hidden && (sample === 'counts hidden children' || (sample === 'counts a hidden child that is not the last' && i < children.length - 1)));
     const hiddenToo = children.filter(stillCounted).length;
-    const beside = width >= thresholds[at]! && seenCount + hiddenToo <= limit;
-    const some = sample === 'puts some of the children below near the threshold' && width >= thresholds[at]! - 20
-      && width < thresholds[at]! && seenCount <= limit && seenCount > 1;
+    const beside = width >= theme.thresholds[at]! && seenCount + hiddenToo <= limit;
+    const some = sample === 'puts some of the children below near the threshold' && width >= theme.thresholds[at]! - 20
+      && width < theme.thresholds[at]! && seenCount <= limit && seenCount > 1;
     if (beside) {
       const h = Math.max(0, ...list.map((c) => c.height));
       const equal = (width - along * (seenCount - 1)) / seenCount;
@@ -304,7 +317,7 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
     let side = sample === 'ignores the side' ? 'start' : setting('side');
     let sideStep = sample === 'ignores side-width' ? 'md' : setting('side-width');
     if (sample === 'takes a larger side width for a smaller one') sideStep = ({ md: 'lg', lg: 'md' } as Record<string, string>)[sideStep] ?? sideStep;
-    let fixed = sides[sideStep]!;
+    let fixed = theme.sides[sideStep]!;
     if (sample === 'gives the fixed part a share of the room') fixed = Math.min(fixed, width * 0.1 + fixed * 0.5);
     const share = sample === 'lets the other part shrink below half' ? 0.4 : sample === 'stacks before the other part is at half' ? 0.6 : 0.5;
     if (seenCount === 1) {
@@ -510,7 +523,7 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
   }
 }
 
-/** The amount that `keep` notes, and that `notSmaller` and `sameAsKept` compare with. */
+/** The amount that `keep` notes, and that `larger` and `sameAsKept` compare with. */
 function amount(state: State, of: string, sample?: Sample): number | null {
   const room = state.rooms[0]!;
   if (of === 'switch-room') {
@@ -540,17 +553,18 @@ function observe(state: State, key: string, sample?: Sample): unknown {
     const [a, b] = [first, second!].map((room) => draw(state, room, room.width, sample).boxes);
     return a!.filter((one) => b!.some((other) => other.id === one.id && near(one.w, other.w))).map((one) => one.id);
   }
-  if (key === 'notSmaller' || key === 'sameAsKept') {
+  if (key === 'larger' || key === 'sameAsKept') {
     const now = state.kept ? amount(state, state.kept.of, sample) : null;
     if (now === null) return null;
-    return key === 'notSmaller' ? now >= state.kept!.value - 1 : near(now, state.kept!.value);
+    return key === 'larger' ? now >= state.kept!.value + 0.5 : near(now, state.kept!.value);
   }
   return second
     ? Object.fromEntries(state.rooms.map((room) => [room.name, observeRoom(state, room, key, sample)]))
     : observeRoom(state, first, key, sample);
 }
 
-export function runVector(vector: ConformanceVector, sample?: Sample): Record<string, unknown> {
+export function runVector(vector: ConformanceVector, sample?: Sample, sizes: Theme = usual): Record<string, unknown> {
+  theme = sizes;
   const state: State = { window: 0, rtl: false, script: true, rooms: [], page: [], opened: false, kept: null, swept: null };
   const readings: Record<string, unknown>[] = [];
   for (const step of vector.steps as ReadonlyArray<Step>) {
@@ -582,5 +596,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
   return Object.fromEntries(vector.observeVia.map((key) => [key, key === 'readings' ? readings : observe(state, key, sample)]));
 }
 
-/** A key that comes out as nothing at all could not be read: the case is incomplete, never passed. */
-export const unread = (got: Record<string, unknown>) => Object.keys(got).filter((key) => got[key] === undefined);
+/** A key that comes out as nothing at all, also in one of the `readings`, could not be read: the case is incomplete, never passed. */
+export const unread = (got: Record<string, unknown>): string[] => [
+  ...Object.keys(got).filter((key) => got[key] === undefined),
+  ...(Array.isArray(got['readings']) ? (got['readings'] as Record<string, unknown>[]).flatMap(unread) : []),
+];

@@ -93,8 +93,8 @@ const tall = [para('a', 100, 40), button('b', 100, 70), para('c', 100, 40)];
 const many = (n: number) => 'abcdefgh'.slice(0, n).split('').map((id, i) => box(id, 40 + 2 * i));
 
 /** What a walk up a list of steps reads at each step. */
-const compared = ['notSmaller', 'sameAsKept'];
-const larger = { notSmaller: true, sameAsKept: false };
+const compared = ['larger'];
+const larger = { larger: true };
 
 const justified = (word: string) => (word === 'space-between' ? 'whole' : word);
 const alignedBy = { start: 'tops', center: 'middles', end: 'bottoms', baseline: 'words' } as const;
@@ -307,6 +307,18 @@ const pageWins = [
   arrange('without-a-script', [
     render(room(cluster({ justify: 'center' }), five, 380), { script: 'off' }),
   ], { lines: threeAndTwo, where: ['center', 'center'], gaps: 'even' }),
+  arrange('stack-without-a-script', [
+    render(room(stack(), boxes('a b c')), { script: 'off' }),
+  ], { lines: own('a b c'), fill: ids('a b c'), gaps: 'even' }),
+  arrange('grid-without-a-script', [
+    render(two(room(grid(), boxes('a b c', 40), 1600), room(grid(), boxes('a b c', 40), 60)), { script: 'off' }),
+  ], { lines: inTwo(line('a b c'), own('a b c')), gaps: inTwo('even', 'even') }),
+  arrange('switcher-without-a-script', [
+    render(two(room(switcher(), many(3), 1600), room(switcher(), many(3), 60)), { script: 'off' }),
+  ], { lines: inTwo(line('a b c'), own('a b c')), gaps: inTwo('even', 'even') }),
+  arrange('sidebar-without-a-script', [
+    render(two(room(sidebar(), boxes('a b', 40), 1600), room(sidebar(), boxes('a b', 40), 60)), { script: 'off' }),
+  ], { lines: inTwo(line('a b'), own('a b')), gaps: inTwo('even', 'even') }),
 ];
 
 const clusterCases = [

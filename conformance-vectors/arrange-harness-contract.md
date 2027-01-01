@@ -29,10 +29,11 @@ those `children` and carries those `settings`. Add no styles beyond what builds 
 changes something, the driver waits for one frame.
 
 **The theme of the grading page** is the implementation's own, with these conditions, which a driver checks before it
-grades: each step of a list has a size of its own, a larger one strictly larger; every step of `gap` but `none` is under
+grades: each step of a list is at least 1 px larger than the one before; every step of `gap` but `none` is under
 40 px; a step of `min-cell` is over 60 and under 400 px; one of `threshold` over 100 and under 1200 px; one of
-`side-width` over 40 and under 500 px. A theme that doesn't meet them is graded with one that does. No case names the
-size of a step.
+`side-width` over 40 and under 500 px. A theme whose sizes lie outside these, or with a step that grows by less than 1 px,
+is graded with one that meets them. One in which a larger step is smaller than the one before isn't replaced: that
+breaks LA-2, and the implementation fails. No case names the size of a step.
 
 ## Steps
 
@@ -82,7 +83,7 @@ order in which the page gave them, unless the row says otherwise.
 | `where` | for each line, where the free space beside it is: `whole` none at either side, `start` the line stands at the start side, `end` at the other, `center` the same at both, `elsewhere` |
 | `gaps` | the distances between neighbours, compared with each other: `none` all are 0; `even` all are the same and more than 0; `uneven`; nothing where there are no neighbours |
 | `distancesAgree` | whether every distance in both rooms is the same |
-| `notSmaller` | whether the amount that `keep` named is now not smaller than the one kept |
+| `larger` | whether the amount that `keep` named is now larger than the one kept, by half a pixel or more |
 | `sameAsKept` | whether it is now the same as the one kept |
 | `outer` | whether there is free space in the element above the highest seen child (`top`) and below the lowest (`bottom`): `none` or `some` |
 | `extraBefore` | for each child that has a neighbour before it in the order: by how much that distance is more than the smallest such distance, where it is more (the amount is the one that the page set in the case) |
@@ -134,6 +135,10 @@ line.
 | takes another step where gap is missing | `without-a-script` | `gaps` |
 | takes another step where gap is missing | `cluster-over-more-than-one-line` | `gaps` |
 | takes another step where gap is missing | `cluster-over-more-than-one-line-right-to-left` | `gaps` |
+| takes another step where gap is missing | `stack-without-a-script` | `gaps` |
+| takes another step where gap is missing | `grid-without-a-script` | `gaps` |
+| takes another step where gap is missing | `switcher-without-a-script` | `gaps` |
+| takes another step where gap is missing | `sidebar-without-a-script` | `gaps` |
 | takes another step where justify is missing | `justify-missing` | `alike` |
 | takes another step where align is missing | `align-missing` | `alike` |
 | takes another step where min-cell is missing | `min-cell-missing` | `alike` |
@@ -214,6 +219,9 @@ line.
 | lays the gap between lines only | `sidebar-the-other-keeps-half-side-end` | `halfAtEdge` |
 | lays the gap between lines only | `cluster-over-more-than-one-line-right-to-left` | `gaps` |
 | lays the gap between lines only | `sidebar-the-other-keeps-half-side-end-right-to-left` | `halfAtEdge` |
+| lays the gap between lines only | `grid-without-a-script` | `gaps` |
+| lays the gap between lines only | `switcher-without-a-script` | `gaps` |
+| lays the gap between lines only | `sidebar-without-a-script` | `gaps` |
 | keeps a gap at none | `gap-none` | `gaps` |
 | keeps a gap at none | `gap-steps-never-get-smaller` | `readings` |
 | keeps a gap at none | `stack-gap-taken-away` | `gaps` |
@@ -366,6 +374,10 @@ line.
 | takes the window for the room | `sidebar-the-other-keeps-half-side-end-right-to-left` | `forms` `atTheEdge` `halfAtEdge` |
 | takes the window for the room | `sidebar-with-one-child-right-to-left` | `fill` |
 | takes the window for the room | `sidebar-one-of-two-hidden-right-to-left` | `fill` |
+| takes the window for the room | `stack-without-a-script` | `fill` |
+| takes the window for the room | `grid-without-a-script` | `lines` |
+| takes the window for the room | `switcher-without-a-script` | `lines` |
+| takes the window for the room | `sidebar-without-a-script` | `lines` |
 | cuts off a child that is too wide | `stack-with-a-child-too-wide` | `cutOff` |
 | cuts off a child that is too wide | `cluster-with-a-child-too-wide` | `cutOff` |
 | cuts off a child that is too wide | `grid-with-a-child-too-wide` | `cutOff` |
@@ -418,6 +430,10 @@ line.
 | keeps a cell wider than the room | `grid-in-a-room-narrower-than-a-cell` | `fill` `outside` |
 | keeps a cell wider than the room | `grid-in-a-room-narrower-than-a-cell-right-to-left` | `fill` `outside` |
 | arranges only with a script | `without-a-script` | `lines` `where` `gaps` |
+| arranges only with a script | `stack-without-a-script` | `gaps` |
+| arranges only with a script | `grid-without-a-script` | `lines` `gaps` |
+| arranges only with a script | `switcher-without-a-script` | `lines` `gaps` |
+| arranges only with a script | `sidebar-without-a-script` | `lines` `gaps` |
 | keeps its own value over the page | `a-margin-of-the-page-counts` | `extraBefore` |
 | keeps its own value over the page | `a-value-of-the-page-goes-first` | `pageDistance` |
 | keeps its own value over the page | `a-rule-for-every-element-goes-first` | `pageDistance` |
@@ -430,6 +446,7 @@ line.
 | does not widen the children of a stack | `stack-in-two-rooms` | `fill` |
 | does not widen the children of a stack | `a-rule-for-every-element-goes-first` | `fill` |
 | does not widen the children of a stack | `a-width-that-the-page-gives-a-child` | `readings` `fill` |
+| does not widen the children of a stack | `stack-without-a-script` | `fill` |
 | widens a picture in a stack | `stack-wide-then-narrow` | `readings` `fill` `ownWidth` |
 | widens the children of a cluster | `cluster-wide-then-narrow` | `readings` `ownWidth` |
 | widens the children of a cluster | `justify-missing` | `readings` |
@@ -611,6 +628,10 @@ line.
 | counts a hidden child that is not the last | `switcher-over-the-limit-and-the-first-is-hidden` | `lines` |
 | counts a child that was taken away | `switcher-one-taken-from-the-middle-and-one-added` | `readings` |
 | counts a child that was taken away | `switcher-with-one-child-more-taken-away` | `lines` |
+| arranges only a cluster without a script | `stack-without-a-script` | `gaps` |
+| arranges only a cluster without a script | `grid-without-a-script` | `lines` `gaps` |
+| arranges only a cluster without a script | `switcher-without-a-script` | `lines` `gaps` |
+| arranges only a cluster without a script | `sidebar-without-a-script` | `lines` `gaps` |
 
 ## Running them
 
@@ -634,5 +655,5 @@ above.
 | LA-5 | `a-list-stays-a-list` `order-and-names-stay` `a-closed-dialog-with-a-role-stays-closed` `an-open-dialog-stays-where-the-browser-puts-it` `a-closed-popover-with-a-role-stays-closed` `an-open-popover-stays-where-the-browser-puts-it` `a-closed-dialog-among-the-children` `a-closed-popover-among-the-children` |  |
 | LA-6 | `stack-wide-then-narrow` `cluster-wide-then-narrow` `grid-wide-then-narrow` `switcher-wide-then-narrow` `sidebar-wide-then-narrow` `stack-in-two-rooms` `cluster-in-two-rooms` `grid-in-two-rooms` `switcher-in-two-rooms` `sidebar-in-two-rooms` `stack-in-a-window-of-320` `cluster-in-a-window-of-320` `grid-in-a-window-of-320` `switcher-in-a-window-of-320` `sidebar-in-a-window-of-320` `stack-with-a-child-too-wide` `cluster-with-a-child-too-wide` `grid-with-a-child-too-wide` `switcher-with-a-child-too-wide` `sidebar-with-a-child-too-wide` `the-room-decides-not-the-window` `sidebar-width-xs-the-same-in-two-rooms` `sidebar-width-sm-the-same-in-two-rooms` `sidebar-width-md-the-same-in-two-rooms` `sidebar-width-lg-the-same-in-two-rooms` `sidebar-width-xl-the-same-in-two-rooms` `sidebar-width-md-the-same-in-two-rooms-right-to-left` |  |
 | LA-7 | `a-value-of-the-page-goes-first` `a-rule-for-every-element-goes-first` `a-width-that-the-page-gives-a-child` | a cascade layer of the page that stands before the layer of the roles |
-| LA-8 | `without-a-script` |  |
+| LA-8 | `without-a-script` `stack-without-a-script` `grid-without-a-script` `switcher-without-a-script` `sidebar-without-a-script` |  |
 | LA-9 | `stack-wide-then-narrow` `cluster-wide-then-narrow` `grid-wide-then-narrow` `switcher-wide-then-narrow` `sidebar-wide-then-narrow` `stack-in-two-rooms` `cluster-in-two-rooms` `grid-in-two-rooms` `switcher-in-two-rooms` `sidebar-in-two-rooms` `stack-hidden-in-the-middle` `stack-hidden-at-the-end` `stack-removed` `cluster-hidden-in-the-middle` `cluster-hidden-at-the-end` `cluster-removed` `grid-hidden-in-the-middle` `grid-hidden-at-the-end` `grid-removed` `switcher-hidden-in-the-middle` `switcher-hidden-at-the-end` `switcher-removed` `sidebar-one-of-two-hidden` `sidebar-one-of-two-removed` `sidebar-hidden-between-the-two` `grid-gap-taken-away` `switcher-gap-taken-away` `sidebar-gap-taken-away` `grid-paragraphs-stand-as-boxes-do` `grid-paragraphs-with-no-gap` `switcher-paragraphs-stand-as-boxes-do` `switcher-paragraphs-with-no-gap` `sidebar-paragraphs-stand-as-boxes-do` `sidebar-paragraphs-with-no-gap` `grid-in-a-higher-room` `grid-in-a-window-of-320` `switcher-in-a-window-of-320` `sidebar-in-a-window-of-320` `stack-with-a-child-too-wide` `cluster-with-a-child-too-wide` `grid-with-a-child-too-wide` `switcher-with-a-child-too-wide` `sidebar-with-a-child-too-wide` `cluster-justify-start` `cluster-justify-center` `cluster-justify-end` `cluster-justify-space-between` `cluster-align-start` `cluster-align-center` `cluster-align-end` `cluster-align-baseline` `cluster-over-more-than-one-line` `grid-min-cell-xs` `grid-min-cell-sm` `grid-min-cell-md` `grid-min-cell-lg` `grid-min-cell-xl` `grid-larger-min-cell-never-narrower` `grid-with-fewer-children-than-fit` `grid-in-a-room-narrower-than-a-cell` `grid-cells-equally-high` `grid-cells-of-their-own-height` `switcher-threshold-xs` `switcher-threshold-sm` `switcher-threshold-md` `switcher-threshold-lg` `switcher-threshold-xl` `switcher-larger-threshold-never-narrower` `switcher-limit-2` `switcher-limit-3` `switcher-limit-4` `switcher-limit-5` `switcher-with-two-children-more-than-the-limit` `switcher-over-the-limit-and-the-first-is-hidden` `switcher-one-taken-from-the-middle-and-one-added` `switcher-with-one-child-more-taken-away` `sidebar-side-start` `sidebar-side-end` `sidebar-width-xs-the-same-in-two-rooms` `sidebar-width-sm-the-same-in-two-rooms` `sidebar-width-md-the-same-in-two-rooms` `sidebar-width-lg-the-same-in-two-rooms` `sidebar-width-xl-the-same-in-two-rooms` `sidebar-larger-width-never-narrower` `sidebar-the-other-keeps-half-side-start` `sidebar-the-other-keeps-half-side-end` `sidebar-with-one-child` `cluster-justify-end-right-to-left` `cluster-align-start-right-to-left` `cluster-over-more-than-one-line-right-to-left` `grid-with-fewer-children-than-fit-right-to-left` `grid-in-a-room-narrower-than-a-cell-right-to-left` `grid-cells-of-their-own-height-right-to-left` `switcher-threshold-md-right-to-left` `switcher-limit-3-right-to-left` `sidebar-side-start-right-to-left` `sidebar-width-md-the-same-in-two-rooms-right-to-left` `sidebar-the-other-keeps-half-side-end-right-to-left` `sidebar-with-one-child-right-to-left` `sidebar-one-of-two-hidden-right-to-left` | a grid or switcher inside a cluster, which gets only the width it needs; a sidebar with more than two children |
