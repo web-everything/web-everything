@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IncomingMessage, ServerResponse } from 'node:http';
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Duplex } from 'node:stream';
 import { createServer, mergeConfig } from 'vite';
 import config from '../../../vite.config.mts';
@@ -31,7 +31,7 @@ beforeAll(async () => {
 afterAll(() => server?.close());
 
 /** What the server answers to one address, asked as a page would. */
-function ask(url) {
+function ask(url, from = server) {
   return new Promise((done, fail) => {
     const sent = [];
     const socket = new Duplex({ read() {}, write(chunk, _encoding, next) { sent.push(chunk); next(); } });
@@ -39,7 +39,7 @@ function ask(url) {
     const response = new ServerResponse(request);
     response.assignSocket(socket);
     response.on('finish', () => done({ status: response.statusCode, text: Buffer.concat(sent).toString('utf8') }));
-    server.middlewares.handle(request, response, (error) => {
+    from.middlewares.handle(request, response, (error) => {
       if (error) return fail(error);
       response.statusCode = 404;
       response.end();
@@ -68,9 +68,32 @@ describe('the files the dev server serves', () => {
   });
 
   it('refuses the settings, keys and git data of a checkout', async () => {
-    for (const name of ['.env', '.env.local', '.npmrc', '.git/config', 'some.pem', 'some.key']) {
-      const { status } = await ask(`/@fs${ROOT}/${name}`);
-      expect(status, name).toBeGreaterThanOrEqual(400);
+    // A folder that is served, with a file of each name in it: a refusal counts only for a file that is there.
+    const checkout = realpathSync(mkdtempSync(join(tmpdir(), 'we-dev-server-checkout-')));
+    const plant = (name) => {
+      mkdirSync(dirname(join(checkout, name)), { recursive: true });
+      writeFileSync(join(checkout, name), name.endsWith('.json') ? JSON.stringify(KEPT) : KEPT);
+    };
+    const own = await createServer({ configFile: false, logLevel: 'silent', appType: 'custom', root: ROOT, cacheDir: join(outside, 'cache-own'),
+      optimizeDeps: { noDiscovery: true, include: [] },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null, fs: { ...server.config.server.fs, allow: [checkout] } } });
+    try {
+      plant('plain.txt');
+      const plain = await ask(`/@fs${checkout}/plain.txt`, own);
+      expect(plain.status).toBe(200);
+      expect(plain.text).toContain(KEPT);
+      const names = ['.env', '.env.local', '.npmrc', '.git/config', 'some.pem', 'some.key', 'some.crt', '.cloudflare.env', 'deploy.env',
+        '.dev.vars', '.netrc', 'some.p12', 'some.pfx', 'id_rsa', 'id_ed25519', '.claude/settings.local.json', '.conveyor/state.json'];
+      for (const name of names.flatMap((n) => [n, `inner/${n}`])) {
+        plant(name);
+        for (const query of ['', '?raw', '?url', '?import&raw']) {
+          const { status, text } = await ask(`/@fs${checkout}/${name}${query}`, own);
+          expect(status, name + query).toBe(403);
+          expect(text, name + query).not.toContain(KEPT);
+        }
+      }
+    } finally {
+      await own.close();
     }
     const { deny } = server.config.server.fs;
     expect(deny).toEqual(expect.arrayContaining(['.env', '.env.*', '*.{crt,pem,key}', '.npmrc', '**/.git/**']));

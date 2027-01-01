@@ -224,11 +224,13 @@ export default defineConfig(async (env) => ({
   server: {
     port: WE_VITE_PORT,
     strictPort: true,
-    // Files come from the folders above and nowhere else; of those, no settings, keys or git data.
+    // Files come from the folders above and nowhere else; of those, no settings, keys or git data. A pattern without a
+    // slash is asked of the file's own name, so '.*' is every file whose name starts with a dot, in any folder.
     fs: {
       strict: true,
       allow: served,
-      deny: ['.env', '.env.*', '*.{crt,pem,key}', '.npmrc', '**/.git/**'],
+      deny: ['.env', '.env.*', '*.{crt,pem,key}', '.npmrc', '**/.git/**',
+        '.*', '*.env', '*.{p12,pfx}', 'id_{rsa,dsa,ecdsa,ed25519}', 'settings.local.json', '**/.conveyor/**'],
     },
     proxy: {
       // Proxy Eleventy's live reload script
