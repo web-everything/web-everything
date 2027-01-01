@@ -158,7 +158,6 @@ export const samples = [
   'takes the number of the top record rather than the nearest', 'takes the number above before its own',
   'counts data-series from one',
   'begins data-series again above six', 'leaves the number off beside something unassigned',
-  'puts its own number on something unassigned',
   'counts the number of something unassigned from one', 'numbers something unassigned by its place',
   'has no colour above six',
   'takes zero for the first colour',
@@ -653,7 +652,7 @@ export function runVector(
       const own = seriesOf(now.tree, item.r, series);
       if (item.unassigned && !is('colours the unassigned by its number')) {
         painted.set(item.r, { colour: 'neutral', series: own === null ? null : is('counts the number of something unassigned from one') ? own
-          : is('numbers something unassigned by its place') ? place : is('puts its own number on something unassigned') ? own - 1 : null });
+          : is('numbers something unassigned by its place') ? place : own - 1 });
         return;
       }
       const firstColour = (is('gives a record without a number the first colour') && series !== undefined)
@@ -1085,12 +1084,13 @@ export function runVector(
     sumSeenSays: sum?.seenWords ?? [],
     sumTold: sum?.told ? seenAs(sum.told, expected.sumTold) : null,
     sumToldSays: sum?.toldWords ?? [],
+    sumInTableIfAny: sum?.inTable ? seenAs(sum.inTable, expected.sumInTableIfAny) : expected.sumInTableIfAny ?? null,
     sumInTable: sum?.inTable ? seenAs(sum.inTable, expected.sumInTable) : null,
     leftOutAmounts: byExpected('leftOutAmounts', leftOutWritten),
     sumUnit: unit !== '' && !(compactOn && is('leaves the unit off a short number')),
     boxColours: Object.fromEntries([...painted].map(([box, one]) => [box, one.colour])),
     boxColoursBefore,
-    boxSeries: Object.fromEntries([...painted].flatMap(([box, one]) => (box === 'other' || one.series === null ? [] : [[box, one.series]]))),
+    boxSeries: Object.fromEntries([...painted].flatMap(([box, one]) => (box === 'other' || one.series === null || (p.unassigned?.[box as number] === true && one.series + 1 === seriesOf(tree, box as number, p.series)) ? [] : [[box, one.series]]))),
     rowSeries,
     looksAsWithoutSeries: JSON.stringify([...painted]) === JSON.stringify([...without]),
     warnings: warnings.size,

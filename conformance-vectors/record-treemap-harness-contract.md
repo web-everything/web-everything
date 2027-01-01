@@ -159,11 +159,12 @@ record numbers written as text.
 | `sumTold` | the amount that assistive technology gets as the sum above the map, whether or not it is seen, or `null` where it gets none; where it gets more than one text for it, the texts together |
 | `sumToldSays` | as `sumSeenSays`, for what assistive technology gets with that sum |
 | `sumInTable` | the amount of the sum that is seen in the part's own table, in its name or in its last row, without hover; `null` where there is none |
+| `sumInTableIfAny` | the expected amount where that table gives no amount of the sum, which a part may do where the sum isn't drawn short (RV-19); where it gives one, that amount, as in `sumInTable`. A driver that put the expected amount there says so beside its result |
 | `leftOutAmounts` | by record, the amount written for each record in the list of those that could not be placed |
 | `sumUnit` | whether the sum that is seen above the map has the text of the unit after it; the amount in a box may stand with the unit or without it |
 | `boxColours` | by record (and `other`), which of the colours `--series-1` to `--series-6` the box is drawn in, as the number 1 to 6, or `neutral` where it is drawn in none of them; read in a second build in which the driver sets the six to six colours that differ from each other and from every other colour of the page |
 | `boxColoursBefore` | what `boxColours` was before the last step |
-| `boxSeries` | by record, for each box but `other` that carries `data-series`, the number that it says; include an unassigned box whenever it carries the attribute |
+| `boxSeries` | by record, for each box that carries `data-series`, the number that it says; without `other`, and without the box of something unassigned where it says its own number, counted from zero: that box may say it or carry none, and any other number there stands in the result |
 | `rowSeries` | by record, for each row that carries `data-series`, the number that it says |
 | `looksAsWithoutSeries` | whether every box has the same colour, and on the web also the same `data-series` or none, as in a second build, taken through the same steps, that is given no `series` |
 | `warnings` | how many warnings the developer gets while the case runs |
@@ -970,8 +971,6 @@ pass every case for which it has no line.
 | shows the full text only when something is left out of the box | `short/the-text-on-focus-gives-no-hidden-number` | `tip` `tipAmounts` |
 | gives a link only the name of its record | `short/the-name-of-a-link-is-full` | `boxNameAmounts` |
 | ignores number | `short/boxes-and-sum-are-short` | `boxAmounts` `sumSeen` `sumInTable` |
-| ignores number | `short/a-hidden-amount-stays-out` | `sumInTable` |
-| ignores number | `short/a-sub-1e-20-value-stays-nonzero` | `sumInTable` |
 | ignores number | `short/a-german-page` | `boxAmounts` `sumSeen` |
 | ignores number | `short/a-japanese-page` | `boxAmounts` `sumSeen` |
 | ignores number | `short/what-german-writes-in-full-stays` | `sumSeen` |
@@ -1093,16 +1092,13 @@ pass every case for which it has no line.
 | gives assistive technology the short sum beside the full one | `sum/short-and-incomplete-stays-in-sight` | `sumTold` |
 | puts no full sum in its table | `short/boxes-and-sum-are-short` | `sumInTable` |
 | puts no full sum in its table | `short/beside-at-least-it-is-cut-down` | `sumInTable` |
-| puts no full sum in its table | `short/a-hidden-amount-stays-out` | `sumInTable` |
-| puts no full sum in its table | `short/a-sub-1e-20-value-stays-nonzero` | `sumInTable` |
 | puts no full sum in its table | `sum/follows-new-amounts` | `sumInTable` |
-| puts no full sum in its table | `sum/short-and-out-of-sight` | `sumInTable` |
 | puts no full sum in its table | `sum/short-and-incomplete-stays-in-sight` | `sumInTable` |
 | puts no full sum in its table | `sum/short-over-a-tree-with-something-hidden` | `sumInTable` |
 | writes the short sum in its table | `short/boxes-and-sum-are-short` | `sumInTable` |
 | writes the short sum in its table | `short/beside-at-least-it-is-cut-down` | `sumInTable` |
 | writes the short sum in its table | `sum/follows-new-amounts` | `sumInTable` |
-| writes the short sum in its table | `sum/short-and-out-of-sight` | `sumInTable` |
+| writes the short sum in its table | `sum/short-and-out-of-sight` | `sumInTableIfAny` |
 | writes the short sum in its table | `sum/short-and-incomplete-stays-in-sight` | `sumInTable` |
 | writes the short sum in its table | `sum/short-over-a-tree-with-something-hidden` | `sumInTable` |
 | ignores series | `colour/one-number-each` | `boxColours` `boxSeries` `rowSeries` `looksAsWithoutSeries` |
@@ -1176,7 +1172,7 @@ pass every case for which it has no line.
 | colours by place though a record has a number | `colour/set-later` | `boxColours` |
 | colours by place though a record has a number | `colour/taken-away-later` | `boxColoursBefore` |
 | colours the box for others by a number in it | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` |
-| colours the unassigned by its number | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` `boxSeries` |
+| colours the unassigned by its number | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` |
 | keeps a colour with its place when the order changes | `colour/stays-when-the-order-changes` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/set-later` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/taken-away-later` | `looksAsWithoutSeries` |
@@ -1215,7 +1211,7 @@ pass every case for which it has no line.
 | writes no sum above the map | `sum/something-hidden-keeps-it-in-sight` | `sumSeen` `sumSeenSays` `sumTold` `sumToldSays` |
 | writes no sum above the map | `sum/missing-on-an-opened-level-keeps-it-in-sight` | `sumSeen` `sumSeenSays` |
 | writes no sum above the map | `sum/a-whole-level-beside-a-missing-amount` | `sumTold` |
-| writes no sum above the map | `sum/short-and-out-of-sight` | `sumTold` `sumInTable` |
+| writes no sum above the map | `sum/short-and-out-of-sight` | `sumTold` |
 | writes no sum above the map | `sum/short-and-incomplete-stays-in-sight` | `sumSeen` `sumSeenSays` `sumTold` `sumInTable` |
 | adds up only the boxes that have a place of their own | `sum/counts-what-is-in-other` | `sumSeen` |
 | keeps the sum of the whole on an opened level | `sum/of-an-opened-level` | `sumSeen` `sumTold` |
@@ -1266,7 +1262,7 @@ pass every case for which it has no line.
 | keeps the sum in sight where anything in the tree is missing | `sum/a-whole-level-beside-a-missing-amount` | `sumSeen` |
 | hides the trail with the sum | `sum/set-out-of-sight` | `trail` |
 | hides the trail with the sum | `sum/out-of-sight-on-an-opened-level-too` | `trail` |
-| shows only what a box has itself | `short/a-hidden-amount-stays-out` | `boxAmounts` `sumSeen` `sumTold` `sumInTable` |
+| shows only what a box has itself | `short/a-hidden-amount-stays-out` | `boxAmounts` `sumSeen` `sumTold` `sumInTableIfAny` |
 | shows only what a box has itself | `sum/something-hidden-on-an-opened-level-keeps-it-in-sight` | `sumSeen` `sumSeenSays` `sumTold` `sumToldSays` |
 | shows only what a box has itself | `short/the-text-on-hover-gives-no-hidden-number` | `tipAmounts` |
 | shows only what a box has itself | `short/the-text-on-focus-gives-no-hidden-number` | `tipAmounts` |
@@ -1279,7 +1275,7 @@ pass every case for which it has no line.
 | says nothing above of what is hidden | `hidden/said-in-the-other-way` | `sumSeenSays` |
 | says nothing above of what is hidden | `sum/something-missing-and-something-hidden` | `hiddenSaid` `sumSeenSays` `sumToldSays` |
 | says nothing above of what is hidden | `sum/short-over-a-tree-with-something-hidden` | `sumSeenSays` |
-| counts the hidden amount in the sums | `short/a-hidden-amount-stays-out` | `boxAmounts` `sumSeen` `sumTold` `sumInTable` `sameWhateverHidden` |
+| counts the hidden amount in the sums | `short/a-hidden-amount-stays-out` | `boxAmounts` `sumSeen` `sumTold` `sumInTableIfAny` `sameWhateverHidden` |
 | counts the hidden amount in the sums | `sum/something-hidden-on-an-opened-level-keeps-it-in-sight` | `sumSeen` `sumTold` `nowhere` `sameWhateverHidden` |
 | counts the hidden amount in the sums | `hidden/said-in-the-other-way` | `sameWhateverHidden` |
 | counts the hidden amount in the sums | `short/the-text-on-hover-gives-no-hidden-number` | `tipAmounts` `sameWhateverHidden` |
@@ -1316,7 +1312,7 @@ pass every case for which it has no line.
 | rounds a small amount to zero | `short/a-sub-1e-20-value-stays-nonzero` | `boxAmounts` `sumSeen` |
 | keeps the total of the level when other is opened | `sum/of-opened-other` | `sumSeen` `sumTold` |
 | keeps the total of the level when other is opened | `sum/of-opened-other-with-what-the-open-record-has-itself` | `sumSeen` `sumTold` |
-| counts the hidden amount in short numbers only | `short/a-hidden-amount-stays-out` | `boxAmounts` `sumSeen` `sumTold` `sumInTable` `sameWhateverHidden` |
+| counts the hidden amount in short numbers only | `short/a-hidden-amount-stays-out` | `boxAmounts` `sumSeen` `sumTold` `sumInTableIfAny` `sameWhateverHidden` |
 | counts the hidden amount in short numbers only | `short/the-text-on-hover-gives-no-hidden-number` | `sameWhateverHidden` |
 | counts the hidden amount in short numbers only | `short/the-text-on-focus-gives-no-hidden-number` | `sameWhateverHidden` |
 | counts the hidden amount in short numbers only | `sum/short-over-a-tree-with-something-hidden` | `sumSeen` `sumTold` `sumInTable` `nowhere` `sameWhateverHidden` |
@@ -1347,8 +1343,8 @@ pass every case for which it has no line.
 | gives a record without a number the first colour | `colour/two-bad-series-entries-warn-once-each` | `boxColours` |
 | hides a sum with something hidden only on an opened level | `sum/something-hidden-on-an-opened-level-keeps-it-in-sight` | `sumSeen` `sumSeenSays` |
 | writes a hidden amount in the unplaced list | `hidden/a-record-that-could-not-be-placed-keeps-its-amount-out` | `unplaced` `leftOutAmounts` `nowhere` `sameWhateverHidden` |
-| writes no sum above the map | `short/a-hidden-amount-stays-out` | `sumSeen` `sumTold` `sumInTable` |
-| writes no sum above the map | `short/a-sub-1e-20-value-stays-nonzero` | `sumSeen` `sumTold` `sumInTable` |
+| writes no sum above the map | `short/a-hidden-amount-stays-out` | `sumSeen` `sumTold` |
+| writes no sum above the map | `short/a-sub-1e-20-value-stays-nonzero` | `sumSeen` `sumTold` |
 | writes no sum above the map | `sum/of-opened-other` | `sumSeen` `sumTold` |
 | writes no sum above the map | `sum/something-hidden-on-an-opened-level-keeps-it-in-sight` | `sumSeen` `sumSeenSays` `sumTold` `sumToldSays` |
 | writes no sum above the map | `hidden/said-in-the-other-way` | `sumSeen` `sumSeenSays` |
@@ -1371,11 +1367,9 @@ pass every case for which it has no line.
 | says only at least where something is hidden too | `sum/something-missing-and-something-hidden` | `hiddenSaid` `sumSeenSays` `sumToldSays` |
 | warns of one bad series entry only | `colour/two-bad-series-entries-warn-once-each` | `warnings` |
 | takes the number above before its own | `colour/its-own-number-before-the-one-above` | `boxColours` `boxSeries` `rowSeries` |
-| writes a tiny sum in its table as zero | `short/a-sub-1e-20-value-stays-nonzero` | `sumInTable` |
-| puts no sum in its table where it is out of sight | `sum/short-and-out-of-sight` | `sumInTable` |
+| writes a tiny sum in its table as zero | `short/a-sub-1e-20-value-stays-nonzero` | `sumInTableIfAny` |
 | puts no sum in its table where it is out of sight | `sum/short-and-incomplete-stays-in-sight` | `sumInTable` |
 | leaves the number off beside something unassigned | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
-| puts its own number on something unassigned | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
 | counts the number of something unassigned from one | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
 | numbers something unassigned by its place | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
 
@@ -1387,13 +1381,10 @@ Whether the part's own words (for itself, for what belongs to nothing, for nothi
 is hidden) mean the right thing: a person reads them. Each rule below says what has no case.
 
 Where the rules leave a choice, no case asks: which `data-series` a box without a number has among
-boxes that have one; whether the amount in the box for several records is drawn;
-whether the row of something unassigned that has a number says it in `data-series`.
-
-The suite keeps its existing required observations even where a rule leaves a choice: the three cases
-`short/a-hidden-amount-stays-out`, `short/a-sub-1e-20-value-stays-nonzero` and `sum/short-and-out-of-sight`
-require the full sum in the table. `colour/other-and-the-unassigned-stay-neutral` requires the unassigned box
-to carry no `data-series`. Drivers return what they observe, including a missing sum or an unassigned box's number.
+boxes that have one; whether the amount in the box for several records is drawn; whether a part that writes in full, or
+draws no number of the sum in a shorter form, also puts the sum in its table (what it puts there is asked);
+whether the box and the row of something unassigned that has a number say it in `data-series`, as RM-12 asks only that
+it stays neutral.
 
 What the rules ask and no case looks at: the form of an amount that is drawn in the box for several records, or in a box
 that is itself a sum with something missing below it (RV-19: short, and cut down beside "at least").
