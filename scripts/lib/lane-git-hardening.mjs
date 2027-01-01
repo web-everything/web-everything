@@ -1040,8 +1040,9 @@ export function nestedRepositoryReason(state) {
  * Missing settings evidence also refuses the read.
  * @param {string} dir
  * @param {string|null|undefined} listing
+ * @param {{run?: typeof execFileSync}} [options]
  */
-export function workTreeElsewhere(dir, listing) {
+export function workTreeElsewhere(dir, listing, { run = execFileSync } = {}) {
   if (typeof listing !== 'string') return true;
   const parts = listing.split('\0');
   for (let i = 0; i + 1 < parts.length; i += 2) {
@@ -1053,7 +1054,16 @@ export function workTreeElsewhere(dir, listing) {
       // Let the filesystem follow each component before processing '..', just as Git does.
       // join/resolve and non-native realpath normalize first and lose that ordering.
       const value = parts[i + 1].slice(cut + 1);
-      const path = isAbsolute(value) ? value : `${dir}/.git/${value}`;
+      let path = value;
+      if (!isAbsolute(value)) {
+        // A .git pointer file names a separate Git directory, including a linked worktree's private directory.
+        const gitDir = run('git', ['rev-parse', '--absolute-git-dir'], {
+          cwd: dir, env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 1024 * 1024,
+        }).replace(/\n$/, '');
+        if (!isAbsolute(gitDir)) return true;
+        path = `${gitDir}/${value}`;
+      }
       if (realpathSync.native(path) !== realpathSync.native(dir)) return true;
     } catch { return true; }
   }
@@ -1211,10 +1221,12 @@ const LOOSENING = [
 ];
 /** A branch may track the pool's origin or the lane itself; another remote would be where a plain push goes. */
 const isForeignBranchRemote = ({ key, value }) => /^branch\..+\.remote$/is.test(key) && value !== 'origin' && value !== '.';
+/** The pool installs this relative hooks path; a previous holder's other hooks must not survive hand-out. */
+const isForeignHooksPath = ({ key, value }) => /^core\.hookspath$/i.test(key) && value !== '.githooks';
 
 const isTakenOut = (setting) => {
   const { key, value, bare } = setting;
-  return isForeignBranchRemote(setting) || TAKE_OUT_KEY_RE.test(key) || RISKY_LANE_CONFIG_RE.test(key)
+  return isForeignBranchRemote(setting) || isForeignHooksPath(setting) || TAKE_OUT_KEY_RE.test(key) || RISKY_LANE_CONFIG_RE.test(key)
     || LOOSENING.some(([name, word]) => name.test(key) && word.test(bare ? 'true' : value));
 };
 
