@@ -129,22 +129,23 @@ const listOf = (records: (string | null)[]) => ({
 const alike = { title: 'Zed clinic', tone: 'warning', state: 'Late' };
 const alikeTile = { label: 'Zed clinic', value: '2', tone: 'warning' };
 const twoRows = [{ title: 'Zed clinic' }, { title: 'Alpha ward' }];
-const threeTexts = ['Tax table', 'Price rounding', 'Tax table'];
+/** Two are alike, and read from the end the order is another one. Made anew each time, so that no part can change what is expected. */
+const someTexts = () => ['Tax table', 'Price rounding', 'Tax table', 'Basket'];
 
 const recordVectors = [
   full('every-record-in-order', 'list', named, [alike, {}, { title: 'Alpha ward' }, alike],
     listOf(['Zed clinic', null, 'Alpha ward', 'Zed clinic'])),
-  full('tiles-every-record-in-order', 'tiles', named, [alikeTile, { label: 'Alpha ward' }, alikeTile],
-    listOf(['Zed clinic', 'Alpha ward', 'Zed clinic'])),
+  full('tiles-every-record-in-order', 'tiles', named, [alikeTile, { label: 'Alpha ward' }, alikeTile, { label: 'Beta ward' }],
+    listOf(['Zed clinic', 'Alpha ward', 'Zed clinic', 'Beta ward'])),
   full('a-group-cut-by-a-limit', 'group', { heading: 'Open tasks', 'heading-level': '2', count: '12', shown: '2' }, twoRows, {
-    headingName: 'Open tasks', headingLevel: 2, rowsToldAs: 'list', recordsShown: ['Zed clinic', 'Alpha ward'],
+    headingName: 'Open tasks', groupName: 'Open tasks', headingLevel: 2, rowsToldAs: 'list', recordsShown: ['Zed clinic', 'Alpha ward'],
     countShown: '2 of 12',
   }),
   full('a-group-with-every-record', 'group', { heading: 'Open tasks', count: '2', shown: '2' }, twoRows, {
-    headingName: 'Open tasks', headingLevel: 3, rowsToldAs: 'list', countShown: '2',
+    headingName: 'Open tasks', groupName: 'Open tasks', headingLevel: 3, rowsToldAs: 'list', countShown: '2',
   }),
-  full('texts-and-how-many-more', 'items', { ...named, more: '3' }, threeTexts, {
-    recordsShown: threeTexts, recordsTold: threeTexts, saidAfter: ['3'], emptyTimes: 0,
+  full('texts-and-how-many-more', 'items', { ...named, more: '3' }, someTexts(), {
+    recordsShown: someTexts(), recordsTold: someTexts(), saidAfter: ['3'], emptyTimes: 0,
   }),
   full('texts-with-none-listed', 'items', { ...named, more: '3' }, [], {
     recordsShown: [], saidAfter: ['3'], emptyTimes: 0,
@@ -657,18 +658,18 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('a-script-address-keeps-the-word-and-says-so', { action: 'Review', 'action-href': 'JavaScript:void(0)' }, {}, {
       tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
     }),
-    row('an-address-with-a-user-name-is-no-link', { action: 'Review', 'action-href': 'https://someone@other.example/reviews/7' }, {}, {
-      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null, nowhere: ['someone@'],
+    row('an-address-with-a-user-name-is-no-link', { action: 'Review', 'action-href': 'https://zq-user@other.example/reviews/7' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null, nowhere: ['zq-user', 'zq-user@'],
     }),
-    row('an-address-with-a-password-alone-is-no-link', { action: 'Review', 'action-href': 'https://:secret@other.example/reviews/7' }, {}, {
-      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null, nowhere: [':secret@'],
+    row('an-address-with-a-password-alone-is-no-link', { action: 'Review', 'action-href': 'https://:zq-pass@other.example/reviews/7' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null, nowhere: ['zq-pass', ':zq-pass@'],
     }),
     row('user-name-link-object-is-no-link', { action: 'Review' }, {
-      actionLink: { kind: 'address', state: 'resolved', href: 'https://someone@other.example/reviews/7', origin: 'https://other.example' },
-    }, { tabStops: [], pressAction: null, nowhere: ['someone@'] }),
+      actionLink: { kind: 'address', state: 'resolved', href: 'https://zq-user@other.example/reviews/7', origin: 'https://other.example' },
+    }, { tabStops: [], pressAction: null, nowhere: ['zq-user', 'zq-user@'] }),
     row('password-only-link-object-is-no-link', { action: 'Review' }, {
-      actionLink: { kind: 'address', state: 'resolved', href: 'https://:secret@other.example/reviews/7', origin: 'https://other.example' },
-    }, { tabStops: [], pressAction: null, nowhere: [':secret@'] }),
+      actionLink: { kind: 'address', state: 'resolved', href: 'https://:zq-pass@other.example/reviews/7', origin: 'https://other.example' },
+    }, { tabStops: [], pressAction: null, nowhere: ['zq-pass', ':zq-pass@'] }),
     row('an-address-object-shows-its-origin-on-the-same-site',{ action: 'Review' }, {
       actionLink: { kind: 'address', state: 'resolved', href: '/reviews/7', origin: 'https://app.example' },
     }, { tabStops: [own], text: ['https://app.example'] }),
