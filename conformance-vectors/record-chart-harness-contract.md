@@ -10,7 +10,7 @@ never asks for class names or a markup shape.
   element is connected, and wait until it is drawn. The page's language is `en`. Give it a box 300 CSS pixels wide and
   no styles of your own. A `render` with a `width` uses that box instead. Give each build its own copy of the lists. A value written NaN or Infinity in a case is
   that JavaScript number, also when the cases are passed on as JSON, which cannot hold it. The height of the plot is
-  the implementation's own, and a driver does not set it. For a `form` of `line` or `parts`, or an empty `partLabels`,
+  the implementation's own, and a driver does not set it. For a `form` of `line` or `parts`, or with no `partLabels` or an empty one,
   the values are plain numbers, unless a case tests one that is not, and the chart is not split.
 - `resize`: set the width of the box to `width`, with the part in place, and wait until it is drawn again.
 - A `render` with `room: "short"` puts the chart in a place of its own that shows its first three records at most and
@@ -47,7 +47,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `key` | the part names in the key, in order |
 | `partOrder` | the part names in the order of the headings of the values table, or of each list item when all items agree |
 | `marks` | per record, the `data-series` of its marks, from the baseline outward |
-| `lengths` | per record, the length of its stack divided by that of the longest, rounded to two decimals; a length within 0.015 of the expected one, or less than one CSS pixel from it (the difference of the two shares times the length of the plot), is returned as that one |
+| `lengths` | per record, the length of its stack, or of its mark where the chart is not split, divided by that of the longest, rounded to two decimals; `0` where it has none; a length within 0.015 of the expected one, or less than one CSS pixel from it (the difference of the two shares times the length of the plot), is returned as that one |
 | `scaleKept` | whether the longest stack is as long, to within one CSS pixel, as in a second build of the case where each value that an entry hides is `null`; where the page gives no layout, so that the plot itself has no size, the driver cannot tell: it reports the case as not run, never as passed, and a case that fails a key that needs no layout has failed; in a plot that has a size, a longest stack of nothing in either build, where there is a number to draw, gives `false` |
 | `signsMatch` | whether every mark shows the pattern, shape or number that the key shows for its part, or is named beside the drawing as RC-16 asks (with its record and part, or once for a part too small in more than three records), and no two parts have the same sign; a sign counts as shown only when it is whole, inside its mark and inside the box at its present width, and not shrunk with the drawing. Of a pattern, one whole repeat is enough. A sign that the reader reaches by scrolling a region of the chart's own is inside the box. A sign is shrunk when it is too small to be told from the other signs |
 | `coloursMatch` | whether every mark has the colour that the key shows for its part |
@@ -60,12 +60,12 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
-| `rows` | per record, its name and the value of each part as written (a number when it is digits alone or with group signs), or `null` where the part is said to be missing or unreadable (`data-missing`) |
+| `rows` | per record, its name and the value of each part, or its one value where the chart is not split, as written (a number when it is digits alone or with group signs), or `null` where the value or the name is said to be missing or unreadable (`data-missing`) |
 | `totals` | per record, the written total, or `null` when none is given |
 | `partial` | per record, `[used, of]` of the count of parts beside the total (RC-17), or `null`; always `null` for a record with no total, whether or not a count of parts is written there |
-| `covered` | per record, `[used, of]` of the host's partial count (`coverage`) beside the total, or in its place when there is none, or `null` |
+| `covered` | per record, `[used, of]` of the host's partial count (`coverage`) beside the total, or beside the value where the chart is not split, or in its place when there is none, or `null` |
 | `countsToldApart` | whether, in each record with both counts, each count is written with words of its own that differ from those of the other |
-| `namedBeside` | the pairs of record and part named in the visible words beside the drawing, without the sentence of RC-19 and without the words that a record is drawn longer than its total or that only name a mark shorter, from the baseline outward, than its sign (RC-16), in order; a record named as a whole stands alone; a part named once for several records comes last, as their number and the part |
+| `namedBeside` | the pairs of record and part named in the visible words beside the drawing, without the sentence of RC-19 and without the words that a record is drawn longer than its total or that only name a mark shorter, from the baseline outward, than its sign (RC-16), in order; a record named as a whole stands alone, and so does every record of a chart that is not split; a part named once for several records comes last, as their number and the part |
 | `patternsClear` | whether the two shades of each pattern are at least 3:1 to each other, each pattern repeats within its column, and no two differ only by the width of stripes; one plain part passes, as it has no two shades |
 | `drawnLonger` | the records that the visible words say are drawn longer than their total |
 | `longerSaid` | whether every record whose stack, as measured, is more than one CSS pixel longer than its total on the scale of the others is named in words that say so, and no record whose stack is not longer is; a record longer by one pixel or less may be named or not; `true` when no stack is longer |
@@ -79,6 +79,22 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `recordToneSaid` | per record, its tone when assistive technology gets words that say it with that record, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null` |
 | `recordLooksToned` | per record, whether what a sighted reader gets of the record, its mark and its item or row, differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
 | `foldKeyboard` | whether the values table opens with the keyboard from a closed control |
+| `recordMarks` | per record, how many marks are drawn for it, whatever their length; on a line, its points |
+| `saidNotDrawn` | of the records that have a number, the names of those that the chart's words say are not drawn, with every control open, in record order |
+| `strokes` | on a line, for each unbroken stroke, in record order, the places of the records it joins; a lone mark is a stroke of one record |
+| `latestValue` | the number that a line writes as its latest value, read without opening anything, or `null` |
+| `latestName` | the record name written with that latest value, or `null` |
+| `chartName` | the name that assistive technology gets for the chart as one figure, or `null` |
+| `nameWhy` | for each record whose text says that it has no name, in record order, the reason given: `hidden`, `unknown` or `none` |
+| `targetDrawn` | whether a target is drawn |
+| `targetWritten` | the name and the number that the chart's words give for the target, with every control open, as `[name, number]`, or `null`; a name it lacks is `null` |
+| `targetRefused` | whether the words say that the target is not shown |
+| `restTakesNoToned` | whether every record with a tone has an item of its own in the list and a part of its own in the drawing |
+| `restAfterSix` | whether each of the first six records without a tone has an item and a part of its own |
+| `restNamed` | whether each part drawn for several records is named as the rest (*Other*, or the implementation's wording for it) with a number equal to the number of records that have no item of their own in the list; `true` when no part is drawn so |
+| `restCounted` | whether, when a record without an item of its own has no value, the rest gives its partial count, with the numbers that those records give; `true` otherwise |
+| `toneWithoutColour` | per record, its tone when it can be told, without opening anything and without colour, from what is visible (the tone word or the implementation's wording for it, or a shape or pattern that stands for that tone alone and that the chart explains), else `null` |
+| `text` | the expected texts that the visible words of the chart contain |
 | `linkNames` | by record, the name that assistive technology gets for the record's link in the list or the table, the same in both; `null` where the name is the words that say, in the place of the name, that the record has none; a tone word that the part writes before the record's name is left out |
 | `linkTargets` | by record, the full address that a press on the record's link in the text follows; a record without a link is not in the answer |
 | `linksReached` | the records whose link the keyboard reaches, smallest number first |
@@ -223,6 +239,85 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | reads a list of wordings where the chart is not split | `a-list-of-wordings-is-none-on-a-line` | `rows` `nowhere` |
 | names a mark that is not there | `a-very-small-part-is-seen-and-signed-or-named` | `signOrName` |
 
+### Charts that are not split
+
+One line for each case that a sample fails, with exactly the keys that it fails there. A sample passes every case that
+this section names and for which it has no line here.
+
+| Faulty sample | Case | Keys |
+|---|---|---|
+| scales each record to the full length | `bars-not-split-say-what-is-not-drawn` | `lengths` |
+| scales each record to the full length | `columns-not-split-with-a-missing-value-and-a-partial-count` | `lengths` |
+| scales each record to the full length | `columns-not-split-with-a-value-below-zero` | `lengths` |
+| takes a missing record for zeros | `bars-not-split-say-what-is-not-drawn` | `rows` `whyNot` |
+| takes a missing record for zeros | `columns-not-split-with-a-missing-value-and-a-partial-count` | `rows` `namedBeside` |
+| takes a missing record for zeros | `a-line-breaks-at-a-gap` | `strokes` `latestValue` `latestName` |
+| draws a mark for a missing record | `bars-not-split-say-what-is-not-drawn` | `recordMarks` |
+| draws a mark for a missing record | `columns-not-split-with-a-missing-value-and-a-partial-count` | `recordMarks` |
+| draws a mark for a missing record | `a-line-breaks-at-a-gap` | `strokes` `latestValue` `latestName` |
+| says what is missing only behind the control | `columns-not-split-with-a-missing-value-and-a-partial-count` | `namedBeside` |
+| drops the number of a value below zero | `bars-not-split-say-what-is-not-drawn` | `rows` `whyNot` |
+| drops the number of a value below zero | `columns-not-split-with-a-value-below-zero` | `rows` |
+| drops the partial count of the host | `bars-not-split-say-what-is-not-drawn` | `covered` |
+| drops the partial count of the host | `columns-not-split-with-a-missing-value-and-a-partial-count` | `covered` |
+| calls a missing part unreadable | `bars-not-split-say-what-is-not-drawn` | `whyNot` |
+| shows the host's count when nothing is missing | `bars-not-split-say-what-is-not-drawn` | `covered` |
+| shows the host's count when nothing is missing | `columns-not-split-with-a-missing-value-and-a-partial-count` | `covered` |
+| names no record for the host's count | `columns-not-split-with-a-missing-value-and-a-partial-count` | `namedBeside` |
+| takes a missing record for zeros | `a-line-says-which-records-have-missing-values` | `namedBeside` |
+| says what is missing only behind the control | `a-line-says-which-records-have-missing-values` | `namedBeside` |
+| drops the partial count of the host | `a-line-says-which-records-have-missing-values` | `covered` |
+| shows the host's count when nothing is missing | `a-line-says-which-records-have-missing-values` | `covered` |
+| names no record for the host's count | `a-line-says-which-records-have-missing-values` | `namedBeside` |
+| starts the scale at the lowest value | `columns-one-order-one-key` | `lengths` |
+| starts the scale at the lowest value | `bars-say-every-part-and-total` | `lengths` |
+| starts the scale at the lowest value | `a-very-small-part-is-seen-and-signed-or-named` | `lengths` |
+| starts the scale at the lowest value | `hidden-part-counts-nowhere` | `lengths` |
+| starts the scale at the lowest value | `an-entry-for-the-record-hides-every-part` | `lengths` |
+| starts the scale at the lowest value | `a-hidden-part-drops-the-host-total` | `lengths` |
+| starts the scale at the lowest value | `a-hidden-record-drops-the-host-total` | `lengths` |
+| starts the scale at the lowest value | `bars-not-split-say-what-is-not-drawn` | `lengths` |
+| starts the scale at the lowest value | `columns-not-split-with-a-missing-value-and-a-partial-count` | `lengths` |
+| starts the scale at the lowest value | `columns-not-split-with-a-value-below-zero` | `lengths` |
+| draws a value below zero like one above it | `below-zero-part-keeps-its-number` | `marks` |
+| draws a value below zero like one above it | `bars-not-split-say-what-is-not-drawn` | `recordMarks` `lengths` `saidNotDrawn` |
+| draws a value below zero like one above it | `columns-not-split-with-a-value-below-zero` | `recordMarks` `lengths` `saidNotDrawn` |
+| draws a value below zero like one above it | `a-line-breaks-at-a-gap` | `strokes` |
+| does not say which records are not drawn | `bars-not-split-say-what-is-not-drawn` | `saidNotDrawn` |
+| does not say which records are not drawn | `columns-not-split-with-a-value-below-zero` | `saidNotDrawn` |
+| names no record whose value is missing | `columns-not-split-with-a-missing-value-and-a-partial-count` | `namedBeside` |
+| names no record whose value is missing | `a-line-says-which-records-have-missing-values` | `namedBeside` |
+| joins a line across a gap | `a-line-breaks-at-a-gap` | `strokes` |
+| does not mark a value alone between two gaps | `a-line-breaks-at-a-gap` | `strokes` |
+| writes no latest value | `a-line-breaks-at-a-gap` | `latestValue` `latestName` |
+| writes no latest value | `a-line-says-which-records-have-missing-values` | `latestValue` |
+| takes the last record for the latest | `a-line-breaks-at-a-gap` | `latestValue` `latestName` |
+| leaves the name off the latest value | `a-line-breaks-at-a-gap` | `latestName` |
+| gives the chart no name | `a-missing-name-is-said-with-its-reason` | `chartName` |
+| gives the chart no name | `no-record-says-the-name-and-the-empty-text-bars` | `chartName` |
+| gives the chart no name | `no-record-says-the-name-and-the-empty-text-line` | `chartName` |
+| gives no reason for a missing name | `a-missing-name-is-said-with-its-reason` | `nameWhy` |
+| drops a record without a name | `a-missing-name-is-said-with-its-reason` | `rows` `nameWhy` |
+| draws no target | `a-target-is-drawn-and-written-columns` | `targetDrawn` |
+| draws no target | `a-target-is-drawn-and-written-line` | `targetDrawn` |
+| does not write the target | `a-target-is-drawn-and-written-columns` | `targetWritten` |
+| does not write the target | `a-target-is-drawn-and-written-line` | `targetWritten` |
+| writes the target without its name | `a-target-is-drawn-and-written-columns` | `targetWritten` |
+| writes the target without its name | `a-target-is-drawn-and-written-line` | `targetWritten` |
+| draws a target it cannot use | `a-target-that-cannot-be-used-is-said` | `targetDrawn` |
+| drops a target it cannot use without a word | `a-target-that-cannot-be-used-is-said` | `targetRefused` |
+| takes a toned record into the rest | `the-rest-takes-no-toned-record` | `restTakesNoToned` |
+| groups the rest after the third record | `the-rest-takes-no-toned-record` | `restAfterSix` |
+| names the rest without its number | `the-rest-takes-no-toned-record` | `restNamed` |
+| gives the rest no partial count | `the-rest-takes-no-toned-record` | `restCounted` |
+| tells the tone of a record by colour alone | `a-tone-is-told-without-colour-bars` | `toneWithoutColour` |
+| tells the tone of a record by colour alone | `a-tone-is-told-without-colour-parts` | `toneWithoutColour` |
+| tells the tone of a record by colour alone | `a-tone-is-told-without-colour-columns` | `toneWithoutColour` |
+| tells the tone of a record by colour alone | `a-tone-is-told-without-colour-line` | `toneWithoutColour` |
+| says nothing when there is no record | `no-record-says-the-name-and-the-empty-text-bars` | `text` |
+| says nothing when there is no record | `no-record-says-the-name-and-the-empty-text-line` | `text` |
+| writes a hidden name into an attribute | `a-missing-name-is-said-with-its-reason` | `nowhere` |
+
 ### Records that open
 
 One line for each case that a sample fails, with exactly the keys that it fails there. A sample passes every case on
@@ -230,6 +325,8 @@ records that open for which it has no line here.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
+| takes a missing record for zeros | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `rows` |
+| takes a missing record for zeros | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `rows` |
 | reads an empty list of part names as split | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `rows` |
 | reads an empty list of part names as split | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `rows` |
 | reads an empty list of part names as split | `link/two-alike-records-are-told-apart-by-their-keys-bars` | `rows` |
@@ -911,34 +1008,39 @@ stand after `record-chart/split/`, or begin with `link/`.
 | Rule | What it asks | Cases, or why it is not graded |
 |---|---|---|
 | RC-1 | the lists are matched by position | `an-empty-list-of-part-names-is-none` |
-| RC-1 | a figure named by `label`; `caption-hidden` hides the name from sight only | Not graded: no case yet; the chart’s name is asked only where the focus lands on the chart |
-| RC-1 | a missing label is said to be missing, with its reason | Not graded: no case yet |
+| RC-1 | a figure named by `label` | `a-missing-name-is-said-with-its-reason` `no-record-says-the-name-and-the-empty-text-bars` `no-record-says-the-name-and-the-empty-text-line` |
+| RC-1 | `caption-hidden` hides the name from sight only | Not graded: no case yet |
+| RC-1 | a missing label is said to be missing, with its reason | `a-missing-name-is-said-with-its-reason` |
 | RC-2 | the drawing is hidden from assistive technology | `columns-one-order-one-key` `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` |
 | RC-2 | label and value of every record as text, in order; columns behind a keyboard control | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-line-ignores-part-names` `parts-ignore-part-names` |
 | RC-2 | parts with over six records, a note or a partial count have a table too | `link/a-record-in-the-rest-is-linked-in-the-table-parts` `link/a-note-gives-a-table-too-parts` `link/a-partial-count-gives-a-table-too-parts` |
 | RC-2 | the table of a line is behind a keyboard control | Not graded: no case yet |
-| RC-2 | a line writes its latest value, with its label when it is not the last record | Not graded: no case yet |
+| RC-2 | a line writes its latest value, with its label when it is not the last record | `a-line-breaks-at-a-gap` `a-line-says-which-records-have-missing-values` |
 | RC-3 | split bars and columns are drawn from zero on one scale | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-very-small-part-is-seen-and-signed-or-named` |
-| RC-3 | the same for bars and columns that are not split, for lines and for the target; parts show shares of the whole | Not graded: no case yet |
+| RC-3 | bars and columns that are not split are drawn from zero on one scale | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `columns-not-split-with-a-value-below-zero` |
+| RC-3 | lines and the target are drawn from zero; parts show shares of the whole | Not graded: no case yet; no key reads a height on a line, the height of a target or a share of a whole |
 | RC-3 | a very small value may get a smallest size | Not graded: it permits |
 | RC-4 | a missing part or record of a split chart has no mark, and the text tells it from zero | `columns-missing-part-is-not-zero` `bars-missing-part-is-not-zero` `whole-record-missing` |
 | RC-4 | where the chart is not split, a missing value is said to be missing | `link/a-missing-or-unreadable-value-keeps-the-link-bars` `a-list-without-a-hidden-item-gives-no-reason` |
-| RC-4 | where the chart is not split, a missing value has no mark | Not graded: no case yet |
-| RC-4 | a line breaks at a gap, and a value between two gaps is still marked | Not graded: no case yet |
+| RC-4 | where the chart is not split, a missing value has no mark | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` |
+| RC-4 | a line breaks at a gap, and a value between two gaps is still marked | `a-line-breaks-at-a-gap` |
 | RC-5 | a part below zero keeps its number and is named as not drawn | `below-zero-part-keeps-its-number` |
-| RC-5 | the same where the chart is not split | Not graded: no case yet |
+| RC-5 | the same where the chart is not split | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-value-below-zero` |
 | RC-6 | split columns say which records have missing values without opening the table | `columns-missing-part-is-not-zero` `coverage-on-columns-names-the-record` |
-| RC-6 | the partial count stands with the value where the chart is not split | Not graded: no case yet |
-| RC-6 | line, parts and columns that are not split say which records have missing values | Not graded: no case yet |
-| RC-7 | the rest takes in no toned record, is named Other with its number, and gives its partial count | Not graded: no case yet; a hidden name is in the RV-2 rows below |
+| RC-6 | the partial count stands with the value where the chart is not split | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` |
+| RC-6 | line and columns that are not split say which records have missing values | `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` |
+| RC-6 | parts say which records have missing values | Not graded: no case yet |
+| RC-7 | the rest takes in no toned record and none of the first six without a tone, is named Other with its number, and gives its partial count | `the-rest-takes-no-toned-record` |
 | RC-7 | records after the sixth may be drawn as one part | Not graded: it permits |
-| RC-8 | columns and line draw the target of `mark` and write it with `mark-label`; an unusable one is said | Not graded: no case yet; no case gives a `mark` |
+| RC-8 | columns and line draw the target of `mark` and write it with `mark-label` | `a-target-is-drawn-and-written-columns` `a-target-is-drawn-and-written-line` |
+| RC-8 | a mark it cannot use is said to be not shown | `a-target-that-cannot-be-used-is-said` |
+| RC-8 | which marks cannot be used besides a text that is no number | Not graded: the rule does not say |
 | RC-9 | each part is told apart without colour, and a mark too narrow for its sign is explained beside (split charts) | `toned-parts` `two-parts-of-one-tone` `a-very-small-part-is-seen-and-signed-or-named` `a-part-small-in-three-records-is-signed-or-named` |
 | RC-9 | in the form `parts`, each part and its list item carry one `data-series` and a visible sign | Not graded: no case yet |
-| RC-9 | what the colour of a record’s tone says is visible in words or a shape | Not graded: no case yet; a tone shown by colour alone passes |
+| RC-9 | what the colour of a record’s tone says is visible in words or a shape | `a-tone-is-told-without-colour-bars` `a-tone-is-told-without-colour-parts` `a-tone-is-told-without-colour-columns` `a-tone-is-told-without-colour-line` |
 | RC-10 | marks, items, rows and points of a line carry `data-record` | Not graded: no case yet; no key reads it |
 | RC-11 | a host wording replaces the written number | `host-wording` |
-| RC-11 | with no record the chart says its name and the empty text | Not graded: no case yet |
+| RC-11 | with no record the chart says its name and the empty text | `no-record-says-the-name-and-the-empty-text-bars` `no-record-says-the-name-and-the-empty-text-line` |
 | RC-11 | a host wording never changes the drawing | Not graded: no case yet |
 | RC-11 | a host wording states the same number | Not graded: the page’s duty |
 | RC-11 | the developer is warned of a wording of the wrong kind, without what stands in it | Not graded: no case yet; no key of this suite reads a warning. The wording itself is in an RC-12 row below |

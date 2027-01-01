@@ -16,7 +16,7 @@ a page can observe. It never asks for class names or a markup shape.
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built part, never
 taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail. A "reading" is
-named by its place in the lists, counted from zero. `strokes`, `between`, `strokeEnds`, `lowOverHigh`, `limitDrawn`
+named by its place in the lists, counted from zero. `strokes`, `between`, `strokeStarts`, `strokeEnds`, `lowOverHigh`, `limitDrawn`
 and `limitDiffers` may be read from a picture of the part.
 
 | Key | The driver returns |
@@ -46,6 +46,7 @@ and `limitDiffers` may be read from a picture of the part.
 | `strokes` | for each unbroken stroke, in time order, the readings it joins; a lone mark is a stroke of one reading |
 | `places` | the numbers of all `data-record` in the drawing, in rising order |
 | `between` | `level` when the line stays level from a reading to the next time and then jumps, else `straight` |
+| `strokeStarts` | for each stroke, in time order, the time at which it starts, read from its place across the period; a time within 3% of the period of the expected one is returned as that one |
 | `strokeEnds` | for each stroke, in time order, the time at which it ends, read from its place across the period; a time within 3% of the period of the expected one is returned as that one |
 | `lowOverHigh` | the height of the lowest reading above the bottom of the drawing, divided by that of the highest; a value within 0.15 of the expected one is returned as that one |
 | `aboveCount` | the number of readings that the visible words say stand above the top of the scale, written as a digit or as a word; `0` when they say none |
@@ -76,7 +77,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | pins the limit to the top | `limit/drawn-and-named` | `limitOverHigh` |
 | scales by a hidden value | `gap/missing-value-breaks` | `highInUpperHalf` |
 | calls every missing reading hidden | `gap/unknown-value-says-why` | `reasonsSaid` |
-| draws a reading without a time | `left-out/unreadable-time` | `strokes` |
+| draws a reading without a time | `left-out/unreadable-time` `left-out/time-without-an-offset` | `strokes` |
 | draws the line under its message | `input/no-start` `input/no-end` `input/unreadable-end` `input/start-after-end` `input/unreadable-silence` `input/silence-of-zero` `input/endless-silence` `input/unreadable-until` `series/more-than-one-draws-no-line` | `strokes` |
 | never draws again | `redraw/a-new-list-draws-again` | `strokes` `nameHas` |
 | spaces the readings evenly | `look/nothing-but-the-line` | `across` |
@@ -86,11 +87,11 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | leaves zero out when all readings are below it | `scale/all-below-zero-takes-in-zero` | `highUnderLow` |
 | marks no places | `look/nothing-but-the-line` `gap/missing-value-breaks` | `places` |
 | draws steps that were not asked for | `look/nothing-but-the-line` | `between` |
-| breaks the line although no silence was given | `look/nothing-but-the-line` `gap/no-silence-given-joins` `steps/level-then-jump` | `strokes` `strokeEnds` |
-| names no value | `name/latest-value-and-time` `name/latest-by-time-not-by-place` `name/newest-missing-is-said` `name/newest-unreadable-is-said` | `nameHas` |
+| breaks the line although no silence was given | `look/nothing-but-the-line` `gap/no-silence-given-joins` `steps/level-then-jump` `left-out/after-the-period` `left-out/time-without-an-offset` `steps/a-reading-before-the-start-is-not-carried-in` | `strokes` `strokeEnds` `strokeStarts` |
+| names no value | `name/latest-value-and-time` `name/latest-by-time-not-by-place` `name/newest-missing-is-said` `name/newest-unreadable-is-said` `left-out/after-the-period` `left-out/time-without-an-offset` | `nameHas` |
 | takes the last readable reading as the newest | `name/newest-unreadable-is-said` | `nameTimes` `newestSaid` `newestSaidUnreadable` |
-| names no time | `name/latest-value-and-time` `name/latest-by-time-not-by-place` `name/newest-missing-is-said` | `nameTimes` `newestSaid` |
-| names a time without its date | `name/latest-value-and-time` `name/latest-by-time-not-by-place` `name/newest-missing-is-said` `name/newest-hidden-is-said` | `nameTimes` |
+| names no time | `name/latest-value-and-time` `name/latest-by-time-not-by-place` `name/newest-missing-is-said` `left-out/after-the-period` `left-out/time-without-an-offset` | `nameTimes` `newestSaid` |
+| names a time without its date | `name/latest-value-and-time` `name/latest-by-time-not-by-place` `name/newest-missing-is-said` `name/newest-hidden-is-said` `left-out/after-the-period` `left-out/time-without-an-offset` | `nameTimes` |
 | names every value | `name/latest-value-and-time` `name/latest-by-time-not-by-place` | `nameLacks` |
 | leaves out the last value when the newest is missing | `name/newest-missing-is-said` | `nameHas` |
 | takes the last in the list as the latest | `name/latest-by-time-not-by-place` | `nameHas` `nameTimes` `nameLacks` |
@@ -125,12 +126,12 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | holds a value longer than the silence | `steps/held-no-longer-than-the-silence` | `strokes` `strokeEnds` `visibleWords` |
 | lets until carry a value past the silence | `steps/silence-ends-the-line-before-until` | `strokeEnds` `visibleWords` |
 | breaks steps although no silence was given | `steps/without-silence-held-to-the-next-reading` | `strokes` `strokeEnds` |
-| leaves readings out without a word | `left-out/outside-the-period` `gap/unreadable-value-breaks` `left-out/unreadable-time` | `leftOutCount` |
-| draws readings outside the period | `left-out/outside-the-period` | `strokes` `leftOutCount` |
+| leaves readings out without a word | `left-out/outside-the-period` `gap/unreadable-value-breaks` `left-out/unreadable-time` `left-out/after-the-period` `left-out/time-without-an-offset` `steps/a-reading-before-the-start-is-not-carried-in` | `leftOutCount` |
+| draws readings outside the period | `left-out/outside-the-period` `left-out/after-the-period` `steps/a-reading-before-the-start-is-not-carried-in` | `strokes` `leftOutCount` `nameHas` `nameTimes` `nameLacks` `strokeStarts` |
 | draws a line over a period it cannot read | `input/no-start` `input/no-end` `input/unreadable-end` `input/start-after-end` | `noRole` `strokes` `visibleWords` |
 | ignores an unreadable silence or until | `input/unreadable-silence` `input/unreadable-until` | `noRole` `visibleWords` `strokes` |
-| draws an image of nothing | `empty/no-readings` `empty/every-value-missing` | `noRole` |
-| says nothing when there is nothing | `empty/no-readings` `empty/every-value-missing` `input/no-start` `input/no-end` `input/unreadable-end` `input/start-after-end` | `text` `visibleWords` |
+| draws an image of nothing | `empty/no-readings` `empty/every-value-missing` `empty/no-readings-and-no-words-from-the-page` | `noRole` |
+| says nothing when there is nothing | `empty/no-readings` `empty/every-value-missing` `input/no-start` `input/no-end` `input/unreadable-end` `input/start-after-end` `empty/no-readings-and-no-words-from-the-page` | `text` `visibleWords` |
 | draws two series as one line | `series/more-than-one-draws-no-line` | `noRole` `visibleWords` `strokes` |
 | reads an empty limit as zero | `limit/empty-is-no-limit` | `limitDrawn` |
 | calls an empty limit unreadable | `limit/empty-is-no-limit` | `visibleWords` |
@@ -147,6 +148,10 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | uses a domain-max that is not above the start | `scale/a-domain-max-not-above-the-start-is-not-used` | `warned` `aboveCount` |
 | does not warn of a domain-max it cannot use | `scale/a-domain-max-that-cannot-be-read-is-not-used` `scale/a-domain-max-not-above-the-start-is-not-used` | `warned` |
 | looks only at the first of several entries | `gap/one-of-several-entries-says-hidden` | `strokes` `missingCount` `reasonsSaid` `nowhere` |
+| names a reading after the period as the latest | `left-out/after-the-period` | `nameHas` `nameTimes` `nameLacks` |
+| takes a time without an offset as UTC | `left-out/time-without-an-offset` | `strokes` `leftOutCount` `nameHas` `nameTimes` `nameLacks` |
+| carries a value from before the start into the period | `steps/a-reading-before-the-start-is-not-carried-in` | `strokeStarts` |
+| says nothing unless the page gives the words | `input/no-start` `input/no-end` `input/unreadable-end` `input/start-after-end` `input/unreadable-silence` `input/silence-of-zero` `input/endless-silence` `input/unreadable-until` `empty/no-readings-and-no-words-from-the-page` `series/more-than-one-draws-no-line` | `visibleWords` |
 
 ## Not graded
 
@@ -163,20 +168,21 @@ Case names stand after `record-series/`.
 | SS-1 | `label` and `unit` are in the name; a host wording is used | `small/name/latest-value-and-time` `small/name/host-wording` |
 | SS-1 | an empty text is missing; what is no finite number, or a time that cannot be read, is not drawn | `small/gap/unknown-value-says-why` `small/gap/a-number-that-is-not-finite-breaks` `small/gap/unreadable-value-breaks` `small/left-out/unreadable-time` |
 | SS-1 | a new list draws the line again | `small/redraw/a-new-list-draws-again` |
-| SS-1 | a time without an offset, a zone other than UTC, a wording of the wrong kind | Not graded: no case yet |
+| SS-1 | a reading’s time without an offset cannot be read | `small/left-out/time-without-an-offset` |
+| SS-1 | `from`, `to` or `until` without an offset, a zone other than UTC, a wording of the wrong kind | Not graded: no case yet |
 | SS-2 | one line, 56 pixels high; no axis, tick, key or table, nothing to focus, no other words | `small/look/nothing-but-the-line` `small/limit/drawn-and-named` `small/limit/empty-is-no-limit` |
 | SS-2 | more than one series name draws no line and says so | `small/series/more-than-one-draws-no-line` `small/series/one-name-draws-the-line` |
 | SS-2 | a height set with `--record-line-height` | Not graded: no case yet |
 | SS-3 | one image, named with label, latest value, unit, time with date, and the limit only when drawn | `small/look/nothing-but-the-line` `small/name/latest-value-and-time` `small/name/latest-by-time-not-by-place` `small/limit/drawn-and-named` `small/limit/above-three-times-is-said` `small/limit/below-the-start-under-a-domain-max-is-said` |
 | SS-3 | a newest reading without a value is said with its time, then the last value with its own; readings are not listed | `small/name/newest-missing-is-said` `small/name/newest-unreadable-is-said` `small/name/newest-hidden-is-said` `small/name/latest-value-and-time` |
-| SS-3 | a reading after `to` is not named as the latest | Not graded: no case yet |
+| SS-3 | a reading after `to` is not named as the latest | `small/left-out/after-the-period` |
 | SS-3 | a time of the reader’s present day may go without its date; the lowest and highest may be added | Not graded: it permits; "each called so" has no case |
 | SS-4 | zero is on the scale; `from-lowest` starts at the lowest value and says so | `small/scale/from-zero` `small/scale/all-below-zero-takes-in-zero` `small/scale/from-lowest-and-said` `small/scale/from-lowest-all-equal` |
 | SS-4 | `domain-max` fixes the top; below zero it leaves zero out; values above are at the edge and counted; an unusable one is warned of | `small/scale/a-domain-max-fixes-the-top` `small/scale/a-domain-max-below-zero-leaves-zero-out` `small/scale/above-a-domain-max-is-drawn-at-the-edge-and-said` `small/limit/above-a-domain-max-is-said` `small/scale/a-domain-max-that-cannot-be-read-is-not-used` `small/scale/a-domain-max-not-above-the-start-is-not-used` |
 | SS-5 | the line breaks at a reading without a value and across a longer silence; without `silence`, time breaks nothing | `small/gap/missing-value-breaks` `small/gap/one-of-several-entries-says-hidden` `small/gap/unknown-value-says-why` `small/gap/a-number-that-is-not-finite-breaks` `small/gap/unreadable-value-breaks` `small/gap/long-silence-breaks` `small/gap/no-silence-given-joins` |
 | SS-5 | readings taken at intervals give `silence` | Not graded: the page’s duty |
 | SS-6 | steps are level up to the next reading or `until`, cut at `to`, held no longer than `silence` | `small/steps/level-then-jump` `small/steps/held-until` `small/steps/until-past-the-end-is-cut` `small/steps/early-until-adds-nothing` `small/steps/held-up-to-a-missing-reading` `small/steps/held-no-longer-than-the-silence` `small/steps/silence-ends-the-line-before-until` `small/steps/without-silence-held-to-the-next-reading` |
-| SS-6 | with `stepped`, a reading before `from` is left out and not carried in | Not graded: no case yet |
+| SS-6 | with `stepped`, a reading before `from` is left out and not carried in | `small/steps/a-reading-before-the-start-is-not-carried-in` |
 | SS-7 | a limit line told apart by more than colour, drawn up to three times the farthest value and not below a raised start | `small/limit/drawn-and-named` `small/limit/three-times-is-drawn` `small/limit/negative-values-three-times-from-zero` `small/limit/above-three-times-is-said` `small/limit/below-a-raised-start-is-said` |
 | SS-7 | under `domain-max` only its place on the scale counts | `small/limit/far-from-the-readings-under-a-domain-max` `small/limit/above-a-domain-max-is-said` `small/limit/below-the-start-under-a-domain-max-is-said` |
 | SS-7 | an unreadable limit is said; an empty one is none | `small/limit/unreadable-is-said` `small/limit/empty-is-no-limit` |
@@ -184,10 +190,10 @@ Case names stand after `record-series/`.
 | SS-7 | the words say that it is not drawn and do not contradict the line | Not graded: a person reads them |
 | SS-8 | no value to draw: no image, and the words of `empty` | `small/empty/no-readings` `small/empty/every-value-missing` |
 | SS-8 | a missing `from` or `to`, a wrong order, or an unreadable `to`, `until` or `silence`: no line, and said | `small/input/no-start` `small/input/no-end` `small/input/unreadable-end` `small/input/start-after-end` `small/input/unreadable-silence` `small/input/silence-of-zero` `small/input/endless-silence` `small/input/unreadable-until` |
-| SS-8 | without `empty` the part says words of its own | Not graded: no case yet |
+| SS-8 | without `empty` the part says words of its own | `small/empty/no-readings-and-no-words-from-the-page` |
 | SS-8 | an unreadable `from`, a silence below zero, an unreadable `until` without `stepped` | Not graded: no case yet |
 | SS-9 | readings left out are counted: before `from`, or with a time or value that cannot be read | `small/left-out/outside-the-period` `small/left-out/unreadable-time` `small/gap/unreadable-value-breaks` `small/gap/a-number-that-is-not-finite-breaks` |
-| SS-9 | a reading after `to` is not drawn and is counted | Not graded: no case yet |
+| SS-9 | a reading after `to` is not drawn and is counted | `small/left-out/after-the-period` |
 | SS-9 | readings without a value are counted, with their reasons | `small/gap/missing-value-breaks` `small/gap/one-of-several-entries-says-hidden` `small/gap/unknown-value-says-why` `small/empty/every-value-missing` |
 | SS-9 | the reason `none` | Not graded: no case yet |
 | SS-9 | a silence is said; the words stand below the line, whole, and assistive technology reads them | `small/gap/long-silence-breaks` `small/steps/held-no-longer-than-the-silence` `small/steps/silence-ends-the-line-before-until` `small/scale/from-lowest-and-said` `small/limit/above-three-times-is-said` |

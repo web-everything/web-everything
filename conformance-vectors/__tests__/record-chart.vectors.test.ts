@@ -30,7 +30,7 @@ const lines = contract
 describe('split bars, columns and records that open of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(151);
+    expect(cases).toHaveLength(167);
   });
 
   it('no list or object of one case is shared with its expected values or with another case', () => {
@@ -109,7 +109,21 @@ describe('split bars, columns and records that open of record chart on the model
       expect(named.length > 0 || where.startsWith('Not graded: '), `${rule} ${clause}`).toBe(true);
       expect(named.filter((name) => !cases.some((v) => short(v.id) === name)), `${rule} ${clause}`).toEqual([]);
     }
-    expect(cases.map((v) => short(v.id)).filter((name) => !table.includes(`\`${name}\``))).toEqual([]);
+    const both = contract.slice(contract.indexOf('## The rules before RC-12'), contract.indexOf('## Running them'));
+    expect(cases.map((v) => short(v.id)).filter((name) => !both.includes(`\`${name}\``))).toEqual([]);
+  });
+
+  it('the table of the rules before RC-12 names every one of them, and only cases that exist', () => {
+    const table = contract.slice(contract.indexOf('## The rules before RC-12'), contract.indexOf('## Rules and cases'));
+    const rows = table.split('\n').filter((line) => /^\| RC-\d+ /.test(line))
+      .map((line) => line.split('|').map((cell) => cell.trim()));
+    expect([...new Set(rows.map((row) => row[1]))]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => `RC-${n}`));
+    for (const [, rule, clause, where = ''] of rows) {
+      if (where.startsWith('Not graded: ')) continue;
+      const named = [...where.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
+      expect(named.length, `${rule} ${clause}`).toBeGreaterThan(0);
+      expect(named.filter((name) => !cases.some((v) => short(v.id) === name)), `${rule} ${clause}`).toEqual([]);
+    }
   });
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
