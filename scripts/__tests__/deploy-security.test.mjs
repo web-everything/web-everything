@@ -12,6 +12,7 @@ import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import yaml from 'js-yaml';
+import { workflowCommands } from '../ci/workflow-commands.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const read = path => readFileSync(join(ROOT, path), 'utf8');
@@ -2218,9 +2219,8 @@ describe('publishing: only a release, and one way at a time', () => {
   }
 
   // A command of npm, pnpm or yarn with `publish` in it, also behind npx, an option or a version. Not a line of text.
-  const PUBLISHING = /\b(npm|pnpm|yarn)(@[\w.^~-]+)?\b[^;&|\n]*?\s(stage\s+)?publish(\s|$)/;
-  const publishes = run => String(run ?? '').split('\n')
-    .some(line => !/^\s*(#|echo\b)/.test(line) && PUBLISHING.test(line));
+  const PUBLISHING = /\b(npm|pnpm|yarn)(@[\w.^~-]+)?\b[^;&|\n]*?\s(stage\s+)?publish(?![\w-])/;
+  const publishes = run => workflowCommands(run).some(command => PUBLISHING.test(command));
   const PUBLISHERS = ['publish-contracts.yml publish Publish with trusted publishing', 'publish-contracts.yml publish Publish'];
   /**
    * Every step of every workflow that runs a publish, as `file job step`. One that is not listed is told by numbers: a
@@ -2245,6 +2245,9 @@ describe('publishing: only a release, and one way at a time', () => {
   it.each([
     'cd contracts && npm publish', 'npm stage publish', 'pnpm publish', 'pnpm -r publish', 'yarn npm publish',
     'npx npm@11 publish', 'npm --prefix contracts publish',
+    ...['&&', '||', ';', '|', '&'].map(separator => `echo x ${separator} npm publish`),
+    '(echo x && npm publish)', 'echo "$(npm publish)"', 'echo x \\\n && npm publish',
+    'echo x && "n"pm publish',
   ])('sees a step that publishes somewhere else, with %s', command => {
     const doc = loaded(RELEASE);
     alter(() => doc.jobs['release-please'].steps.push({ name: 'made up', run: command }));
