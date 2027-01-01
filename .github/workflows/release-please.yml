@@ -11,8 +11,8 @@ name: release-please
 #   2. An admin makes the GitHub release `contracts-v<version>`, with its tag, on that merge commit.
 #   3. The label on the merged request is changed from `autorelease: pending` to `autorelease: tagged`. Until then
 #      release-please makes no further release request.
-#   4. A person starts we:.github/workflows/publish-contracts.yml on main with the version, and dry-run off. That
-#      workflow alone packs and publishes.
+#   4. A person starts we:.github/workflows/publish-contracts.yml on the tag `contracts-v<version>`, with dry-run off.
+#      That workflow alone packs and publishes.
 #
 # 0.x lock (per owner, 2026-07-02): bump-minor-pre-major + bump-patch-for-minor-pre-major (in
 # release-please-config.json) keep the package below 1.0.0 — a breaking change bumps the MINOR (0.x -> 0.(x+1))

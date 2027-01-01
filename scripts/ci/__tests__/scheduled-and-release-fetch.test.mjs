@@ -124,14 +124,14 @@ describe('the check, pack and publish jobs of publish-contracts.yml', () => {
     const [checkout, history, own, ...rest] = job(file, 'check').steps;
     expect(checkout).toEqual({
       uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3,
-      with: { ref: '${{ needs.expected.outputs.commit }}', 'fetch-depth': 50 },
+      with: { ref: '${{ github.sha }}', 'fetch-depth': 50 },
     });
     expect(history).toEqual({
       name: 'Fetch main history (blobless)', 'timeout-minutes': 9, run: 'sh scripts/ci/fetch-main-history.sh',
     });
-    expect([own.name, own['timeout-minutes']]).toEqual([OWN_HISTORY, 4]);
+    expect([own.name, own['timeout-minutes'], own.env]).toEqual([OWN_HISTORY, 4, { COMMIT: '${{ github.sha }}' }]);
     // What packs needs no history.
-    expect(job(file, 'pack').steps[0].with).toEqual({ ref: '${{ needs.expected.outputs.commit }}' });
+    expect(job(file, 'pack').steps[0].with).toEqual({ ref: '${{ github.sha }}' });
     // The publish step itself has no limit.
     expect(job(file, 'publish').steps.at(-1).name).toBe('Publish');
     expect(job(file, 'publish').steps.at(-1)['timeout-minutes']).toBeUndefined();
