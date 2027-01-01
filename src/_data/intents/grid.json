@@ -4,14 +4,20 @@
   "requiresCapabilities": [],
   "status": "concept",
   "layoutTier": "region-role",
-  "summary": "A primitive layout region-role (#1680 taxonomy): composition-intent = uniform cells, fit-to-container, intrinsically responsive. Identity is the arrangement, not the CSS — FUI ships one block per role and the mechanism (grid-template-columns: repeat(auto-fit, minmax(min, 1fr))) is an impl seam. Project-less; per-project styling rides presentational variants + plateau assembler presets.",
+  "summary": "A primitive layout region-role (#1680 taxonomy): composition-intent = uniform cells, fit-to-container, intrinsically responsive. Identity is the arrangement, not the CSS — FUI ships one implementation per role and the mechanism (grid-template-columns: repeat(auto-fit, minmax(min, 1fr))) is an impl seam. Project-less; per-project styling rides presentational variants + plateau assembler presets.",
   "dimensions": {
     "min-cell": {
-      "description": "The minimum cell inline-size floor that drives the auto-fit column count — the only responsive knob (no breakpoints). Smaller floor → more columns.",
-      "values": []
+      "description": "The minimum cell inline-size floor that drives the auto-fit column count — the only responsive knob (no breakpoints). Smaller floor → more columns. A named step, default md.",
+      "values": [
+        "xs",
+        "sm",
+        "md",
+        "lg",
+        "xl"
+      ]
     },
     "gap": {
-      "description": "Even spacing between cells in both axes, on a spacing scale.",
+      "description": "Even spacing between cells in both axes, on a spacing scale. Default md.",
       "values": [
         "none",
         "xs",
@@ -29,5 +35,5 @@
       ]
     }
   },
-  "description": "<h3>What This Is</h3><p class=\"text-sm text-gray-600 mb-2\">Uniform responsive cells that fit as many columns as the container allows — each cell at least a minimum width — reflowing without media queries. Card galleries, product grids, dashboard tiles.</p><h3>Composition-intent (the identity)</h3><p class=\"text-sm text-gray-600 mb-2\">A primitive layout <strong>region-role</strong> (<code>layoutTier: region-role</code>), one of the per-role taxonomy ratified in <a href=\"/backlog/1680-semantic-layout-type-taxonomy-identify-every-distinct-layout/\">#1680</a>. Its identity is the <strong>composition-intent</strong> &mdash; uniform cells, fit-to-container, intrinsically responsive &mdash; <strong>impl-agnostic</strong>. FUI ships exactly <em>one</em> block for this role; the CSS mechanism (<code>grid-template-columns: repeat(auto-fit, minmax(min, 1fr))</code>) is an <strong>impl seam</strong>, never the role's identity (<a href=\"/docs/agent/platform-decisions.md\">platform-decisions.md#layout-role-composition-intent</a>).</p><h3>Dimensions (UX-only)</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>min-cell</code>: The minimum cell inline-size floor that drives the auto-fit column count — the only responsive knob (no breakpoints). Smaller floor → more columns.</li><li><code>gap</code>: Even spacing between cells in both axes, on a spacing scale (<code>none · xs · sm · md · lg · xl</code>).</li><li><code>equal-height</code>: Whether cells in a row stretch to equal height. Default true (<code>true · false</code>).</li></ul><h3>Annotation, not identity</h3><p class=\"text-sm text-gray-600 mb-2\">Stays <strong>distinct from <a href=\"/intents/masonry/\">masonry</a></strong> (shortest-column packing) — the two remain separate roles even after CSS <code>masonry</code> ships (the #1680 load-bearing case): uniform cells and ragged packing are different composition-intents.</p>"
+  "description": "<h3>What This Is</h3><p class=\"text-sm text-gray-600 mb-2\">Uniform responsive cells that fit as many columns as the container allows — each cell at least a minimum width — reflowing without media queries. Card galleries, product grids, dashboard tiles.</p><h3>Composition-intent (the identity)</h3><p class=\"text-sm text-gray-600 mb-2\">A primitive layout <strong>region-role</strong> (<code>layoutTier: region-role</code>), one of the per-role taxonomy ratified in <a href=\"/backlog/1680-semantic-layout-type-taxonomy-identify-every-distinct-layout/\">#1680</a>. Its identity is the <strong>composition-intent</strong> &mdash; uniform cells, fit-to-container, intrinsically responsive &mdash; <strong>impl-agnostic</strong>. FUI ships exactly <em>one</em> implementation per role; the CSS mechanism (<code>grid-template-columns: repeat(auto-fit, minmax(min, 1fr))</code>) is an <strong>impl seam</strong>, never the role's identity (<a href=\"/docs/agent/platform-decisions.md\">platform-decisions.md#layout-role-composition-intent</a>).</p><p class=\"text-sm text-gray-600 mb-2\">In markup it is <code>data-arrange=\"grid\"</code> on a plain element: <a href=\"/blocks/arrange/\">Arrange</a>, rules LA-1 to LA-9.</p><h3>Dimensions (UX-only)</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>min-cell</code>: The minimum cell inline-size floor that drives the auto-fit column count — the only responsive knob (no breakpoints). Smaller floor → more columns. A named step, default md (<code>xs · sm · md · lg · xl</code>).</li><li><code>gap</code>: Even spacing between cells in both axes, on a spacing scale. Default md (<code>none · xs · sm · md · lg · xl</code>).</li><li><code>equal-height</code>: Whether cells in a row stretch to equal height. Default true (<code>true · false</code>).</li></ul><h3>Annotation, not identity</h3><p class=\"text-sm text-gray-600 mb-2\">Stays <strong>distinct from <a href=\"/intents/masonry/\">masonry</a></strong> (shortest-column packing) — the two remain separate roles even after CSS <code>masonry</code> ships (the #1680 load-bearing case): uniform cells and ragged packing are different composition-intents.</p>"
 }
