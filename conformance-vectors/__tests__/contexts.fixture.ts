@@ -230,7 +230,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         }).toLowerCase()
         : value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
       if (is('refuses every address')) value = null;
-      else if (seen.startsWith('javascript:')) {
+      else if (/^(?:javascript|data|vbscript):/.test(seen)) {
         if (is('keeps the old address when it refuses one')) return;
         value = null;
       }

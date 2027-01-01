@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { contextsSuite } from '../contexts.vectors.js';
-import { assertConformanceSuite } from '../schema.js';
+import { assertConformanceSuite, type ConformanceVector } from '../schema.js';
 import { conformanceSuites } from '../index.js';
 import { runVector, samples, type Sample } from './contexts.fixture.js';
 
@@ -40,6 +40,53 @@ describe('contexts on the model', () => {
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right build passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  describe.each(['plain', 'row', 'condition'] as const)('CX-8 addresses in a %s reader', (kind) => {
+    const safe = '/contexts/recovered';
+    const vector = (address: string): ConformanceVector => {
+      const link = { box: 'go', attribute: { name: 'href', path: kind === 'row' ? 'item.link' : 'note.link' } };
+      const holder = kind === 'row'
+        ? { box: 'holder', list: { path: 'note.rows', key: 'id', row: [link] } }
+        : kind === 'condition' ? { box: 'holder', when: { path: 'note.open', boxes: [link] } } : link;
+      const value = (link: string) => ({ link, open: true, rows: [{ id: 'a', link }] });
+      return {
+        id: 'contexts/cx-8/address-regression', contract: contextsSuite.contract,
+        steps: [
+          { do: 'render', page: { box: 'page', boxes: [holder] },
+            contexts: [{ id: 'n', name: 'note', at: 'page', value: value(address) }] },
+          { do: 'read', of: ['attributes'] },
+          { do: 'assign', values: [{ context: 'n', value: value(safe) }] },
+          { do: 'read', of: ['attributes'] },
+          { do: 'assign', values: [{ context: 'n', value: value(address) }] },
+          { do: 'read', of: ['attributes'] },
+          { do: 'assign', values: [{ context: 'n', value: value(safe) }] },
+        ],
+        expect: {}, observeVia: ['readings', 'attributes'],
+      };
+    };
+    const attributes = (address: string | null) => ({ [kind === 'row' ? 'go@1' : 'go']: address });
+
+    it.each([
+      'javascript:alert(1)', ' JaVaScRiPt:alert(1)', 'ja\tva\nsc\rript:alert(1)',
+      'data:text/plain,hello', ' DaTa:text/plain,hello', '\u001fda\tta\n:text/plain,hello',
+      'vbscript:msgbox(1)', ' VbScRiPt:msgbox(1)', 'vb\tsc\nri\rpt:msgbox(1)',
+    ])('refuses %j on first drawing and update, and recovers', (address) => {
+      expect(runVector(vector(address))).toEqual({
+        readings: [{ attributes: attributes(null) }, { attributes: attributes(safe) }, { attributes: attributes(null) }],
+        attributes: attributes(safe),
+      });
+    });
+
+    it.each([
+      '/contexts/next', '../next', '#details', '?view=next',
+      'https://example.invalid/contexts', 'http://example.invalid/contexts', 'mailto:reader@example.invalid',
+    ])('preserves %j on first drawing and update', (address) => {
+      expect(runVector(vector(address))).toEqual({
+        readings: [{ attributes: attributes(address) }, { attributes: attributes(safe) }, { attributes: attributes(address) }],
+        attributes: attributes(safe),
+      });
+    });
   });
 
   it.each([
