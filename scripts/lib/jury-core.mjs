@@ -230,9 +230,9 @@ const SEND_BACK_RANGE = `send-back case 1 to ${SEND_BACK_CASES.length}`;
  *  listed-but-undefined. Null-prototype for the same reason `IMPACT_STRICTNESS` is (see `frozenLookup`).
  *  @impact-total — every `IMPACT_LEVELS` member must be a key (the `check:standards` impact-totality gate). */
 export const IMPACT_GLOSS = frozenLookup({
-  [IMPACT_LEVELS.COSMETIC]: `not a ${SEND_BACK_RANGE}: nothing breaks; a later reader might be mildly misled`,
-  [IMPACT_LEVELS.DEGRADED]: `not a ${SEND_BACK_RANGE}: someone hits friction or a worse result, which can be repaired after the merge`,
-  [IMPACT_LEVELS.BROKEN]: `a ${SEND_BACK_RANGE} that can still be put right afterwards`,
+  [IMPACT_LEVELS.COSMETIC]: `not a ${SEND_BACK_RANGE}: nothing breaks and no rule on tests is touched; a later reader might be mildly misled`,
+  [IMPACT_LEVELS.DEGRADED]: `not a ${SEND_BACK_RANGE}: someone hits friction or a worse result, which can be repaired after the merge; never a gamed test, a loosened assertion or a missing proof the rule on tests asks for`,
+  [IMPACT_LEVELS.BROKEN]: `a ${SEND_BACK_RANGE} or a point of the rule on tests, that can still be put right afterwards`,
   [IMPACT_LEVELS.UNRECOVERABLE]: `a ${SEND_BACK_RANGE} with no way back: data or work destroyed, or something got out or became public`,
 });
 
@@ -2660,9 +2660,12 @@ export function buildSubjectMandate({
     'TESTS: a gamed test, and an assertion loosened or narrowed, sends back too, also when you find it by reading:',
     'a `blocker` and `broken`. A test given as the proof of a repair that also passes on the code before is a gamed',
     'test. The repair of a fault under case 1, 2 or 3 needs a test that fails on the code before, or a shown run',
-    'where no test is possible; without either it sends back, rated the same way. A test that is only missing or',
-    'thin is a note.',
-    'For (c) below: a point that is one of these cases or of the rule on tests cannot wait, so `parallelizable` is false. Any other point',
+    'where no test is possible; without either it sends back, rated the same way. For a point of this rule write the',
+    `\`disposition\` \`${DISPOSITIONS.BLOCKER}\` yourself and answer the three questions by the facts: a repair without`,
+    'its proof can be better than the base and still goes back. A test that is only missing or thin is a note.',
+    'For (c) below: a point that is one of these cases or of the rule on tests cannot wait, so `parallelizable` is false.',
+    ...(roundNo >= 2 ? ['In this later round that holds only for a point that may still send the change back, or whose harm cannot be put right after the merge (see ROUND below).'] : []),
+    'Any other point',
     'counts as repairable after the merge, so `parallelizable` is true, unless the repair really can\'t be made after',
     'the merge (stored data, or a format others already read); then say why, and answer (c) by the facts.',
     'Report all blockers in one go: a later round judges only the repair and what it touches, except under case 1.',
@@ -2697,7 +2700,9 @@ export function buildSubjectMandate({
         'from the previous round were actually addressed, and what the repair and what it touches now do (a new fault',
         'made by the repair is judged like any other point). Anything else you notice — however real — is a `carve-out`',
         'by construction: report it with that disposition and do NOT open another round for it. A finding you raise',
-        'now that does not trace to a previous-round finding or its repair may never be a `blocker`. The one exception',
+        'now that does not trace to a previous-round finding or its repair may never be a `blocker`: it can be repaired by',
+        'itself after the merge, so its `parallelizable` is true, unless its harm cannot be put right after the merge',
+        '(something lost for good or made public, a lock-out, stored data): then answer by the facts. The one exception',
         'is send-back case 1: somebody could get in, or a secret or held-back text could get out.',
       ]
       : []),
