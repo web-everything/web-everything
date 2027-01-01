@@ -72,7 +72,7 @@ No threshold is an amount in a case. A driver finds the switching room with `swe
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built page, never
 taken from `expect`, and never from what a part says about itself without comparing it with what is drawn. A case with a
-key that a driver can't read is reported as **incomplete**, naming the key, never as passed. With two rooms a key that
+key that a driver can't read is reported as incomplete, naming the key, never as passed. With two rooms a key that
 is read in one room comes back as one value for `first` and one for `second`. Lists of children are their ids, in the
 order in which the page gave them, unless the row says otherwise.
 
@@ -671,6 +671,8 @@ line.
 | arranges only a cluster without a script | `grid-without-a-script` | `lines` `gaps` |
 | arranges only a cluster without a script | `switcher-without-a-script` | `lines` `gaps` |
 | arranges only a cluster without a script | `sidebar-without-a-script` | `lines` `gaps` |
+| leaves a hole for a closed dialog or popover | `a-closed-dialog-among-the-children` | `extraBefore` |
+| leaves a hole for a closed dialog or popover | `a-closed-popover-among-the-children` | `extraBefore` |
 
 ## Running them
 

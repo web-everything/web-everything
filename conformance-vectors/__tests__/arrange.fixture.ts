@@ -31,7 +31,7 @@ export const samples = [
   // LA-5
   'reads the children out backwards', 'loses the list', 'loses the marks of the list', 'tells every child as a group', 'takes the names of the children',
   'shows a closed dialog or popover with a role', 'puts an open dialog or popover in the flow of the page',
-  'shows a closed dialog among the children',
+  'shows a closed dialog among the children', 'leaves a hole for a closed dialog or popover',
   ...roleNames.flatMap((role) => [
     `shows a hidden host with ${role}`, `shows a closed dialog with ${role}`, `shows a closed popover with ${role}`,
   ]),
@@ -146,7 +146,9 @@ function plain(children: Child[], width: number): Box[] {
 const counts = (c: Child, sample?: Sample) => {
   if (c.gone) return sample === 'keeps the place of a removed child';
   if (c.hidden) return sample === 'leaves a hole for a hidden child' || sample === 'shows a hidden child';
-  if (c.kind === 'dialog' || c.kind === 'popover') return sample === 'shows a closed dialog among the children';
+  if (c.kind === 'dialog' || c.kind === 'popover') {
+    return sample === 'shows a closed dialog among the children' || sample === 'leaves a hole for a closed dialog or popover';
+  }
   return true;
 };
 
@@ -359,8 +361,9 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
     } else column((c) => (sample === 'stacks the two at their own widths' ? c.width : filled(c)));
   }
 
-  // A hidden or removed child that only holds its place is not seen.
-  let seen = boxes.filter((b) => !b.given.gone && (!b.given.hidden || sample === 'shows a hidden child'));
+  // A hidden, closed or removed child that only holds its place is not seen.
+  const closedOne = (b: Box) => (b.kind === 'dialog' || b.kind === 'popover') && sample === 'leaves a hole for a closed dialog or popover';
+  let seen = boxes.filter((b) => !b.given.gone && !closedOne(b) && (!b.given.hidden || sample === 'shows a hidden child'));
   if (sample === 'cuts off a child that is too wide') seen = seen.map((b) => (b.given.width > roomWidth ? { ...b, cut: true } : b));
   if (state.rtl && sample !== 'ignores the direction') seen = seen.map((b) => ({ ...b, x: roomWidth - b.x - b.w }));
 
@@ -619,8 +622,13 @@ export function runVector(vector: ConformanceVector, sample?: Sample, sizes: The
   return Object.fromEntries(vector.observeVia.map((key) => [key, key === 'readings' ? readings : observe(state, key, sample)]));
 }
 
-/** A key that comes out as nothing at all, also in one of the `readings`, could not be read: the case is incomplete, never passed. */
+const isTwoRooms = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+  && Object.keys(value).sort().join() === 'first,second';
+/**
+ * A key that comes out as nothing at all could not be read, also in one of the `readings` or in one of two rooms: the
+ * case is incomplete, never passed.
+ */
 export const unread = (got: Record<string, unknown>): string[] => [
-  ...Object.keys(got).filter((key) => got[key] === undefined),
+  ...Object.keys(got).filter((key) => got[key] === undefined || (isTwoRooms(got[key]) && Object.values(got[key]).includes(undefined))),
   ...(Array.isArray(got['readings']) ? (got['readings'] as Record<string, unknown>[]).flatMap(unread) : []),
 ];

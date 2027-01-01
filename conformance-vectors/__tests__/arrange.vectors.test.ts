@@ -95,6 +95,10 @@ describe('the layout roles on the model', () => {
     expect(unread(got)).toEqual(['colour']);
     const onTheWay = runVector({ ...first, steps: [...first.steps, { do: 'read', of: ['lines', 'colour'] }] });
     expect(unread(onTheWay)).toEqual(['colour']);
+    const two = cases.find((v) => short(v.id) === 'stack-in-two-rooms')!;
+    expect(unread(runVector({ ...two, observeVia: ['lines', 'colour'] }))).toEqual(['colour']);
+    expect(unread({ lines: { first: [], second: undefined } })).toEqual(['lines']);
+    expect(unread({ lines: { first: [], second: null } })).toEqual([]);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
