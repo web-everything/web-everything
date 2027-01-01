@@ -2482,6 +2482,10 @@ describe('publishing: only a release, and one way at a time', () => {
   // The questions about the rule for release tags. The numbers of the rule sets are made up.
   const RULES_ASKED = ['api', `repos/${REPO}/rulesets?targets=tag&per_page=100`];
   const ruleAsked = id => ['api', `repos/${REPO}/rulesets/${id}`];
+  const PLACE_ASKED = ['api', `repos/${REPO}/environments/npm-publish`];
+  const place = (reviewers, ...more) => JSON.stringify(
+    { name: 'npm-publish', protection_rules: [{ type: 'branch_policy' }, { type: 'required_reviewers', reviewers }, ...more] });
+  const PERSON = { type: 'User', reviewer: { login: 'made-up-person' } };
   const RULES = [{ type: 'creation' }, { type: 'update', parameters: { update_allows_fetch_and_merge: false } }, { type: 'deletion' }];
   const ADMIN = { actor_type: 'RepositoryRole', actor_id: 5, bypass_mode: 'always' };
   const ruleSet = ({ include = ['refs/tags/contracts-v*'], exclude = [], ...change } = {}) => JSON.stringify(
@@ -2547,7 +2551,7 @@ exit 64
    */
   function which({
     at = 'run', tag = at, manifest = '{"contracts":"1.2.3"}', draft = 'false', commit,
-    ref = 'refs/tags/contracts-v1.2.3', dry = 'false', server, list = LISTED, sets = [ruleSet()],
+    ref = 'refs/tags/contracts-v1.2.3', dry = 'false', server, list = LISTED, sets = [ruleSet()], environment = place([PERSON]),
   } = {}) {
     const { ids, server: origin } = history();
     const tagged = commit ?? ids[tag];
@@ -2559,10 +2563,10 @@ exit 64
           GITHUB_REPOSITORY: REPO, GITHUB_SHA: ids[at], GITHUB_REF: ref, GITHUB_SERVER_URL: server ?? origin,
           GITHUB_STEP_SUMMARY: join(temp, 'summary'), RUNNER_TEMP: temp, DRY_RUN: dry,
           STUB_MANIFEST: manifest, STUB_DRAFT: draft, STUB_COMMIT: tagged,
-          STUB_LIST: list, STUB_SET_11: sets[0] ?? '', STUB_SET_22: sets[1] ?? '',
+          STUB_LIST: list, STUB_SET_11: sets[0] ?? '', STUB_SET_22: sets[1] ?? '', STUB_PLACE: environment,
         },
         stubs: {
-          gh: gh([[RULES_ASKED, 'STUB_LIST'], [ruleAsked(11), 'STUB_SET_11'], [ruleAsked(22), 'STUB_SET_22'],
+          gh: gh([[RULES_ASKED, 'STUB_LIST'], [ruleAsked(11), 'STUB_SET_11'], [ruleAsked(22), 'STUB_SET_22'], [PLACE_ASKED, 'STUB_PLACE'],
             [manifestAsked(ids[at]), 'STUB_MANIFEST'], [DRAFT_ASKED, 'STUB_DRAFT'], [COMMIT_ASKED, 'STUB_COMMIT']]),
         },
         tools: ['jq', 'grep', 'git'], ids,
@@ -2576,7 +2580,7 @@ exit 64
   const ruleCalls = (...numbers) => [['gh', ...RULES_ASKED], ...numbers.map(id => ['gh', ...ruleAsked(id)])];
   const askedFor = at => {
     const { ids } = history();
-    return [...ruleCalls(11), ['gh', ...DRAFT_ASKED], ['gh', ...COMMIT_ASKED], ['gh', ...manifestAsked(ids[at])]];
+    return [...ruleCalls(11), ['gh', ...PLACE_ASKED], ['gh', ...DRAFT_ASKED], ['gh', ...COMMIT_ASKED], ['gh', ...manifestAsked(ids[at])]];
   };
 
   describe('the version that is published', () => {
@@ -2665,7 +2669,7 @@ exit 64
 
     it('checks a dry run on a tag as it checks a publish', () => {
       expect(which({ dry: 'true', at: 'merged' })).toMatchObject({ exit: 0, left: 'version=1.2.3' });
-      for (const answers of [{ draft: 'true' }, { tag: 'merged' }, { at: 'side' }, { manifest: '{}' }, { list: '[]' }]) {
+      for (const answers of [{ draft: 'true' }, { tag: 'merged' }, { at: 'side' }, { manifest: '{}' }, { list: '[]' }, { environment: '404' }]) {
         expect(which({ dry: 'true', ...answers })).toMatchObject({ exit: 1, left: 'empty' });
       }
     });
@@ -2715,6 +2719,31 @@ exit 64
       const run = which(answers);
       expect(run).toMatchObject({ exit: 1, left: 'empty' });
       expect(saidAs(run.printed(), NOT_IN_FORCE)).toBe('that line only');
+    });
+  });
+
+  describe('the environment of the publishing job', () => {
+    const NOT_KEPT = '::error::The environment npm-publish is not there, has no person who approves its runs, or cannot be read.\n';
+
+    it('goes on when more than one person may approve', () => {
+      expect(which({ environment: place([PERSON, PERSON]) })).toMatchObject({ exit: 0, left: 'version=1.2.3' });
+    });
+
+    it.each([
+      ['it is not there', '404'],
+      ['GitHub fails', '500'],
+      ['it has no protection', '{"name":"npm-publish","protection_rules":[]}'],
+      ['only its branches and tags are limited', '{"name":"npm-publish","protection_rules":[{"type":"branch_policy"}]}'],
+      ['nobody is named to approve', place([])],
+      ['a team may approve', place([{ type: 'Team', reviewer: { slug: 'made-up-value' } }])],
+      ['a team may approve beside a person', place([PERSON, { type: 'Team', reviewer: { slug: 'made-up-value' } }])],
+      ['the answer says nothing of protection', '{"name":"npm-publish"}'],
+      ['the answer is cut short', '{"protection_rules":[{"type":"made-up-value-cut-sho'],
+      ['the answer is empty', ''],
+    ])('stops the run, with one sentence, when %s', (_label, environment) => {
+      const run = which({ environment });
+      expect(run).toMatchObject({ exit: 1, left: 'empty' });
+      expect(saidAs(run.printed(), NOT_KEPT)).toBe('that line only');
     });
   });
 

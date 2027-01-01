@@ -8,7 +8,7 @@ name: Publish @webeverything/contracts
 # A pushed tag starts nothing. A dry run is the default; it uploads nothing.
 #
 # What may be published: a version of the form 1.2.3, taken from the tag the run is on, while the repository's rule for
-# these tags is in force, with a published GitHub release `contracts-v<version>`, whose tag stands on the run's commit,
+# these tags is in force and the environment npm-publish has a person who approves its runs, with a published GitHub release `contracts-v<version>`, whose tag stands on the run's commit,
 # a commit that main itself has been at, and whose release manifest at that commit names the version. The run's commit is
 # what is checked and packed. A dry run on a tag is held to all of this too. Off a tag only a dry run goes on: it packs
 # the run's own commit, with the version in its release manifest, and ends after `pack`. The pack step refuses the
@@ -43,7 +43,7 @@ jobs:
   expected:
     runs-on: ubuntu-latest
     permissions:
-      contents: read # the rule for tags, the release, its tag, the release manifest and the commits of main
+      contents: read # the rule for tags, the environment, the release, its tag, the release manifest and the commits of main
     outputs:
       version: ${{ steps.expected.outputs.version }}
     steps:
@@ -88,6 +88,13 @@ jobs:
             done
             [ "$stands" = true ]
           }
+          # The environment of the publishing job must be there, with a person who approves each run. Without this look,
+          # GitHub would make a missing one by itself, with no protection, as soon as that job starts.
+          environment_kept() {
+            gh api "repos/$repo/environments/npm-publish" 2>/dev/null | jq -e -s '
+              length == 1 and ([.[0].protection_rules[] | select(.type == "required_reviewers") | .reviewers[]]
+                | length > 0 and all(.type == "User"))' > /dev/null 2>&1
+          }
           form='^[0-9]+\.[0-9]+\.[0-9]+$'
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             tag_form='^refs/tags/contracts-v([0-9]+\.[0-9]+\.[0-9]+)$'
@@ -98,6 +105,10 @@ jobs:
             version="${BASH_REMATCH[1]}"
             if ! tag_rule; then
               echo "::error::The repository's rule for release tags is not in force, or cannot be read."
+              exit 1
+            fi
+            if ! environment_kept; then
+              echo "::error::The environment npm-publish is not there, has no person who approves its runs, or cannot be read."
               exit 1
             fi
             draft="$(gh api "repos/$repo/releases/tags/contracts-v$version" --jq .draft)" || draft=''
