@@ -70,7 +70,8 @@ const cemEvents = (events) =>
  * props-table can pair it with its attribute.
  *
  * `changedByUse: true` marks a name that the page sets and the reader's use changes too, such as `open` of a dialog: what
- * the page once set need not be what holds now. It goes under `x-webeverything`, as the core schema has no word for it.
+ * the page once set need not be what holds now. An attribute that only gives the start, as `value` of a field does, has no
+ * mark, and its description says so; the property beside it has one. It goes under `x-webeverything`, as the core schema has no word for it.
  */
 const asEntries = (val) => {
   if (!val) return [];

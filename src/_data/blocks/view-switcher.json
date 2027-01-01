@@ -17,7 +17,7 @@
     { "name": "label", "type": "string", "description": "The name of the navigation landmark, and what the button says when no view is current." }
   ],
   "properties": [
-    { "name": "open", "type": "boolean", "reflects": false, "description": "Reads and sets whether the list is open; in a row, or with no view, it stays false." },
+    { "name": "open", "type": "boolean", "changedByUse": true, "reflects": false, "description": "Reads and sets whether the list is open; in a row, or with no view, it stays false." },
     { "name": "focus", "type": "(options?: FocusOptions | undefined) => void", "kind": "method", "description": "Moves the focus to the button, or in a row to the current view's link, or the first, with the options that it is given." }
   ],
   "slots": [

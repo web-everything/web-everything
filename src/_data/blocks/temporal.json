@@ -33,7 +33,7 @@
     { "name": "step", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "number", "description": "The platform's distance between two allowed values." }
   ],
   "properties": [
-    { "name": "value", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event." },
+    { "name": "value", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "changedByUse": true, "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event." },
     { "name": "validity", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
     { "name": "checkValidity", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "kind": "method", "description": "The input's own check." },
     { "name": "reportValidity", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "kind": "method", "description": "The input's own check, reported to the reader." }

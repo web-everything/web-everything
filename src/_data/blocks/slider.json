@@ -17,7 +17,7 @@
     { "name": "disabled", "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." }
   ],
   "properties": [
-    { "name": "value", "type": "number", "description": "The number that is on, never empty. Setting it sends no event." },
+    { "name": "value", "type": "number", "changedByUse": true, "description": "The number that is on, never empty. Setting it sends no event." },
     { "name": "min", "type": "number", "default": 0, "description": "The attribute min. Setting it sends no event." },
     { "name": "max", "type": "number", "default": 100, "description": "The attribute max. Setting it sends no event." },
     { "name": "step", "type": "number", "default": 1, "description": "The attribute step. Setting it sends no event." },

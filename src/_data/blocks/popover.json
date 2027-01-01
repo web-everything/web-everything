@@ -14,11 +14,11 @@
   "dependsOn": [],
   "attributes": [
     { "name": "label", "type": "string", "description": "The name of the panel, and its heading in the narrow form; without it the button's words name the panel." },
-    { "name": "open", "type": "boolean", "default": false, "fieldName": "open", "description": "Whether the panel is shown." },
+    { "name": "open", "type": "boolean", "changedByUse": true, "default": false, "fieldName": "open", "description": "Whether the panel is shown." },
     { "name": "narrow-below", "type": "number", "default": 600, "description": "The width of the window, in CSS pixels, below which the panel is a sheet." }
   ],
   "properties": [
-    { "name": "open", "type": "boolean", "reflects": true, "attribute": "open", "description": "Reads and sets whether the panel is shown." }
+    { "name": "open", "type": "boolean", "changedByUse": true, "reflects": true, "attribute": "open", "description": "Reads and sets whether the panel is shown." }
   ],
   "slots": [
     { "name": "button", "description": "The page's own native button, which opens and closes the panel." },

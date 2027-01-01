@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import nunjucks from 'nunjucks';
+import { createServer } from 'vite';
 import { loadDevPanel } from '../dev-panel-plugins.mjs';
 
 const ROOT = resolve(__dirname, '../../..');
@@ -57,15 +58,15 @@ export const devPanel = () => ({
   /** Just what the plugins use of a server. */
   const start = (plugins) => {
     const used = new Map();
-    const heard = [];
+    const heard = { change: [], add: [] };
     const watched = [];
     const server = {
       middlewares: { use: (path, answer) => used.set(path, answer) },
-      watcher: { add: (files) => watched.push(...files), on: (kind, hear) => kind === 'change' && heard.push(hear) },
+      watcher: { add: (files) => watched.push(...files), on: (kind, hear) => heard[kind].push(hear) },
       restart: vi.fn(),
     };
     for (const plugin of plugins) plugin.configureServer?.(server);
-    return { server, used, watched, change: (file) => heard.forEach((hear) => hear(file)) };
+    return { server, used, watched, change: (file, kind = 'change') => heard[kind].forEach((hear) => hear(file)) };
   };
 
   it('answer what a page sends', async () => {
@@ -79,12 +80,35 @@ export const devPanel = () => ({
     const folder = panel();
     const { server, watched, change } = start(await loadDevPanel(folder, SERVE));
     const files = ['answer.ts', 'vite-plugin.ts'].map((name) => join(folder, name));
-    expect(watched.map((file) => realpathSync(file)).sort()).toEqual(files);
-    change(join(ROOT, 'package.json'));
+    expect(watched.map((one) => realpathSync(one))).toEqual([folder]);
+    for (const kind of ['change', 'add']) for (const other of [join(ROOT, 'package.json'), join(folder, 'notes.md')]) change(other, kind);
     expect(server.restart).not.toHaveBeenCalled();
-    for (const file of watched) change(file);
+    for (const file of files) change(file);
     expect(server.restart).toHaveBeenCalledTimes(2);
   });
+
+  it('start a real server again when a file was taken away and is there again, not while it is gone', async () => {
+    const folder = panel();
+    const plugins = await loadDevPanel(folder, SERVE);
+    const server = await createServer({
+      configFile: false, logLevel: 'silent', root: panel(), plugins, optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
+    });
+    try {
+      const restart = vi.spyOn(server, 'restart').mockResolvedValue();
+      const file = join(folder, 'answer.ts');
+      const seen = (kind) => new Promise((done) => { server.watcher.on(kind, (one) => { if (one.endsWith('answer.ts')) done(); }); });
+      await new Promise((done) => { setTimeout(done, 500); }); // the watcher reads the files it was given
+      const gone = seen('unlink');
+      unlinkSync(file);
+      await gone;
+      expect(restart).not.toHaveBeenCalled();
+      writeFileSync(file, "export const answer: string = 'again';\n");
+      await vi.waitFor(() => expect(restart).toHaveBeenCalled(), { timeout: 5000 });
+    } finally {
+      await server.close();
+    }
+  }, 20_000);
 
   it('say so when the folder is missing', async () => {
     await expect(loadDevPanel(join(tmpdir(), 'no-such-panel'), SERVE)).rejects.toThrow('WE_DEV_PANEL=1 asks for the dev panel');

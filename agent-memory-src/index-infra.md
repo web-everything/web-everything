@@ -11,7 +11,7 @@ Testing · Gates · Build Infra cluster — open a leaf with `node scripts/memor
 - 43. Enforce Shared Gate At Write-Time — PreToolUse(Edit|Write) hook scans content + denies the write; #883
 - 51. Hookable vs Judgment Rule — script-decidable→hook (deterministic); judgment stays in context; footguns first
 - 65. webeverything Dev Ports — npm start = Eleventy docs :8080 (/backlog/) + Vite demo :3000
-- 112. Dev-Panel Plugin Duplicated — backend DE-DUPED→Plateau (#1579); frontend dev-panel.html still copied/drifted
+- 112. Dev-Panel Plugin Duplicated — plug-in and page both live once, in Plateau (#1579, #1614); WE loads them only with `WE_DEV_PANEL=1`
 - 113. Vite Config Plugin ≠ Alias — resolve.alias never rewrites config's OWN plugin imports; share via sibling pkg; #1579
 - 118. Bootstrap-Patches Inject Footgun — FUI Vite plugin skips bootstrap inject if a demo names literal /plugs/bootstrap.ts
 - 120. intents.json Mixed-Escaping Footgun — never JSON.stringify-roundtrip the whole file; splice changed entries

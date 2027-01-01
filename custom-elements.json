@@ -535,7 +535,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "The text in the field. Setting it sends no event."
+              "description": "The text in the field. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -1675,7 +1678,10 @@
               },
               "description": "The boolean checked state of the native `<input type=\"checkbox\">`.",
               "default": "false",
-              "fieldName": "checked"
+              "fieldName": "checked",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "indeterminate",
@@ -1683,7 +1689,10 @@
                 "text": "boolean"
               },
               "description": "Partly on: told as mixed and seen as its own sign. The reader's press ends it; never sent as a value.",
-              "default": "false"
+              "default": "false",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "disabled",
@@ -1727,7 +1736,10 @@
               },
               "description": "Gets or sets the checked state. Setting it sends no event.",
               "reflects": true,
-              "attribute": "checked"
+              "attribute": "checked",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -1736,7 +1748,10 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the mixed tri-state (display-only; not submitted). Setting it sends no event."
+              "description": "Gets or sets the mixed tri-state (display-only; not submitted). Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -3566,7 +3581,10 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The section is open. It starts so, and follows the reader."
+              "description": "The section is open. It starts so, and follows the reader.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "name",
@@ -3586,7 +3604,10 @@
               },
               "description": "Whether the section is open now. Setting it opens or closes the section.",
               "reflects": true,
-              "attribute": "open"
+              "attribute": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "slots": [
@@ -3993,7 +4014,10 @@
               },
               "description": "Whether the drawer is shown.",
               "default": "false",
-              "fieldName": "open"
+              "fieldName": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "side",
@@ -4014,7 +4038,10 @@
               },
               "description": "Reads and sets whether the drawer is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6).",
               "reflects": true,
-              "attribute": "open"
+              "attribute": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -4155,7 +4182,10 @@
                 "text": "string"
               },
               "description": "The selected option's value, reflected to the form-associated element so `<form>`/FormData/reset see it.",
-              "fieldName": "value"
+              "fieldName": "value",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "name",
@@ -4191,7 +4221,10 @@
               },
               "description": "Gets or sets the current selection; setting updates the form value and re-emits the public `change` event.",
               "reflects": true,
-              "attribute": "value"
+              "attribute": "value",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -5123,7 +5156,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "What the field holds. Setting it sends no event."
+              "description": "What the field holds. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -5276,7 +5312,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "What the field holds, with `\\n` for each line break. Setting it sends no event."
+              "description": "What the field holds, with `\\n` for each line break. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -5461,7 +5500,10 @@
               "type": {
                 "text": "number | null"
               },
-              "description": "The number, or nothing when the field is empty or holds no number. Setting it sends no event."
+              "description": "The number, or nothing when the field is empty or holds no number. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -5581,7 +5623,10 @@
               "type": {
                 "text": "string | null"
               },
-              "description": "The value of the choice that is on, or nothing. Setting it sends no event."
+              "description": "The value of the choice that is on, or nothing. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -5958,7 +6003,10 @@
                 "text": "boolean"
               },
               "description": "The menu starts open; afterwards it follows the reader.",
-              "fieldName": "open"
+              "fieldName": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "members": [
@@ -5971,7 +6019,10 @@
               },
               "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it.",
               "reflects": true,
-              "attribute": "open"
+              "attribute": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "slots": [
@@ -6539,7 +6590,10 @@
               "type": {
                 "text": "number"
               },
-              "description": "The page shown, counted from 1."
+              "description": "The page shown, counted from 1.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "page-size",
@@ -6587,7 +6641,10 @@
               },
               "description": "Reads and sets the page shown, counted from 1.",
               "reflects": true,
-              "attribute": "page"
+              "attribute": "page",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -6845,7 +6902,10 @@
               },
               "description": "Whether the panel is shown.",
               "default": "false",
-              "fieldName": "open"
+              "fieldName": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "narrow-below",
@@ -6866,7 +6926,10 @@
               },
               "description": "Reads and sets whether the panel is shown.",
               "reflects": true,
-              "attribute": "open"
+              "attribute": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "slots": [
@@ -7396,7 +7459,10 @@
               "type": {
                 "text": "string | null"
               },
-              "description": "The value of the choice that is on, or nothing. Setting it sends no event."
+              "description": "The value of the choice that is on, or nothing. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -11682,7 +11748,10 @@
               "type": {
                 "text": "string | null"
               },
-              "description": "The chosen value, or nothing. Setting it sends no event; an unknown value changes nothing."
+              "description": "The chosen value, or nothing. Setting it sends no event; an unknown value changes nothing.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "events": [
@@ -12056,7 +12125,10 @@
               "type": {
                 "text": "number"
               },
-              "description": "The number that is on, never empty. Setting it sends no event."
+              "description": "The number that is on, never empty. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -12424,7 +12496,10 @@
               "type": {
                 "text": "number"
               },
-              "description": "Reads and sets the current step, counted from 1. Setting it follows the same rule as the buttons; a number that is no step does nothing and warns."
+              "description": "Reads and sets the current step, counted from 1. Setting it follows the same rule as the buttons; a number that is no step does nothing and warns.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "slots": [
@@ -12869,7 +12944,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event."
+              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -13010,7 +13088,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event."
+              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -13151,7 +13232,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event."
+              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -13291,7 +13375,10 @@
               },
               "description": "On/off state; reflects to `aria-checked` true/false. A switch is strictly binary — no mixed state.",
               "default": "false",
-              "fieldName": "checked"
+              "fieldName": "checked",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "disabled",
@@ -13327,7 +13414,10 @@
               },
               "description": "Gets or sets the on/off state; the change takes effect immediately (distinct from a checkbox’s deferred form value).",
               "reflects": true,
-              "attribute": "checked"
+              "attribute": "checked",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "x-webeverything": {
@@ -13980,7 +14070,10 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Reads and sets whether the list is open; in a row, or with no view, it stays false."
+              "description": "Reads and sets whether the list is open; in a row, or with no view, it stays false.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "method",

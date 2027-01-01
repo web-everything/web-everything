@@ -19,7 +19,7 @@
     { "name": "status", "type": "string", "description": "The page's own words about the suggestions, seen under the list and said instead of the count." }
   ],
   "properties": [
-    { "name": "value", "type": "string", "description": "The text in the field. Setting it sends no event." },
+    { "name": "value", "type": "string", "changedByUse": true, "description": "The text in the field. Setting it sends no event." },
     { "name": "suggestions", "type": "{ id: string; label: string; note?: string; group?: string; disabled?: boolean }[]", "description": "The suggestions, in the page's order. The page sets them in answer to each input, also when they stay the same." },
     { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
     { "name": "checkValidity", "kind": "method", "description": "The input's own check." },

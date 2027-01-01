@@ -9,6 +9,7 @@
     {
       "name": "page",
       "type": "number",
+      "changedByUse": true,
       "description": "The page shown, counted from 1."
     },
     {
@@ -41,6 +42,7 @@
     {
       "name": "page",
       "type": "number",
+      "changedByUse": true,
       "reflects": true,
       "attribute": "page",
       "description": "Reads and sets the page shown, counted from 1."
