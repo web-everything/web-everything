@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pages = join(here, '../../src/_includes/block-descriptions');
+const blockPages = join(here, '../../src/_includes/block-descriptions');
+const pages = [blockPages, join(here, '../../src/_includes/plug-descriptions')];
 const contracts = join(here, '..');
 
 /** Pages whose rules have the same numbers as those of another page, with the contract that has their rows. */
@@ -49,8 +50,8 @@ const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatM
   return rules.length ? [{ rules, contract, cells, answered }] : [];
 });
 
-const rules = readdirSync(pages).filter((name) => name.endsWith('.njk') && statSync(join(pages, name)).isFile())
-  .flatMap((name) => rulesOf(name.slice(0, -4), readFileSync(join(pages, name), 'utf8')));
+const rules = pages.flatMap((folder) => readdirSync(folder).filter((name) => name.endsWith('.njk') && statSync(join(folder, name)).isFile())
+  .flatMap((name) => rulesOf(name.slice(0, -4), readFileSync(join(folder, name), 'utf8'))));
 const rows = readdirSync(contracts).filter((name) => name.endsWith('-harness-contract.md'))
   .flatMap((name) => rowsOf(name.replace('-harness-contract.md', ''), readFileSync(join(contracts, name), 'utf8')));
 
@@ -87,7 +88,7 @@ describe('the tables from rule to case', () => {
     ['record-table', 'RV-6'], ['record-table', 'RV-18'], ['record-table', 'RS-1'],
     ['disclosure', 'DC-8'], ['status-line', 'LS-10'],
   ])('notice edits after the first nested item in %s %s', (page, rule) => {
-    const html = readFileSync(join(pages, `${page}.njk`), 'utf8');
+    const html = readFileSync(join(blockPages, `${page}.njk`), 'utf8');
     const start = html.indexOf(`<li id="${rule.toLowerCase()}"`);
     expect(start).toBeGreaterThanOrEqual(0);
     const firstClose = html.indexOf('</li>', start);
