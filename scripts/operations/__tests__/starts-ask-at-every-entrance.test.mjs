@@ -241,24 +241,25 @@ describe('a stored wait that is not ours', () => {
   const record = () => ({ v: 1, sessionId: 's-1', who: 'fix-12', repo: SLUG, pr: 12, sha: HEAD, attempt: 1,
     requestedAt: new Date(NOW - 1000).toISOString(), lane: '/lanes/lane-5', ref: 'lane/x-12', kind: 'fix' });
   const newer = () => ({ ...record(), requestedAt: new Date(NOW).toISOString() });
-  async function run({ remark }) {
+  async function run({ remark, status = 'green' }) {
     let current = record();
     const clearRecord = vi.fn(), clearLaneRecordIf = vi.fn(), rerequest = vi.fn(() => ({ ok: true }));
+    const writeRecord = vi.fn((value) => { current = value; return { ok: true }; });
     const io = {
       listRecords: () => [{ key: 's-1', record: current }],
-      writeRecord: (value) => { current = value; return { ok: true }; },
+      writeRecord,
       clearRecord, clearLaneRecordIf,
       clearStoredRecordIf: (_key, expected) => {
         if (JSON.stringify(expected) !== JSON.stringify(current)) return { cleared: false };
         current = null; return { cleared: true };
       },
       laneState: () => ({ head: HEAD, dirty: false, treeHash: 'f'.repeat(64) }),
-      readMarker: () => ({ sha: HEAD, status: 'green', startedAt: new Date(NOW - 1000).toISOString(), treeHash: 'f'.repeat(64), exitCode: 0 }),
+      readMarker: () => ({ sha: HEAD, status, startedAt: new Date(NOW - 1000).toISOString(), treeHash: 'f'.repeat(64), exitCode: status === 'red' ? 1 : 0 }),
       rerequest, push: vi.fn(), listSessions: () => [{ sessionId: 's-1', name: 'fix-12', state: 'done' }], resume: vi.fn(),
     };
     const readOwner = () => { if (remark) current = newer(); return 'not-ours'; };
-    await runAwaitVerifyPass({ io, nowMs: NOW, ttlMs: 150 * 60_000, readOwner, loggedPolicyLine: { value: null } });
-    return { current, clearRecord, clearLaneRecordIf };
+    await runAwaitVerifyPass({ io, nowMs: NOW, ttlMs: 150 * 60_000, readOwner, loggedPolicyLine: { value: null }, resumedUnclearable: new Set() });
+    return { current, clearRecord, clearLaneRecordIf, writeRecord };
   }
 
   it('is removed only as it was read, the lane copy with it', async () => {
@@ -272,6 +273,16 @@ describe('a stored wait that is not ours', () => {
     const h = await run({ remark: true });
     expect(h.current).toEqual(newer());
     expect(h.clearLaneRecordIf).not.toHaveBeenCalled();
+    expect(h.clearRecord).not.toHaveBeenCalled();
+  });
+
+  it('is removed in one pass after a red verdict saves pendingResume', async () => {
+    const h = await run({ remark: false, status: 'red' });
+    expect(h.writeRecord).toHaveBeenCalledTimes(1);
+    const saved = h.writeRecord.mock.calls[0][0];
+    expect(saved).toMatchObject({ pendingResume: { kind: 'red' } });
+    expect(h.current).toBeNull();
+    expect(h.clearLaneRecordIf).toHaveBeenCalledWith(saved);
     expect(h.clearRecord).not.toHaveBeenCalled();
   });
 });
@@ -297,17 +308,49 @@ describe('the lane copy of a wait', () => {
 
 describe('a verify re-run', () => {
   const NOW = Date.parse('2026-12-28T12:00:00Z');
-  it.each(['not-ours', 'unknown'])('is not asked for a %s request, and nothing is counted', async (owner) => {
+  const CASES = [
+    { action: 'rerequest', saved: {}, marker: null },
+    { action: 'load-rerun', saved: { loadRetry: { attempts: 0, waiting: true, since: new Date(NOW - 1000).toISOString() } },
+      marker: { status: 'red', exitCode: 1, redCause: 'test-timeout', failureDetails: {
+        tests: [{ file: 'a.test.mjs', name: 'slow', timeout: true }], summary: 'Error: Test timed out in 15000ms.', truncated: false,
+      } } },
+    { action: 'infra-fresh-verify', saved: { retries: 2, infraRetry: { attempts: 3 } }, marker: { status: 'infrastructure-failure' } },
+    { action: 'infra-retry', saved: { retries: 2, infraRetry: { attempts: 1, scheduled: true, nextAttemptAt: new Date(NOW - 1).toISOString() } },
+      marker: { status: 'infrastructure-failure' } },
+  ];
+  async function rerun({ saved, marker }, owner) {
     let current = { v: 1, sessionId: 's-1', who: 'fix-12', repo: SLUG, pr: 12, sha: HEAD, attempt: 1,
-      requestedAt: new Date(NOW - 1000).toISOString(), lane: '/lanes/lane-5', ref: 'lane/x-12', kind: 'fix' };
-    const rerequest = vi.fn(() => ({ ok: true })), writeRecord = vi.fn(() => ({ ok: true }));
+      requestedAt: new Date(NOW - 1000).toISOString(), lane: '/lanes/lane-5', ref: 'lane/x-12', kind: 'fix', ...structuredClone(saved) };
+    const initial = structuredClone(current);
+    const rerequest = vi.fn(() => ({ ok: true })), writeRecord = vi.fn(value => { current = value; return { ok: true }; });
+    const readOwner = vi.fn(() => owner);
     const io = { listRecords: () => [{ key: 's-1', record: current }], writeRecord, clearRecord: () => { current = null; }, rerequest,
-      laneState: () => ({ head: HEAD, dirty: false, treeHash: 'f'.repeat(64) }), readMarker: () => null,
+      laneState: () => ({ head: HEAD, dirty: false, treeHash: 'f'.repeat(64) }), loadHigh: () => false,
+      readMarker: () => marker && ({ sha: HEAD, startedAt: new Date(NOW - 1000).toISOString(), treeHash: 'f'.repeat(64), ...marker }),
       listSessions: () => [] };
-    const out = await runAwaitVerifyPass({ io, nowMs: NOW, ttlMs: 150 * 60_000, readOwner: () => owner, loggedPolicyLine: { value: null } });
-    expect(out.rows[0].action).toBe('rerequest');
-    expect(rerequest).not.toHaveBeenCalled();
-    expect(writeRecord).not.toHaveBeenCalled();
+    const out = await runAwaitVerifyPass({ io, nowMs: NOW, ttlMs: 150 * 60_000, readOwner, loggedPolicyLine: { value: null },
+      retryPolicy: { value: { infraRetry: { maxAttempts: 3, backoffMinutes: 15 }, loadRetry: { maxAttempts: 3 } }, sources: {} } });
+    return { out, rerequest, writeRecord, readOwner, current, initial };
+  }
+  it.each(CASES.flatMap(test => ['not-ours', 'unknown'].map(owner => ({ ...test, owner }))))(
+    '$action is not asked for a $owner request, and nothing is counted', async (test) => {
+      const h = await rerun(test, test.owner);
+      expect(h.out.rows[0].action).toBe(test.action);
+      expect(h.out.rows[0].result).toContain(test.owner === 'unknown' ? 'owner-unread' : 'not-our-request');
+      expect(h.readOwner).toHaveBeenCalledTimes(1);
+      expect(h.readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+      expect(h.rerequest).not.toHaveBeenCalled();
+      expect(h.writeRecord).not.toHaveBeenCalled();
+      expect(h.current).toEqual(test.owner === 'unknown' ? h.initial : null);
+    });
+  it.each(CASES)('$action is requested once for our request', async (test) => {
+    const h = await rerun(test, 'ours');
+    expect(h.out.rows[0].action).toBe(test.action);
+    expect(h.readOwner).toHaveBeenCalledTimes(1);
+    expect(h.readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+    expect(h.rerequest).toHaveBeenCalledTimes(1);
+    expect(h.rerequest).toHaveBeenCalledWith('/lanes/lane-5');
+    expect(h.writeRecord).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -315,6 +358,24 @@ describe('slot admission', () => {
   const NOW = Date.parse('2026-12-28T12:00:00Z');
   const owed = (key, pr, age) => ({ v: 1, sessionId: key, who: `fix-${pr}`, repo: SLUG, pr, sha: HEAD, kind: 'fix', lane: `/lanes/lane-${pr}`,
     requestedAt: new Date(NOW - age).toISOString(), pendingResume: { kind: 'red' } });
+  it('shares one owner answer across both phases and admission', async () => {
+    const record = owed('shared-owner', 12, 1000);
+    const io = { listRecords: () => [{ key: record.sessionId, record }] };
+    const readOwner = vi.fn().mockReturnValueOnce('ours').mockReturnValue('unknown');
+    const answers = [];
+    const runPass = vi.fn(async ({ readOwner: ownerOf, allowResume }) => {
+      answers.push({ allowResume, owner: ownerOf({ pr: record.pr, repo: record.repo }) });
+      return { rows: [{ key: record.sessionId, pr: record.pr, action: 'resume', result: 'resume-paused' }] };
+    });
+    const out = await runSlotAwareAwaitPass({ io, runPass, allowResume: true, settings: { parkedReleasesSlot: true }, claims: [],
+      nowMs: NOW, ttlMs: 150 * 60_000, cap: 1, log: () => {}, readOwner });
+    expect(readOwner).toHaveBeenCalledTimes(1);
+    expect(readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+    expect(runPass).toHaveBeenCalledTimes(2);
+    expect(answers).toEqual([{ allowResume: false, owner: 'ours' }, { allowResume: true, owner: 'ours' }]);
+    expect(out.admitted).toEqual([record.sessionId]);
+    expect(out.deferred).toEqual([]);
+  });
   it.each(['unknown', 'not-ours'])('a %s request takes no slot, so the next one is woken', async (answer) => {
     const records = new Map([['a', owed('a', 1, 5000)], ['b', owed('b', 2, 1000)]]);
     const woken = [];
@@ -372,6 +433,20 @@ describe('seats-finish binds every saved call', () => {
 });
 
 describe('a speculative red team whose finish is skipped', () => {
+  it('preserves deferredByGuard when discarded-spend recording throws', () => {
+    const pass = { status: 'speculated', rev: HEAD, callId: 'c1' };
+    const result = { status: 'skipped', deferredByGuard: true, reason: 'owner-unread' };
+    const recordDiscardedRedTeam = vi.fn(() => { throw new Error('spend unavailable'); });
+    const cleanupSpeculativeRedTeam = vi.fn();
+    const out = settleSpeculativeRedTeam({ spec: { startedAt: Date.now() }, accepted: true, input: { loopPayload: {} },
+      out: { pr: 12, repo: SLUG, sessionSlug: 's' } }, { awaitSpeculativeRedTeam: () => ({ spec: pass }),
+      finishSpeculativeRedTeam: () => result, recordDiscardedRedTeam, cleanupSpeculativeRedTeam, log: () => {} });
+    expect(recordDiscardedRedTeam).toHaveBeenCalledTimes(1);
+    expect(recordDiscardedRedTeam.mock.calls[0][0]).toMatchObject({ pr: 12, repo: SLUG, pass });
+    expect(out.result).toBe(result);
+    expect(out).toMatchObject({ decision: 'finish', spend: { status: 'error' } });
+    expect(cleanupSpeculativeRedTeam).toHaveBeenCalledTimes(1);
+  });
   it.each([['owner-unread', true], ['not-our-request', false]])('records the paid pass as discarded: %s', (why, deferred) => {
     const pass = { status: 'speculated', rev: HEAD, callId: 'c1' };
     const result = { status: 'skipped', ...(deferred ? { deferredByGuard: true } : {}), reason: why };
