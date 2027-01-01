@@ -23,6 +23,11 @@ never asks for class names or a markup shape.
 - Where `render` has `elements`, build each one as below and give it to the row in the place that its `slot` names
   (on the web a child of the row with that `slot`), in the order of the list, before the row is connected. Its `id` is
   only how a case and a driver name it. A press on a link of the page is followed as on any page.
+- `type`: the reader puts the keyboard focus in the field `element` and types `words` into it. The driver types as a
+  reader does; it does not set what the field holds from a script.
+- `set` with `give`: in the same turn the page gives each element of `give` for the place `slot`, by setting what says
+  its place (on the web its `slot` attribute), also when that is the place it has. The driver neither takes the element
+  out of the row nor moves it among the row's children.
 - `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
 - `add-link`: the page puts the words of the element `element` into a link to `href`, inside that element, and waits
   until the row is drawn. The element is the same one as before.
@@ -33,7 +38,12 @@ never asks for class names or a markup shape.
   drawn: `list` (`we-record-list`), `tiles` (`we-record-tiles`), `group` (`we-record-group`) or `items` (`we-record-items`).
   A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. With `entries`,
   the records are those, in that order: the attributes of each row or tile, which gets no others, or in `items` the
-  values of `items`, given as they are, also one that is no text. The language and the styles are as for `render`.
+  values of `items`, given as they are, also one that is no text. The language and the styles are as for `render`. The
+  page is served as for `render`. In such a case `focus-row` puts the focus on the link of the title of that row of the
+  list, and `focusBefore` is read after it.
+- `set-list`: on the `list` of a `render-list`, still in the page, set these `attributes` and `properties` in one turn
+  of the script. After a hidden entry, first read in that same turn `noText` and `notTold`, as for `set`. Then wait
+  until it is drawn and read every key, these two again; both readings must hold.
 - `render-more`: build a record list of the page's own, whose `label` is the `of` of `attributes` (`Open` where there
   is none), holding two rows, and after it one control (`we-record-more`) with `attributes`, inside a shadow root of
   the page's; wait until it is drawn. A driver listens on the document for events, from before the control is built.
@@ -58,7 +68,10 @@ never asks for class names or a markup shape.
 
 - `render-rows`: build one record list holding the rows of `rows`, in order, each with its `attributes`, `properties`
   and `elements` as in `render`, and wait until it is drawn. The language and the styles are as for `render`. With
-  `room: "short"` the list stands in a place of its own that shows its first two rows only and scrolls.
+  `room: "short"` the list stands in a place of its own that shows its first two rows only and scrolls. With `lists` in
+  place of `rows`, the page holds one record list for each entry, in order. With `groups`, it holds one group
+  (`we-record-group`) for each entry, in order, with the attribute `heading` and these `rows`. Rows are then counted on
+  from the first list or group into the next, here and in `set-rows`, `focus-row` and the keys.
 - `set-rows`: the page makes each of the `changes`, in order, in one turn of the script: on the row at `row`, counted
   from zero, it sets the `attributes` (`null` takes one off) and `properties`. A property `current` is `true` or `false`
   and is set on the row itself. After a change that refuses a row's link or hides its title, first read in that same
@@ -188,7 +201,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `actionClear` | whether every point inside the action's visible shape leads to the action; the corners that a rounded shape leaves out do not count |
 | `actionBigEnough` | whether the action's press area is at least 24 by 24 CSS pixels |
 | `saysRefused` | whether the row says in words that the link isn't allowed; an origin shown beside a link isn't that |
-| `saysHidden` | whether the row shows words where its title would stand |
+| `saysHidden` | whether the row shows words where its title would stand; in a `render-list` case, whether the group shows words where its heading would stand |
 | `tonesMarked` | per row, in order, the tone word that the row carries as a name for styling (`data-tone`), `null` where it carries none |
 | `toneSaid` | per row, the tone when assistive technology gets words of the part that say it with that row, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null`; a row whose state word says its state needs none |
 | `looksToned` | per row, whether what a sighted reader gets of the row differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
@@ -207,7 +220,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `notTold` | the expected texts that assistive technology does not get from the row, neither in its text nor in the name of anything in it |
 | `followed` | the one address followed when the middle of the page's own link is pressed; `null` when the press follows nothing, or no link of the page is shown |
 | `elementsClear` | whether every point inside each of the page's links, buttons and fields leads to that element |
-| `warned` | whether the developer was given a warning about this row; in a case with `render-rows`, about the list or one of its rows |
+| `warned` | whether the developer was given a warning about this row; in a case with `render-rows`, about a list, a group or one of its rows |
 | `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there; in a tile case also in the place of the label or value of the tile |
 | `focusKept` | whether the keyboard focus is on the link of the row's title after the last `set` |
 | `emptyTimes` | how many times the text of `empty` is in sight in the list |
@@ -248,8 +261,8 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `pressButtonFollows` | whether that press also follows an address |
 | `elementsShownBefore` | `elementsShown` as read before the last step |
 | `elementsStay` | the `id` of each element of the case that is still in the document after the last step, as the very element the page gave |
-| `focusBefore` | `focusOn` as read after `focus` and before the next step |
-| `focusOn` | where the keyboard focus is after the last step: `["link", n]` on the link of the tile at place n of the set, counted from zero; `"part"` on the tile of the case or on the tile set, which then has its name; `"note"` on a link or a button of the page in the note; `"page"` on neither, such as the top of the page. In a case with `render-rows`, `["link", n]` is the link of the title of the row at place n |
+| `focusBefore` | `focusOn` as read after `focus` or `focus-row` and before the next step |
+| `focusOn` | where the keyboard focus is after the last step: `["link", n]` on the link of the tile at place n of the set, counted from zero; `"part"` on the tile of the case or on the tile set, which then has its name; `"note"` on a link or a button of the page in the note; `"page"` on neither, such as the top of the page. In a case with `render-rows`, `["link", n]` is the link of the title of the row at place n, and so it is in a `render-list` case, where `"part"` is the list or group itself, which then has its name |
 | `currentAt` | for each row, in order, a list of the places in it of which assistive technology is told that it is the current one (on the web an `aria-current` that is neither empty nor `false`), in reading order: `row` the row itself, `title` the link that the part drew on the title, `action` the action's link, `element` an element of the page or something in it; an empty list: none |
 | `currentValues` | for each place in `currentAt`, in the same order, row after row, what it is told as (on the web the text of `aria-current`; elsewhere `true` where it is told as the current one and nothing more) |
 | `currentAtBefore` | `currentAt` as read before the last `set-rows` |
@@ -267,7 +280,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `said` | each text written into a live region, from the start of the case, in order |
 | `events` | the name of each event that the list, the control for more, or anything in them sends of its own, from the start of the case, in order; what the platform sends by itself for drawing, focus and input does not count. In a case with `render-more`, only what a listener on the document hears |
 | `scrolled` | whether the place that the list stands in, or the page, is no longer at its start; the driver scrolls nothing |
-| `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows`; a link that the change itself adds or takes away does not count |
+| `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows` or `set-list`; a link that the change itself adds or takes away does not count |
 | `textBefore` | `text` as read before the last `set`: the expected texts that the visible text of the tile contained then |
 | `reads` | the pieces that a reader sees in the tile or row, in reading order, without what the page's Data State line says |
 | `tells` | the pieces that assistive technology gets from the tile or row, in its reading order |
@@ -276,6 +289,11 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `sameAsWithout` | whether all that the part writes for the tile or row (words, names, descriptions, tips, and the `data-` names and other attributes of what it draws, not those that the page set) is the same as in a second build of the case in which `bound`, `over`, `as-of`, `full`, `basis` and `forecast` are not given, after the same steps |
 | `figureShownWhole` | whether all words of the tile or row are in sight inside it, no part cut off, covered or replaced by a mark of omission |
 | `numberNotSmaller` | whether the type of the number's words is at least as large as that of each word that the five settings add |
+| `typed` | for each element of the case that is a `field`, in the order of the case, the text that the field now holds, empty when it holds none |
+| `typedBefore` | `typed` as read before the last `set` |
+| `elementFocused` | the `id` of the element of the case that has the keyboard focus, `null` when none of them has it |
+| `elementFocusedBefore` | `elementFocused` as read before the last `set` |
+| `headingNameBefore` | `headingName` as read before the last `set-list` |
 
 **Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`, `currentAttribute`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
@@ -575,6 +593,7 @@ a button that leads nowhere.
 | says nothing at the place of a hidden element | `a-hidden-title-shows-no-element` | `saysHidden` |
 | does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `text` `noText` `tabStops` |
 | keeps the keyboard off a field | `the-keyboard-reaches-a-field` | `tabStops` |
+| keeps the keyboard off a field | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `tabStopsBefore` `tabStops` |
 | loses the focus when the row draws again | `the-focus-stays-on-the-same-row-over-a-redraw` | `focusKept` |
 | drops the word of an address it will not link | `a-script-address-keeps-the-word-and-says-so` | `text` `saysRefused` |
 | drops the word of an address it will not link | `an-address-with-a-user-name-is-no-link` | `text` `saysRefused` |
@@ -674,6 +693,7 @@ a button that leads nowhere.
 | takes away what is refused or hidden only with the redraw | `tile/a-value-hidden-later` | `pressValue` `noText` `notTold` |
 | takes away what is refused or hidden only with the redraw | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `pressTitle` |
 | takes away what is refused or hidden only with the redraw | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` `pressTitle` |
+| takes away what is refused or hidden only with the redraw | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` |
 | copies a badge into its place | `tile/an-element-in-the-note` | `elementsKept` |
 | copies a badge into its place | `tile/a-hidden-value-leaves-the-note-element` | `elementsKept` |
 | shows the text beside the element | `tile/an-element-in-the-note` | `noText` |
@@ -900,6 +920,7 @@ a button that leads nowhere.
 | marks every row as current | `current/a-second-current-row-that-comes-later` | `currentAtBefore` |
 | marks only the first of two current rows | `current/two-current-rows-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | marks only the first of two current rows | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks only the first of two current rows | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | marks the row instead of the title's link | `current/a-current-row-is-marked-on-its-link` | `currentAt` |
 | marks the row instead of the title's link | `current/the-action-link-is-not-marked` | `currentAt` |
 | marks the row instead of the title's link | `current/current-given-later` | `currentAt` |
@@ -992,6 +1013,7 @@ a button that leads nowhere.
 | gives the current row no sign that is seen | `current/a-second-current-row-that-comes-later` | `looksCurrent` `looksCurrentUncoloured` |
 | does not tell of two current rows | `current/two-current-rows-are-both-shown` | `warned` |
 | does not tell of two current rows | `current/a-second-current-row-that-comes-later` | `warned` |
+| does not tell of two current rows | `current/two-current-rows-in-one-group-are-both-shown` | `warned` |
 | tells of every current row | `current/a-current-row-is-marked-on-its-link` | `warned` |
 | tells of every current row | `current/the-action-link-is-not-marked` | `warned` |
 | tells of every current row | `current/a-current-row-without-a-link` | `warned` |
@@ -1010,6 +1032,7 @@ a button that leads nowhere.
 | does not see a second current row that comes later | `current/a-second-current-row-that-comes-later` | `warned` |
 | moves the focus to the current row | `current/current-given-later` | `focusOn` |
 | moves the focus to the current row | `current/current-moved-to-another-row` | `focusOn` |
+| moves the focus to the current row | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `focusOn` |
 | scrolls to the current row | `current/current-given-later` | `scrolled` |
 | scrolls to the current row | `current/current-moved-to-another-row` | `scrolled` |
 | says that a row is current | `current/a-current-row-is-marked-on-its-link` | `said` |
@@ -1018,17 +1041,21 @@ a button that leads nowhere.
 | says that a row is current | `current/current-moved-to-another-row` | `said` |
 | says that a row is current | `current/a-link-that-comes-later-takes-the-mark` | `said` |
 | says that a row is current | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `said` |
+| says that a row is current | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `said` |
 | sends an event when current changes | `current/a-current-row-is-marked-on-its-link` | `events` |
 | sends an event when current changes | `current/current-given-later` | `events` |
 | sends an event when current changes | `current/current-taken-away-later` | `events` |
 | sends an event when current changes | `current/current-moved-to-another-row` | `events` |
 | sends an event when current changes | `current/a-link-that-comes-later-takes-the-mark` | `events` |
 | sends an event when current changes | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `events` |
+| sends an event when current changes | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `events` |
 | draws a row anew when current changes | `current/current-given-later` | `nodesKept` |
 | draws a row anew when current changes | `current/current-taken-away-later` | `focusOn` `nodesKept` |
 | draws a row anew when current changes | `current/current-moved-to-another-row` | `nodesKept` |
+| draws a row anew when current changes | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `nodesKept` |
 | draws the title link of a changed row anew where it has not the focus | `current/current-given-later` | `nodesKept` |
 | draws the title link of a changed row anew where it has not the focus | `current/current-moved-to-another-row` | `nodesKept` |
+| draws the title link of a changed row anew where it has not the focus | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `nodesKept` |
 | marks the first row while none is current | `current/current-given-later` | `currentAtBefore` |
 | marks the first row while none is current | `current/current-taken-away-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | takes the page's title element out of the current row | `current/a-title-element-is-left-as-it-is` | `elementsShown` `elementsKept` |
@@ -1192,6 +1219,7 @@ a button that leads nowhere.
 | reads the end before the note | `end-on-the-title-line-from-right-to-left` | `textInOrder` |
 | reads the end before the note | `elements-in-the-four-places` | `textInOrder` `toldInOrder` |
 | leaves the place of a hidden title blank | `a-title-with-hidden-true-has-no-link` | `saysHidden` |
+| leaves the place of a hidden title blank | `list/a-group-heading-hidden-later-goes-at-once` | `saysHidden` |
 | keeps the link of a hidden title | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` |
 | shows a hidden title | `a-title-with-hidden-true-has-no-link` | `noText` |
 | hides a title only where the reason is the word hidden | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` `noText` `saysHidden` |
@@ -1202,6 +1230,12 @@ a button that leads nowhere.
 | keeps its first drawing when something is set later | `current/current-taken-away-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | keeps its first drawing when something is set later | `current/current-moved-moves-no-word` | `currentAt` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | keeps its first drawing when something is set later | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| keeps its first drawing when something is set later | `a-field-given-again-keeps-what-was-typed` | `text` |
+| keeps its first drawing when something is set later | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementsKept` `tabStops` |
+| keeps its first drawing when something is set later | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` `countShown` |
+| keeps its first drawing when something is set later | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `saysHidden` |
+| keeps its first drawing when something is set later | `current/each-list-has-its-own-current-row` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
+| keeps its first drawing when something is set later | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
 | shows the title without its link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` |
 | shows the title without its link | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` |
 | shows the title without its link | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
@@ -1209,7 +1243,12 @@ a button that leads nowhere.
 | shows the title without its link | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` |
 | shows the title without its link | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
 | shows the title without its link | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| shows the title without its link | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `tabStopsBefore` `tabStops` |
+| shows the title without its link | `current/each-list-has-its-own-current-row` | `currentAtBefore` `currentAt` |
+| shows the title without its link | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` `currentAt` |
+| shows the title without its link | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` |
 | places the elements as the page added them | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `textInOrder` |
+| places the elements as the page added them | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementsKept` `tabStops` |
 | does not read current | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | does not read current | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | does not read current | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
@@ -1217,13 +1256,20 @@ a button that leads nowhere.
 | does not read current | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
 | does not read current | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
 | does not read current | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| does not read current | `current/each-list-has-its-own-current-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | does not follow a current that comes later | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | does not follow a current that comes later | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | does not follow a current that comes later | `current/current-moved-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | does not follow a current that comes later | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| does not follow a current that comes later | `current/each-list-has-its-own-current-row` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not follow a current that comes later | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | keeps the mark when current is taken away | `current/current-taken-away-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | keeps the mark when current is taken away | `current/current-moved-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | keeps the mark when current is taken away | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMoved` |
+| keeps the mark when current is taken away | `current/each-list-has-its-own-current-row` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps the mark when current is taken away | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | marks every row as current | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | marks every row as current | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | marks every row as current | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
@@ -1231,6 +1277,9 @@ a button that leads nowhere.
 | marks every row as current | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` |
 | marks every row as current | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
 | marks every row as current | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| marks every row as current | `current/each-list-has-its-own-current-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | marks the row instead of the title's link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` |
 | marks the row instead of the title's link | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` |
 | marks the row instead of the title's link | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
@@ -1238,6 +1287,9 @@ a button that leads nowhere.
 | marks the row instead of the title's link | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` |
 | marks the row instead of the title's link | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
 | marks the row instead of the title's link | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| marks the row instead of the title's link | `current/each-list-has-its-own-current-row` | `currentAtBefore` `currentAt` |
+| marks the row instead of the title's link | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` `currentAt` |
+| marks the row instead of the title's link | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` |
 | marks the row beside the title's link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` |
 | marks the row beside the title's link | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` |
 | marks the row beside the title's link | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
@@ -1245,29 +1297,45 @@ a button that leads nowhere.
 | marks the row beside the title's link | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` |
 | marks the row beside the title's link | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
 | marks the row beside the title's link | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| marks the row beside the title's link | `current/each-list-has-its-own-current-row` | `currentAtBefore` `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` `currentValues` |
 | calls the current row the current page | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentValues` |
 | calls the current row the current page | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentValues` |
 | calls the current row the current page | `current/current-moved-moves-no-word` | `currentValues` |
 | calls the current row the current page | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentValues` |
+| calls the current row the current page | `current/each-list-has-its-own-current-row` | `currentValues` |
+| calls the current row the current page | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentValues` |
+| calls the current row the current page | `current/two-current-rows-in-one-group-are-both-shown` | `currentValues` |
 | marks the current row by colour alone | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `looksCurrentUncoloured` |
 | marks the current row by colour alone | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `looksCurrentUncoloured` |
 | marks the current row by colour alone | `current/current-moved-moves-no-word` | `looksCurrentUncoloured` |
 | marks the current row by colour alone | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/each-list-has-its-own-current-row` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/two-current-rows-in-one-group-are-both-shown` | `looksCurrentUncoloured` |
 | gives the current row no sign that is seen | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | gives the current row no sign that is seen | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | gives the current row no sign that is seen | `current/current-moved-moves-no-word` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
 | gives the current row no sign that is seen | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| gives the current row no sign that is seen | `current/each-list-has-its-own-current-row` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/two-current-rows-in-one-group-are-both-shown` | `looksCurrent` `looksCurrentUncoloured` |
 | tells of every current row | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `warnedTimes` |
 | tells of every current row | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `warnedTimes` |
 | tells of every current row | `current/current-taken-away-moves-no-word` | `warnedTimes` |
 | tells of every current row | `current/current-moved-moves-no-word` | `warnedTimes` |
 | tells of every current row | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `warnedTimes` |
+| tells of every current row | `current/each-list-has-its-own-current-row` | `warned` |
+| tells of every current row | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `warned` |
 | tells of two rows while the current one moves | `current/current-moved-moves-no-word` | `warnedTimes` |
 | tells of two rows while the current one moves | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `warnedTimes` |
+| tells of two rows while the current one moves | `current/each-list-has-its-own-current-row` | `warned` |
 | marks the first row while none is current | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAtBefore` |
 | marks the first row while none is current | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAtBefore` |
 | marks the first row while none is current | `current/current-taken-away-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | marks the first row while none is current | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `wordsMovedBefore` `wordsMoved` |
+| marks the first row while none is current | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` |
 | puts the end under the note on a narrow screen | `state-and-end-stay-on-the-title-line` | `endOnTitleLine` |
 | puts the end under the note at every width | `state-and-end-stay-on-the-title-line` | `endOnTitleLine` |
 | keeps the end beside the title and cuts it where it does not fit | `an-end-that-does-not-fit-beside-the-state-goes-below` | `endOnTitleLine` `endShownWhole` |
@@ -1343,6 +1411,7 @@ a button that leads nowhere.
 | drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | shows a hidden title | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
 | shows a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` |
+| shows a hidden title | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` |
 | keeps the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
 | says the tone of a hidden title to assistive technology | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `nowhere` |
 | draws the shape of the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
@@ -1371,6 +1440,8 @@ a button that leads nowhere.
 | sorts the records it is given | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
 | sorts the records it is given | `list/a-text-that-cannot-be-shown` | `recordsShown` |
 | sorts the records it is given | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
+| sorts the records it is given | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `recordsShown` |
+| sorts the records it is given | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
 | shows two records that are alike once | `list/every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
 | shows two records that are alike once | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
 | shows two records that are alike once | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
@@ -1385,6 +1456,8 @@ a button that leads nowhere.
 | draws the records in another order than it tells them | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
 | draws the records in another order than it tells them | `list/tiles-every-record-in-order` | `recordsShown` |
 | draws the records in another order than it tells them | `list/texts-and-how-many-more` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
 | tells the records in another order than it draws them | `list/every-record-in-order` | `recordsTold` |
 | tells the records in another order than it draws them | `list/tiles-every-record-in-order` | `recordsTold` |
 | tells the records in another order than it draws them | `list/texts-and-how-many-more` | `recordsTold` |
@@ -1417,13 +1490,18 @@ a button that leads nowhere.
 | writes how many are not listed as one more listed text | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
 | writes no heading for a group with records | `list/a-group-cut-by-a-limit` | `headingName` `groupName` `headingLevel` |
 | writes no heading for a group with records | `list/a-group-with-every-record` | `headingName` `groupName` `headingLevel` |
+| writes no heading for a group with records | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` |
 | takes the count into the heading | `list/a-group-cut-by-a-limit` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-with-every-record` | `headingName` `groupName` |
+| takes the count into the heading | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` |
+| takes the count into the heading | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` |
 | writes every group heading at level three | `list/a-group-cut-by-a-limit` | `headingLevel` |
 | writes a heading at level two where no level is given | `list/a-group-with-every-record` | `headingLevel` |
 | holds the rows of a group in no list | `list/a-group-cut-by-a-limit` | `rowsToldAs` |
 | holds the rows of a group in no list | `list/a-group-with-every-record` | `rowsToldAs` |
 | writes the count alone when a limit cut the group | `list/a-group-cut-by-a-limit` | `countShown` |
+| writes the count alone when a limit cut the group | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `countShown` |
 | writes shown of count although nothing was cut | `list/a-group-with-every-record` | `countShown` |
 | draws no button when a limit cut records | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
 | draws no button when a limit cut records | `more/named-without-a-list` | `buttonCount` `nameHolds` |
@@ -1455,12 +1533,15 @@ a button that leads nowhere.
 | keeps the user name or password of a refused address in a tooltip | `password-only-link-object-is-no-link` | `nowhere` |
 | leaves a group without a name | `list/a-group-cut-by-a-limit` | `groupName` |
 | leaves a group without a name | `list/a-group-with-every-record` | `groupName` |
+| leaves a group without a name | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `groupName` |
 | draws and tells the records last first | `list/every-record-in-order` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/a-group-cut-by-a-limit` | `recordsShown` |
 | draws and tells the records last first | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/a-text-that-cannot-be-shown` | `recordsShown` |
 | draws and tells the records last first | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
+| draws and tells the records last first | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `recordsShown` |
+| draws and tells the records last first | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
 | takes the button away once it is pressed | `more/named-with-the-number-and-the-list` | `buttonCount` `buttonOutsideList` |
 | moves the button into the list once it is pressed | `more/named-with-the-number-and-the-list` | `buttonOutsideList` |
 | shows the long name instead of the word | `figure/a-row-with-all-of-them` | `reads` |
@@ -1925,6 +2006,38 @@ a button that leads nowhere.
 The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, `more/<name>` for
 `record-list/more/<name>`, `current/<name>` for `record-list/current/<name>`, and `figure/<name>` for
 `record-list/figure/<name>`.
+| counts the current rows of the whole page | `current/each-list-has-its-own-current-row` | `warned` |
+| keeps one current row on a page | `current/two-current-rows-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps one current row on a page | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps one current row on a page | `current/each-list-has-its-own-current-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps one current row on a page | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| takes current from the rows of other lists when it is given | `current/each-list-has-its-own-current-row` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| reads no current on a row in a group | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| reads no current on a row in a group | `current/two-current-rows-in-one-group-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| counts no current row that is in a group | `current/two-current-rows-in-one-group-are-both-shown` | `warned` |
+| loses the focus when a group draws again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` |
+| loses the focus when a group draws again | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` |
+| gives the focus to the group when it draws again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` |
+| gives the focus to the group when it draws again | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` |
+| draws the rows of a group anew | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` `nodesKept` |
+| draws the rows of a group anew | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` `nodesKept` |
+| announces that a group was drawn again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `said` |
+| builds the page's field anew over a redraw | `a-field-given-again-keeps-what-was-typed` | `typed` `elementFocused` `elementsKept` |
+| builds the page's field anew over a redraw | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typed` `elementFocused` `elementsKept` |
+| empties a field of the page at a redraw | `a-field-given-again-keeps-what-was-typed` | `typed` |
+| empties a field of the page at a redraw | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typed` |
+| loses the focus of a field when the row draws again | `a-field-given-again-keeps-what-was-typed` | `elementFocused` |
+| loses the focus of a field when the row draws again | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementFocused` |
+| empties a field that is given again for its place | `a-field-given-again-keeps-what-was-typed` | `typed` |
+| empties a field that moves to another place | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typed` |
+| loses the focus of a field that moves | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementFocused` |
+| leaves a moved element where it was | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementsKept` `tabStops` |
+| lets nothing be typed in a field of the page | `a-field-given-again-keeps-what-was-typed` | `typedBefore` `typed` |
+| lets nothing be typed in a field of the page | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typedBefore` `typed` |
+| lets no field of the page keep the focus | `a-field-given-again-keeps-what-was-typed` | `elementFocusedBefore` `elementFocused` |
+| lets no field of the page keep the focus | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementFocusedBefore` `elementFocused` |
+| lets no row of a group keep the focus | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusBefore` `focusOn` |
+| lets no row of a group keep the focus | `list/a-group-heading-hidden-later-goes-at-once` | `focusBefore` `focusOn` |
 
 ## Not graded
 
@@ -1934,7 +2047,8 @@ graded: the size of the title's link (RL-13), as what a group and a list of text
 the tile set), the words for a link object whose address may not be linked, and what the
 followed page is told about this one.
 
-No case yet: a group on which something is set later, and where the focus goes then (RV-16).
+Of a group on which something is set later (RV-16), no case yet puts the focus on the group itself, or takes a row out
+in the same change.
 
 Of RL-11, no case asks what a search does with the action: the rule says that a search beside the list leaves it out,
 the search is a part of its own that a case would have to build, and neither rule says whether "leaves out" is about
@@ -1953,8 +2067,9 @@ to read, and what the list behind a link holds is for the page to answer.
 Of the title's line (RL-13), no case grades where the state word goes when the line cannot hold it, or a row whose title
 alone does not fit: the rule names neither place.
 
-Of the row that is open (RL-17), no case yet: two lists on one page, each with a current row, rows in groups, a list
-that is cut off by a place around it and not by itself, and padding that is narrower than the edge. That a
+Of the row that is open (RL-17), no case yet: a list that is cut off by a place around it and not by itself, and
+padding that is narrower than the edge. Whether one current row in each of two groups of one list are two of one list:
+the rule does not say, and no case asks it. That a
 row which a search hides stays hidden: the search is the Record Table's (RV-14). That the page gives `current` again when
 it sets the list anew is the page's own work, and whether a sign or a thick edge is clear enough is for a person to see.
 
@@ -1999,7 +2114,8 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RL-14 | the page’s element stands in place of the text of that name, stays the row’s child, several in their order | `elements-in-the-four-places` `two-elements-for-one-place` `the-pages-end-stays-on-the-title-line` |
 | RL-14 | a hidden title shows no element; the element’s words name the action; a tone is still said beside a state element that says nothing | `a-hidden-title-shows-no-element` `the-action-takes-the-elements-words-once` `words-that-change-are-followed` `only-words-of-a-state-element-keep-the-tone` |
 | RL-14 | a tone beside a state element has its shape or word | `a-tone-beside-a-state-element-is-seen-without-colour` |
-| RL-14 | an element given again or moved in a redraw, what was typed in a field, one element for two places, a tag not defined yet | Not graded: no case yet |
+| RL-14, RV-18 | an element given again or moved in a redraw stays or moves, with the focus and what was typed in a field | `a-field-given-again-keeps-what-was-typed` `a-field-given-another-place-moves-and-keeps-what-was-typed` |
+| RL-14 | one element for two places, a tag not defined yet | Not graded: no case yet |
 | RL-14 | the addresses, names, sizes and colours of the page’s elements | Not graded: the page’s duty |
 | RL-13 | `end` on the title's line as long as all that stands on that line fits there whole, at every width, when the note wraps and from right to left; below when it doesn't, whole and without sideways scrolling; read and told as RL-2 says | `end-stays-on-the-title-line-when-the-note-wraps` `the-pages-end-stays-on-the-title-line` `an-end-too-long-goes-below-whole` `end-beside-the-title-in-a-wide-row` `end-on-the-title-line-from-right-to-left` |
 | RL-13 | the state word, or the page's element in its place, stands on the title's line between the title and `end`, and counts for what fits there | `state-and-end-stay-on-the-title-line` `an-end-that-does-not-fit-beside-the-state-goes-below` `an-end-that-does-not-fit-beside-the-pages-state-goes-below` |
@@ -2019,6 +2135,7 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RL-16, RV-18 | a link or a button of the page in the note is the page's very element, also after a redraw | `tile/a-link-in-the-note-is-pressed-as-itself` `tile/a-button-in-an-element-without-a-box-gets-its-press` `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` |
 | RV-4 | a hidden value gives no partial count, also one that was in sight before | `tile/a-value-hidden-later` |
 | RV-16 | a refused link and a hidden title of a row take effect at once | `current/a-link-refused-later-leaves-the-mark-on-the-row` `current/a-title-hidden-later-leaves-the-mark-on-the-row` |
+| RV-16 | a group draws again in place, says nothing, and the focus stays on the same row’s link; a hidden heading is gone at once | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` `list/a-group-heading-hidden-later-goes-at-once` |
 | RL-16 | a hidden or refused value leaves the note element `tile/an-element-that-leaves-the-note-stays-in-the-document` | `tile/a-hidden-value-leaves-the-note-element` `tile/a-refused-value-link-leaves-a-link-in-the-note` `tile/a-link-in-the-note-where-the-value-opens-nothing` |
 | RL-15 | the part sends no event of its own | Not graded: that no event is sent under any name cannot be observed |
 | RL-17 | the current row is told so on the title's link, and never on the action's | `current/a-current-row-is-marked-on-its-link` `current/the-action-link-is-not-marked` |
@@ -2026,7 +2143,9 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RL-17 | seen without colour; a row that isn't current has neither | `current/a-current-row-is-marked-on-its-link` `current/a-current-row-without-a-link` `current/current-taken-away-later` |
 | RL-17 | given, taken away and moved in place: nothing said, no focus moved, nothing scrolled, no event, no selection | `current/a-current-row-is-marked-on-its-link` `current/current-given-later` `current/current-taken-away-later` `current/current-moved-to-another-row` |
 | RL-17 | a link that comes or goes moves the mark, and it stands in one place only | `current/a-link-that-comes-later-takes-the-mark` `current/a-link-taken-away-leaves-the-mark-on-the-row` `current/a-link-refused-later-leaves-the-mark-on-the-row` `current/a-title-hidden-later-leaves-the-mark-on-the-row` |
-| RL-17 | two current rows are both shown and the developer is told | `current/two-current-rows-are-both-shown` `current/a-second-current-row-that-comes-later` |
+| RL-17 | two current rows are both shown and the developer is told | `current/two-current-rows-are-both-shown` `current/a-second-current-row-that-comes-later` `current/two-current-rows-in-one-group-are-both-shown` |
+| RL-17 | each list on a page has its own current row | `current/each-list-has-its-own-current-row` |
+| RL-17 | a row in a group is marked as any row, and the mark moves from one group to another | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` |
 | RL-17 | the text `false` is not current; rows that say it are not counted | `current/current-of-false-is-not-current` `current/current-of-true-turned-into-false` `current/several-rows-of-false-open-none` `current/one-row-open-among-rows-of-false` |
 | RL-17 | any other text is current | `current/current-with-any-other-text-is-current` |
 | RL-17 | the property is written back to the attribute | `current/the-property-set-to-true` `current/the-property-set-to-true-over-false` `current/the-property-set-to-false` |
