@@ -103,12 +103,17 @@ describe('gen:cem', () => {
     expect(main.members.map((m) => [m.name, m.readonly])).toEqual([['route', true], ['open', undefined]]);
   });
 
-  it('refuses a `readonly` that is no boolean, and does not print it', () => {
+  it('refuses a `readonly` that is no boolean, and prints neither it nor the name beside it', () => {
     // Made-up values.
     for (const readonly of ['false', "made_up_name='made up secret with blanks'", 'made_up_name=first-line\nmade-up-second-line', 'made-up-value-cut-sho', 0, null]) {
-      let said = '';
-      try { cemModules({ ...coordinator, properties: [{ name: 'route', readonly }] }); } catch (error) { said = error.message; }
-      expect(said).toBe('route: readonly must be true or false');
+      for (const name of ['route', 'made-up name\nof two lines', undefined]) {
+        // Also for a property of another tag or of a class that is no element.
+        for (const more of [{}, { on: ['a'] }, { class: 'LinkBehavior' }]) {
+          let said = '';
+          try { cemModules({ ...coordinator, properties: [{ name: 'open', readonly: true }, { name, readonly, ...more }] }); } catch (error) { said = error.message; }
+          expect(said).toBe('properties, entry 2 of 2: readonly must be true or false');
+        }
+      }
     }
   });
 

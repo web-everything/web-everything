@@ -92,14 +92,16 @@ const cemAttributes = (b) =>
     ...byUse(a),
   }));
 
-/** A `readonly` that is a text such as "false" would read as true. The value is not printed. */
-const notBoolean = (p) => {
-  throw new Error(`${p.name}: readonly must be true or false`);
+/** A `readonly` that is a text such as "false" would read as true. The message gives the entry's place and nothing written in it. */
+const checkReadonly = (b) => {
+  const entries = asEntries(b.properties);
+  const at = entries.findIndex((p) => p.readonly !== undefined && typeof p.readonly !== 'boolean');
+  if (at >= 0) throw new Error(`properties, entry ${at + 1} of ${entries.length}: readonly must be true or false`);
 };
 
 /** Authored public properties → CEM members (privacy: public): fields, and methods where the entry says `kind: 'method'`. */
 const cemMembers = (b) =>
-  asEntries(b.properties).map((p) => (p.readonly !== undefined && typeof p.readonly !== 'boolean' ? notBoolean(p) : p.kind === 'method' ? {
+  asEntries(b.properties).map((p) => (p.kind === 'method' ? {
     kind: 'method',
     name: p.name,
     privacy: 'public',
@@ -236,6 +238,7 @@ const weExtension = (b) => {
  * `componentTokens` (#802).
  */
 export const cemModules = (b, tokenGroups) => {
+  checkReadonly(b);
   if (!tokenGroups && componentTokenGroups(b.componentTokens).length) throw new Error(`${b.id} names component tokens: give cemModules() their groups`);
   const path = b.implementedBy || `@frontierui/blocks/${b.id}/index.ts`;
   const declName = (b.exports && b.exports[0]) || b.name.replace(/\s+/g, '');
