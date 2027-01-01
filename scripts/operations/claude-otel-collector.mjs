@@ -284,6 +284,13 @@ export async function startOtelCollectorServer({
   port = 4318, store = createFileOtelStore(), now = () => new Date(), log = (m) => process.stdout.write(`${m}\n`),
 } = {}) {
   const handle = (req, res) => {
+    // The sessions' exporter is a program. A browser names the page it asks for, and no page sends usage numbers.
+    if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] !== undefined) {
+      req.resume();
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end('for programs of this computer');
+      return;
+    }
     if (req.method === 'POST' && req.url && req.url.startsWith('/v1/metrics')) {
       readBody(req).then((text) => {
         let count = 0;

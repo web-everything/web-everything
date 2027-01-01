@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic, withFileLock } from './atomic-json-file.mjs';
 import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
-import { renderRedTeamComment, redTeamCommentPosted as markerPosted, priorRedTeamRow } from '../operations/review-extra-seats.mjs';
+import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow, headRedTeamRows } from '../operations/review-extra-seats.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
-import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
-import { conflictingBreakFlags, publishableEvidence } from './review-red-team-policy.mjs';
+import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, projectedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
+import { conflictingBreakFlags, publishableEvidence, breakOnAnotherRow, wholeRedTeamPass, rowsRecordBreak } from './review-red-team-policy.mjs';
 import { scrubPublish } from './secret-scrub.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -38,8 +38,9 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
   redTeamCommentPosted = markerPosted, scrub = scrubPublish,
   statusDir = redTeamStatusDir(), withLock = withFileLock,
   readStatus = path => JSON.parse(readFileSync(path, 'utf8')),
-  readSeatRow = ({ repo, pr, head }) => priorRedTeamRow(
-    readStore({ path: resolveScorecardStorePath(process.env), strict: true }).records, pr, head, repo),
+  storePath = resolveScorecardStorePath(process.env),
+  readHeadRows = ({ repo, pr, head }) => headRedTeamRows(readStore({ path: storePath, strict: true }).records, pr, head, repo),
+  readSeatRow,
   writeStatus,
   publishNeedsYou = publishAttention, now = () => new Date().toISOString(),
 } = {}) {
@@ -54,6 +55,8 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       throw Error('red-team publication status identity mismatch');
     }
     if (!needsPublish(status)) return { status: 'skipped' };
+    let headRows;
+    const rows = () => headRows ??= readHeadRows({ repo, pr, head });
     // The stored evidence's confirmed breaks, sealed into the status: the single authority every disposition reader holds on.
     let sealDirty = false;
     const seal = findings => {
@@ -71,25 +74,39 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       }
     };
     // Evidence that does not pass the one check is sealed as unreadable, never as its break list: every reader holds.
-    // An empty list with no verdict and no count names no break to seal; publishing it still takes the whole check.
-    const bare = res => Array.isArray(res?.findings) && res.findings.length === 0
-      && res.foldedVerdict === undefined && res.confirmedMissCount === undefined;
-    const sealable = res => (publishableEvidence(res) || bare(res) ? res.findings : undefined);
+    const sealable = res => (publishableEvidence(res) ? res.findings : undefined);
     const holdLegacy = () => {
       // Its own flag: an earlier publish-failed alert must not silence this one (they name different problems).
       if (!status.legacyHoldPublished) {
         publishNeedsYou({ kind: 'red-team-legacy-ran-unreadable', pr, repo, head,
-          reason: 'Legacy red-team evidence is unreadable or conflicts with the posted comment; operator review required.' });
+          reason: 'Legacy red-team evidence is unreadable or conflicts with the posted comment; operator review required. If another row of this head records a break, the head needs a new commit.' });
         status = { ...status, legacyHoldPublished: true };
         writeStatus(status);
       } else if (sealDirty) writeStatus(status);
       return { status: 'held' };
     };
+    // THE question for the whole head, asked on every way out that seals, posts or skips. `shown` is the result about to
+    // be sealed or passed over, or null when none could be read. A result in a status keeps only some fields of a
+    // finding, so it is compared on those; the rows are compared with each other in full. Rows that cannot be read hold.
+    const heldForHead = shown => {
+      try {
+        const all = rows(), own = wholeRedTeamPass(all);
+        if (own && breakOnAnotherRow(all, own)) return true;
+        if (!shown && all.length < 2 && !rowsRecordBreak(all)) return false;
+        return breakOnAnotherRow(all, shown, projectedBreakKeys);
+      } catch { return true; }
+    };
+    // Sealed as unreadable and written before the alert, so a failing alert write leaves the hold in place.
+    const holdHead = () => {
+      seal(undefined);
+      if (sealDirty) { writeStatus(status); sealDirty = false; }
+      return holdLegacy();
+    };
     const legacy = status.result === 'ran';
     let result = status.result;
     // Throws unless the exact-head seat row is complete and self-consistent.
     const recoverLegacy = () => {
-      const row = readSeatRow({ repo, pr, head });
+      const row = readSeatRow ? readSeatRow({ repo, pr, head }) : resumableRedTeamRow(rows(), pr, head, repo);
       // A row never writes `confirmed`, so one that says yes on its own is a conflict too.
       if (!row || row.rev !== head || !publishableEvidence(row) || row.findings.some(conflictingBreakFlags)) {
         throw Error('invalid legacy red-team evidence');
@@ -119,47 +136,53 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       return status.publishAttempts >= 2 ? escalate() : { status: 'retry' };
     };
     const provider = (!listComments || !postComment) ? createGhProvider() : null;
-    let conflict = false;
+    let conflict = false, headHeld = false;
     try {
       const comments = listComments ? listComments() : provider.readComments(repo, pr);
       if (!Array.isArray(comments)) throw Error('red-team comments unreadable');
       if (redTeamCommentPosted(comments, pr, head)) {
-        if (!legacy) {
-          // A comment is already up (a crash after the post, or a hand-posted marker): the stored result is still the
-          // authority, so seal it before stepping aside. The shared hold decision compares the comment to it.
-          seal(sealable(result));
-          if (sealDirty) writeStatus(status);
-          return { status: 'skipped' };
-        }
-        // The exact-head seat row is the single authority: when it cannot be read, nothing proves the posted comment
-        // shows its breaks, so the head is held (with an operator alert), never cleared by the comment.
+        // The exact-head seat row is the single authority for a bare `ran`: when it cannot be read, nothing proves the
+        // posted comment shows its breaks, so the head is held (with an operator alert), never cleared by the comment.
         let recovered = null;
-        try { recovered = recoverLegacy(); } catch { /* held below */ }
-        // The readable row is sealed as the authority; the shared hold decision compares WHOLE normalized lists (not counts,
-        // not a marker), so the posted comment can only add holds.
-        if (recovered) seal(recovered.findings);
-        // Here an empty seal against a comment that shows a break is a conflict too (the operator hears of every difference).
-        // Otherwise the shared hold decision rules (it also accepts this publisher's own sealed scrub-fallback body).
-        const sealedNow = { breaks: status.sealedBreaks ?? [], ...(status.sealedPosted ? { posted: status.sealedPosted } : {}) };
-        conflict = !recovered || !(redTeamBreaksAgree({ comments, pr, head, breaks: sealedNow.breaks }).agree
-          || (sealedNow.breaks.length > 0 && !redTeamHoldDecision({ comments, pr, head, sealed: sealedNow }).held));
-        if (!conflict) {
-          // The posted comment now agrees with the stored evidence: lift a hold an earlier pass recorded.
-          if (status.legacyHoldPublished) {
-            const { legacyHoldPublished: _lifted, ...rest } = status;
-            status = rest;
-            sealDirty = true;
+        if (legacy) try { recovered = recoverLegacy(); } catch { /* held below */ }
+        headHeld = heldForHead(legacy ? recovered : result);
+        if (!headHeld) {
+          if (!legacy) {
+            // A comment is already up (a crash after the post, or a hand-posted marker): the stored result is still the
+            // authority, so seal it before stepping aside. The shared hold decision compares the comment to it.
+            seal(sealable(result));
+            if (sealDirty) writeStatus(status);
+            return { status: 'skipped' };
           }
-          if (sealDirty) writeStatus(status);
-          return { status: 'skipped' };
+          // The readable row is sealed as the authority; the shared hold decision compares WHOLE normalized lists (not
+          // counts, not a marker), so the posted comment can only add holds.
+          if (recovered) seal(recovered.findings);
+          // Here an empty seal against a comment that shows a break is a conflict too (the operator hears of every
+          // difference). Otherwise the shared hold decision rules (it also accepts this publisher's own sealed
+          // scrub-fallback body).
+          const sealedNow = { breaks: status.sealedBreaks ?? [], ...(status.sealedPosted ? { posted: status.sealedPosted } : {}) };
+          conflict = !recovered || !(redTeamBreaksAgree({ comments, pr, head, breaks: sealedNow.breaks }).agree
+            || (sealedNow.breaks.length > 0 && !redTeamHoldDecision({ comments, pr, head, sealed: sealedNow }).held));
+          if (!conflict) {
+            // The posted comment now agrees with the stored evidence: lift a hold an earlier pass recorded.
+            if (status.legacyHoldPublished) {
+              const { legacyHoldPublished: _lifted, ...rest } = status;
+              status = rest;
+              sealDirty = true;
+            }
+            if (sealDirty) writeStatus(status);
+            return { status: 'skipped' };
+          }
         }
       }
     } catch { return sealOnly ? { status: 'retry' } : failedAttempt(); }
     // Outside the try: a failing alert write must not be counted as a publish attempt.
+    if (headHeld) return holdHead();
     if (conflict) return holdLegacy();
     if (legacy) {
-      try { result = recoverLegacy(); } catch { return holdLegacy(); }
+      try { result = recoverLegacy(); } catch { return heldForHead(null) ? holdHead() : holdLegacy(); }
     }
+    if (heldForHead(result)) return holdHead();
     // Sealed before any post (unreadable findings seal as unreadable), so a crash or a failed post leaves the hold in place.
     seal(sealable(result));
     // `sealOnly` (a superseded head a carried result came from): record the seal, never post or escalate for it.

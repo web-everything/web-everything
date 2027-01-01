@@ -135,10 +135,14 @@ const decide = over => planRedTeamOnSkip(fixture(over))[0];
 
 // @repo-scanning-test — bounded to the four ruled-rerun evidence readers; honours VERIFY_SCAN_FILES/ROOT.
 const SECURITY_SCAN_FILES = [
-  'scripts/lib/red-team-run-result.mjs', 'scripts/operations/review-extra-seats.mjs',
+  'scripts/lib/red-team-shared.mjs', 'scripts/operations/review-extra-seats.mjs',
   'scripts/lib/review-red-team-on-skip.mjs', 'scripts/operations/review-job.mjs',
+  'scripts/lib/red-team-run-result.mjs',
 ];
 const SECURITY_SCAN_ALLOWLIST = [
+  { file: "scripts/lib/red-team-shared.mjs", text: "security: f.securityReachableToday === true });", reason: "predicate-input" },
+  { file: "scripts/lib/red-team-run-result.mjs", text: "import { completedRedTeamSeat, isSecurityFinding, plainData, SECURITY_FINDING_CLASSES } from './red-team-shared.mjs';", reason: "predicate-input" },
+  { file: "scripts/lib/red-team-run-result.mjs", text: "export { completedRedTeamSeat, isSecurityFinding, SECURITY_FINDING_CLASSES };", reason: "predicate-input" },
   { file: "scripts/lib/red-team-run-result.mjs", text: "const [category, , , , , , findingClass, , alsoClasses, securityReachableToday] = parsed;", reason: "predicate-input" },
   { file: "scripts/lib/red-team-run-result.mjs", text: "return isSecurityFinding({ category, findingClass, alsoClasses, securityReachableToday });", reason: "predicate-input" },
   { file: "scripts/operations/review-extra-seats.mjs", text: "import { failedRedTeamRetry, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';", reason: "predicate-input" },
@@ -379,7 +383,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       summary: 'released break', impactIfUnfixed: 'broken', [confirmation === 'confirmed' ? 'confirmed' : 'confirmedByRecheck']: true };
     if (confirmation !== 'sealed scrub fallback') {
       delete f.status.sealedBreaks;
-      f.status.result = { status: 'ran', comment: 'posted', findings: [stored] };
+      f.status.result = { status: 'ran', comment: 'posted', foldedVerdict: 'changes', confirmedMissCount: 1, findings: [stored] };
     }
     expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
     stored.securityReachableToday = true;
@@ -714,7 +718,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   });
   it('T6 P6: the planner refuses unconfirmed security retained behind a seal on an object result', () => {
     const f = witness();
-    f.status.result = { status: 'ran', comment: 'posted', findings: [
+    f.status.result = { status: 'ran', comment: 'posted', foldedVerdict: 'changes', confirmedMissCount: 1, findings: [
       { summary: 'released break', file: 'scripts/example.mjs', line: 3,
         category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true },
       { ...extraFinding, confirmedByRecheck: false, securityReachableToday: true },
@@ -825,7 +829,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   it('condition (5): unconfirmed security in the stored result refuses', () => {
     const f = witness();
     delete f.status.sealedBreaks;
-    f.status.result = { status: 'ran', comment: 'posted', findings: [
+    f.status.result = { status: 'ran', comment: 'posted', foldedVerdict: 'changes', confirmedMissCount: 1, findings: [
       { summary: 'released break', file: 'scripts/example.mjs', line: 3,
         category: 'edge-case', impactIfUnfixed: 'broken', confirmed: true },
       { ...extraFinding, confirmed: false },
@@ -972,7 +976,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
         summary: 'released break', impactIfUnfixed: 'broken', confirmedByRecheck: true };
       if (source === 'stored' || source === 'posted') {
         delete f.status.sealedBreaks;
-        f.status.result = { status: 'ran', comment: 'posted', findings: [stored] };
+        f.status.result = { status: 'ran', comment: 'posted', foldedVerdict: 'changes', confirmedMissCount: 1, findings: [stored] };
       }
       if (source !== 'posted') Object.assign(stored, classification);
       if (source === 'sealed' || source === 'scrub fallback') {

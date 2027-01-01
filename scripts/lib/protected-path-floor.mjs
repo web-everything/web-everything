@@ -81,7 +81,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   // It writes a part of the security seat's mandate.
   'scripts/lib/let-in-answer.mjs',
   // The modules that decide which findings may become follow-ups and whether a red team is owed.
-  'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/could-let-somebody-in.mjs',
+  'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/could-let-somebody-in.mjs', 'scripts/lib/red-team-shared.mjs',
   'scripts/lib/review-red-team-history.mjs', 'scripts/lib/red-team-skip-outcome.mjs',
   'scripts/lib/operator-send-backs.mjs', 'scripts/lib/restack-equivalence.mjs', 'scripts/lib/fix-handoff.mjs',
   'scripts/lib/main-staleness.mjs', 'scripts/lib/pr-liveness.mjs', 'scripts/lib/prevention-landing-job.mjs',

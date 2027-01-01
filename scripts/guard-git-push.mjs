@@ -18,14 +18,30 @@
  * including explicit detached-HEAD refspecs after a worker commit. MAIN_PUSH_OK overrides only main's lock.
  * The decision is a pure function so it is unit-tested (scripts/__tests__/guard-git-push.test.mjs) without git.
  */
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { LEASE_FILENAME } from './lib/lane-lease.mjs';
 
+const LEASE_MAX_BYTES = 64 * 1024;
+
+/** The marker's text, only from a plain file of at most {@link LEASE_MAX_BYTES}; anything else throws. */
+function readLeaseFile(path) {
+  // Non-blocking and no link following, so that opening never waits and only the marker itself is read.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error('lease marker is not a plain file');
+    const buffer = Buffer.alloc(LEASE_MAX_BYTES + 1);
+    let size = 0;
+    for (let n = -1; n !== 0 && size < buffer.length; size += n) n = readSync(fd, buffer, size, buffer.length - size, null);
+    if (size > LEASE_MAX_BYTES) throw new Error('lease marker is too large');
+    return buffer.toString('utf8', 0, size);
+  } finally { closeSync(fd); }
+}
+
 /** Read checkout-local lease evidence, including Git worktrees. Only a missing marker means no lease. */
-export function readPushLease({ cwd = process.cwd(), exec = execFileSync, read = readFileSync } = {}) {
+export function readPushLease({ cwd = process.cwd(), exec = execFileSync, read = readLeaseFile } = {}) {
   const path = exec('git', ['rev-parse', '--git-path', LEASE_FILENAME], {
     cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 65536,
   }).trim();

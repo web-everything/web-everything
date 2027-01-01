@@ -2,7 +2,11 @@
  * @file scripts/lib/launcher-push-guard.mjs
  * @description What a lane's pre-push hook would have refused, asked by a launcher that pushes with hooks off.
  */
+import { execFileSync } from 'node:child_process';
 import { pushGuardDecision, readPushLease } from '../guard-git-push.mjs';
+import { launcherPushEnv, scrubInheritedGitEnv } from './lane-git-hardening.mjs';
+import { launcherLaneRefusal } from './launcher-lane-check.mjs';
+import { withHooksDisabled } from './git-hook-surface.mjs';
 import { protectedBranchNames } from '../guard-prototype-tracker.mjs';
 import { readRegistry } from './poc-branches.mjs';
 
@@ -12,12 +16,26 @@ import { readRegistry } from './poc-branches.mjs';
  * @param {{laneDir:string, branch:string, sha?:string}} push
  * @returns {string|null} why the launcher must not push, else null
  */
-export function launcherPushRefusal({ laneDir, branch, sha = 'HEAD' }) {
+export function launcherPushRefusal({ laneDir, branch, sha = 'HEAD', override = process.env.MAIN_PUSH_OK === '1' }) {
   let lease = null, leaseReadError = false;
-  try { lease = readPushLease({ cwd: laneDir }); } catch { leaseReadError = true; }
+  const exec = (bin, args, opts) => execFileSync(bin, args, { ...opts, env: scrubInheritedGitEnv(process.env) });
+  try { lease = readPushLease({ cwd: laneDir, exec }); } catch { leaseReadError = true; }
   const reason = pushGuardDecision(`${sha} ${sha} refs/heads/${branch} ${'0'.repeat(40)}`,
-    { override: process.env.MAIN_PUSH_OK === '1', lease, leaseReadError });
+    { override, lease, leaseReadError });
   if (reason) return reason;
   return protectedBranchNames(readRegistry()).includes(branch)
     ? `not pushing to the declared POC branch ${branch} with hooks off: that push needs the tracker check` : null;
+}
+
+/**
+ * How a launcher pushes from a lane: the lane and its push address are checked, then what the hook would have refused. The push
+ * itself runs with the hooks off and the account's own credential helper.
+ * @param {{laneDir:string, branch:string, sha?:string, override?:boolean, remote?:string, repo?:string, env?:Record<string,string|undefined>, home?:string}} push
+ * @returns {{refusal:string}|{env:Record<string,string|undefined>}}
+ */
+export function launcherPush({ env = process.env, home, remote = 'origin', repo = null, ...push }) {
+  // The check reads under the very settings the push then runs under.
+  const hardened = withHooksDisabled(launcherPushEnv(env, { home }));
+  const refusal = launcherLaneRefusal(push.laneDir, { env: hardened, remote, repo }) ?? launcherPushRefusal(push);
+  return refusal ? { refusal } : { env: hardened };
 }

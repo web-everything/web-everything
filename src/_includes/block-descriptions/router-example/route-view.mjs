@@ -86,7 +86,7 @@ export class RouteViewElement extends HTMLElement {
     // Moved between a navigation and its handler, as at currententrychange: the handler draws the page, once.
     if (this.#coming && !this.#coming.signal.aborted) { this.#latest = this.#coming; return; }
     // Moved by the leave guard: nothing is loaded before its answer is known. After a no, the page stays as it is.
-    if (this.#asking) { this.#asking.moved = true; this.#latest = this.#asking.event; return; }
+    if (this.#asking) { this.#asking.moved = this.#asking.away = true; this.#latest = this.#asking.event; return; }
     this.#load();
   }
 
@@ -259,7 +259,8 @@ export class RouteViewElement extends HTMLElement {
    */
   #ask(event, call) {
     const first = !this.#asking;
-    const asking = this.#asking ??= { event, moved: false, no: false, here: new URL(location.href) };
+    // `moved`: a move waits for a step that may bring the page itself. `away`: the view was moved at all, which stays so.
+    const asking = this.#asking ??= { event, moved: false, away: false, no: false, here: new URL(location.href) };
     const [outer, ended] = [asking.event, this.#where];
     asking.event = event;
     try {
@@ -279,8 +280,10 @@ export class RouteViewElement extends HTMLElement {
         // that of an address that has changed while the view was out, unless it is the one shown.
         const owed = (this.#where && (!this.#where.failed || this.#where.drawing))
           || (shown && !samePage(now, asking.here) && !samePage(now, shown));
+        // A step of the guard that was cancelled brings no page, and #recover loads none after a visit that is over.
+        const cancelled = asking.away && !asking.no && this.#newest.defaultPrevented && (!this.#where || this.#where.failed);
         if (!owed) this.#stay();
-        else if (asking.moved) this.#load();
+        else if (asking.moved || cancelled) this.#load();
       }
     }
   }

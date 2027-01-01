@@ -1344,15 +1344,29 @@ it('restores existing and absent hook configuration even on failure', () => {
   const keys = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'];
   const original = keys.map((k) => process.env[k]);
   try {
-    process.env.GIT_CONFIG_COUNT = '2';
+    process.env.GIT_CONFIG_COUNT = '0';
     delete process.env.GIT_CONFIG_KEY_0;
     process.env.GIT_CONFIG_VALUE_0 = 'prior';
     expect(() => withHooksDisabled(() => {
       expect(keys.map((k) => process.env[k])).toEqual(['1', 'core.hooksPath', '/dev/null']);
       throw new Error('failure');
     })).toThrow('failure');
-    expect(keys.map((k) => process.env[k])).toEqual(['2', undefined, 'prior']);
+    expect(keys.map((k) => process.env[k])).toEqual(['0', undefined, 'prior']);
     expect(withHooksDisabled(() => 42)).toBe(42);
+    expect(keys.map((k) => process.env[k])).toEqual(['0', undefined, 'prior']);
+  } finally { keys.forEach((k, i) => original[i] === undefined ? delete process.env[k] : process.env[k] = original[i]); }
+});
+
+it('stops with a short message on a count that names a missing entry, and leaves the environment as it was', () => {
+  const keys = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'];
+  const original = keys.map((k) => process.env[k]);
+  try {
+    process.env.GIT_CONFIG_COUNT = '2';
+    delete process.env.GIT_CONFIG_KEY_0;
+    process.env.GIT_CONFIG_VALUE_0 = 'prior';
+    const scoped = vi.fn();
+    expect(() => withHooksDisabled(scoped)).toThrow('the git settings in the environment cannot be read');
+    expect(scoped).not.toHaveBeenCalled();
     expect(keys.map((k) => process.env[k])).toEqual(['2', undefined, 'prior']);
   } finally { keys.forEach((k, i) => original[i] === undefined ? delete process.env[k] : process.env[k] = original[i]); }
 });

@@ -20,13 +20,14 @@
  *   THE OPERATOR'S OWN commands (`operator: true`) are not bound: another answer is printed and the call goes on.
  *   THE COMMAND gets PATH, HOME and TMPDIR from the environment and nothing else.
  *   A setting that is there but cannot be used holds, unless the mode can be told to be `report`. That includes a
- *   named file with no command, a `required` that is not true or false, and a variable that is there but blank.
+ *   named file with no command, a `required` that is not true or false, a variable that is there but blank, and a link
+ *   at the fixed place or in its folders below the account home whose target is missing.
  *
  *   PRINTED LINES carry fixed text, and in `report` mode the repository and request number: never the command, its
  *   arguments, its output or the file's content.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +58,21 @@ const slugKey = v => canonicalizeSlug(v).toLowerCase();
 /** The account's home folder, not `$HOME`: a caller's environment cannot move the host file away. */
 const hostFilePath = () => join(os.userInfo().homedir, MERGE_OWNER_HOST_FILE);
 
+/** A link there, whether or not its target is: the read says only that nothing was found. */
+const isLink = path => { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } };
+
+/** Only the fixed path's folders below the account home: a live folder link with no setting is still unset. */
+const hasBrokenFolderLink = path => {
+  let folder = dirname(path);
+  for (const _part of MERGE_OWNER_HOST_FILE.split('/').slice(1)) {
+    if (isLink(folder)) {
+      try { statSync(folder); } catch { return true; }
+    }
+    folder = dirname(folder);
+  }
+  return false;
+};
+
 /** Resolve the setting. Never throws. `broken` is a fixed sentence part, or null. */
 export function resolveMergeOwnerSettings({ env = process.env, readFile = readFileSync } = {}) {
   let file = {};
@@ -64,14 +80,16 @@ export function resolveMergeOwnerSettings({ env = process.env, readFile = readFi
   let fileThere = false;
   // A variable that is there but blank is broken, not unset.
   const named = env?.WE_MERGE_OWNER_SETTINGS_FILE;
+  let path;
   try {
-    const data = JSON.parse(readFile(named ?? hostFilePath(), 'utf8'));
+    path = named ?? hostFilePath();
+    const data = JSON.parse(readFile(path, 'utf8'));
     fileThere = true;
     if (isObj(data)) file = data;
     else broken = 'the setting file cannot be read';
   } catch (e) {
     // No file at the fixed place is the normal "not set"; anything else there is a setting that cannot be read.
-    if (named !== undefined || e?.code !== 'ENOENT') { fileThere = true; broken = 'the setting file cannot be read'; }
+    if (path === undefined || named !== undefined || e?.code !== 'ENOENT' || isLink(path) || hasBrokenFolderLink(path)) { fileThere = true; broken = 'the setting file cannot be read'; }
   }
 
   // The `required` that counts is the one that is checked: the variable when it is there, else the file key.
@@ -200,7 +218,7 @@ const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 /**
  * `execFileSync` for a call with a time limit, run so that the limit ends the whole process group: `gh` may be a
  * wrapper, and ending only the wrapper would leave the process below it waiting to send the merge. The group ends
- * with this process too. A signal listener cannot run while this process waits here, so it is set aside for the
+ * with this process too, also when it or its runner is killed outright. A signal listener cannot run while this process waits here, so it is set aside for the
  * call: the signal then ends this process at once, and the runner sees that and ends the group.
  */
 export function execMergeCall(file, args, opts = {}) {
@@ -219,8 +237,9 @@ export function execMergeCall(file, args, opts = {}) {
 
 /**
  * THE one way to send a merge call after `askMergeOwner`. A call the command was asked about, and is bound by, gets a
- * time limit that ends everything it started; its error says `endedAtLimit` when that is why it failed: it may have
- * arrived, so read the request's state before anything else. Any other call goes out exactly as given.
+ * time limit that ends everything it started; its error says `endedAtLimit` when the limit ended it, or when whatever
+ * kept the limit ended before an answer came: the call may have arrived, so read the request's state before anything
+ * else. Any other call goes out exactly as given.
  */
 export function sendMergeCall({ owner, operator = false, exec = execFileSync, file, args, options, limitMs }) {
   if (!owner.asked || operator) return exec(file, args, options);
@@ -228,7 +247,8 @@ export function sendMergeCall({ owner, operator = false, exec = execFileSync, fi
   try {
     return (exec === execFileSync ? execMergeCall : exec)(file, args, limited);
   } catch (e) {
-    if (e?.code === 'ETIMEDOUT' || e?.status === 124) e.endedAtLimit = true;
+    // A `signal` means the runner was ended from outside before it could say how the call went.
+    if (e?.code === 'ETIMEDOUT' || e?.status === 124 || e?.signal) e.endedAtLimit = true;
     throw e;
   }
 }

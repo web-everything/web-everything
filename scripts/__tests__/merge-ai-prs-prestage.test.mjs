@@ -211,6 +211,23 @@ describe('real drain pre-stage path', () => {
       expect(next.stderr).toContain('merge held');
     } finally { delete prestagePorts['merge-owner']; vi.unstubAllEnvs(); }
   }));
+  it('a this-repo direct merge names in the call the repository it asked about, also when GH_REPO says another one', () => world(async ({pr,run,dir,slug}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy: 'drain-direct' } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    prestagePorts['merge-owner'] = () => ({ status: 0, stdout: 'drain\n', stderr: '' });
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
+    vi.stubEnv('WE_MERGE_OWNER_REPOS', JSON.stringify([slug]));
+    vi.stubEnv('GH_REPO', 'frontier-ui/frontierui');
+    // The follow-up job a landed request starts is not part of this test.
+    prestagePorts.node = () => ({ status: 0, stdout: '', stderr: '' });
+    try {
+      const next = await run();
+      const merges = next.calls.filter(a => a.includes('pr') && a.includes('merge'));
+      expect(merges.length, next.stderr).toBe(1);
+      expect(merges[0].join(' ')).toContain(`--repo ${slug} `);
+    } finally { delete prestagePorts['merge-owner']; delete prestagePorts.node; vi.unstubAllEnvs(); }
+  }));
   // The settings are only in the env handed to `main`: the question at the call must read that one.
   it.each(['github-merge-queue', 'drain-direct'])('the merge owner setting given to main alone is asked at the call too (%s)', strategy => world(async ({pr,run,dir}) => {
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));

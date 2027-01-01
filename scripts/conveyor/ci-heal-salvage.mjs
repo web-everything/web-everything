@@ -1,9 +1,11 @@
 /** Recover committed CI-heal work from lane reflogs before dispatching another agent. */
-import { openSync, fstatSync, readSync, closeSync, readdirSync } from 'node:fs';
+import { constants, openSync, fstatSync, readSync, closeSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { withHooksDisabled } from '../lib/git-hook-surface.mjs';
-import { launcherPushRefusal } from '../lib/launcher-push-guard.mjs';
+import { launcherPush } from '../lib/launcher-push-guard.mjs';
+import { launcherLaneRefusal } from '../lib/launcher-lane-check.mjs';
+import { launcherGitEnv } from '../lib/lane-git-hardening.mjs';
 
 export const CI_HEAL_SALVAGE_ENV = 'WE_CIHEAL_SALVAGE';
 export const SALVAGE_REFLOG_TAIL_BYTES_ENV = 'WE_CIHEAL_SALVAGE_REFLOG_BYTES';
@@ -44,8 +46,11 @@ function readReflogTail(laneDir) {
   try {
     const configured = Number(process.env[SALVAGE_REFLOG_TAIL_BYTES_ENV]);
     const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_REFLOG_TAIL_BYTES;
-    fd = openSync(join(laneDir, '.git', 'logs', 'HEAD'), 'r');
-    const size = fstatSync(fd).size;
+    // A plain file only: no link is followed and nothing is waited for.
+    fd = openSync(join(laneDir, '.git', 'logs', 'HEAD'), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return '';
+    const size = stat.size;
     const start = Math.max(0, size - limit);
     const buffer = Buffer.alloc(size - start);
     const count = readSync(fd, buffer, 0, buffer.length, start);
@@ -56,17 +61,22 @@ function readReflogTail(laneDir) {
   finally { if (fd !== undefined) { try { closeSync(fd); } catch { /* best effort */ } } }
 }
 
-function runGit(dir, args) {
-  // The launcher's own git calls run without the lane's hooks.
-  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 60000, env: withHooksDisabled(process.env) });
+function runGit(dir, args, env = withHooksDisabled(launcherGitEnv(process.env))) {
+  // The launcher's own git calls run without the lane's hooks. No git setting is taken over from the caller.
+  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 60000, env });
 }
 
-export function findSalvageCommit({ pr, headRefOid, laneDirs, readTail = readReflogTail, git = runGit } = {}) {
+export function findSalvageCommit({ pr, headRefOid, laneDirs, readTail = readReflogTail, git = runGit,
+  log = (message) => console.error(message) } = {}) {
   try {
     if (!headRefOid) return null;
     for (const laneDir of laneDirs ?? []) {
       try {
         const candidates = parseReflogSalvageCandidates(readTail(laneDir), pr);
+        if (!candidates.length) continue;
+        const refusal = launcherLaneRefusal(laneDir);
+        // Its work stays where it is: say which lane was passed over, and why.
+        if (refusal) { log(`ci-heal salvage: passed over ${laneDir}: ${refusal}`); continue; }
         const qualifying = candidates.filter(sha => sha !== headRefOid
           && git(laneDir, ['cat-file', '-e', `${sha}^{commit}`]).status === 0
           && git(laneDir, ['merge-base', '--is-ancestor', headRefOid, sha]).status === 0);
@@ -80,11 +90,11 @@ export function findSalvageCommit({ pr, headRefOid, laneDirs, readTail = readRef
   return null;
 }
 
-export function pushSalvage({ sha, laneDir, headRefName, git = runGit }) {
+export function pushSalvage({ sha, laneDir, headRefName, repo = null, home, git = runGit }) {
   try {
-    const refusal = launcherPushRefusal({ laneDir, branch: headRefName, sha });
-    if (refusal) return { ok: false, detail: refusal };
-    const result = git(laneDir, ['push', 'origin', `${sha}:refs/heads/${headRefName}`]);
+    const push = launcherPush({ laneDir, branch: headRefName, sha, repo, home });
+    if (push.refusal) return { ok: false, detail: push.refusal };
+    const result = git(laneDir, ['push', 'origin', `${sha}:refs/heads/${headRefName}`], push.env);
     return { ok: result.status === 0,
       detail: String(result.stderr || result.stdout || result.error?.message || `git push exited ${result.status}`).trim() };
   } catch (error) { return { ok: false, detail: String(error.message ?? error) }; }

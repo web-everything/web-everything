@@ -96,6 +96,9 @@ import { defaultShimDir, resolveOrgAwareShimDir, pathWithOrgAwareShim } from './
 import { publicationTitle, readMainCard } from './operations/machine-pr-title.mjs';
 import { producerBuildContext, checkpointBuildPr } from './operations/build-pr-authorship.mjs';
 import { execFileSync } from 'node:child_process';
+import { realpathSync as laneRealPath } from 'node:fs';
+import { isLaneRoot as isLanePath } from './guard-git-identity.mjs';
+import { launcherPush } from './lib/launcher-push-guard.mjs';
 import { parsedGh, withCommentAccounts } from './lib/comment-accounts.mjs';
 import { hasClosingKeywordRef } from './lib/commit-message-safety.mjs';
 import { readFileSync, realpathSync, appendFileSync } from 'node:fs';
@@ -905,15 +908,28 @@ async function runCli() {
   // Install the closure before setup so the entry-point catch can use the normal failure output.
   emit = emitResult;
   let releaseDraftLock = null, draftObserved = 'unknown';
+  // The read of BASE that the checks compare with, by its destination.
+  const baseRefspec = `+refs/heads/${BASE}:refs/remotes/${REMOTE}/${BASE}`;
   const gitC = (args) => {
-    const output = execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    // The one push made through here is the lane ref's. In a lane the read of BASE asks what that push asks and runs
+    // under its settings.
+    const env = args[0] === 'push' || args.at(-1) === baseRefspec ? pushEnv(REF) : process.env;
+    const output = execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
     return args.includes('-z') ? output : output.trim();
   };
   // #2217 — pr-land is a SANCTIONED main-writer (fallback-git merge, post-land heal/regen). Those pushes go to
   // `main`, so they must carry the MAIN_PUSH_OK=1 override the new pre-push hook (guard-git-push.mjs) checks —
   // otherwise the strict-lock hook would block pr-land's own legitimate landing. Scoped to THESE calls only, so
   // any OTHER (rogue/buggy) push to main stays blocked. The initial lane/* push does NOT use this (not main).
-  const gitPushMain = (args) => execFileSync('git', ['push', ...args], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MAIN_PUSH_OK: '1' } }).toString().trim();
+  // A push from a lane asks the launcher's own questions first and then runs under its own settings.
+  const pushEnv = (branch, { override } = {}) => {
+    // A lane by either name: the folder as given, or the folder it really is.
+    if (!isLanePath(resolve(REPO)) && !isLanePath(laneRealPath(REPO))) return process.env;
+    const push = launcherPush({ laneDir: REPO, branch, override, remote: REMOTE });
+    if (push.refusal) throw Object.assign(new Error(push.refusal), { stderr: push.refusal });
+    return push.env;
+  };
+  const gitPushMain = (args) => execFileSync('git', ['push', ...args], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...pushEnv(BASE, { override: true }), MAIN_PUSH_OK: '1' } }).toString().trim();
   const tryGit = (args) => { try { return gitC(args); } catch { return null; } };
   const blockers = [];
   const collect = (gate, reason, detail, sha) => blockers.push(blocker(gate, reason, detail, sha));
@@ -1297,6 +1313,10 @@ async function runCli() {
     }
   }
 
+  // The lane's own record of BASE can be moved, so it is read from the remote before the checks below compare with it.
+  // A lane that is refused leaves the base unread.
+  const baseRead = tryGit(['fetch', '--quiet', REMOTE, baseRefspec]) !== null;
+
   // 1c. #2331 — PRODUCER locus-prefix re-check. The #2170 pre-PR review can edit an item body AFTER the
   //     author's write-time gate ran (and via a route the PostToolUse hook does not see), leaking a bare
   //     code-path ref (#883) that only CI would catch — going red AFTER the PR is open. Re-lint THIS lane's
@@ -1360,7 +1380,8 @@ async function runCli() {
   function prLimitDecision() {
     const repoKeyForLimit = repoKeyForSlug(originSlugOf(REPO)) || 'we';
     let changedFilesForLimit = [];
-    try { changedFilesForLimit = gitC(['diff', '--name-only', '--no-renames', `${REMOTE}/${BASE}...${refSha}`]).split('\n').filter(Boolean); } catch { /* --no-renames: both sides of a rename, as `isCardOnlyDiff` requires; best-effort — an unresolvable diff degrades to "not exempt", never blocks on its own */ }
+    // With BASE unread the list stays empty, which exempts nothing.
+    if (baseRead) try { changedFilesForLimit = gitC(['diff', '--name-only', '--no-renames', `${REMOTE}/${BASE}...${refSha}`]).split('\n').filter(Boolean); } catch { /* --no-renames: both sides of a rename, as `isCardOnlyDiff` requires; best-effort — an unresolvable diff degrades to "not exempt", never blocks on its own */ }
     const { count: openCount, limit, excludeCardOnly, cardOnly: cardOnlyExcluded, accepted: acceptedExcluded, stacked: stackedExcluded } = countOpenPrsForRepo(repoKeyForLimit);
     const limitDecision = decideOpenPr({
       repoKey: repoKeyForLimit, limit, openCount, cardOnlyExcluded, acceptedExcluded, stackedExcluded, excludeCardOnly, changedFiles: changedFilesForLimit, branch: REF,

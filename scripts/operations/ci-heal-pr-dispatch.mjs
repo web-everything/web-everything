@@ -155,7 +155,7 @@ function defaultSalvage({ entry, root, repoKey }) {
     poolName: CONSTELLATION_REPOS[repoKey].slug.split('/')[1] });
   const candidate = findSalvageCommit({ pr: entry.prNumber, headRefOid: entry.headRefOid, laneDirs });
   if (!candidate) return null;
-  const result = pushSalvage({ ...candidate, headRefName: entry.headRefName });
+  const result = pushSalvage({ ...candidate, headRefName: entry.headRefName, repo: repoKey });
   return result.ok ? { pushed: true, ...candidate } : { pushed: false, ...candidate, reason: result.detail };
 }
 
