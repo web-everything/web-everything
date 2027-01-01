@@ -11,9 +11,9 @@ import { latestAcceptRecord, isLaterVerdictBody, laterReviewHold } from './accep
 import { isTrustedMarkerAuthor, isAutomationAuthored, isOperatorAuthored, AUTOMATION_LOGINS } from './marker-authorship.mjs';
 import { parseExitRulingMark, buildExitRulingMark } from '../conveyor/exit-ruling-mark.mjs';
 import { parseMqFailureRoute, buildMqFailureRoute } from './mq-failure-route.mjs';
-import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, redTeamResultCommentForHead, isPublishableRedTeamResult, planRedTeamActions, readConfirmedBreaks } from './red-team-gate.mjs';
+import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, redTeamResultCommentForHead, isPublishableRedTeamResult } from './red-team-gate.mjs';
 import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
-import { redTeamResultAccount, uncountedRedTeamResult } from './red-team-result-counts.mjs';
+import { redTeamResultAccount, redTeamResultBreak, uncountedRedTeamResult } from './red-team-result-counts.mjs';
 import { informationalProvenance } from './carried-provenance.mjs';
 const HEX = /^[0-9a-f]{40}$/;
 const gitReader = exec => (args, input) => String(exec('git', args, { encoding: 'utf8', input, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }));
@@ -118,11 +118,8 @@ export function contributionPatchId({ exec, sha, base = 'origin/main' } = {}) {
   } catch { return null; }
 }
 
-/** A policy that cannot be read counts as a break. */
-function recordsBreak(parsed) {
-  try { return planRedTeamActions(parsed, readConfirmedBreaks({ strict: true }).value).sendBack.length > 0; }
-  catch { return true; }
-}
+/** The carry asks the rule with the host's environment and with an empty one, as the merge queue does. */
+const breakOf = parsed => redTeamResultBreak(parsed, { envs: [process.env, {}] });
 
 /** One trusted comment as a red-team result, also when a carried-verdict envelope holds it. */
 function asRedTeamResult(c, sha) {
@@ -136,17 +133,17 @@ function asRedTeamResult(c, sha) {
  * The results of head `sha`, and whether they forbid carrying the newest one. Both carries ask here (verdict and "not
  * required"), so the rule is one. Only results the merge queue would count travel: one edited result of this head, or
  * a newest "clean" that is not the red team app's, refuses. Unknown edit history (`unedited` missing) counts as edited.
- * A break recorded on the head (a finding the live policy sends back) is never left behind: only the newest result may
- * hold one, since it travels. Ruled or not is not judged here.
+ * A break recorded on the head (a finding the policy sends back, or one that cannot be read) is never left behind: only
+ * the newest result may hold one, since it travels. Ruled or not is not judged here.
  */
 export function redTeamResultsToCarry({ comments, pr, sha, unedited, redTeamAccount = redTeamResultAccount() } = {}) {
   const results = (Array.isArray(comments) ? comments : []).filter(isTrustedMarkerAuthor).map(c => asRedTeamResult(c, sha))
     .filter(x => x.parsed?.pr === Number(pr) && x.parsed.rev === sha);
   const latest = results.at(-1) ?? null;
   const known = new Set(Array.isArray(unedited) ? unedited : []);
-  const uncounted = x => uncountedRedTeamResult(x.c, { broke: x.parsed.findings.some(f => f.confirmed), unedited: known, redTeamAccount });
+  const uncounted = x => uncountedRedTeamResult(x.c, { broke: breakOf(x.parsed).sendsBack, unedited: known, redTeamAccount });
   const refused = results.some(x => uncounted(x) === 'edited') || Boolean(latest && uncounted(latest))
-    || results.some(x => x.body !== latest.body && recordsBreak(x.parsed));
+    || results.some(x => x.body !== latest.body && breakOf(x.parsed).holds);
   return { latest, refused };
 }
 
@@ -172,6 +169,18 @@ export function findCarriableVerdict({ comments, headSha, pr, repo, move, unedit
   if (!HEX.test(sha ?? '') || sha === headSha || !record || record.laterVerdict || record.laterBodyDerivedHold) return null;
   return { ...record, ...findAcceptVerdictComment(trusted, sha), sha,
     gateOutcomes: [...gateOutcomesForHead(trusted, number, sha)], advisory: advisory?.parsed ?? null, advisoryBody: advisory?.body ?? null };
+}
+
+/**
+ * What a planned carry rests on: {@link findCarriableVerdict}'s answer and every trusted red-team record in the thread.
+ * A carry is published only while a fresh read gives this same answer. Null when nothing can be carried, or when the
+ * new head already has a result of its own.
+ */
+export function carryBasis({ comments, headSha, pr, repo, move, unedited, redTeamAccount } = {}) {
+  const prior = findCarriableVerdict({ comments, headSha, pr, repo, move, unedited, redTeamAccount });
+  if (!prior || redTeamResultCommentForHead(comments, pr, headSha)) return null;
+  const records = comments.filter(c => isTrustedMarkerAuthor(c) && String(c.body ?? '').includes('<!-- we:red-team-')).map(c => c.body);
+  return JSON.stringify([prior.sha, prior.advisoryBody, prior.gateOutcomes, records]);
 }
 
 /** PURE: no readable equal patch IDs means the original review path. */

@@ -185,11 +185,13 @@ function checkedFileKeys(text) {
 /** PURE: does this valid JSON text write one key twice in one object? `JSON.parse` keeps the last value silently. */
 export const hasRepeatedKey = (text) => checkedFileKeys(text).duplicate;
 
-/** {@link readDeclaredSettings}, for a reader that must not take a silent last value: a repeated key is an error. */
+/** {@link readDeclaredSettings}, for a reader that must not take a silent last value: a repeated key, and a file that
+ *  was listed and then is gone, are errors. */
 export function readDeclaredSettingsStrict(o) {
   const { layers, errors, taint } = loadSettingsLayers(o, true);
-  const repeated = taint.filter((t) => t.reason === 'duplicate key in file').map((t) => ({ source: t.source, error: t.reason }));
-  return { ...mergeSettingsLayers(layers), sources: layers.map((l) => l.source), errors: [...errors, ...repeated] };
+  const strict = taint.filter((t) => t.reason === 'duplicate key in file' || t.reason === 'vanished')
+    .map((t) => ({ source: t.source, error: t.reason }));
+  return { ...mergeSettingsLayers(layers), sources: layers.map((l) => l.source), errors: [...errors, ...strict] };
 }
 
 // Keep historical error messages separate from the bounded, content-free checked diagnostics.

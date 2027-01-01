@@ -649,6 +649,65 @@ describe('cleared-head carry (#7675)', () => {
     const by = (login, c) => ({ ...c, author: { login, ...gqlAccount(login) } });
     beforeEach(() => { countingRule.on = true; vi.stubEnv('WE_DELIVERY_IDENTITY', 'none'); });
     afterEach(() => { countingRule.on = false; });
+    const found = (rev, impactIfUnfixed) => renderRedTeamComment({ pr: 1, rev, provider: 'codex', model: 'fixture', recheckStatus: 'ok',
+      foldedVerdict: 'accept', findings: [{ summary: 's', category: 'edge-case', impactIfUnfixed, confirmedByRecheck: true }] });
+    // One source thread, and what a later read of it can show. `step` is the read on which the change first appears.
+    const changes = {
+      'the source result was edited': t => ({ ...t, unedited: t.unedited.filter(id => id !== 'IC_result') }),
+      'the source result changed account': t => ({ ...t, comments: t.comments.map(c => (c.id === 'IC_result' ? by('chalbert', c) : c)) }),
+      'a break arrived on the new head': t => ({ ...t, comments: [...t.comments, { ...trusted(found(b, 'broken')), id: 'IC_late' }] }),
+      'a break arrived on another revision': t => ({ ...t, comments: [...t.comments, { ...trusted(found(p, 'broken')), id: 'IC_late' }] }),
+      'the thread is unreadable': t => ({ ...t, comments: null }),
+    };
+    // Reads: 1 plans; 2 precedes the restamp, 3 the owed marker, 4 the comment.
+    it.each(['ordinary', 'merge-only'].flatMap(kind => Object.keys(changes).flatMap(what => [2, 4].map(step => [kind, what, step]))))(
+      '%s carry publishes nothing when %s by read %s', (kind, what, step) => {
+        const carryOnly = kind === 'merge-only';
+        const source = [trusted(`<!-- reviewed-sha: ${a} -->`), by('web-everything', trusted(clearA)), trusted(gateA)]
+          .map((c, i) => ({ ...c, id: ['IC_accept', 'IC_result', 'IC_gate'][i], createdAt: `2026-12-13T12:0${i}:00Z` }));
+        const stamps = []; let reads = 0;
+        const io = Object.assign(fixture(), {
+          mergeOnlyCarrySetting: () => ({ value: 'on', source: 'fixture' }),
+          mergeOnlyMove: () => ({ ok: true, fromSha: a, toSha: b, patchId: p }),
+          readMergeOnlyCarryState: () => ({ witness: idleWitness(),
+            evidence: { inFlight: false, queued: false, recorded: false, seatRecorded: false }, status: null, journal: null }),
+          revokeCarryRestamp: () => ({ ok: true }),
+          restampVerdict: vi.fn(() => { stamps.push({ ...trusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n\n<!-- reviewed-sha: ${b} -->`),
+            id: 'IC_stamp', createdAt: '2026-12-13T12:10:00Z' }); return { ok: true }; }),
+          readCarryEvidence: () => {
+            const t = { headSha: b, labels: ['review:accepted'], reviews: [], comments: [...source, ...stamps],
+              unedited: ['IC_accept', 'IC_result', 'IC_gate', 'IC_stamp', 'IC_late'] };
+            return ++reads >= step ? changes[what](t) : t;
+          },
+        });
+        const out = runReviewJob({ pr: 1, repo: 'web-everything/web-everything', expectedHead: b, carryOnly }, io);
+        expect(out.outcome).not.toBe('carried');
+        if (step === 2) expect(io.restampVerdict).not.toHaveBeenCalled();
+        expect(io.postCarryComment).not.toHaveBeenCalled(); expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+        expect(io.runLoop).toHaveBeenCalledTimes(carryOnly ? 0 : 1);
+      });
+    it.each(['ordinary', 'merge-only'])('%s carry publishes when every read agrees', kind => {
+      const comments = [trusted(`<!-- reviewed-sha: ${a} -->`), by('web-everything', trusted(clearA)), trusted(gateA)]
+        .map((c, i) => ({ ...c, id: `IC_${i}`, createdAt: `2026-12-13T12:0${i}:00Z` }));
+      const io = Object.assign(fixture(), { readCarryEvidence: () => ({ headSha: b, labels: ['review:accepted'], reviews: [], comments, unedited: comments.map(c => c.id) }),
+        mergeOnlyCarrySetting: () => ({ value: 'on', source: 'fixture' }), mergeOnlyMove: () => ({ ok: true, fromSha: a, toSha: b, patchId: p }),
+        readMergeOnlyCarryState: () => ({ witness: idleWitness(),
+          evidence: { inFlight: false, queued: false, recorded: false, seatRecorded: false }, status: null, journal: null }),
+        revokeCarryRestamp: () => ({ ok: true }) });
+      expect(runReviewJob({ pr: 1, repo: 'web-everything/web-everything', expectedHead: b, carryOnly: kind === 'merge-only' }, io).outcome).toBe('carried');
+    });
+    const threads = {
+      'a newest result with only light findings from another account': [by('chalbert', trusted(found(a, 'degraded')))],
+      'an earlier break behind a clean result': [trusted(found(a, 'broken')), by('web-everything', trusted(clearA))],
+    };
+    it.each(Object.keys(threads))('neither setting of the rule lets a carry leave behind %s', what => {
+      // A host setting that softens send-back does not soften what the queue holds for.
+      vi.stubEnv('WE_RED_TEAM_CONFIRMED_BREAKS', 'broken=advisory');
+      const comments = [trusted(`<!-- reviewed-sha: ${a} -->`), ...threads[what], trusted(gateA)].map((c, i) => ({ ...c, id: `IC_${i}` }));
+      const io = Object.assign(fixture(), { readCarryEvidence: () => ({ headSha: b, comments, unedited: comments.map(c => c.id) }) });
+      expect(run(io).outcome).not.toBe('carried');
+      for (const key of ['restampVerdict', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+    });
     const cases = [
       ['carries an unedited result of the red team app', 'web-everything', ids => ids, true],
       ['refuses an edited result', 'web-everything', ids => ids.filter(id => id !== 'IC_result'), false],

@@ -2907,7 +2907,8 @@ describe('daemon rows without formal reviews', () => {
     });
     try {
       expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'carry', head: raw.headRefOid });
-      expect(o.readReviews).toHaveBeenCalledOnce();
+      // Once to plan, once more right before the carry is published.
+      expect(o.readReviews).toHaveBeenCalledTimes(2);
       expect(o.readReviews).toHaveBeenCalledWith({ repo, pr: number });
       expect(raw).not.toHaveProperty('reviews');
       expect(runGhSync).toHaveBeenCalledOnce();
@@ -2917,7 +2918,7 @@ describe('daemon rows without formal reviews', () => {
       expect(o.syncLabels).toHaveBeenCalledOnce();
       expect(o.syncLabels).toHaveBeenCalledWith(expect.objectContaining({ repo, pr: number, head: raw.headRefOid }));
       expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: 'red-team result already on head' });
-      expect(o.readReviews).toHaveBeenCalledTimes(1);
+      expect(o.readReviews).toHaveBeenCalledTimes(2);
       expect(runGhSync).toHaveBeenCalledTimes(1);
       expect(o.proveMove).not.toHaveBeenCalled();
     } finally { runGhSync.mockReset(); }
@@ -2998,6 +2999,25 @@ describe('daemon rows without formal reviews', () => {
     expect(planned(o)).toBe('carry');
     breakPolicy.unreadable = true;
     try { noCarry(o); } finally { breakPolicy.unreadable = false; }
+  });
+
+  it.each([['the new head', raw => raw.headRefOid], ['another revision', () => 'f'.repeat(40)]])(
+    'does not post the carry when a break on %s arrives after planning', (_name, rev) => {
+      const o = daemonOptions(5929), raw = o.rawPrs[0];
+      raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+      const result = oldResult(raw, [aBreak]);
+      const late = { ...result, id: 'IC_late', body: result.body.replace(/rev=\w+/, `rev=${rev(raw)}`) };
+      expect(planned(o)).toBe('carry');
+      o.readComments = () => [...raw.comments, late];
+      o.readUnedited = () => ['IC_0', 'IC_1', 'IC_2', 'IC_late'];
+      noCarry(o);
+    });
+
+  it('reads edit history from the listed comments when no reader is given', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; c.lastEditedAt = null; });
+    delete o.readUnedited;
+    expect(planned(o)).toBe('carry');
   });
 
   it('does not post the carry when a break arrives after planning', () => {

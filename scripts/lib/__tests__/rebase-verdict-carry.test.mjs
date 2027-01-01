@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { contributionPatchId, decideRebaseVerdictCarry, buildVerdictCarriedMarker, parseVerdictCarriedMarker, resolveCarryAcrossRebase } from '../rebase-verdict-carry.mjs';
 import * as carry from '../rebase-verdict-carry.mjs';
+import { redTeamResultBreak } from '../red-team-result-counts.mjs';
 import { buildCarryRecordBody } from '../human-clearance-carry.mjs';
 import { normalizeDiffFingerprint } from '../review-escalation.mjs';
 import { redTeamGateMarker } from '../red-team-gate.mjs';
@@ -69,6 +70,20 @@ describe('verdict carry', () => {
     expect(find([broke, other])).toBeNull();
     expect(find([], [clean])?.advisoryBody).toBe(clean.body);
     expect(find([comment(written(b, [found('one')]))], [clean])?.advisoryBody).toBe(clean.body);
+  });
+  it('never leaves behind a result with a finding line that cannot be read', () => {
+    const clean = comment(written(a));
+    const garbled = comment(`${clean.body.split('\n')[0]}\n\n 1. [confirmed] x`);
+    const refused = comments => carry.redTeamResultsToCarry({ comments, pr: 1, sha: a, unedited }).refused;
+    expect(refused([garbled, clean])).toBe(true);
+    expect(refused([clean])).toBe(false);
+  });
+  it('a finding that is not confirmed holds when the policy sends it back, but is no break from any account', () => {
+    const envs = [{ WE_RED_TEAM_CONFIRMED_BREAKS: 'unconfirmed=send-back' }];
+    const found = confirmed => ({ findings: [{ summary: 'one', category: 'edge-case', impactIfUnfixed: 'broken', confirmed }] });
+    expect(redTeamResultBreak(found(false), { envs })).toEqual({ sendsBack: false, holds: true });
+    expect(redTeamResultBreak(found(true), { envs })).toEqual({ sendsBack: true, holds: true });
+    expect(redTeamResultBreak(found(false))).toEqual({ sendsBack: false, holds: false });
   });
   it('refuses a clean result after a break on the old head that was ruled on', () => {
     const accept = comment(`<!-- reviewed-sha: ${a} -->`), clean = comment(written(a));
