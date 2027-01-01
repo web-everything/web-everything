@@ -14,7 +14,7 @@ type Child = {
   holds?: { settings: Settings; children: Child[] };
 };
 type Room = {
-  name: string; width: number; height?: number; element?: 'list' | 'dialog' | 'popover'; settings: Settings;
+  name: string; width: number; height?: number; hidden?: true; element?: 'list' | 'dialog' | 'popover'; settings: Settings;
   children: Child[];
 };
 
@@ -245,14 +245,19 @@ const structure = [
     readings: [{ readOut: ids('a b c') }], readOut: ids('a b c'), lines: own('a b c'),
     toldAs: { a: 'button a', b: 'paragraph b', c: 'picture c' },
   }),
-  ...(['dialog', 'popover'] as const).flatMap((element) => [
-    arrange(`a-closed-${element}-with-a-role-stays-closed`, [
-      render(room(cluster(), boxes('a b'), 1600, { element })),
-    ], { notSeen: ids('a b'), lines: [] }),
+  ...Object.entries(roles).flatMap(([name, settings]) => [
+    arrange(`${name}-hidden-host-stays-hidden`, [
+      render(room(settings(), boxes('a b'), 1600, { hidden: true })),
+    ], { hostHidden: true, notSeen: ids('a b'), lines: [] }),
+    ...(['dialog', 'popover'] as const).map((element) => arrange(`${name}-closed-${element}-stays-closed`, [
+      render(room(settings(), boxes('a b'), 1600, { element })),
+    ], { hostHidden: true, notSeen: ids('a b'), lines: [] })),
+  ]),
+  ...(['dialog', 'popover'] as const).map((element) =>
     arrange(`an-open-${element}-stays-where-the-browser-puts-it`, [
       render(room(cluster(), boxes('a b'), 1600, { element })), read('notSeen'), open,
     ], { readings: [{ notSeen: ids('a b') }], notSeen: [], lines: line('a b'), placedByBrowser: true }),
-  ]),
+  ),
   ...([['dialog', closedDialog], ['popover', closedPopover]] as const).map(([name, make]) => arrange(`a-closed-${name}-among-the-children`, [
     render(room(stack(), [box('a'), make('m'), box('b')])), keep('distance'),
   ], { lines: own('a b'), notSeen: ids('m'), sameAsKept: true, extraBefore: {} })),

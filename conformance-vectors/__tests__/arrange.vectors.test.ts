@@ -38,7 +38,7 @@ describe('the layout roles on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(arrangeSuite)).not.toThrow();
     expect(conformanceSuites).toContain(arrangeSuite);
-    expect(cases).toHaveLength(158);
+    expect(cases).toHaveLength(171);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right implementation passes %s', (_, v) => {
@@ -51,12 +51,38 @@ describe('the layout roles on the model', () => {
     expect(cases.filter((v) => broken(v, runVector(v, undefined, theme)).length > 0).map((v) => short(v.id))).toEqual([]);
   });
 
+  it('accepts grid minima that are shares of the room with upper limits', () => {
+    const theme = otherThemes['minimum cells that grow with the room up to a limit']!;
+    const grids = cases.filter((v) => /^grid-min-cell-/.test(short(v.id)));
+    expect(grids).toHaveLength(5);
+    expect(grids.filter((v) => broken(v, runVector(v, undefined, theme)).length > 0).map((v) => short(v.id))).toEqual([]);
+    for (const v of grids) {
+      expect(broken(v, runVector(v, 'fits one cell fewer than fit', theme))).toContain('fitsAsMany');
+      expect(broken(v, runVector(v, 'fits one cell more than fit', theme))).toContain('neverNarrower');
+    }
+  });
+
+  it.each(['stack', 'cluster', 'grid', 'switcher', 'sidebar'])('checks hidden and closed hosts for %s with role-specific faults', (role) => {
+    for (const [name, fault] of [
+      ['hidden-host-stays-hidden', `shows a hidden host with ${role}`],
+      ['closed-dialog-stays-closed', `shows a closed dialog with ${role}`],
+      ['closed-popover-stays-closed', `shows a closed popover with ${role}`],
+    ]) {
+      const v = cases.find((one) => short(one.id) === `${role}-${name}`);
+      expect(v, `${role}-${name}`).toBeDefined();
+      expect(broken(v!, runVector(v!))).toEqual([]);
+      expect(broken(v!, runVector(v!, fault as Sample))).toContain('hostHidden');
+    }
+  });
+
   it('a theme with two steps alike, or a smaller one after a larger, fails the case of its list', () => {
     const [usual] = Object.values(otherThemes) as [NonNullable<Parameters<typeof runVector>[2]>];
     const of = { gaps: 'gap-steps-never-get-smaller', cells: 'grid-larger-min-cell-never-narrower', thresholds: 'switcher-larger-threshold-never-narrower', sides: 'sidebar-larger-width-never-narrower' } as const;
     for (const [list, name] of Object.entries(of) as [keyof typeof of, string][]) {
       for (const less of [0, 1]) {
-        const theme = { ...usual, [list]: { ...usual[list], xl: usual[list]['lg']! - less } };
+        const previous = usual[list]['lg']!;
+        if (typeof previous !== 'number') throw new Error('this check needs a theme with fixed sizes');
+        const theme = { ...usual, [list]: { ...usual[list], xl: previous - less } };
         const v = cases.find((one) => short(one.id) === name)!;
         expect([list, less, broken(v, runVector(v, undefined, theme))]).toEqual([list, less, ['readings']]);
       }

@@ -15,6 +15,7 @@ const wrong: Record<Setting, string> = {
   gap: 'none', justify: 'end', align: 'start', 'min-cell': 'xl', 'equal-height': 'false', threshold: 'xl', limit: '5',
   side: 'end', 'side-width': 'xl',
 };
+const roleNames = ['stack', 'cluster', 'grid', 'switcher', 'sidebar'] as const;
 
 export const samples = [
   // LA-1 and LA-3
@@ -31,6 +32,9 @@ export const samples = [
   'reads the children out backwards', 'loses the list', 'loses the marks of the list', 'tells every child as a group', 'takes the names of the children',
   'shows a closed dialog or popover with a role', 'puts an open dialog or popover in the flow of the page',
   'shows a closed dialog among the children',
+  ...roleNames.flatMap((role) => [
+    `shows a hidden host with ${role}`, `shows a closed dialog with ${role}`, `shows a closed popover with ${role}`,
+  ]),
   // LA-6 and LA-8
   'takes the window for the room', 'cuts off a child that is too wide', 'lets the widest child widen the others', 'stops narrowing at 400 pixels',
   'keeps a cell wider than the room', 'arranges only with a script', 'arranges only a cluster without a script',
@@ -61,7 +65,7 @@ type Child = {
   holds?: { settings: Settings; children: Child[] };
 };
 type Room = {
-  name: string; width: number; height?: number; element?: 'list' | 'dialog' | 'popover'; settings: Settings;
+  name: string; width: number; height?: number; hidden?: boolean; element?: 'list' | 'dialog' | 'popover'; settings: Settings;
   children: Child[];
 };
 type PageStyle = { value: string; of?: string; child?: string; amount: number };
@@ -75,10 +79,12 @@ type Step = {
 };
 /** `x` is the distance from the left of the element, as drawn. */
 type Box = { id: string; kind: Kind; x: number; y: number; w: number; h: number; given: Child; cut?: boolean };
-type Drawn = { width: number; height: number; boxes: Box[]; inside: Box[]; flow: boolean };
+type Drawn = { width: number; height: number; boxes: Box[]; inside: Box[]; flow: boolean; hidden?: boolean };
 
 /** The sizes of a theme's steps. */
-type Theme = Record<'gaps' | 'cells' | 'thresholds' | 'sides', Record<string, number>>;
+type Theme = Record<'gaps' | 'thresholds' | 'sides', Record<string, number>> & {
+  cells: Record<string, number | ((roomWidth: number) => number)>;
+};
 const usual: Theme = {
   gaps: { none: 0, xs: 4, sm: 8, md: 16, lg: 24, xl: 32 },
   cells: { xs: 100, sm: 160, md: 220, lg: 300, xl: 380 },
@@ -91,8 +97,18 @@ export const otherThemes: Record<string, Theme> = {
     gaps: { none: 0, xs: 4, sm: 8, md: 16, lg: 24, xl: 25 }, cells: { xs: 220, sm: 221, md: 222, lg: 223, xl: 224 },
     thresholds: { xs: 480, sm: 481, md: 482, lg: 483, xl: 484 }, sides: { xs: 220, sm: 221, md: 222, lg: 223, xl: 224 },
   },
+  'minimum cells that grow with the room up to a limit': {
+    ...usual,
+    cells: Object.fromEntries(['xs', 'sm', 'md', 'lg', 'xl'].map((step, i) => [
+      step, (width: number) => Math.min(140 + i * 40, 70 + i * 8 + width / 5),
+    ])),
+  },
 };
 let theme = usual;
+const minimumCell = (step: string, width: number) => {
+  const size = theme.cells[step]!;
+  return typeof size === 'function' ? size(width) : size;
+};
 const allowed: Record<Setting, string[]> = {
   gap: Object.keys(usual.gaps), justify: ['start', 'center', 'end', 'space-between'], align: ['start', 'center', 'end', 'baseline'],
   'min-cell': Object.keys(usual.cells), 'equal-height': ['true', 'false'], threshold: Object.keys(usual.thresholds),
@@ -102,7 +118,7 @@ const fallback: Record<Setting, string> = {
   gap: 'md', justify: 'start', align: 'center', 'min-cell': 'md', 'equal-height': 'true', threshold: 'md', limit: '3',
   side: 'start', 'side-width': 'md',
 };
-const known = ['stack', 'cluster', 'grid', 'switcher', 'sidebar'];
+const known: readonly string[] = roleNames;
 
 const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
 const near = (a: number, b: number) => Math.abs(a - b) <= 1;
@@ -136,7 +152,12 @@ const counts = (c: Child, sample?: Sample) => {
 
 function draw(state: State, room: Room, roomWidth: number, sample?: Sample, children = room.children, settings = room.settings): Drawn {
   const closed = (room.element === 'dialog' || room.element === 'popover') && !state.opened;
-  if (closed && sample !== 'shows a closed dialog or popover with a role') return { width: roomWidth, height: 0, boxes: [], inside: [], flow: false };
+  const showsClosed = sample === 'shows a closed dialog or popover with a role'
+    || sample === `shows a closed ${room.element} with ${settings.arrange}`;
+  const showsHidden = sample === `shows a hidden host with ${settings.arrange}`;
+  if ((closed && !showsClosed) || (room.hidden && !showsHidden)) {
+    return { width: roomWidth, height: 0, boxes: [], inside: [], flow: false, hidden: true };
+  }
   let name = settings.arrange ?? null;
   if (name === null && sample === 'arranges by the settings without a role' && Object.keys(settings).length) name = 'cluster';
   if (name !== null && !known.includes(name) && sample === 'arranges an unknown role as a stack') name = 'stack';
@@ -254,7 +275,7 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
   } else if (name === 'grid') {
     let cellStep = sample === 'ignores min-cell' ? 'md' : setting('min-cell');
     if (sample === 'takes a larger min-cell for a smaller one') cellStep = ({ md: 'lg', lg: 'md' } as Record<string, string>)[cellStep] ?? cellStep;
-    const least = theme.cells[cellStep]!;
+    const least = minimumCell(cellStep, width);
     let n = Math.max(1, Math.floor((width + gap) / (least + gap)));
     if (sample === 'fits one cell fewer than fit') n = Math.max(1, n - 1);
     if (sample === 'fits one cell more than fit' && width >= least) n += 1;
@@ -274,7 +295,8 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
         x += margin(c) + (i ? along : 0);
         const wide = sample === 'lets the widest child widen the others' ? Math.max(w, widest) : Math.max(w, Math.min(need(c), width));
         boxes.push(make(c, x, y + edge(c), c.width > width ? need(c) : wide, equal ? h : c.height));
-        x += c.width > width ? need(c) : wide;
+        // Overflow belongs to the child; it does not move the following grid track.
+        x += w;
       });
       y += h + Math.max(0, ...row.map(edge)) * 2;
     }
@@ -468,6 +490,7 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
     }
     case 'pageWidths': return where((b) => state.page.some((p) => p.value === 'child-width' && p.child === b.id && near(b.w, p.amount)));
     case 'notSeen': return named.filter((c) => !boxes.some((b) => b.id === c.id)).map((c) => c.id);
+    case 'hostHidden': return drawn.hidden === true;
     case 'outside': return where((b) => b.given.width <= room.width && (b.x < -1 || b.x + b.w > room.width + 1));
     case 'cutOff': return where((b) => !!b.cut);
     case 'sideways': return drawn.boxes.some((b) => b.x < -1 || b.x + b.w > state.window + 1);
@@ -497,17 +520,17 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
     case 'fitsAsMany':
     case 'neverNarrower': {
       const all = swept(state, room, sample);
-      const inFirst = (at: (typeof all)[number]) => linesOf(at.boxes)[0]!;
-      const two = all.find((at) => inFirst(at).length === 2);
-      if (!two) return false;
-      const least = inFirst(two)[0]!.w;
+      // The grading theme supplies the minimum for this room, independently of the grid's column count.
+      // A minimum measured at the first two-column transition need not hold at any other width (LA-2).
+      const leastAt = (width: number) => minimumCell(settingOf(room.settings, 'min-cell'), width);
       if (key === 'neverNarrower') {
-        return all.every((at) => at.boxes.every((b) => (at.width >= least ? b.w >= least - 1 : near(b.w, at.width))));
+        return all.every((at) => at.boxes.every((b) => (at.width >= leastAt(at.width)
+          ? b.w >= leastAt(at.width) - 1 : near(b.w, at.width))));
       }
       return all.every((at) => {
-        const n = inFirst(at).length;
+        const n = linesOf(at.boxes)[0]?.length ?? 0;
         const gap = Math.max(0, distances(at.boxes)[0] ?? 0);
-        return n >= at.boxes.length || at.width < (n + 1) * least + n * gap + 2;
+        return n > 0 && (n >= at.boxes.length || at.width < (n + 1) * leastAt(at.width) + n * gap + 2);
       });
     }
     case 'halfAlways':
