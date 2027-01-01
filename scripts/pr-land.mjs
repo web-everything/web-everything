@@ -914,7 +914,7 @@ async function runCli() {
   // Set once the lane check has refused, and once the local merge has reached main; `refusedAs` is the reason a
   // refusal is told with. After the merge a refusal is thrown: each step that is left tells it as its own warning, and
   // the check for duplicate ids still runs.
-  let laneRefused = false, landed = false, refusedAs = 'push-failed';
+  let laneRefused = false, refusedAfterMerge = '', landed = false, refusedAs = 'push-failed';
   // While the numbering lock is held a refusal is thrown, and ends the run once the lock has been given back.
   let numberingLockHeld = false;
   const gitC = (args) => {
@@ -932,6 +932,8 @@ async function runCli() {
   const inLane = () => isLanePath(resolve(REPO)) || isLanePath(laneRealPath(REPO));
   const pushEnv = (branch, { override } = {}) => {
     if (!inLane()) return process.env;
+    // Once refused after the merge, nothing more runs in the lane, also when the next look would find it in order.
+    if (refusedAfterMerge) throw new Error(refusedAfterMerge);
     let push;
     try { push = launcherPush({ laneDir: REPO, branch, override, remote: REMOTE }); }
     catch (error) { push = { refusal: redactPushStderr(error?.message || error) }; }
@@ -939,6 +941,7 @@ async function runCli() {
     // git call that failed and go on.
     if (push.refusal) {
       laneRefused = true;
+      if (landed) refusedAfterMerge ||= redactPushStderr(push.refusal);
       if (numberingLockHeld || landed) throw new Error(redactPushStderr(push.refusal));
       let open = null;
       try { open = prNum; } catch { /* refused before a request was looked for */ }
@@ -1695,6 +1698,7 @@ async function runCli() {
     const dismissedFindings = manifest && Number.isFinite(Number(manifest.dismissedFindings)) ? Number(manifest.dismissedFindings) : 0;
     let currentLabels = [];
     try { currentLabels = (forge.viewPr(prNum, 'labels').labels || []).map((l) => l.name); } catch { /* fresh PR — no labels yet */ }
+    currentLabels = currentLabels.filter((name) => name !== parkAddedForScore);
     // #3343 — whether that cumulative basis is provably this PR's file set (merge-base / ancestry) or the
     // un-narrowed base TIP. `scored:false` means nothing was measured at all, which is a different fact from a
     // measurement taken on the wrong basis — don't stamp the un-narrowed reason on an empty score.
@@ -1726,7 +1730,8 @@ async function runCli() {
       const meta = REVIEW_LABEL_META[verdict.label];
       try { forge.ensureLabel(verdict.label, { color: meta.color, description: meta.description }); } catch { /* already exists — fine */ }
       ledgerProducerHold(verdict.label, verdict.reasons.join('; ') || 'producer review escalation', prNum);
-      try { forge.addLabel(prNum, verdict.label); }
+      // A park label that already went on is not set a second time.
+      if (verdict.label !== parkAddedForScore) try { forge.addLabel(prNum, verdict.label); }
       catch (e) { if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not apply review label "${verdict.label}" to #${prNum} (${String(e.message || e).split('\n')[0]}) — land continues\n`); }
       // mechanical-dispatcher — a PR that opens review:human also opens carrying review:awaiting-advisory: the
       // operator's standing rule is that no review:human PR is ever reviewed cold, and that "the advisory panel
@@ -1788,6 +1793,33 @@ async function runCli() {
   // from HERE. `ready-to-merge` itself keeps its unchanged landing-gate absence-semantics (#2183 F1/#2138 F4):
   // its absence still means "not queued"; the label lander won't collect a red PR either way. A producer that
   // wants the drain to land it must use `--label-on-green` (wait → label when green → hand off).
+  // A parked request gets its hold here, before the size score below: the score asks the lane check, and a refusal
+  // there must not leave the request open with no hold.
+  let parkApplied = false;
+  let parkAddedForScore = null; // the park label this run added: the score does not read it as earlier review state
+  if (PLAN.mode === 'park') {
+    const parkLabel = PLAN.parkLabel;
+    const meta = REVIEW_LABEL_META[parkLabel];
+    let labelsBefore = [];
+    if (sizeAdmission.reviewLabel) {
+      try { labelsBefore = (forge.viewPr(prNum, 'labels').labels || []).map((l) => l.name); } catch { /* fresh PR — no labels yet */ }
+    }
+    let parkLabelReady = true;
+    if (DRAFT_HOLD) {
+      draftPreWrite(prNum);
+      try { forge.ensureHoldLabel(parkLabel, { color: meta.color, description: meta.description }); }
+      catch (error) { parkLabelReady = false; process.stderr.write(`pr-land: park-label-unavailable — ${error.message}; apply ${parkLabel} by hand\n`); }
+    } else try { forge.ensureLabel(parkLabel, { color: meta.color, description: meta.description }); } catch { /* already exists — fine */ }
+    ledgerProducerHold(parkLabel, `producer --park ${parkLabel}`, prNum);
+    const parkTry = parkLabelReady ? applyLabelWithRetry(() => {
+      if (DRAFT_HOLD) draftPreWrite(prNum);
+      return forge.addLabel(prNum, parkLabel);
+    }, { attempts: 3 }) : { applied: false, attempts: 0, error: 'park label unavailable' };
+    parkApplied = parkTry.applied;
+    if (parkApplied && !labelsBefore.includes(parkLabel)) parkAddedForScore = parkLabel;
+    if (!parkTry.applied && !AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not apply park label "${parkLabel}" to #${prNum} after ${parkTry.attempts} tries (${parkTry.error}) — the PR IS open; set the label by hand\n`);
+  }
+
   let sizeOpenVerdict = null;
   if (sizeAdmission.reviewLabel) {
     try { sizeOpenVerdict = applyReviewEscalationLabel(); } catch { /* best-effort forge IO, as for other review labels */ }
@@ -1807,29 +1839,14 @@ async function runCli() {
 
   // #2622 — PARK mode (`--park=review:human|review:pending`): the PR is open (through the SAME producer create
   // path above — locus-prefix re-check, body guard, manifest embed, JIT/#2288 land-prep — never a `gh pr create`
-  // bypass). Apply the caller-chosen review label AT OPEN (the #2307 determinism, caller-chosen rather than
-  // rubric-scored) and STOP: no green-wait, no `ready-to-merge` (PLAN.labelWhenGreen is false → applyLabel and
+  // bypass). The caller-chosen review label went on AT OPEN, above (the #2307 determinism, caller-chosen rather than
+  // rubric-scored), so STOP: no green-wait, no `ready-to-merge` (PLAN.labelWhenGreen is false → applyLabel and
   // the escalation-scorer below never run), no drain trigger. A parked PR is meant to sit for review; the drain
   // numbers any born-as-hash item AT LAND once a human clears the review — the SAME footing as an auto-landing
   // PR (numbering stays JIT, never minted early on the branch, which would defeat parallel-lane collision
   // avoidance). Provision the label on demand (mirrors the escalation-label path) so a fresh repo has it.
   if (PLAN.mode === 'park') {
     const parkLabel = PLAN.parkLabel;
-    const meta = REVIEW_LABEL_META[parkLabel];
-    let parkApplied = false;
-    let parkLabelReady = true;
-    if (DRAFT_HOLD) {
-      draftPreWrite(prNum);
-      try { forge.ensureHoldLabel(parkLabel, { color: meta.color, description: meta.description }); }
-      catch (error) { parkLabelReady = false; process.stderr.write(`pr-land: park-label-unavailable — ${error.message}; apply ${parkLabel} by hand\n`); }
-    } else try { forge.ensureLabel(parkLabel, { color: meta.color, description: meta.description }); } catch { /* already exists — fine */ }
-    ledgerProducerHold(parkLabel, `producer --park ${parkLabel}`, prNum);
-    const parkTry = parkLabelReady ? applyLabelWithRetry(() => {
-      if (DRAFT_HOLD) draftPreWrite(prNum);
-      return forge.addLabel(prNum, parkLabel);
-    }, { attempts: 3 }) : { applied: false, attempts: 0, error: 'park label unavailable' };
-    parkApplied = parkTry.applied;
-    if (!parkTry.applied && !AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not apply park label "${parkLabel}" to #${prNum} after ${parkTry.attempts} tries (${parkTry.error}) — the PR IS open; set the label by hand\n`);
     if (!DRAFT_HOLD) emit({
       repo: REPO, merged: false, reason: 'parked', pr: Number(prNum), ref: REF,
       // #984 review (R4) — a `--park` PR is HELD by definition (opened straight into a review hold, never
@@ -2039,8 +2056,10 @@ async function runCli() {
       // clean while ${BASE} still holds the dup. Trust the fresh scan only then; otherwise report the pre-heal set.
       const healUnpublished = !!(heal && Array.isArray(heal.renumbered) && heal.renumbered.length && !heal.healed);
       const residualDups = healUnpublished ? preHealDups : findDuplicateIds(resolve(REPO, 'backlog'));
+      // The merge stands, but a refused lane left steps after it undone: said by name, and never a success.
+      if (refusedAfterMerge) process.stderr.write(`pr-land [${REPO}] ⚠⚠ REFUSED after the merge: ${refusedAfterMerge} — the steps after it did not all run.\n`);
       if (residualDups.length) process.stderr.write(`pr-land [${REPO}] ✗✗ TRIPWIRE (#2318): duplicate id(s) on ${BASE} after heal — ${summarizeDuplicates(residualDups)}; resolve by hand (${BASE}'s standards gate will stay RED until then).\n`);
-      emit({ repo: REPO, merged: true, reason: 'merged-git-fallback', ref: REF, healed: heal && heal.healed ? heal.renumbered : [], ...(heal && heal.warning ? { healWarning: heal.warning } : {}), ...(numbered && numbered.assigned && numbered.assigned.length ? { numbered: numbered.assigned } : {}), regenDone: regen ? regen.done : [], regenFailed: regen ? regen.failed : [], ...(regen && regen.warning ? { regenWarning: regen.warning } : {}), ...(skipped.length ? { skipped } : {}), ...(residualDups.length ? { duplicateIdsOnMain: residualDups } : {}), detail: `${detail}; landed ${REF} onto ${BASE} via the local git-merge fallback${numbered && numbered.assigned && numbered.assigned.length ? `; JIT-numbered ${numbered.assigned.map((a) => `${a.hash}→#${a.nnn}`).join(', ')}` : ''}${residualDups.length ? `; ⚠ DUPLICATE ids survive: ${summarizeDuplicates(residualDups)}` : ''}${postLandReport(heal, regen)}` }, 0);
+      emit({ repo: REPO, merged: true, reason: 'merged-git-fallback', ref: REF, healed: heal && heal.healed ? heal.renumbered : [], ...(heal && heal.warning ? { healWarning: heal.warning } : {}), ...(numbered && numbered.assigned && numbered.assigned.length ? { numbered: numbered.assigned } : {}), regenDone: regen ? regen.done : [], regenFailed: regen ? regen.failed : [], ...(regen && regen.warning ? { regenWarning: regen.warning } : {}), ...(skipped.length ? { skipped } : {}), ...(residualDups.length ? { duplicateIdsOnMain: residualDups } : {}), ...(refusedAfterMerge ? { refusedAfterMerge } : {}), detail: `${detail}; landed ${REF} onto ${BASE} via the local git-merge fallback${numbered && numbered.assigned && numbered.assigned.length ? `; JIT-numbered ${numbered.assigned.map((a) => `${a.hash}→#${a.nnn}`).join(', ')}` : ''}${residualDups.length ? `; ⚠ DUPLICATE ids survive: ${summarizeDuplicates(residualDups)}` : ''}${postLandReport(heal, regen)}` }, refusedAfterMerge ? 3 : 0);
     } catch (e) {
       emit({ repo: REPO, merged: false, reason: 'fallback-failed', detail: `${detail}; git-merge fallback ALSO failed (${String(e.message || e).split('\n')[0]}) — ${BASE} left untouched` }, 3);
     }

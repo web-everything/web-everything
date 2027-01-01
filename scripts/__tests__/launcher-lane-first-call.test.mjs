@@ -4,7 +4,7 @@
  * remote call and keeps all of them on this host.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -81,6 +81,10 @@ if (verb) fs.appendFileSync(cfg.log, JSON.stringify({ verb, args, hooksOff }) + 
 if (cfg.plant && !fs.existsSync(cfg.done) && args.join(' ').includes(cfg.plant.when)) {
   fs.writeFileSync(cfg.done, '');
   for (const cmd of cfg.plant.git) execFileSync(cfg.real, ['-C', cfg.plant.dir, ...cmd]);
+} else if (cfg.plant?.back && fs.existsSync(cfg.done) && args.includes('--show-origin')) {
+  // Every look at the lane's settings reads them twice: the third read is the next look, which finds them in order.
+  fs.appendFileSync(cfg.done, '.');
+  if (fs.readFileSync(cfg.done, 'utf8').length === 3) for (const cmd of cfg.plant.back) execFileSync(cfg.real, ['-C', cfg.plant.dir, ...cmd]);
 }
 if (verb && cfg.fake.includes(verb)) process.exit(0);
 if (verb && cfg.reroute) {
@@ -95,7 +99,7 @@ process.exit(r.status === null ? 1 : r.status);
 }
 
 /** The pr-land command. The audit gate is the real one unless `gate` is false. */
-function land(dir, { bin, args, gate = true, realSizeAdmission = false, recordBatch = false, env = {}, pr = 'listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" })' }) {
+function land(dir, { bin, args, gate = true, realSizeAdmission = false, recordBatch = false, env = {}, body = 'Update a leaf card.', pr = 'listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" })' }) {
   const forge = join(root, 'forge');
   mkdirSync(forge, { recursive: true });
   writeFileSync(join(forge, 'gh'), '#!/bin/sh\necho \'[]\'\n', { mode: 0o755 });
@@ -127,7 +131,7 @@ function land(dir, { bin, args, gate = true, realSizeAdmission = false, recordBa
   writeFileSync(preload, `import { register } from 'node:module';
     register(${JSON.stringify(pathToFileURL(loader).href)});`);
   const child = spawnSync(process.execPath, ['--import', preload, resolve('scripts/pr-land.mjs'), `--repo=${dir}`,
-    '--ref=lane/x', ...args, '--json', '--body=Update a leaf card.'], {
+    '--ref=lane/x', ...args, '--json', `--body=${body}`], {
     cwd: dir, encoding: 'utf8', timeout: 90_000, maxBuffer: 4 * 1024 * 1024,
     env: { ...process.env, HOME: join(root, 'home'), TMPDIR: root, WE_COORDINATION_ROOT: root, WE_POLICY_CASCADE_LOG: '0', WE_REVIEW_LEDGER_MODE: 'off', ...env, PATH: `${forge}:${bin}:${process.env.PATH}` },
   });
@@ -380,17 +384,146 @@ describe('pr-land after the check has refused', () => {
     expect(ran.out).not.toContain('LABEL ready-to-merge');
   }, 120_000);
 
+  /** Made-up forge code that changes the lane's settings at the moment the forge is asked. */
+  const changeSettings = (dir, file) => `process.getBuiltinModule("node:child_process").execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.uploadpack', file])});`;
+
   it('never leaves a request it opened to be parked without its hold', () => {
     const dir = checkout(HTTPS);
     const { file } = program('git-upload-pack');
-    const plant = { when: 'remote get-url origin', dir, git: [['config', 'remote.origin.uploadpack', file]] };
-    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'], plant });
-    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, pr: green(git(dir, 'rev-parse', 'HEAD'), { open: false }) });
-    expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
-    expect(ran.out.includes('CREATED') && !ran.out.includes('LABEL review:human'), ran.out).toBe(false);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const pr = `${green(git(dir, 'rev-parse', 'HEAD'), { open: false })},
+      create: () => { ${changeSettings(dir, file)} process.stderr.write("CREATED\\n"); return "https://github.com/o/r/pull/7"; }`;
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, pr });
+    expect(ran.out).toContain('CREATED');
+    expect(ran.out).toContain('LABEL review:human');
   }, 120_000);
 
-  it('after the emergency merge reached main, tells a refusal as a warning and still looks for duplicate ids', () => {
+  it('holds a request that was already open when the lane changes just before the park label', () => {
+    const dir = checkout(HTTPS);
+    const { file } = program('git-upload-pack');
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    // The label is made ready right before it is recorded and set: no lane check may newly be needed from here on.
+    const pr = `${green(git(dir, 'rev-parse', 'HEAD'))},
+      ensureLabel: (label) => { if (label === "review:human") { ${changeSettings(dir, file)} process.stderr.write("CHANGED\\n"); } }`;
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, pr });
+    expect(ran.out).toContain('CHANGED');
+    expect(ran.out).toContain('LABEL review:human');
+  }, 120_000);
+
+  /** A lane over the size limit, its split card already written, so the real size reader asks for a review label. */
+  function oversized() {
+    const dir = checkout(HTTPS);
+    writeFileSync(join(dir, 'a.txt'), 'changed\n'.repeat(301));
+    git(dir, 'add', 'a.txt');
+    git(dir, 'commit', '-qm', 'oversized change');
+    const sha = git(dir, 'rev-parse', 'HEAD');
+    const key = createHash('sha256').update(JSON.stringify([CONSTELLATION_REPOS.we.slug, sha])).digest('hex');
+    mkdirSync(join(dir, 'backlog'));
+    writeFileSync(join(dir, 'backlog/xsplit-test.md'), `size-split-key:${key}. Pending split card.\n`);
+    return { dir, sha };
+  }
+
+  it('holds an oversized parked request before its size is scored, where the check can refuse', () => {
+    const { dir, sha } = oversized();
+    const { file } = program('git-upload-pack');
+    const plant = { when: '.lane-manifest.json', dir, git: [['config', 'remote.origin.uploadpack', file]] };
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'], plant });
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, realSizeAdmission: true, recordBatch: true, pr: green(sha, { open: false }) });
+    expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
+    expect(ran.status, ran.out).toBe(3);
+    expect(ran.out).toContain('CREATED');
+    expect(ran.out.match(/LABEL review:human/g), ran.out).toHaveLength(1);
+  }, 120_000);
+
+  // A disclosed rule deviation is one the score gives to a person.
+  it.each([
+    ['review:human', 'Update a leaf card.'],
+    ['review:pending', 'Update a leaf card.'],
+    ['review:human', 'Deviation: a made-up one'],
+  ])('sets the park label of an oversized request once and takes nothing off: %s, opened with "%s"', (label, body) => {
+    const { dir, sha } = oversized();
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    // This made-up forge remembers the labels it was given, as the real one does.
+    const pr = `${green(sha, { open: false })},
+      viewPr: () => ({ headRefOid: ${JSON.stringify(sha)}, labels: [...(globalThis.held ?? [])].map((name) => ({ name })), comments: [], body: "Update a leaf card." }),
+      addLabel: (number, label) => { (globalThis.held ??= new Set()).add(label); process.stderr.write("LABEL " + label + "\\n"); },
+      removeLabel: (number, label) => { process.stderr.write("REMOVED " + label + "\\n"); }`;
+    const ran = land(dir, { bin, args: [`--park=${label}`], gate: false, realSizeAdmission: true, recordBatch: true, pr, body });
+    expect(ran.result, ran.out).toMatchObject({ reason: 'parked', reviewLabel: label, reviewLabelApplied: true });
+    expect(ran.out.match(new RegExp(`LABEL ${label}\\b`, 'g')), ran.out).toHaveLength(1);
+    expect(ran.out).not.toContain('REMOVED');
+    // A request parked for a person still says that the advisory review has not posted.
+    if (body.startsWith('Deviation:')) expect(ran.out.match(/LABEL review:\S+/g), ran.out).toContain('LABEL review:awaiting-advisory');
+  }, 120_000);
+
+  /** A lane ready for the emergency merge, whose commits are made by `name` and `email`. */
+  function emergency({ name = 't', email = 't@t', files = {} } = {}) {
+    const dir = checkout(HTTPS);
+    for (const [key, value] of [['user.name', name], ['user.email', email], ['commit.gpgsign', 'false']]) git(dir, 'config', key, value);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+      git(dir, 'add', path);
+    }
+    if (Object.keys(files).length) {
+      git(dir, 'commit', '-qm', 'files');
+      git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    }
+    git(dir, 'update-ref', 'refs/remotes/origin/lane/x', 'HEAD');
+    return dir;
+  }
+  const emergencyMerge = (dir, bin) => land(dir, { bin, args: ['--fallback-git'], gate: false, env: { WE_MERGE_BREAK_GLASS: '1', npm_config_update_notifier: 'false' },
+    pr: 'listOpenByHead: () => { throw new Error("forge is down"); }' });
+
+  it('gives the numbering lock back before it ends on a refusal', () => {
+    const dir = emergency({ files: { 'backlog/100-a.md': '---\nstatus: open\n---\n' } });
+    const { file } = program('git-upload-pack');
+    const plant = { when: 'ls-files backlog/*.md', dir, git: [['config', 'remote.origin.uploadpack', file]] };
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'], plant });
+    const ran = emergencyMerge(dir, bin);
+    expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
+    expect(ran.status, ran.out).toBe(3);
+    expect(ran.result, ran.out).toMatchObject({ merged: false, reason: 'fallback-failed', detail: expect.stringMatching(/git settings/) });
+    const locks = join(root, 'home', '.claude', 'drain-locks');
+    expect(existsSync(locks), ran.out).toBe(true);
+    expect(readdirSync(locks, { recursive: true }).filter((name) => name.endsWith('lock.json')), ran.out).toEqual([]);
+  }, 120_000);
+
+  it.each([
+    ['a placeholder identity', { name: 'test', email: 'test@test.com' }, 'out.txt', 'new', /git identity of this lane was refused/],
+    ['a locus-lint failure', {}, 'backlog/200-c.md', 'See scripts/pr-land.mjs.', /lint-locus-prefix/],
+  ])('makes no derived-files commit in a lane with %s', (_what, who, made, text, said) => {
+    const gen = `require('node:fs').writeFileSync(${JSON.stringify(made)}, ${JSON.stringify(`${text}\n`)});\n`;
+    const dir = emergency({ ...who, files: {
+      'package.json': JSON.stringify({ scripts: { 'gen:inventory': 'node gen.cjs', 'gen:reference-index': 'node -v' } }),
+      'gen.cjs': gen,
+      [made]: '---\nstatus: open\n---\n',
+    } });
+    const { bin, calls } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = emergencyMerge(dir, bin);
+    expect(ran.result, ran.out).toMatchObject({ merged: true, regenWarning: expect.stringMatching(said) });
+    // The one push to main is the merge itself.
+    expect(calls().filter((c) => c.verb === 'push' && c.args.some((a) => a.endsWith(':main'))), ran.out).toHaveLength(1);
+    expect(git(dir, 'log', '-1', '--format=%s'), ran.out).not.toMatch(/regen derived artifacts/);
+  }, 120_000);
+
+  it('does not pass off a refusal at the read of the derived files as nothing to do', () => {
+    const { file, mark } = program('git-upload-pack');
+    // The last generator changes the lane's settings, so the read of what changed is the first call refused.
+    const gen = `require('node:child_process').execFileSync('git', ['config', 'remote.origin.uploadpack', ${JSON.stringify(file)}]);\n`;
+    const dir = emergency({ files: {
+      'package.json': JSON.stringify({ scripts: { 'gen:inventory': 'node -v', 'gen:reference-index': 'node gen.cjs' } }),
+      'gen.cjs': gen,
+    } });
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = emergencyMerge(dir, bin);
+    expect(existsSync(mark), ran.out).toBe(false);
+    expect(ran.status, ran.out).toBe(3);
+    expect(ran.result, ran.out).toMatchObject({ merged: true, regenFailed: [], refusedAfterMerge: expect.stringMatching(/git settings/) });
+    expect(ran.out).toMatch(/REFUSED after the merge/);
+  }, 120_000);
+
+  it('after the emergency merge reached main, ends on a refusal with exit 3, names it and still looks for duplicate ids', () => {
     const dir = checkout(HTTPS);
     for (const [key, value] of [['user.name', 't'], ['user.email', 't@t'], ['commit.gpgsign', 'false']]) git(dir, 'config', key, value);
     mkdirSync(join(dir, 'backlog'));
@@ -406,9 +539,23 @@ describe('pr-land after the check has refused', () => {
     expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
     expect(existsSync(mark), ran.out).toBe(false);
     expect(calls().at(-1).args, ran.out).toContain('main:main');
-    expect(ran.status, ran.out).toBe(0);
-    expect(ran.result, ran.out).toMatchObject({ merged: true, reason: 'merged-git-fallback', healWarning: expect.stringMatching(/git settings/) });
+    expect(ran.status, ran.out).toBe(3);
+    expect(ran.result, ran.out).toMatchObject({ merged: true, reason: 'merged-git-fallback', healWarning: expect.stringMatching(/git settings/),
+      refusedAfterMerge: expect.stringMatching(/git settings/) });
     expect(ran.out).toMatch(/TRIPWIRE .*100/);
+  }, 120_000);
+
+  it('after a refusal behind the emergency merge nothing more runs in the lane, also when its settings are in order again', () => {
+    const dir = emergency({ files: { 'backlog/100-a.md': '---\nstatus: open\n---\n' } });
+    const { file } = program('git-upload-pack');
+    const plant = { when: 'origin main:main', dir, git: [['config', 'remote.origin.uploadpack', file]], back: [['config', '--unset', 'remote.origin.uploadpack']] };
+    const { bin, calls } = standIn({ fake: ['fetch', 'push', 'ls-remote'], plant });
+    const ran = emergencyMerge(dir, bin);
+    expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
+    // The merge itself is the last call to the remote: no heal and no regen after it.
+    expect(calls().at(-1).args, ran.out).toContain('main:main');
+    expect(ran.status, ran.out).toBe(3);
+    expect(ran.result, ran.out).toMatchObject({ merged: true, refusedAfterMerge: expect.stringMatching(/git settings/) });
   }, 120_000);
 
   it('leaves a green request made from a lane to the standalone drain', () => {
