@@ -1016,8 +1016,9 @@ describe('both ways: the same meaning, or as it was with a word on it', () => {
 });
 
 describe('sources that were converted wrongly without a word (card 8780)', () => {
-  it('8780-L20: a {{ }} inside a string of JavaScript stays, with a word on it', () => {
-    const source = "<p>{'{{x}}'}</p>";
+  it.each(["'", '"', '`'].flatMap((quote) =>
+    ['', '\\', '\\\\', '\\\\\\', `\\${quote}`, '\\n', '\\\n', '\\\r\n', '\\\u2028', '\\\u2029'].map((escape) =>
+      `<p>{${quote}${escape}{{x}}${quote}}</p>`)))('8780-L20: a {{ }} inside a string of JavaScript stays, with a word on it: %j', (source) => {
     expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'interpolation-in-code' }] });
   });
 

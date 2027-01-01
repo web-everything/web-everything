@@ -1113,7 +1113,10 @@ class Lift {
           const sign = src[now];
           if (quote) {
             noteText(now);
-            if (sign === '\\') now++;
+            if (sign === '\\') {
+              // An escaped character can still begin a raw `{{` that text() would convert.
+              noteText(++now);
+            }
             else if (sign === quote) quote = '';
           } else if (open.length && src.startsWith('<>', now)) {
             // A fragment is no piece, but its text is no code either.
