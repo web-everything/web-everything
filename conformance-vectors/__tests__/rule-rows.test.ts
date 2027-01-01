@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pages = join(here, '../../src/_includes/block-descriptions');
+const pages = ['block-descriptions', 'plug-descriptions'].map((folder) => join(here, '../../src/_includes', folder));
 const contracts = join(here, '..');
 
 /** Pages whose rules have the same numbers as those of another page, with the contract that has their rows. */
@@ -49,8 +49,8 @@ const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatM
   return rules.length ? [{ rules, contract, cells, answered }] : [];
 });
 
-const rules = readdirSync(pages).filter((name) => name.endsWith('.njk') && statSync(join(pages, name)).isFile())
-  .flatMap((name) => rulesOf(name.slice(0, -4), readFileSync(join(pages, name), 'utf8')));
+const rules = pages.flatMap((folder) => readdirSync(folder).filter((name) => name.endsWith('.njk') && statSync(join(folder, name)).isFile())
+  .flatMap((name) => rulesOf(name.slice(0, -4), readFileSync(join(folder, name), 'utf8'))));
 const rows = readdirSync(contracts).filter((name) => name.endsWith('-harness-contract.md'))
   .flatMap((name) => rowsOf(name.replace('-harness-contract.md', ''), readFileSync(join(contracts, name), 'utf8')));
 

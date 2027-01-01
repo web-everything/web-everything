@@ -39,7 +39,7 @@ abstract class CustomContext<ContextValue> {
 
 <p>
     Give the starting value in <code>initialValue</code> and change it by assigning a new object to
-    <code>this.value</code>: that is what tells subscribers. Do not declare a class field named <code>value</code>,
+    <code>this.value</code>, or with <code>set</code>: that is what tells subscribers. Do not declare a class field named <code>value</code>,
     because it hides the base class's <code>value</code> and no subscriber hears of a change.
 </p>
 
@@ -117,6 +117,56 @@ customContextTypes.define(
 </div>
 
 {{ endContent() }}
+
+<h3 id="rules">Rules</h3>
+<p>
+    These rules are a proposal. They say what a page author and a reader can count on, not how it is built. A
+    <em>provider</em> is a node that a context of a name is attached to. A <em>reader</em> is anything that shows or
+    uses a value from it: text, an attribute, a condition, a list, or a script that subscribed. The web community's
+    Context Protocol covers only how one script asks another for a value; it does not say what a page shows when the
+    value or the provider changes.
+</p>
+<p>
+    A script can subscribe in two ways. <code>theme.subscribe(…)</code>, as above, is called on one context and stays with
+    that context until it is stopped, wherever the page moves. A script can also subscribe for a place in the page, a
+    node: that subscriber is a reader like a text at that node, so it follows the nearest provider (CX-6) and ends when
+    the node leaves the page (CX-9). CX-2, CX-3 and the stopping in CX-9 hold for both.
+</p>
+<ol>
+  <li id="cx-1"><strong>CX-1 Nearest provider.</strong> A reader gets the context of a name from the nearest provider of that name, from itself upward to the document. Out of a shadow root, open or closed, the way goes on at its host. A provider hides one of the same name further out, whole: a member that it lacks is not looked for there. A context of another name hides nothing.</li>
+  <li id="cx-2"><strong>CX-2 A new value tells.</strong> Assigning a new value to a context, by <code>value =</code> or <code>set</code>, MUST reach every reader of it. A change inside the same object is not noticed; the page assigns a new one, and what that one holds is shown.</li>
+  <li id="cx-3"><strong>CX-3 One redraw.</strong> Several assignments with no wait between them MUST give one redraw, with the last values, before the next frame. A script that waits once (<code>await</code>) after the assignment reads the new page. This is about what is drawn: a subscriber in a script is called at once, at each assignment, with that value.</li>
+  <li id="cx-4"><strong>CX-4 Only what changed.</strong> Text, an attribute or a condition whose own value stays the same is not written again, and the text’s node stays. What the reader of the page has there (focus, a selection, typed text) stays.</li>
+  <li id="cx-5"><strong>CX-5 Rows.</strong> In a list a row belongs to its key. Same key: the row’s elements stay, moved if its place is another one, focus and typed text with them, and what its item changed is drawn again. New key: a new row. Key gone: the row goes. With no key, a row belongs to its place.</li>
+  <li id="cx-6"><strong>CX-6 The page moves.</strong> When a reader comes under another provider (it is moved, or a provider is put between, replaced or taken away), it MUST show the value of its nearest provider from then on, and hear nothing more from the one before. With no provider left, text and attribute are empty, a condition is false and a list has no rows.</li>
+  <li id="cx-7"><strong>CX-7 Paths.</strong> <code>@name.member</code> reads a member of the context’s value. There is no second meaning, also for a member called <code>value</code>. Where the first member isn’t in the value, nothing is shown, and the developer SHOULD be told once; what is told MUST NOT hold the data. A member missing further down is not told.</li>
+  <li id="cx-8"><strong>CX-8 A value is text.</strong> What a value writes into the page is text, never markup. An address still passes the address rules: one with a script scheme is refused.</li>
+  <li id="cx-9"><strong>CX-9 Letting go.</strong> A reader that left the page, with its row, with its condition or by the page’s hand, hears nothing more. Subscribing gives a way to stop. No call reaches a subscriber that was stopped, by itself or by another subscriber, from then on, also not for the assignment that is just being told.</li>
+  <li id="cx-10"><strong>CX-10 Asking from a script.</strong> A script that asks for a name from a node gets the same provider as in CX-1. A context that is loaded on demand is loaded once, also when two ask at the same time. When nobody in the chain has it, the asking fails and names the key.</li>
+</ol>
+<p>
+    An example. The context <code>order</code> is attached to the section; the page holds a text, a condition and a
+    list. The way they are written here is one way of many: the rules do not fix the notation.
+</p>
+{% highlight "html" %}
+{% raw %}
+<section>
+  <h2>{{ @order.title }}</h2>
+  <p if="@order.paid">Paid</p>
+  <ul for-each="@order.lines" key="id">
+    <li>{{ item.name }}</li>
+  </ul>
+</section>
+{% endraw %}
+{% endhighlight %}
+{% highlight "javascript" %}
+order.value = { title: 'Order 12', paid: false, lines: [{ id: 'a', name: 'Tea' }] };
+// The reader sees the heading "Order 12" and one line, "Tea". There is no "Paid".
+
+order.value = { title: 'Order 12', paid: true, lines: [{ id: 'b', name: 'Cups' }, { id: 'a', name: 'Tea' }] };
+// "Paid" appears, and the lines are "Cups" and "Tea". The heading is not written again (CX-4),
+// and the row of "Tea" is the same element as before, one place further down (CX-5).
+{% endhighlight %}
 
 <p class="text-sm text-gray-600 mt-4">
     See <a href="/projects/webcontexts/">Web Contexts</a> for implementation details.
