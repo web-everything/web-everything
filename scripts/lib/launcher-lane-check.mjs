@@ -55,6 +55,29 @@ function holdsEntries(path) {
   return !stat.isDirectory() || readdirSync(path).length > 0;
 }
 
+/**
+ * Would something git writes in this git folder land in another place? Git writes through a link at any depth, and
+ * into a file that has a second name. Its programs folder is left out: a launcher runs nothing from it. Objects may
+ * have a second name, as in a local clone: git never writes into one that is there. An `alternates` file is no link.
+ */
+function writesElsewhere(own) {
+  const look = (folder, objects) => {
+    let entries;
+    // Git itself may clear an empty folder while this reads.
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch (error) { if (folder !== own && error.code === 'ENOENT') return false; throw error; }
+    return entries.some((entry) => {
+      const name = entry.name.toLowerCase();
+      if (folder === own && name === 'hooks') return false;
+      if (entry.isSymbolicLink()) return true;
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) return look(path, objects || (folder === own && name === 'objects'));
+      // Refuse every second name outside the immutable object store, including metadata Git may add later.
+      return !objects && (lstatSync(path, { throwIfNoEntry: false })?.nlink ?? 1) > 1;
+    });
+  };
+  return look(own, false);
+}
+
 /** Is there anything at the path other than an empty folder or a plain file? */
 function holdsContent(path) {
   try { return readdirSync(path).length > 0; }
@@ -83,6 +106,9 @@ export function launcherLaneRefusal(laneDir, { env = withHooksDisabled(launcherG
     if (holdsEntries(join(own, 'remotes')) || holdsEntries(join(own, 'branches'))) {
       return 'the lane holds a remote address file; refusing to run git in it';
     }
+    // Git keeps inner repositories here. A lane of ours has none, so anything in it is refused.
+    if (holdsEntries(join(own, 'modules'))) return 'the lane holds an inner repository store; refusing to run git in it';
+    if (writesElsewhere(own)) return 'the lane\'s git folder holds a link; refusing to run git in it';
     // The words of LANE_CONFIG_LIST_ARGS, written out so that a source scan can read each command here.
     const listing = execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'], { ...read, maxBuffer: READ_MAX });
     const settings = laneSettingsRefusal(listing);
