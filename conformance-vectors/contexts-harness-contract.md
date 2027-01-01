@@ -40,17 +40,19 @@ script yielding once to work that is already queued (web: one `await null`); it 
 
 | Step | What the harness does | Then it waits for |
 | --- | --- | --- |
-| `render` | Builds the page and attaches the contexts. This is the first step; every count starts after it. | the next frame |
+| `render` | Builds the page and attaches the contexts. This is the first step. `writes`, `calls` and `loads` are counted from its end, messages to the developer from its start. | the next frame |
 | `assign` | Assigns each value of `values`, in order, to its context as a whole new object, with no wait between them. With `until: wait` it waits for one wait, with `until: nothing` for nothing. | the next frame |
-| `set` | Changes one member of a context's value through the context's own `set` operation. | the next frame |
+| `set` | Changes one member of a context's value through the context's own `set` operation. With `until: nothing` it waits for nothing. | the next frame |
 | `change-inside` | Changes a member inside the object that the context holds, without assigning or `set`. | the next frame |
 | `move` | Moves the box `box`, with all that is in it, to the end of the box `to`. | the next frame |
 | `attach` | Attaches a context to a box; one of the same name on that box is replaced. | the next frame |
 | `detach` | Takes the context away by its own detaching. The harness keeps it and may assign to it later. | the next frame |
 | `take-out` | Removes the box from the page, as a script of the page would. | the next frame |
 | `focus` | Gives the field the focus. | nothing |
+| `select` | Selects all words of the box, as the reader would to copy them. | nothing |
 | `type` | Types the words into the field, as the reader would. | nothing |
-| `subscribe` | A script subscribes, for the box `from`, to the value at `path`. The subscription belongs to that box, not to one context: it follows the box's nearest provider and ends with the box. A build that also has a subscription on one context does not use that one here. Its calls are recorded under `as`, or under `id`; two may record under one name. With `whenTold`, its callback stops the subscriber named there (itself or another) while it is told. | nothing |
+| `subscribe` | A script subscribes, for the box `from`, to the value at `path`. The subscription belongs to that box, not to one context: it follows the box's nearest provider and ends with the box. A subscription on one context is the step `subscribe-one`. Its calls are recorded under `as`, or under `id`; two may record under one name. With `whenTold`, its callback stops the subscriber named there (itself or another) while it is told of an `assign` or a `set`; a call at subscribing stops nobody. | nothing |
+| `subscribe-one` | A script subscribes on the context itself, to its member `member`, wherever that context is attached. Its calls are recorded under `id`. | nothing |
 | `stop` | Stops the subscriber through what subscribing gave. | nothing |
 | `ask` | A script asks for the context `name` from each box of `from`, all before the first answer is there. | every asking to end |
 | `read` | Reads the keys of `of` as they are now, and adds them to `readings`. | nothing |
@@ -70,12 +72,14 @@ A harness that cannot do a step reports the case as incomplete and names the ste
 | `there` | The names of all boxes that are on the page now, in the order of the page; what stands in a shadow root is in the place of its host's inside. |
 | `same` | For each marked box, by its name at the first drawing: the name it has now, if it is still the very same element (with `mark: text`, and the same node or nodes for its words); otherwise `null`. |
 | `focus` | The name of the field that has the focus; `null`: no field has it. |
+| `selected` | The words that are selected on the page; the empty text: none (web: the text of the page's selection). |
 | `typed` | For each field on the page, what stands in it. |
-| `calls` | For each name that a `subscribe` step records under, the values that the callbacks got, in order, each call listed. Only calls made by an `assign` or a `set` step are listed: whether a subscriber is also called when it subscribes, or when the page moves, is left open. |
+| `calls` | For each name that a `subscribe` step records under, the values that the callbacks got, in order, each call listed. Only calls made during an `assign`, a `set` or a `change-inside` step are listed: whether a subscriber is also called when it subscribes, or when the page moves, is left open. |
 | `asked` | For each asking, in order: `by`, the box of the provider, found by comparing what came back with the contexts that the harness made; or `failed`, the name asked for, when the asking failed and its failure names it (`null` when it fails without naming it). Anything else is reported as it is. |
 | `loads` | How often the loader of a `loadedWhenAsked` context was called. |
 | `writes` | Web only. For each marked box, how often its text or its named attribute was written since the first drawing: each change that puts words in or changes them counts, and each setting of the attribute, also to what it was. A change that only takes away is not counted. Seen from outside (web: a mutation observer), not asked of the build. A box that has left the page is still watched. |
-| `told` | `times`: how many messages to the developer name the missing member (web: warnings and errors in the console). `holdsNoData`: none of them holds a string from any value of any context of the case. |
+| `told` | How many messages to the developer name the missing member (web: warnings and errors in the console), from before the first drawing to the end of the case. A build that tells in another way says which, and the harness counts there. |
+| `dataTold` | Whether any message that the developer gets in that time, also one that doesn't name the member, holds a string from any value of any context of the case. |
 
 A case with a key that a harness cannot read is reported as incomplete, with the name of each such key, and never as
 passed. A build that has no way to count writes says `not asked` for `writes`; the case is then incomplete for that key.
@@ -90,8 +94,9 @@ A harness never takes a build's word for what it did without comparing it with w
 - Whether `set` calls a subscriber of another member; no case asks.
 - How the developer is told, and in which words.
 
-CX-7 says **SHOULD** for telling the developer. A build that tells nothing misses
-`cx-7/a-missing-member-is-told-once`; a report shows that as an unmet SHOULD, not as a failed MUST.
+CX-7 says **SHOULD** for telling the developer. A build that tells nothing misses the key `told` of
+`cx-7/a-missing-member-is-told-once`; a report shows that as an unmet SHOULD, not as a failed MUST. The key `dataTold`
+in the same case is a MUST.
 
 ## Faulty samples
 
@@ -110,6 +115,8 @@ which it has no line.
 | takes the farthest provider | `cx-6/taken-away-with-one-further-out` | `readings` |
 | takes the farthest provider | `cx-6/the-one-taken-away-reaches-nobody` | `readings` |
 | takes the farthest provider | `cx-10/a-script-gets-the-nearest` | `asked` |
+| takes the farthest provider | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `seen` `calls` |
+| takes the farthest provider | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `seen` `calls` |
 | starts at the box above the reader | `cx-1/a-provider-on-the-readers-own-box` | `seen` |
 | stops at the nearest context of any name | `cx-1/another-name-does-not-hide` | `seen` |
 | does not leave a shadow root | `cx-1/out-of-an-open-shadow-root` | `seen` |
@@ -150,6 +157,7 @@ which it has no line.
 | draws nothing after set | `cx-2/set-reaches-an-attribute` | `attributes` |
 | draws nothing after set | `cx-2/set-reaches-a-condition` | `there` |
 | draws nothing after set | `cx-2/set-reaches-a-list` | `seen` |
+| draws nothing after set | `cx-8/what-set-gives-is-text-too` | `seen` `attributes` |
 | never draws an attribute again | `cx-2/assign-reaches-an-attribute` | `attributes` |
 | never draws an attribute again | `cx-2/set-reaches-an-attribute` | `attributes` |
 | never draws an attribute again | `cx-2/the-next-assignment-shows-what-was-changed-inside` | `attributes` |
@@ -190,7 +198,13 @@ which it has no line.
 | tells no script at assign | `cx-9/stop-ends-the-calls-of-that-one-only` | `calls` |
 | tells no script at assign | `cx-9/one-that-stops-itself-while-told` | `calls` |
 | tells no script at assign | `cx-9/one-that-stops-another-while-told` | `calls` |
+| tells no script at assign | `cx-6/a-subscriber-of-one-context-stays-with-it` | `calls` |
+| tells no script at assign | `cx-9/a-subscriber-of-one-context-stops` | `calls` |
+| tells no script at assign | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `calls` |
+| tells no script at assign | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `calls` |
+| tells no script at assign | `cx-6/after-one-was-taken-away-the-outer-one-reaches-the-reader` | `calls` |
 | tells no script at set | `cx-2/set-reaches-a-script` | `calls` |
+| tells no script at set | `cx-3/a-script-is-told-at-once-of-a-set` | `readings` `calls` |
 | notices a change inside | `cx-2/a-change-inside-shows-nothing` | `seen` `attributes` `calls` |
 | compares a new value with the object it holds | `cx-2/the-next-assignment-shows-what-was-changed-inside` | `seen` `attributes` |
 | draws at each assignment | `cx-3/three-values-in-one-go` | `writes` |
@@ -204,11 +218,13 @@ which it has no line.
 | writes every text again | `cx-4/a-new-object-with-the-same-members-writes-nothing` | `writes` |
 | writes every text again | `cx-4/only-the-attribute-that-changed-is-written` | `writes` |
 | writes every text again | `cx-5/the-same-key-with-a-new-item` | `writes` |
+| writes every text again | `cx-4/a-selection-stays` | `selected` |
 | writes every attribute again | `cx-4/a-new-object-with-the-same-members-writes-nothing` | `writes` |
 | writes every attribute again | `cx-4/only-the-text-that-changed-is-written` | `writes` |
 | puts a new text node for the same words | `cx-4/a-new-object-with-the-same-members-writes-nothing` | `writes` `same` |
 | puts a new text node for the same words | `cx-4/only-the-attribute-that-changed-is-written` | `writes` |
 | puts a new text node for the same words | `cx-5/the-same-key-with-a-new-item` | `writes` |
+| puts a new text node for the same words | `cx-4/a-selection-stays` | `selected` |
 | makes what a condition holds anew | `cx-4/a-condition-that-stays-true-keeps-what-it-holds` | `same` `focus` `typed` |
 | makes what a condition holds anew | `cx-9/a-condition-that-went-hears-no-more` | `writes` |
 | draws the whole page anew | `cx-3/three-values-in-one-go` | `writes` |
@@ -228,6 +244,13 @@ which it has no line.
 | draws the whole page anew | `cx-9/a-condition-that-went-hears-no-more` | `writes` |
 | draws the whole page anew | `cx-9/a-box-taken-out-hears-no-more` | `writes` |
 | draws the whole page anew | `cx-9/stop-ends-the-calls-of-that-one-only` | `calls` |
+| draws the whole page anew | `cx-3/a-script-is-told-at-once-of-a-set` | `calls` |
+| draws the whole page anew | `cx-4/a-selection-stays` | `selected` |
+| draws the whole page anew | `cx-6/a-subscriber-of-one-context-stays-with-it` | `calls` |
+| draws the whole page anew | `cx-5/the-key-is-the-member-that-the-list-names` | `same` `focus` `typed` |
+| draws the whole page anew | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `calls` |
+| draws the whole page anew | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `calls` |
+| draws the whole page anew | `cx-6/after-one-was-taken-away-the-outer-one-reaches-the-reader` | `calls` |
 | makes every row anew | `cx-5/the-same-key-with-a-new-item` | `same` `writes` `focus` `typed` |
 | makes every row anew | `cx-5/moved-and-new-at-once` | `same` `focus` `typed` |
 | makes every row anew | `cx-5/a-new-key-is-a-new-row` | `same` |
@@ -236,9 +259,11 @@ which it has no line.
 | makes every row anew | `cx-5/with-no-key-a-row-belongs-to-its-place` | `same` `focus` `typed` |
 | makes every row anew | `cx-5/with-no-key-the-last-place-goes` | `same` `typed` |
 | makes every row anew | `cx-9/a-row-that-went-hears-no-more` | `writes` |
+| makes every row anew | `cx-5/the-key-is-the-member-that-the-list-names` | `same` `focus` `typed` |
 | keeps rows by place although there is a key | `cx-5/moved-and-new-at-once` | `same` `focus` `typed` |
 | keeps rows by place although there is a key | `cx-5/a-new-key-is-a-new-row` | `same` `typed` |
 | keeps rows by place although there is a key | `cx-5/a-key-that-is-gone-takes-its-row` | `same` `focus` `typed` |
+| keeps rows by place although there is a key | `cx-5/the-key-is-the-member-that-the-list-names` | `same` `focus` `typed` |
 | takes a member as a key where none is named | `cx-5/with-no-key-a-row-belongs-to-its-place` | `same` `focus` `typed` |
 | takes a member as a key where none is named | `cx-5/with-no-key-the-last-place-goes` | `same` `typed` |
 | leaves a changed item of a kept row as it was | `cx-5/the-same-key-with-a-new-item` | `seen` `writes` |
@@ -246,6 +271,7 @@ which it has no line.
 | leaves a changed item of a kept row as it was | `cx-5/with-no-key-a-row-belongs-to-its-place` | `seen` |
 | leaves a changed item of a kept row as it was | `cx-5/with-no-key-the-last-place-goes` | `seen` |
 | leaves kept rows in their old order | `cx-5/moved-and-new-at-once` | `seen` `same` `focus` `typed` |
+| leaves kept rows in their old order | `cx-5/the-key-is-the-member-that-the-list-names` | `seen` `same` `focus` `typed` |
 | uses a gone row for a new key | `cx-5/a-new-key-is-a-new-row` | `same` `typed` |
 | keeps a row whose key is gone | `cx-5/a-new-key-is-a-new-row` | `seen` `same` `typed` |
 | keeps a row whose key is gone | `cx-5/a-key-that-is-gone-takes-its-row` | `there` `seen` `same` `typed` |
@@ -253,8 +279,10 @@ which it has no line.
 | keeps a row whose key is gone | `cx-9/a-row-that-went-hears-no-more` | `there` `calls` `writes` |
 | loses the focus when a row moves | `cx-5/moved-and-new-at-once` | `focus` |
 | loses the focus when a row moves | `cx-5/a-key-that-is-gone-takes-its-row` | `focus` |
+| loses the focus when a row moves | `cx-5/the-key-is-the-member-that-the-list-names` | `focus` |
 | loses what was typed when a row moves | `cx-5/moved-and-new-at-once` | `typed` |
 | loses what was typed when a row moves | `cx-5/a-key-that-is-gone-takes-its-row` | `typed` |
+| loses what was typed when a row moves | `cx-5/the-key-is-the-member-that-the-list-names` | `typed` |
 | adds no row after the first drawing | `cx-2/assign-reaches-a-list` | `seen` |
 | adds no row after the first drawing | `cx-2/set-reaches-a-list` | `seen` |
 | adds no row after the first drawing | `cx-5/a-new-key-is-a-new-row` | `seen` `same` `typed` |
@@ -262,16 +290,23 @@ which it has no line.
 | keeps the provider after a move | `cx-6/moved-under-another-provider` | `seen` `attributes` |
 | keeps the provider after a move | `cx-6/after-a-move-the-one-before-reaches-nobody` | `seen` `attributes` `calls` |
 | keeps the provider after a move | `cx-6/after-a-move-the-new-one-reaches-the-reader` | `seen` `attributes` `calls` |
+| keeps the provider after a move | `cx-6/a-subscriber-of-one-context-stays-with-it` | `calls` |
 | leaves a script with the first provider it had | `cx-6/after-a-move-the-one-before-reaches-nobody` | `calls` |
 | leaves a script with the first provider it had | `cx-6/after-a-move-the-new-one-reaches-the-reader` | `calls` |
 | leaves a script with the first provider it had | `cx-6/after-one-was-put-between-the-outer-one-reaches-nobody` | `calls` |
 | leaves a script with the first provider it had | `cx-6/the-replaced-one-reaches-nobody` | `calls` |
 | leaves a script with the first provider it had | `cx-6/the-one-taken-away-reaches-nobody` | `calls` |
 | leaves a script with the first provider it had | `cx-6/with-none-left-the-old-one-reaches-nobody` | `calls` |
+| leaves a script with the first provider it had | `cx-6/a-subscriber-of-one-context-stays-with-it` | `calls` |
+| leaves a script with the first provider it had | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `calls` |
+| leaves a script with the first provider it had | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `calls` |
+| leaves a script with the first provider it had | `cx-6/after-one-was-taken-away-the-outer-one-reaches-the-reader` | `calls` |
 | does not notice a provider put between | `cx-6/a-provider-put-between` | `seen` |
 | does not notice a provider put between | `cx-6/after-one-was-put-between-the-outer-one-reaches-nobody` | `seen` `calls` |
+| does not notice a provider put between | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `seen` `calls` |
 | does not notice a replaced provider | `cx-6/a-provider-replaced-on-the-same-box` | `seen` |
 | does not notice a replaced provider | `cx-6/the-replaced-one-reaches-nobody` | `seen` `calls` |
+| does not notice a replaced provider | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `seen` `calls` |
 | does not notice a provider taken away | `cx-6/taken-away-with-one-further-out` | `seen` |
 | does not notice a provider taken away | `cx-6/the-one-taken-away-reaches-nobody` | `seen` `calls` |
 | does not notice a provider taken away | `cx-6/none-left-empties-a-text` | `seen` |
@@ -279,6 +314,7 @@ which it has no line.
 | does not notice a provider taken away | `cx-6/none-left-makes-a-condition-false` | `there` |
 | does not notice a provider taken away | `cx-6/none-left-takes-the-rows` | `there` |
 | does not notice a provider taken away | `cx-6/with-none-left-the-old-one-reaches-nobody` | `seen` `calls` |
+| does not notice a provider taken away | `cx-6/after-one-was-taken-away-the-outer-one-reaches-the-reader` | `seen` `calls` |
 | does not draw when a provider is taken away | `cx-6/taken-away-with-one-further-out` | `seen` |
 | does not draw when a provider is taken away | `cx-6/none-left-empties-a-text` | `seen` |
 | does not draw when a provider is taken away | `cx-6/none-left-empties-an-attribute` | `attributes` |
@@ -296,12 +332,14 @@ which it has no line.
 | shows the path for a missing member | `cx-7/a-missing-member-shows-nothing` | `seen` `attributes` |
 | shows the path for a missing member | `cx-7/a-missing-member-is-told-once` | `seen` |
 | shows the path for a missing member | `cx-7/a-missing-deeper-member-is-not-told` | `seen` |
+| shows the path for a missing member | `cx-7/a-member-further-down` | `seen` |
 | keeps the old words when a member goes | `cx-1/a-member-the-near-one-lacks-is-not-taken-from-the-far-one` | `seen` |
 | keeps the old words when a member goes | `cx-7/a-missing-member-shows-nothing` | `seen` `attributes` |
+| keeps the old words when a member goes | `cx-7/a-member-further-down` | `seen` |
 | tells nothing about a missing member | `cx-7/a-missing-member-is-told-once` | `told` |
 | tells about a missing member at each place | `cx-7/a-missing-member-is-told-once` | `told` |
 | tells about a missing member at each drawing | `cx-7/a-missing-member-is-told-once` | `told` |
-| tells with the data in it | `cx-7/a-missing-member-is-told-once` | `told` |
+| tells with the data in it | `cx-7/a-missing-member-is-told-once` | `dataTold` |
 | tells about a deeper member too | `cx-7/a-missing-deeper-member-is-not-told` | `told` |
 | reads a text as markup | `cx-8/markup-is-text` | `seen` |
 | lets any address pass | `cx-8/a-script-address-is-refused` | `attributes` |
@@ -319,13 +357,18 @@ which it has no line.
 | still writes into what left the page | `cx-9/a-condition-that-went-hears-no-more` | `writes` |
 | still writes into what left the page | `cx-9/a-box-taken-out-hears-no-more` | `writes` |
 | does not stop | `cx-9/stop-ends-the-calls-of-that-one-only` | `calls` |
+| does not stop | `cx-9/a-subscriber-of-one-context-stops` | `calls` |
 | stops every subscriber at one stop | `cx-9/stop-ends-the-calls-of-that-one-only` | `calls` |
+| stops every subscriber at one stop | `cx-9/a-subscriber-of-one-context-stops` | `calls` |
 | finishes the go for one that stopped itself | `cx-9/one-that-stops-itself-while-told` | `calls` |
 | tells one that another has just stopped | `cx-9/one-that-stops-another-while-told` | `calls` |
 | gives a script the farthest provider | `cx-6/after-one-was-put-between-the-outer-one-reaches-nobody` | `calls` |
 | gives a script the farthest provider | `cx-10/a-script-gets-the-nearest` | `asked` |
+| gives a script the farthest provider | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `calls` |
+| gives a script the farthest provider | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `calls` |
 | does not leave a shadow root for a script | `cx-10/asked-from-inside-a-closed-shadow-root` | `asked` |
 | loads once for each that asks | `cx-10/loaded-once-for-two-that-ask` | `loads` |
+| loads once for each that asks | `cx-10/asked-again-once-it-is-loaded` | `loads` |
 | gives nothing to a second that asks while it loads | `cx-10/loaded-once-for-two-that-ask` | `asked` |
 | gives nothing where nobody has it | `cx-10/nobody-has-it` | `asked` |
 | fails without the name | `cx-10/nobody-has-it` | `asked` |
@@ -387,6 +430,7 @@ which it has no line.
 | never looks at a list again | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
 | never looks at a list again | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
 | never looks at a list again | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| never looks at a list again | `cx-5/the-key-is-the-member-that-the-list-names` | `seen` `same` `focus` `typed` |
 | leaves a changed item of a kept row as it was | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` |
 | leaves a changed item of a kept row as it was | `cx-8/markup-stays-text-in-a-positional-row` | `readings` |
 | leaves a changed item of a kept row as it was | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
@@ -396,6 +440,7 @@ which it has no line.
 | reads a text as markup | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
 | reads a text as markup | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
 | reads a text as markup | `cx-8/markup-stays-text-in-a-condition` | `readings` `seen` |
+| reads a text as markup | `cx-8/what-set-gives-is-text-too` | `seen` |
 | lets any address pass | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
 | lets any address pass | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
 | knows a script address only as written in small letters | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
@@ -419,6 +464,7 @@ which it has no line.
 | removes only the first address control character | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
 | removes only one of each address control character | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
 | removes only one of each address control character | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
+| removes only one of each address control character | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` `attributes` |
 | checks no address on first conditional drawing | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
 | checks no address on conditional update | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
 | refuses every address | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
@@ -426,14 +472,95 @@ which it has no line.
 | keeps the old address when it refuses one | `cx-8/a-script-address-with-repeated-characters-is-refused` | `attributes` |
 | keeps the old address when it refuses one | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
 | draws nothing after assign | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` |
+| draws nothing after assign | `cx-4/a-selection-stays` | `attributes` |
+| draws nothing after assign | `cx-5/the-key-is-the-member-that-the-list-names` | `seen` `same` `focus` `typed` |
+| draws nothing after assign | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `seen` |
+| draws nothing after assign | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `seen` |
+| draws nothing after assign | `cx-6/after-one-was-taken-away-the-outer-one-reaches-the-reader` | `seen` |
+| draws nothing after assign | `cx-7/a-member-further-down` | `readings` `seen` |
+| draws nothing after assign | `cx-8/an-address-with-the-scheme-data-is-refused` | `readings` |
+| draws nothing after assign | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `readings` |
+| draws nothing after assign | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` |
 | never draws an attribute again | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` |
+| never draws an attribute again | `cx-4/a-selection-stays` | `attributes` |
+| never draws an attribute again | `cx-8/an-address-with-the-scheme-data-is-refused` | `readings` |
+| never draws an attribute again | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `readings` |
+| never draws an attribute again | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` |
+| never draws an attribute again | `cx-8/what-set-gives-is-text-too` | `attributes` |
 | lets any address pass | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` `attributes` |
+| lets any address pass | `cx-8/an-address-with-the-scheme-data-is-refused` | `readings` `attributes` |
+| lets any address pass | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `readings` `attributes` |
+| lets any address pass | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` `attributes` |
+| lets any address pass | `cx-8/what-set-gives-is-text-too` | `attributes` |
 | knows a script address only as written in small letters | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` `attributes` |
+| knows a script address only as written in small letters | `cx-8/an-address-with-the-scheme-data-is-refused` | `attributes` |
+| knows a script address only as written in small letters | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `attributes` |
+| knows a script address only as written in small letters | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` `attributes` |
 | only trims a script address | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` `attributes` |
+| only trims a script address | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `attributes` |
+| only trims a script address | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` `attributes` |
 | checks addresses only after the first drawing | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` |
+| checks addresses only after the first drawing | `cx-8/an-address-with-the-scheme-data-is-refused` | `readings` |
+| checks addresses only after the first drawing | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `readings` |
+| checks addresses only after the first drawing | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` |
 | refuses every address | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` |
+| refuses every address | `cx-8/an-address-with-the-scheme-data-is-refused` | `readings` |
+| refuses every address | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `readings` |
+| refuses every address | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` |
+| refuses every address | `cx-8/what-set-gives-is-text-too` | `readings` |
 | keeps the old address when it refuses one | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `attributes` |
+| keeps the old address when it refuses one | `cx-8/an-address-with-the-scheme-data-is-refused` | `attributes` |
+| keeps the old address when it refuses one | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `attributes` |
+| keeps the old address when it refuses one | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `attributes` |
+| keeps the old address when it refuses one | `cx-8/what-set-gives-is-text-too` | `attributes` |
 | removes only the first address control character | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` `attributes` |
+| removes only the first address control character | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` `attributes` |
+| tells a script of a set only after a wait | `cx-3/a-script-is-told-at-once-of-a-set` | `readings` `calls` |
+| tells a subscriber of one context of every context of that name | `cx-6/a-subscriber-of-one-context-stays-with-it` | `calls` |
+| ends a subscriber of one context when the page moves | `cx-6/a-subscriber-of-one-context-stays-with-it` | `calls` |
+| tells the data in a second message | `cx-7/a-missing-member-is-told-once` | `dataTold` |
+| tells the data in a second message | `cx-7/a-missing-deeper-member-is-not-told` | `dataTold` |
+| loads again for one that asks later | `cx-10/asked-again-once-it-is-loaded` | `loads` |
+| takes the member id as the key whatever the list names | `cx-5/the-key-is-the-member-that-the-list-names` | `same` `focus` `typed` |
+| hears nothing from a provider that was not read at first | `cx-4/a-condition-that-stays-true-keeps-what-it-holds` | `calls` |
+| hears nothing from a provider that was not read at first | `cx-5/the-same-key-with-a-new-item` | `seen` `writes` |
+| hears nothing from a provider that was not read at first | `cx-5/moved-and-new-at-once` | `seen` `same` `focus` `typed` |
+| hears nothing from a provider that was not read at first | `cx-5/a-new-key-is-a-new-row` | `seen` `same` `typed` |
+| hears nothing from a provider that was not read at first | `cx-5/an-added-key-adds-a-row` | `seen` `typed` |
+| hears nothing from a provider that was not read at first | `cx-5/a-key-that-is-gone-takes-its-row` | `there` `seen` `same` `focus` `typed` |
+| hears nothing from a provider that was not read at first | `cx-5/the-key-is-the-member-that-the-list-names` | `seen` `same` `focus` `typed` |
+| hears nothing from a provider that was not read at first | `cx-5/with-no-key-a-row-belongs-to-its-place` | `seen` |
+| hears nothing from a provider that was not read at first | `cx-5/with-no-key-the-last-place-goes` | `there` `seen` `same` `typed` |
+| hears nothing from a provider that was not read at first | `cx-6/after-a-move-the-new-one-reaches-the-reader` | `seen` `attributes` `calls` |
+| hears nothing from a provider that was not read at first | `cx-6/after-one-was-put-between-it-reaches-the-reader` | `seen` `calls` |
+| hears nothing from a provider that was not read at first | `cx-6/after-a-replacement-the-new-one-reaches-the-reader` | `seen` `calls` |
+| hears nothing from a provider that was not read at first | `cx-6/after-one-was-taken-away-the-outer-one-reaches-the-reader` | `seen` `calls` |
+| hears nothing from a provider that was not read at first | `cx-6/a-subscriber-of-one-context-stays-with-it` | `calls` |
+| hears nothing from a provider that was not read at first | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
+| hears nothing from a provider that was not read at first | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-in-a-row-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-is-refused` | `attributes` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-written-another-way-is-refused` | `attributes` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-with-tab-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-with-newline-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-with-carriage-return-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-with-leading-control-character-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-with-mixed-control-characters-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/an-address-with-the-scheme-data-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` |
+| hears nothing from a provider that was not read at first | `cx-8/a-good-address-passes` | `attributes` |
+| hears nothing from a provider that was not read at first | `cx-9/a-row-that-went-hears-no-more` | `calls` |
+| hears nothing from a provider that was not read at first | `cx-9/a-condition-that-went-hears-no-more` | `calls` |
+| reads no member further down | `cx-7/a-member-further-down` | `readings` |
+| reads a member further down only once | `cx-7/a-member-further-down` | `readings` |
+| lets a data address pass | `cx-8/an-address-with-the-scheme-data-is-refused` | `readings` `attributes` |
+| lets a vbscript address pass | `cx-8/an-address-with-the-scheme-vbscript-is-refused` | `readings` `attributes` |
+| refuses only the addresses that run a script | `cx-8/an-address-with-the-scheme-unlisted-is-refused` | `readings` `attributes` |
+| reads a text from set as markup | `cx-8/what-set-gives-is-text-too` | `seen` |
+| checks no address from set | `cx-8/what-set-gives-is-text-too` | `attributes` |
 
 ## Running them
 
@@ -455,11 +582,11 @@ in the logic model; it does not execute markup or addresses.
 |---|---|---|
 | CX-1 | `cx-1/the-nearer-of-two` `cx-1/a-provider-on-the-readers-own-box` `cx-1/another-name-does-not-hide` `cx-1/out-of-an-open-shadow-root` `cx-1/out-of-a-closed-shadow-root` `cx-1/a-member-the-near-one-lacks-is-not-taken-from-the-far-one` | |
 | CX-2 | `cx-2/assign-reaches-a-text` `cx-2/assign-reaches-an-attribute` `cx-2/assign-reaches-a-condition` `cx-2/assign-reaches-a-list` `cx-2/assign-reaches-a-script` `cx-2/set-reaches-a-text` `cx-2/set-reaches-an-attribute` `cx-2/set-reaches-a-condition` `cx-2/set-reaches-a-list` `cx-2/set-reaches-a-script` `cx-2/a-change-inside-shows-nothing` `cx-2/the-next-assignment-shows-what-was-changed-inside` | |
-| CX-3 | `cx-3/three-values-in-one-go` `cx-3/two-contexts-in-one-go` `cx-3/a-script-is-told-at-once` | |
-| CX-4 | `cx-4/a-new-object-with-the-same-members-writes-nothing` `cx-4/only-the-text-that-changed-is-written` `cx-4/only-the-attribute-that-changed-is-written` `cx-4/a-condition-that-stays-true-keeps-what-it-holds` | a selection: no step makes one |
-| CX-5 | `cx-5/the-same-key-with-a-new-item` `cx-5/moved-and-new-at-once` `cx-5/a-new-key-is-a-new-row` `cx-5/an-added-key-adds-a-row` `cx-5/a-key-that-is-gone-takes-its-row` `cx-5/with-no-key-a-row-belongs-to-its-place` `cx-5/with-no-key-the-last-place-goes` | two items with one key: the rules say nothing of it |
-| CX-6 | `cx-6/moved-under-another-provider` `cx-6/after-a-move-the-one-before-reaches-nobody` `cx-6/after-a-move-the-new-one-reaches-the-reader` `cx-6/a-provider-put-between` `cx-6/after-one-was-put-between-the-outer-one-reaches-nobody` `cx-6/a-provider-replaced-on-the-same-box` `cx-6/the-replaced-one-reaches-nobody` `cx-6/taken-away-with-one-further-out` `cx-6/the-one-taken-away-reaches-nobody` `cx-6/none-left-empties-a-text` `cx-6/none-left-empties-an-attribute` `cx-6/none-left-makes-a-condition-false` `cx-6/none-left-takes-the-rows` `cx-6/with-none-left-the-old-one-reaches-nobody` | |
-| CX-7 | `cx-7/a-member-called-value` `cx-7/a-missing-member-shows-nothing` `cx-7/a-missing-member-is-told-once` `cx-7/a-missing-deeper-member-is-not-told` | |
-| CX-8 | `cx-8/markup-is-text` `cx-8/markup-is-text-on-first-drawing` `cx-8/markup-stays-text-in-a-keyed-row` `cx-8/markup-stays-text-in-a-positional-row` `cx-8/markup-stays-text-in-a-condition` `cx-8/a-script-address-is-refused-on-first-drawing` `cx-8/a-script-address-in-a-row-is-refused` `cx-8/a-script-address-is-refused` `cx-8/a-script-address-written-another-way-is-refused` `cx-8/a-script-address-with-tab-is-refused` `cx-8/a-script-address-with-newline-is-refused` `cx-8/a-script-address-with-carriage-return-is-refused` `cx-8/a-script-address-with-leading-control-character-is-refused` `cx-8/a-script-address-with-mixed-control-characters-is-refused` `cx-8/a-script-address-with-repeated-characters-is-refused` `cx-8/a-script-address-in-a-condition-is-refused` `cx-8/a-good-address-passes` | the other address rules, which stand with the addresses |
-| CX-9 | `cx-9/a-row-that-went-hears-no-more` `cx-9/a-condition-that-went-hears-no-more` `cx-9/a-box-taken-out-hears-no-more` `cx-9/stop-ends-the-calls-of-that-one-only` `cx-9/one-that-stops-itself-while-told` `cx-9/one-that-stops-another-while-told` | |
-| CX-10 | `cx-10/a-script-gets-the-nearest` `cx-10/asked-from-inside-a-closed-shadow-root` `cx-10/loaded-once-for-two-that-ask` `cx-10/nobody-has-it` | |
+| CX-3 | `cx-3/three-values-in-one-go` `cx-3/two-contexts-in-one-go` `cx-3/a-script-is-told-at-once` `cx-3/a-script-is-told-at-once-of-a-set` | |
+| CX-4 | `cx-4/a-new-object-with-the-same-members-writes-nothing` `cx-4/only-the-text-that-changed-is-written` `cx-4/only-the-attribute-that-changed-is-written` `cx-4/a-condition-that-stays-true-keeps-what-it-holds` `cx-4/a-selection-stays` | a part of a text selected, or a selection over several texts |
+| CX-5 | `cx-5/the-same-key-with-a-new-item` `cx-5/moved-and-new-at-once` `cx-5/a-new-key-is-a-new-row` `cx-5/an-added-key-adds-a-row` `cx-5/a-key-that-is-gone-takes-its-row` `cx-5/the-key-is-the-member-that-the-list-names` `cx-5/with-no-key-a-row-belongs-to-its-place` `cx-5/with-no-key-the-last-place-goes` | two items with one key: the rules say nothing of it |
+| CX-6 | `cx-6/moved-under-another-provider` `cx-6/after-a-move-the-one-before-reaches-nobody` `cx-6/after-a-move-the-new-one-reaches-the-reader` `cx-6/a-provider-put-between` `cx-6/after-one-was-put-between-it-reaches-the-reader` `cx-6/after-one-was-put-between-the-outer-one-reaches-nobody` `cx-6/a-provider-replaced-on-the-same-box` `cx-6/after-a-replacement-the-new-one-reaches-the-reader` `cx-6/the-replaced-one-reaches-nobody` `cx-6/taken-away-with-one-further-out` `cx-6/after-one-was-taken-away-the-outer-one-reaches-the-reader` `cx-6/the-one-taken-away-reaches-nobody` `cx-6/none-left-empties-a-text` `cx-6/none-left-empties-an-attribute` `cx-6/none-left-makes-a-condition-false` `cx-6/none-left-takes-the-rows` `cx-6/with-none-left-the-old-one-reaches-nobody` `cx-6/a-subscriber-of-one-context-stays-with-it` | whether a subscriber of one context is still called once that context is taken away |
+| CX-7 | `cx-7/a-member-called-value` `cx-7/a-member-further-down` `cx-7/a-missing-member-shows-nothing` `cx-7/a-missing-member-is-told-once` `cx-7/a-missing-deeper-member-is-not-told` | |
+| CX-8 | `cx-8/markup-is-text` `cx-8/markup-is-text-on-first-drawing` `cx-8/markup-stays-text-in-a-keyed-row` `cx-8/markup-stays-text-in-a-positional-row` `cx-8/markup-stays-text-in-a-condition` `cx-8/a-script-address-is-refused-on-first-drawing` `cx-8/a-script-address-in-a-row-is-refused` `cx-8/a-script-address-is-refused` `cx-8/a-script-address-written-another-way-is-refused` `cx-8/a-script-address-with-tab-is-refused` `cx-8/a-script-address-with-newline-is-refused` `cx-8/a-script-address-with-carriage-return-is-refused` `cx-8/a-script-address-with-leading-control-character-is-refused` `cx-8/a-script-address-with-mixed-control-characters-is-refused` `cx-8/a-script-address-with-repeated-characters-is-refused` `cx-8/a-script-address-in-a-condition-is-refused` `cx-8/an-address-with-the-scheme-data-is-refused` `cx-8/an-address-with-the-scheme-vbscript-is-refused` `cx-8/an-address-with-the-scheme-unlisted-is-refused` `cx-8/what-set-gives-is-text-too` `cx-8/a-good-address-passes` | the other address rules, which stand with the addresses |
+| CX-9 | `cx-9/a-row-that-went-hears-no-more` `cx-9/a-condition-that-went-hears-no-more` `cx-9/a-box-taken-out-hears-no-more` `cx-9/stop-ends-the-calls-of-that-one-only` `cx-9/a-subscriber-of-one-context-stops` `cx-9/one-that-stops-itself-while-told` `cx-9/one-that-stops-another-while-told` | |
+| CX-10 | `cx-10/a-script-gets-the-nearest` `cx-10/asked-from-inside-a-closed-shadow-root` `cx-10/loaded-once-for-two-that-ask` `cx-10/asked-again-once-it-is-loaded` `cx-10/nobody-has-it` | |

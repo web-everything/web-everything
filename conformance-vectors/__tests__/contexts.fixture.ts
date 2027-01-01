@@ -16,6 +16,7 @@ export const samples = [
   // CX-3: one redraw
   'draws at each assignment', 'draws the first value of a go only', 'draws at the next frame and not within one wait',
   'tells a script the last value of a go only', 'tells a script only after a wait',
+  'tells a script of a set only after a wait',
   // CX-4: only what changed
   'writes every text again', 'writes every attribute again', 'puts a new text node for the same words',
   'makes what a condition holds anew', 'draws the whole page anew',
@@ -24,16 +25,24 @@ export const samples = [
   'leaves a changed item of a kept row as it was', 'leaves kept rows in their old order', 'uses a gone row for a new key',
   'keeps a row whose key is gone', 'loses the focus when a row moves', 'loses what was typed when a row moves',
   'adds no row after the first drawing',
+  'takes the member id as the key whatever the list names',
   // CX-6: the page moves
+  'hears nothing from a provider that was not read at first',
   'keeps the provider after a move', 'leaves a script with the first provider it had', 'does not notice a provider put between',
   'does not notice a replaced provider', 'does not notice a provider taken away', 'does not draw when a provider is taken away',
-  'takes back a provider that was taken away when it gets a value', 'keeps the last text with none left',
+  'takes back a provider that was taken away when it gets a value',
+  'tells a subscriber of one context of every context of that name', 'ends a subscriber of one context when the page moves',
+  'keeps the last text with none left',
   'keeps the last attribute with none left', 'keeps what a condition held with none left', 'keeps the rows with none left',
   // CX-7: paths
   'reads the member value as the whole value', 'shows the path for a missing member', 'keeps the old words when a member goes',
   'tells nothing about a missing member', 'tells about a missing member at each place',
   'tells about a missing member at each drawing', 'tells with the data in it', 'tells about a deeper member too',
+  'tells the data in a second message',
+  'reads no member further down', 'reads a member further down only once',
   // CX-8: a value is text
+  'lets a data address pass', 'lets a vbscript address pass', 'refuses only the addresses that run a script',
+  'reads a text from set as markup', 'checks no address from set',
   'reads a text as markup', 'lets any address pass', 'knows a script address only as written in small letters',
   'reads the first text as markup', 'only trims a script address', 'checks addresses only after the first drawing',
   'checks no address in a row',
@@ -50,7 +59,7 @@ export const samples = [
   'tells one that another has just stopped',
   // CX-10: asking
   'gives a script the farthest provider', 'does not leave a shadow root for a script', 'loads once for each that asks',
-  'gives nothing to a second that asks while it loads', 'gives nothing where nobody has it', 'fails without the name',
+  'loads again for one that asks later', 'gives nothing to a second that asks while it loads', 'gives nothing where nobody has it', 'fails without the name',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -66,7 +75,7 @@ type Drawn = {
   text: string; node: number; attr: string | null; writes: number; typed: string; gone: boolean; drawn: boolean;
   pinned?: Map<string, Context>; way?: 'row' | 'condition' | 'box';
 };
-type Sub = { id: string; as: string; from: Drawn; path: string; stopped: boolean; first?: Context; stops?: string };
+type Sub = { id: string; as: string; from?: Drawn; to?: Context; path: string; stopped: boolean; first?: Context; stops?: string };
 type Step = {
   do: string; page?: Box; contexts?: Omit<Context, 'attached'>[]; values?: { context: string; value: Value }[]; until?: 'wait' | 'nothing'; of?: string[];
   context?: string; member?: string; value?: unknown; box?: string; to?: string; id?: string; name?: string; at?: string;
@@ -82,12 +91,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const subs: Sub[] = [];
   const calls: Record<string, unknown[]> = {};
   const asked: Record<string, unknown>[] = [];
-  const told: string[] = [];
+  const told: { namesIt: boolean; message: string }[] = [];
   const toldOf = new Set<string>();
   const left: Drawn[] = [];
   const marks: { name: string; at: Drawn; node: number; text: boolean }[] = [];
   let loads = 0;
   let focused: Drawn | undefined;
+  let selection: { at: Drawn; node: number; writes: number } | undefined;
   let count = 0;
   let root: Drawn | undefined;
   const readings: Record<string, unknown>[] = [];
@@ -143,6 +153,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const farthest = is('takes the farthest provider') || (forScript && is('gives a script the farthest provider'));
     return farthest ? found.at(-1) : found[0];
   };
+  let drawingSet = false;
   type Read = { ctx?: Context; value?: unknown; missing?: string; deeper?: boolean; none?: boolean };
   const read = (reader: Drawn, path: string, forScript = false): Read => {
     const [head = '', ...members] = path.split('.');
@@ -156,18 +167,21 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         const further = contexts.filter((c) => c.attached && c.name === head && c !== ctx && member in c.value).at(-1);
         if (further) return { ctx: further, value: further.value[member] };
       }
-      if (!has) return { ...(ctx ? { ctx } : {}), missing: member, deeper: i > 0 };
+      if (!has || (i > 0 && (is('reads no member further down') || (reader.drawn && is('reads a member further down only once'))))) {
+        return { ...(ctx ? { ctx } : {}), missing: member, deeper: i > 0 };
+      }
       value = (value as Value)[member];
     }
     return { ...(ctx ? { ctx } : {}), value };
   };
   const tell = (reader: Drawn, got: Read) => {
+    if (got.missing !== undefined && is('tells the data in a second message')) told.push({ namesIt: false, message: `it holds ${JSON.stringify(got.ctx?.value)}` });
     if (got.missing === undefined || (got.deeper && !is('tells about a deeper member too'))) return;
     if (is('tells nothing about a missing member')) return;
     const key = `${got.ctx?.id}.${got.missing}${is('tells about a missing member at each place') ? `#${reader.node}` : ''}`;
     if (toldOf.has(key) && !is('tells about a missing member at each drawing')) return;
     toldOf.add(key);
-    told.push(`no member ${got.missing}${is('tells with the data in it') ? ` in ${JSON.stringify(got.ctx?.value)}` : ''}`);
+    told.push({ namesIt: true, message: `no member ${got.missing}${is('tells with the data in it') ? ` in ${JSON.stringify(got.ctx?.value)}` : ''}` });
   };
   const shown = (got: Read, path: string): string | null => {
     if (got.missing !== undefined) return is('shows the path for a missing member') ? path : null;
@@ -201,10 +215,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (got.none && is('keeps the last text with none left')) return;
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     const words = shown(got, path) ?? '';
-    const markup = is('reads a text as markup') || (!at.drawn && is('reads the first text as markup'))
+    const markup = is('reads a text as markup') || (drawingSet && is('reads a text from set as markup')) || (!at.drawn && is('reads the first text as markup'))
       || (inBranch(at, 'row') && (at.drawn ? is('reads an updated row text as markup') : is('reads the first row text as markup')))
       || (inBranch(at, 'condition') && (at.drawn ? is('reads an updated conditional text as markup') : is('reads the first conditional text as markup')));
     setText(at, markup ? plain(words) : words);
+  };
+  const refused = (address: string) => {
+    const scheme = /^[^/?#:]*(?=:)/.exec(address)?.[0];
+    if (scheme === undefined || ['http', 'https', 'mailto', 'tel'].includes(scheme.toLowerCase())) return false;
+    if (is('lets a data address pass')) return scheme.toLowerCase() !== 'data';
+    if (is('lets a vbscript address pass')) return scheme.toLowerCase() !== 'vbscript';
+    // The fault of looking for one word only, as it is written.
+    if (is('knows a script address only as written in small letters')) return ['javascript', 'data', 'vbscript'].includes(scheme);
+    // A build that refuses by a list of words can miss a disguised one; one that allows by a list can't.
+    const byWords = is('refuses only the addresses that run a script') || is('only trims a script address')
+      || is('removes only the first address control character') || is('removes only one of each address control character');
+    return byWords ? ['javascript', 'data', 'vbscript'].includes(scheme.toLowerCase()) : true;
   };
   const drawAttribute = (at: Drawn) => {
     const { name, path } = at.spec.attribute!;
@@ -214,7 +240,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (got.none && is('keeps the last attribute with none left')) return;
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     let value = shown(got, path);
-    const unchecked = is('lets any address pass') || (!at.drawn && is('checks addresses only after the first drawing'))
+    const unchecked = is('lets any address pass') || (drawingSet && is('checks no address from set')) || (!at.drawn && is('checks addresses only after the first drawing'))
       || (path.startsWith('item.') && is('checks no address in a row'))
       || (inBranch(at, 'condition') && (at.drawn
         ? is('checks no address on conditional update') : is('checks no address on first conditional drawing')));
@@ -230,7 +256,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         }).toLowerCase()
         : value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
       if (is('refuses every address')) value = null;
-      else if (/^(?:javascript|data|vbscript):/.test(seen)) {
+      else if (refused(seen)) {
         if (is('keeps the old address when it refuses one')) return;
         value = null;
       }
@@ -261,6 +287,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (got.none && is('keeps the rows with none left')) return;
     const items = (Array.isArray(got.value) ? got.value : []) as Value[];
     const key = is('keeps rows by place although there is a key') ? undefined
+      : list.key && is('takes the member id as the key whatever the list names') ? 'id'
       : list.key ?? (is('takes a member as a key where none is named') ? 'id' : undefined);
     const old = [...at.rows];
     const used = new Set<Row>();
@@ -324,20 +351,24 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   // Scripts.
   let unwaited = false;
-  const heard = (ctx: Context) => {
+  const readAtFirst = new Set<Context>();
+  const unheard = (ctx: Context) => is('hears nothing from a provider that was not read at first') && !readAtFirst.has(ctx);
+  const heard = (ctx: Context, bySet = false) => {
+    if (unheard(ctx)) return () => {};
     const stoppedLater: string[] = [];
-    if (unwaited && is('tells a script only after a wait')) return () => {};
+    if (unwaited && is(bySet ? 'tells a script of a set only after a wait' : 'tells a script only after a wait')) return () => {};
     for (const sub of subs.filter((one) => !one.stopped)) {
       if (sub.stopped) continue;
-      if (sub.from.gone) {
+      if (sub.from?.gone) {
         const still = sub.from.way === 'row' ? is('still tells the script of a row that went')
           : sub.from.way === 'condition' ? is('still tells the script of a condition that went')
             : is('still tells the script of a box that was taken out');
         if (!still) continue;
       }
       const name = sub.path.split('.')[0]!;
-      const from = is('leaves a script with the first provider it had') ? sub.first : provider(sub.from, name, true);
-      if (from !== ctx) continue;
+      const from = sub.to ?? (is('leaves a script with the first provider it had') ? sub.first : provider(sub.from!, name, true));
+      const anyOfThatName = sub.to?.name === ctx.name && is('tells a subscriber of one context of every context of that name');
+      if (from !== ctx && !anyOfThatName) continue;
       const member = sub.path.split('.')[1]!;
       (calls[sub.as] ??= []).push(copy(ctx.value[member] ?? null));
       if (!sub.stops) continue;
@@ -368,12 +399,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     there: drawn.map((one) => one.name),
     same: Object.fromEntries(marks.map((m) => [m.name, m.at.gone || (m.text && m.at.node !== m.node) ? null : m.at.name])),
     focus: focused?.name ?? null,
+    // New words, or the same ones written again, take the selection away.
+    selected: selection && !selection.at.gone && selection.at.node === selection.node && selection.at.writes === selection.writes
+      ? selection.at.text : '',
     typed: named(drawn.filter((one) => one.spec.field), (one) => one.typed),
     calls,
     asked,
     loads,
     writes: Object.fromEntries(marks.map((m) => [m.name, m.at.writes])),
-    told: { times: told.length, holdsNoData: told.every((message) => [...given].every((word) => !message.includes(word))) },
+    told: told.filter((one) => one.namesIt).length,
+    dataTold: told.some(({ message }) => [...given].some((word) => message.includes(word))),
     };
   };
 
@@ -384,6 +419,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       root = make(step.page!);
       draw(root);
       for (const one of all(root)) {
+        const ctx = one.spec.text ? read(one, one.spec.text).ctx : undefined;
+        if (ctx) readAtFirst.add(ctx);
         one.writes = 0;
         if (one.spec.mark) marks.push({ name: one.name, at: one, node: one.node, text: one.spec.mark === 'text' });
       }
@@ -412,12 +449,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       later.forEach((run) => run());
       const skipped = is('draws nothing after assign') || is('draws at each assignment') || is('draws the first value of a go only')
         || (step.until === 'wait' && is('draws at the next frame and not within one wait'));
-      if (changed.length && !skipped) redraw();
+      if (changed.length && !skipped && !changed.every(unheard)) redraw();
     } else if (step.do === 'set') {
       const ctx = byId(step.context!);
       ctx.value = { ...ctx.value, [step.member!]: copy(step.value) };
-      if (!is('tells no script at set')) heard(ctx)();
+      unwaited = step.until === 'nothing';
+      if (!is('tells no script at set')) heard(ctx, true)();
+      drawingSet = true;
       if (!is('draws nothing after set')) redraw();
+      drawingSet = false;
     } else if (step.do === 'change-inside') {
       const ctx = byId(step.context!);
       ctx.value[step.member!] = copy(step.value);
@@ -432,6 +472,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       moved.parent!.boxes = moved.parent!.boxes.filter((one) => one !== moved);
       moved.parent = to;
       to.boxes.push(moved);
+      if (is('ends a subscriber of one context when the page moves')) subs.filter((one) => one.to).forEach((one) => { one.stopped = true; });
       redraw();
     } else if (step.do === 'attach') {
       const same = contexts.filter((c) => c.attached && c.at === step.at && c.name === step.name);
@@ -450,6 +491,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       redraw();
     } else if (step.do === 'focus') {
       focused = find(step.box!);
+    } else if (step.do === 'select') {
+      const at = find(step.box!);
+      selection = { at, node: at.node, writes: at.writes };
     } else if (step.do === 'type') {
       find(step.box!).typed += step.words!;
     } else if (step.do === 'subscribe') {
@@ -461,6 +505,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         id: step.id!, as, from, path: step.path!, stopped: false,
         ...(first ? { first } : {}), ...(step.whenTold ? { stops: step.whenTold.stop } : {}),
       });
+    } else if (step.do === 'subscribe-one') {
+      calls[step.id!] ??= [];
+      const to = byId(step.context!);
+      subs.push({ id: step.id!, as: step.id!, to, path: `${to.name}.${step.member}`, stopped: false });
     } else if (step.do === 'stop') {
       if (is('does not stop')) continue;
       subs.filter((one) => one.id === step.id || is('stops every subscriber at one stop')).forEach((one) => { one.stopped = true; });
@@ -473,7 +521,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
             : { failed: is('fails without the name') ? null : step.name });
           continue;
         }
-        if (ctx.loadedWhenAsked && (!ctx.loaded || is('loads once for each that asks'))) {
+        if (ctx.loadedWhenAsked && (!ctx.loaded || is('loads once for each that asks') || (!loading && is('loads again for one that asks later')))) {
           if (loading && is('gives nothing to a second that asks while it loads')) {
             asked.push({ nothing: true });
             continue;
