@@ -28,7 +28,7 @@
     },
     {
       "name": "nav-place",
-      "type": "string",
+      "type": "'side' | 'header'",
       "default": "side",
       "description": "Where the navigation stands when wide: `side` or `header`. Another word counts as `side`, and the developer is warned (AS-3)."
     },
