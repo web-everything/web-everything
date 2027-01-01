@@ -217,6 +217,19 @@ export const samples = [
   'puts the words in the other order from right to left', 'says the span before the partial count',
   'says the age before the span', 'puts the note before what it adds',
   'adds its words to a row without an end', 'tells of every forecast', 'gives a forecast no link',
+  // Rows in two lists and in groups (RL-17).
+  'counts the current rows of the whole page', 'keeps one current row on a page',
+  'takes current from the rows of other lists when it is given', 'reads no current on a row in a group',
+  'counts no current row that is in a group',
+  // Something set on a group later (RV-16).
+  'loses the focus when a group draws again', 'gives the focus to the group when it draws again',
+  'draws the rows of a group anew', 'announces that a group was drawn again',
+  // A field of the page over a redraw (RL-14, RV-18).
+  "builds the page's field anew over a redraw", 'empties a field of the page at a redraw',
+  'loses the focus of a field when the row draws again', 'empties a field that is given again for its place',
+  'empties a field that moves to another place', 'loses the focus of a field that moves',
+  'leaves a moved element where it was', 'lets nothing be typed in a field of the page',
+  'lets no field of the page keep the focus', 'lets no row of a group keep the focus',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -251,7 +264,32 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   let takenOut = false;
   /** The elements that the page has put a link into after the row was drawn. */
   const addedLinks = new Set<string>();
+  /** What the reader typed in each field of the page, and the element that has the keyboard focus. */
+  const typed = new Map(first.elements.filter((one) => one.kind === 'field').map((one) => [one.id, '']));
+  let inFocus: string | null = null;
+  /** The fields that a faulty part has built anew. */
+  const rebuilt = new Set<string>();
   for (const step of later) {
+    if (step.do === 'type') {
+      if (!is('lets nothing be typed in a field of the page')) typed.set(step.element!, step.words!);
+      if (!is('lets no field of the page keep the focus')) inFocus = step.element!;
+    }
+    if (step.do === 'set' && typed.size && !is('keeps its first drawing when something is set later')) {
+      for (const { element, slot } of (step as { give?: { element: string; slot: Element['slot'] }[] }).give ?? []) {
+        const moves = given.some((one) => one.id === element && one.slot !== slot);
+        if (moves && is('leaves a moved element where it was')) continue;
+        given = given.map((one) => (one.id === element ? { ...one, slot } : one));
+        if (is(moves ? 'empties a field that moves to another place' : 'empties a field that is given again for its place')) {
+          typed.set(element, '');
+        }
+        if (moves && inFocus === element && is('loses the focus of a field that moves')) inFocus = null;
+      }
+      for (const id of typed.keys()) {
+        if (is("builds the page's field anew over a redraw")) rebuilt.add(id);
+        if (is('empties a field of the page at a redraw') || rebuilt.has(id)) typed.set(id, '');
+        if (inFocus === id && (rebuilt.has(id) || is('loses the focus of a field when the row draws again'))) inFocus = null;
+      }
+    }
     if (step.do === 'reword') given = given.map((one) => (one.id === step.element ? { ...one, words: step.words } : one));
     if (step.do === 'unmark' && !is('keeps quiet when the mark of decoration goes')) {
       given = given.map((one) => (one.id === step.element ? { ...one, decoration: false } : one));
@@ -408,7 +446,10 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     ...endStands,
     sideScroll: plain.observed.sideScroll === true || scrolls,
     elementsShown: shown.map((one) => one.id),
-    elementsKept: shown.filter((one) => !(is('copies a badge into its place') && one.kind === 'badge')).map((one) => one.id),
+    elementsKept: shown.filter((one) => !(is('copies a badge into its place') && one.kind === 'badge') && !rebuilt.has(one.id))
+      .map((one) => one.id),
+    typed: [...typed.values()],
+    elementFocused: inFocus,
     text: list('text').filter((part) => seen.includes(part)),
     textInOrder: inOrder(seen, 'textInOrder'),
     toldInOrder: inOrder(told, 'toldInOrder'),
@@ -447,14 +488,22 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   const steps = vector.steps as unknown as Array<{
     do: string; list?: string; attributes?: Record<string, string>; records: number; entries?: unknown[];
   }>;
-  const { attributes = {}, list, entries: listed } = steps[0]!;
+  const { attributes: givenAttributes = {}, list, entries: listed } = steps[0]!;
+  // What the page sets on a group after it is drawn, and where it had put the focus (RV-16).
+  const later = (is('keeps its first drawing when something is set later') ? [] : steps.filter((one) => one.do === 'set-list'));
+  const attributes = later.reduce((all, one) => ({ ...all, ...one.attributes }), givenAttributes);
+  const absence = later.map((one) => (one as { properties?: { absence?: Absence } }).properties?.absence).find(Boolean);
+  const hidden = hides(absence, is('hides a title only where the reason is the word hidden'));
+  const focused = (steps.find((one) => one.do === 'focus-row') as { row?: number } | undefined)?.row;
   const more = attributes.more;
   const notListed = Number(more ?? 0);
   const unknownMore = !Number.isFinite(notListed);
   let role = 'group';
   let words = 0; // how often the words for nothing stand in the list
-  steps.forEach(({ records }, i) => {
-    const before = i > 0 ? steps[i - 1]!.records : null;
+  /** The steps that say how many records there are. */
+  const held = steps.filter((one) => one.records !== undefined);
+  held.forEach(({ records }, i) => {
+    const before = i > 0 ? held[i - 1]!.records : null;
     if (records > 0) {
       if (!is('keeps the words for nothing beside a record')) words = 0;
       if (is('says the words for nothing beside records')) words = 1;
@@ -464,7 +513,7 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
       return;
     }
     const emptied = before !== null && before > 0;
-    const timesEmpty = steps.slice(0, i + 1).filter((one) => one.records === 0).length;
+    const timesEmpty = held.slice(0, i + 1).filter((one) => one.records === 0).length;
     words = is('says nothing of a list with no record') || (emptied && is('says nothing once the last record goes')) ? 0
       : is('says the words for nothing once more each time') ? timesEmpty : 1;
     // Texts that are not listed are something.
@@ -472,7 +521,7 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     if (attributes.empty === undefined && list !== 'list' && is('has words of its own for nothing in a record list only')) words = 0;
     role = is('calls a list with no record a list') || (emptied && is('stays a list once the last record goes')) ? 'list' : 'group';
   });
-  const { records } = steps[steps.length - 1]!;
+  const { records } = held[held.length - 1]!;
 
   const read = (one: unknown, i: number): Entry => {
     const given = JSON.stringify(one);
@@ -517,7 +566,10 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     : (cut && !is('writes the count alone when a limit cut the group'))
       || (!cut && shown !== undefined && is('writes shown of count although nothing was cut')) ? `${shown} of ${count}` : count;
   const headless = records > 0 && is('writes no heading for a group with records');
-  const heading = headless ? '' : [attributes.heading ?? '', is('takes the count into the heading') ? countShown : '']
+  // A hidden heading is said to be hidden in its place (RL-4).
+  const headingWords = !hidden || is('shows a hidden title') ? attributes.heading ?? ''
+    : is('leaves the place of a hidden title blank') ? '' : 'Hidden';
+  const heading = headless ? '' : [headingWords, is('takes the count into the heading') ? countShown : '']
     .filter(Boolean).join(' ');
   const level = attributes['heading-level'];
   const headingLevel = headless ? null : is('writes every group heading at level three') ? 3
@@ -544,7 +596,30 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     headingLevel,
     rowsToldAs: records > 0 && !is('holds the rows of a group in no list') ? 'list' : null,
     countShown,
+    ...setLaterFacts(),
   };
+
+  /** Where the focus stood and stands, whether the rows are the same ones, and what was said (RV-16). */
+  function setLaterFacts() {
+    const redrawn = later.length > 0;
+    const anew = redrawn && is('draws the rows of a group anew');
+    const toGroup = redrawn && is('gives the focus to the group when it draws again');
+    const lost = anew || (redrawn && is('loses the focus when a group draws again'));
+    const stood = focused === undefined || is('lets no row of a group keep the focus') ? 'page' : ['link', focused];
+    const asFirstDrawn = () => runList({
+      ...vector, expect: {}, steps: vector.steps.filter((one) => (one as { do: string }).do !== 'set-list'),
+    } as ConformanceVector, fault);
+    return {
+      // Only where a case asks for it: reading it draws the group once more.
+      ...('headingNameBefore' in expected ? { headingNameBefore: asFirstDrawn().headingName } : {}),
+      focusBefore: stood,
+      focusOn: stood === 'page' ? 'page' : toGroup ? 'part' : lost ? 'page' : stood,
+      nodesKept: !anew,
+      said: redrawn && is('announces that a group was drawn again') ? [headingWords] : [],
+      notTold: wanted('notTold').filter((part) => !seen.includes(part)),
+      saysHidden: hidden && headingWords !== '',
+    };
+  }
 }
 
 /** What a right control for the records a limit cut, or one with a named fault, shows and sends (RL-8, RL-9). */
@@ -870,7 +945,7 @@ function takesAway(step: unknown, hiddenOnly = false): boolean {
   };
   if (what === 'set-rows') return changes.some((change) => takesAway({ ...change, do: 'set' }, hiddenOnly));
   const refused = (link?: false | { state?: string } | null) => link === false || link?.state === 'refused';
-  if (what !== 'set') return false;
+  if (what !== 'set' && what !== 'set-list') return false;
   if (hiddenOnly) return hides(properties.absence);
   return 'action-refused' in attributes || 'link-refused' in attributes
     || refused(properties.actionLink) || refused(properties.link) || hides(properties.absence);
@@ -898,6 +973,8 @@ type RowGiven = {
 type RowChange = { row: number; attributes: Record<string, string | null>; properties: { absence?: Absence } };
 type RowStep = {
   do: string; room?: string; padding?: 'some' | 'none'; cuts?: boolean; rows?: RowGiven[]; row?: number;
+  /** In place of `rows`: the rows of two record lists, or of groups. */
+  lists?: RowGiven[][]; groups?: { rows: RowGiven[] }[];
   changes?: RowChange[];
 };
 
@@ -970,7 +1047,11 @@ function rowTone(row: RowGiven, fault?: Sample) {
 function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   const [first, ...later] = vector.steps as unknown as [RowStep, ...RowStep[]];
-  const rows: RowGiven[] = (first.rows ?? []).map((one) => ({ ...one, attributes: { ...one.attributes } }));
+  const held = first.lists ?? first.groups?.map((group) => group.rows) ?? [first.rows ?? []];
+  const rows: RowGiven[] = held.flat().map((one) => ({ ...one, attributes: { ...one.attributes } }));
+  /** For each row, the place of the list or group that holds it. */
+  const holder = held.flatMap((some, n) => some.map(() => n));
+  const inGroups = first.groups !== undefined;
   const short = first.room === 'short';
   /** Whether the part reads a row's `current`, by its text, as current: `false` is the one text that does not. */
   const reads = (one: RowGiven): boolean => {
@@ -989,12 +1070,17 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
   /** Whether the part takes the row for the current one. */
   const isCurrent = (n: number): boolean => {
     const has = marksByProperty[n] === true || reads(rows[n] as RowGiven);
-    if (is('does not read current')) return false;
+    if (is('does not read current') || (inGroups && is('reads no current on a row in a group'))) return false;
     if (is('does not follow a current that comes later')) return has && had[n] === true;
     if (is('keeps the mark when current is taken away')) return ever[n] === true;
-    if (is('marks every row as current')) return rows.some(reads);
-    if (is('marks the first row while none is current') && n === 0) return has || !rows.some(reads);
-    if (is('marks only the first of two current rows')) return has && !rows.slice(0, n).some(reads);
+    /** The rows of the same list or group. */
+    const beside = rows.filter((_, m) => holder[m] === holder[n]);
+    if (is('marks every row as current')) return beside.some(reads);
+    if (is('marks the first row while none is current') && n === 0) return has || !beside.some(reads);
+    if (is('marks only the first of two current rows')) {
+      return has && !rows.slice(0, n).some((one, m) => holder[m] === holder[n] && reads(one));
+    }
+    if (is('keeps one current row on a page')) return has && !rows.slice(0, n).some(reads);
     return has;
   };
   const facts = () => rows.map((one) => rowFacts(vector, one, fault, kind));
@@ -1025,8 +1111,14 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
   const events: string[] = [];
   let nodesKept = true;
   let before: string[][] = [];
-  const count = () => rows.filter((one, n) => marksByProperty[n] === true || reads(one)
-    || (is('counts a current of false among the current rows') && one.attributes.current !== undefined)).length;
+  /** The most rows that any one list or group counts as current. */
+  const count = () => {
+    const marked = rows.map((one, n) => marksByProperty[n] === true || reads(one)
+      || (is('counts a current of false among the current rows') && one.attributes.current !== undefined));
+    if (inGroups && is('counts no current row that is in a group')) return 0;
+    if (is('counts the current rows of the whole page')) return marked.filter(Boolean).length;
+    return Math.max(0, ...held.map((_, list) => marked.filter((one, n) => one && holder[n] === list).length));
+  };
   /** The property is set: a right row writes or takes away the attribute, so that the two never differ. */
   const setProperty = (n: number, to: boolean, attributes: Record<string, string | null>) => {
     scripted[n] = to;
@@ -1127,6 +1219,10 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
         ...old, attributes: attributes as Record<string, string>, properties: { ...old.properties, ...change.properties },
       };
       if (reads(rows[change.row] as RowGiven)) ever[change.row] = true;
+      // A part that holds one current row for the whole page takes it from the rows of every other list.
+      if (reads(rows[change.row] as RowGiven) && is('takes current from the rows of other lists when it is given')) {
+        rows.forEach((one, n) => { if (holder[n] !== holder[change.row]) delete one.attributes.current; });
+      }
       if (count() > 1 && is('tells of two rows while the current one moves')) warned = true;
       if (JSON.stringify(focus) === JSON.stringify(['link', change.row])
         && is('loses the focus when the row draws again')) focus = 'page';
@@ -1233,7 +1329,12 @@ function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): R
   if (vector.steps[0]?.do === 'render-more') return runMore(vector, fault);
   if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault, kind);
   if (!('elements' in vector.steps[0])) return runRow(vector, fault, kind).observed;
-  const observed = runElements(vector, fault, kind);
+  const drawnNow = runElements(vector, fault, kind);
+  // What a case reads as it stood before the last `set`.
+  const untilSet = { ...vector, steps: vector.steps.slice(0, -1) } as ConformanceVector;
+  const asItStood = ['typed', 'elementFocused', 'tabStops'].filter((key) => `${key}Before` in (vector.expect as object));
+  const stood = asItStood.length ? runElements(untilSet, fault, kind) : {};
+  const observed = { ...drawnNow, ...Object.fromEntries(asItStood.map((key) => [`${key}Before`, stood[key]])) };
   // A `read` step notes what stands there before anything is changed.
   const reads = (vector.steps as unknown as { do: string; of?: string[] }[]).filter((one) => one.do === 'read');
   if (!reads.length) return observed;

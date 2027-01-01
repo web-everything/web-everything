@@ -2,7 +2,8 @@
  * Behavioral conformance vectors for the note lines and the action of a Record List row (RL-10 to RL-13), and for what
  * is set on a row after it is drawn (RV-16), and for the page's own elements in a row (RL-14, RV-18). And for what a list
  * with no record says (RL-5). And for a tile that opens and the page's element in its note (RL-15, RL-16). And for the
- * row that is open (RL-17). And for what a figure stands on (RL-18).
+ * row that is open (RL-17), also in two lists and in groups. And for what a figure stands on (RL-18), for a group on which
+ * something is set later, and for what was typed in a field of the page over a redraw (RV-16, RV-18).
  * Steps and keys: `record-list-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
@@ -51,7 +52,7 @@ const withElements = (
   expect: Record<string, unknown>,
   after: {
     do: string; element?: string; words?: string; href?: string; of?: string[];
-    attributes?: Record<string, string>; properties?: Record<string, unknown>;
+    attributes?: Record<string, string>; properties?: Record<string, unknown>; give?: { element: string; slot: string }[];
   }[] = [],
   properties: Record<string, unknown> = {},
   width = 800,
@@ -384,6 +385,8 @@ const tileVectors = [
 ];
 
 type RowOf = { attributes: Attributes; properties?: Record<string, unknown>; elements?: ReturnType<typeof el>[] };
+/** A group of rows, with its heading. */
+type GroupOf = { heading: string; rows: RowOf[] };
 type RowStep =
   | { do: 'focus-row'; row: number }
   | { do: 'set-rows'; changes: ({ row: number } & Change)[] }
@@ -880,6 +883,97 @@ const figureVectors = [
   figure('at-320-pixels', { tile: withNote, properties: { coverage }, width: 320 }, { reads: allRead, ...fits }),
 ];
 
+/** Rows that stand in two record lists, or in groups, and what the page does to them (RL-17). Rows are counted across. */
+const across = (
+  id: string, held: { lists: RowOf[][] } | { groups: GroupOf[] }, expect: Record<string, unknown>,
+  after: RowStep[] = [],
+) => ({
+  id: `record-list/current/${id}`,
+  contract,
+  steps: [{ do: 'render-rows', width: 800, ...held }, ...after],
+  expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect)
+    .filter((key) => Array.isArray(expect[key])).map((key) => [key, 'deep-equal' as const])) },
+  observeVia: Object.keys(expect),
+});
+const fourthRow: RowOf = { attributes: { title: 'Stock count', href: '/items/10' } };
+const onLinks = (...open: boolean[]) => open.map((here) => (here ? ['title'] : []));
+
+const heldVectors = [
+  across('each-list-has-its-own-current-row', { lists: [[chosen(plainRow), otherRow], [thirdRow, chosen(fourthRow)]] }, {
+    currentAtBefore: onLinks(true, false, false, true),
+    ...marked(onLinks(false, true, false, true), [false, true, false, true]), warned: false,
+  }, [setRows(change(1, { current: '' }), change(0, { current: null }))]),
+  across('current-moves-from-a-row-of-one-group-to-a-row-of-another', {
+    groups: [{ heading: 'Open tasks', rows: [plainRow, otherRow] }, { heading: 'Done tasks', rows: [thirdRow, chosen(fourthRow)] }],
+  }, {
+    currentAtBefore: onLinks(false, false, false, true),
+    ...marked(onLinks(false, true, false, false), [false, true, false, false]), ...quiet,
+    focusOn: ['link', 0], nodesKept: true, warned: false,
+  }, [focusRow(0), setRows(change(1, { current: '' }), change(3, { current: null }))]),
+  across('two-current-rows-in-one-group-are-both-shown', {
+    groups: [{ heading: 'Open tasks', rows: [chosen(plainRow), chosen(otherRow), thirdRow] }],
+  }, { ...marked(onLinks(true, true, false), [true, true, false]), warned: true }),
+];
+
+/** A group of two rows with links, the focus on the second one's, and then what the page sets on the group (RV-16). */
+const groupSetLater = (
+  id: string, change: { attributes?: Record<string, string>; properties?: Record<string, unknown> },
+  expect: Record<string, unknown>,
+) => ({
+  id: `record-list/list/${id}`,
+  contract,
+  steps: [
+    {
+      do: 'render-list', width: 800, list: 'group', records: 2,
+      attributes: { heading: 'Open tasks', count: '2', shown: '2' },
+      entries: [{ title: 'Zed clinic', href: '/items/1' }, { title: 'Alpha ward', href: '/items/2' }],
+    },
+    focusRow(1),
+    { do: 'set-list', attributes: change.attributes ?? {}, properties: change.properties ?? {} },
+  ],
+  expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect)
+    .filter((key) => Array.isArray(expect[key])).map((key) => [key, 'deep-equal' as const])) },
+  observeVia: Object.keys(expect),
+});
+const staysOnTheRow = { focusBefore: ['link', 1], focusOn: ['link', 1], nodesKept: true };
+
+const groupVectors = [
+  groupSetLater('a-group-drawn-anew-keeps-the-focus-on-its-row', { attributes: { heading: 'Late tasks', count: '12' } }, {
+    headingName: 'Late tasks', groupName: 'Late tasks', countShown: '2 of 12', recordsShown: ['Zed clinic', 'Alpha ward'],
+    ...staysOnTheRow, said: [],
+  }),
+  groupSetLater('a-group-heading-hidden-later-goes-at-once', { properties: { absence: { reason: 'hidden' } } }, {
+    headingNameBefore: 'Open tasks', noText: ['Open tasks'], notTold: ['Open tasks'], saysHidden: true,
+    recordsShown: ['Zed clinic', 'Alpha ward'],
+    ...staysOnTheRow,
+  }),
+];
+
+/** What the reader typed in a field of a row, and what a redraw does to it (RL-14, RV-18). */
+const typedIn = (
+  id: string, change: { attributes?: Record<string, string>; give: { element: string; slot: string } },
+  expect: Record<string, unknown>,
+) => withElements(id, { title, href: '/items/7' }, [
+  el('f', 'note', 'field', { name: 'Reason' }), el('s', 'state', 'link', { words: 'Second try', href: '/tries/2' }),
+], expect, [
+  { do: 'type', element: 'f', words: 'Not before Monday' },
+  { do: 'set', attributes: change.attributes ?? {}, properties: {}, give: [change.give] },
+]);
+const stillTyped = {
+  typedBefore: ['Not before Monday'], typed: ['Not before Monday'], elementFocusedBefore: 'f', elementFocused: 'f',
+  elementsKept: ['f', 's'],
+};
+
+const typedVectors = [
+  typedIn('a-field-given-again-keeps-what-was-typed', { attributes: { end: '3 days' }, give: { element: 'f', slot: 'note' } }, {
+    ...stillTyped, text: ['3 days'],
+  }),
+  typedIn('a-field-given-another-place-moves-and-keeps-what-was-typed', { give: { element: 'f', slot: 'end' } }, {
+    ...stillTyped, elementsKept: ['s', 'f'], tabStopsBefore: ['Price rounding', 'Reason', 'Second try'],
+    tabStops: ['Price rounding', 'Second try', 'Reason'],
+  }),
+];
+
 /** A record list whose rows are given a tone, and what each row then shows and tells of it (RV-2, RL-4). */
 const toned = (id: string, rows: Record<string, unknown>[], expect: Record<string, unknown>) => ({
   id: `record-list/row/${id}`,
@@ -1070,6 +1164,7 @@ export const recordListSuite: ConformanceVectorSuite = {
     withElements('a-state-element-with-nothing-to-say-is-missing', { title }, [el('s', 'state', 'drawing')], {
       saysMissing: true, warned: true,
     }),
+    ...typedVectors,
     withElements('a-decoration-needs-no-words', { title }, [el('s', 'state', 'drawing', { decoration: true })], {
       saysMissing: false, warned: false, elementsShown: ['s'],
     }),
@@ -1141,9 +1236,11 @@ export const recordListSuite: ConformanceVectorSuite = {
     holding('a-group-empty-without-words', 'group', [0], { saysNothingThere: true }, false),
     holding('texts-empty-without-words', 'items', [0], { saysNothingThere: true }, false),
     ...recordVectors,
+    ...groupVectors,
     ...tileVectors,
     ...currentVectors,
     ...figureVectors,
+    ...heldVectors,
 
     toned('only-a-hidden-title-takes-the-row-tone', [
       { attributes: { title: 'Zed clinic', tone: 'error', note: 'Note text', end: '3 days' }, properties: hiddenTitle },
