@@ -17,7 +17,20 @@ const OWN: Record<string, string> = {
 const rulesOf = (page: string, html: string) => [...html.matchAll(/<li id="[a-z]+-\d+"[^>]*>\s*<strong>\s*([A-Z]+-\d+)\b/g)]
   .map((found) => {
     const from = html.slice(found.index);
-    const text = from.slice(0, from.indexOf('</li>')).split('<').map((part, i) => (i ? part.slice(part.indexOf('>') + 1) : part)).join('');
+    let depth = 0;
+    let end = -1;
+    for (const tag of from.matchAll(/<\/?li\b[^>]*>/g)) {
+      depth += tag[0].startsWith('</') ? -1 : 1;
+      if (depth === 0) {
+        end = tag.index! + tag[0].length;
+        break;
+      }
+    }
+    if (end === -1) throw new Error(`${page} ${found[1]}: unclosed rule list item`);
+    const element = from.slice(0, end);
+    expect([...element.matchAll(/<li\b/g)].length, `${page} ${found[1]}: balanced list items`)
+      .toBe([...element.matchAll(/<\/li>/g)].length);
+    const text = element.split('<').map((part, i) => (i ? part.slice(part.indexOf('>') + 1) : part)).join('');
     return { rule: found[1]!, page, text: text.replace(/\s+/g, ' ').trim() };
   });
 
@@ -50,12 +63,41 @@ describe('the tables from rule to case', () => {
   it('read a rule, a row, and a row for several rules', () => {
     expect(rulesOf('x', '<ol>\n<li id="zz-1"><strong>ZZ-1 One.</strong> It <em>holds</em>\n so.</li><li>no rule</li></ol>'))
       .toEqual([{ rule: 'ZZ-1', page: 'x', text: 'ZZ-1 One. It holds so.' }]);
+    expect(rulesOf('x', '<ol><li id="zz-1"><strong>ZZ-1 Nested.</strong><ul><li>First.</li><li>Second.<ol><li>Deeper.</li></ol>After inner list.</li></ul>Final clause.</li><li id="zz-2"><strong>ZZ-2 Next.</strong>Separate.</li></ol>'))
+      .toEqual([
+        { rule: 'ZZ-1', page: 'x', text: 'ZZ-1 Nested.First.Second.Deeper.After inner list.Final clause.' },
+        { rule: 'ZZ-2', page: 'x', text: 'ZZ-2 Next.Separate.' },
+      ]);
     expect(rowsOf('x', '| Rule | Cases |\n| ZZ-1, ZZ-3 to ZZ-4 | `a` | |\nZZ-9 in a sentence\n| `a` | ZZ-8 |'))
       .toEqual([{ rules: ['ZZ-1', 'ZZ-3', 'ZZ-4'], contract: 'x', cells: ['`a`', ''], answered: true }]);
     const head = '| Rule | What it asks | Cases, or why it is not graded |\n|---|---|---|\n';
     for (const [cell, answered] of [['', false], ['-', false], ['`a`', true], ['Not graded: a person looks', true]] as const) {
       expect(rowsOf('x', `${head}| ZZ-1 | one | ${cell} |`).map((row) => row.answered), cell).toEqual([answered]);
     }
+  });
+
+  it('refuse an unclosed rule instead of reading partial text', () => {
+    expect(() => rulesOf('x', '<li id="zz-1"><strong>ZZ-1 Open.</strong>'))
+      .toThrow('x ZZ-1: unclosed rule list item');
+    expect(() => rulesOf('x', '<li id="zz-1"><strong>ZZ-1 Open.</strong><ul><li>Nested.</li></ul>'))
+      .toThrow('x ZZ-1: unclosed rule list item');
+  });
+
+  it.each([
+    ['record-table', 'RV-6'], ['record-table', 'RV-18'], ['record-table', 'RS-1'],
+    ['disclosure', 'DC-8'], ['status-line', 'LS-10'],
+  ])('notice edits after the first nested item in %s %s', (page, rule) => {
+    const html = readFileSync(join(pages, `${page}.njk`), 'utf8');
+    const start = html.indexOf(`<li id="${rule.toLowerCase()}"`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const firstClose = html.indexOf('</li>', start);
+    expect(firstClose).toBeGreaterThan(start);
+    const at = firstClose + '</li>'.length;
+    const edited = `${html.slice(0, at)} Changed clause. ${html.slice(at)}`;
+    const original = rulesOf(page, html).find((one) => one.rule === rule)!.text;
+    const changed = rulesOf(page, edited).find((one) => one.rule === rule)!.text;
+    expect(changed).toContain('Changed clause.');
+    expect(changed).not.toBe(original);
   });
 
   it('have a row for every numbered rule', () => {
