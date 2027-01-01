@@ -208,10 +208,12 @@ function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedi
     const results = redTeamHeadRecords([c], num, head).filter((r) => r.what === 'a red-team result');
     const read = results.map((r) => parseRedTeamComment(r.body)).filter(Boolean).map((p) => ({ p, rule: redTeamResultBreak(p) }));
     // `broke` picks what the rule is asked about again; only `sendsBack` lets another account of ours post it.
-    return { c, result: results.length > 0, broke: read.some(({ p, rule }) => rule.holds || p.findings.some((f) => f.confirmed)),
+    return { c, result: results.length > 0, policyUnread: read.some(({ rule }) => rule.unread), broke: read.some(({ p, rule }) => rule.holds || p.findings.some((f) => f.confirmed)),
       sendsBack: read.some(({ rule }) => rule.sendsBack) };
   });
   if (!rows.some((r) => r.result)) return null;
+  // The service's rule reads the same policy with its defaults where it is broken, so it is not asked instead.
+  if (rows.some((r) => r.policyUnread)) return { reason: 'the setting that says which results send a request back could not be read' };
   // The id stays, so a ruling that names the comment it had seen still finds it.
   const blanked = (list, drop) => list.map((r, i) => (drop(r, i) ? { ...r.c, body: '' } : r.c));
   const recordedBreak = (list) => {

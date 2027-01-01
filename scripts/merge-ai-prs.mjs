@@ -5182,6 +5182,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // resolve the repo set: `--repos=a,b` (explicit) / `--this-repo` (scoped single-repo) / neither → the
   // constellation (the #2287 default; `--all-repos` is accepted as a harmless no-op alias of the default).
   const localSlug = localRepoSlug(); // #3440 — also THIS run's whole-process drain-lease repoKey (below)
+  // `gh` without --repo follows GH_REPO. A pass over this checkout reads, writes and merges in this checkout's repository only.
+  if (flags['this-repo'] && localSlug && process.env.GH_REPO) process.env.GH_REPO = localSlug;
+  if (flags['this-repo'] && localSlug && env !== process.env && env.GH_REPO) env = { ...env, GH_REPO: localSlug };
   const REPOS = resolveRepos({ repos: typeof flags.repos === 'string' ? flags.repos : null, singleRepo: !!flags['this-repo'], self: localSlug });
   // #xc7p3q9 (Fix 1 / B8) — the CONTEXT repo set for `collectOpenPrContext` is the FULL constellation, UNION'd
   // with REPOS, regardless of `--only`/`--repos`/`--this-repo` narrowing. The couple gate reads carrier HEALTH

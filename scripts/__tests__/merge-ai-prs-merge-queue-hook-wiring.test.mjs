@@ -408,9 +408,10 @@ if (a[0] === 'api') {
   let m;
   if ((m = /repos\\/(.+?)\\/commits\\/([0-9a-f]+)\\/check-runs/.exec(path))) {
     const p = prsOf(m[1]).find(p => p.headRefOid === m[2]);
-    // the Nth read of this head's pass sees the Nth age in passAtSeq (the last one repeats): a pass that ages out mid-pass
+    // the Nth read of this head's pass sees the Nth age in passAges (the last one repeats): a pass that ages out mid-pass.
+    // Counted back from the read, not from the start of this file: on a slow machine that lies many minutes back.
     const nf = F + '.reads-' + m[2]; const n = fs.existsSync(nf) ? Number(fs.readFileSync(nf, 'utf8')) : 0; fs.writeFileSync(nf, String(n + 1));
-    const at = p.passAtSeq[Math.min(n, p.passAtSeq.length - 1)];
+    const at = new Date(Date.now() - p.passAges[Math.min(n, p.passAges.length - 1)] * 60_000).toISOString();
     out([{ check_runs: [{ id: 7, name: 'test', head_sha: m[2], status: 'completed', conclusion: 'success',
       started_at: at, completed_at: at, details_url: 'https://github.com/o/r/actions/runs/99' + p.number + '/job/1' }] }]);
   }
@@ -449,7 +450,7 @@ function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, c
     const pr = (number, headRefName, ages, extra = {}) => ({
       number, title: `couple ${number}`, body: 'A real summary.', headRefName, baseRefName: 'main', baseRefOid: 'b'.repeat(40), headRefOid: sha(number),
       mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' }],
-      labels: [{ name: 'ready-to-merge' }], comments: [], passAtSeq: ages.map(iso),
+      labels: [{ name: 'ready-to-merge' }], comments: [], passAges: ages,
       commits: [{ oid: sha(number), authors: [{ name: 'Claude', email: 'noreply@anthropic.com' }] }],
       files: [{ path: `backlog/leaf-${number}.md`, additions: 1, deletions: 0, changeType: 'ADDED' }], ...extra,
     });

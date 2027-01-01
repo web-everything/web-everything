@@ -12,6 +12,7 @@
  * non-drain merge is never silent.
  */
 import { execFileSync } from 'node:child_process';
+import { canonicalizeSlug } from './constellation-repos.mjs';
 import { askMergeOwner, mergeOwnerHeldError, sendMergeCall, MERGE_OWNER_CALL_LIMIT_MS } from './merge-owner-check.mjs';
 
 export { MERGE_OWNER_CALL_LIMIT_MS };
@@ -360,6 +361,10 @@ export function assertMayMerge({ caller, pr = null, repo = null, env = process.e
  */
 export function mergePr({ pr, repo = null, method = 'merge', matchHeadCommit = null, deleteBranch = true, caller, exec = execFileSync, env = process.env, log = process.stderr, ownerRepo, callLimitMs } = {}) {
   const { breakGlass } = assertMayMerge({ caller, pr, repo, env, log });
+  // One repository for the question and for the call: two different names are a mistake of the caller.
+  if (repo && ownerRepo && canonicalizeSlug(repo).toLowerCase() !== canonicalizeSlug(ownerRepo).toLowerCase()) {
+    throw new Error(`pr-merge-gate: asked to merge #${pr} in ${repo} on the answer for ${ownerRepo}; nothing was sent`);
+  }
   // Directly before the call, on every request: only the service the merge owner command names may merge.
   // `ownerRepo` is the full slug when `repo` is null (the local checkout); the repository asked about is the one the
   // call names, so it goes into the call too.

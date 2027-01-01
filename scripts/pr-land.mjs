@@ -108,7 +108,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { blocker, formatBlockers, mergeBlockers } from './lib/open-pr-preflight.mjs';
-import { createSizeAdmissionRunner } from './lib/pr-size-admission.mjs';
+import { createPrDiffStatReader, createSizeAdmissionRunner } from './lib/pr-size-admission.mjs';
 
 /** Shared, injected admission for direct and operation-based producers. */
 export function admitPrSize(request, effects = {}) {
@@ -919,10 +919,12 @@ async function runCli() {
   let releaseDraftLock = null, draftObserved = 'unknown';
   // The read of BASE that the checks compare with, by its destination.
   const baseRefspec = `+refs/heads/${BASE}:refs/remotes/${REMOTE}/${BASE}`;
+  // Set once the lane check has refused, and once the local merge has reached main; `refusedAs` is the reason a
+  // refusal is told with. The result says all three.
+  let laneRefused = false, landed = false, refusedAs = 'push-failed';
   const gitC = (args) => {
-    // The one push made through here is the lane ref's. In a lane the read of BASE asks what that push asks and runs
-    // under its settings.
-    const env = args[0] === 'push' || args.at(-1) === baseRefspec ? pushEnv(REF) : process.env;
+    // Local reads can fetch missing promisor objects too, so every call uses the checked settings.
+    const env = pushEnv(REF);
     const output = execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
     return args.includes('-z') ? output : output.trim();
   };
@@ -931,15 +933,37 @@ async function runCli() {
   // otherwise the strict-lock hook would block pr-land's own legitimate landing. Scoped to THESE calls only, so
   // any OTHER (rogue/buggy) push to main stays blocked. The initial lane/* push does NOT use this (not main).
   // A push from a lane asks the launcher's own questions first and then runs under its own settings.
+  // A lane by either name: the folder as given, or the folder it really is.
+  const inLane = () => isLanePath(resolve(REPO)) || isLanePath(laneRealPath(REPO));
   const pushEnv = (branch, { override } = {}) => {
-    // A lane by either name: the folder as given, or the folder it really is.
-    if (!isLanePath(resolve(REPO)) && !isLanePath(laneRealPath(REPO))) return process.env;
-    const push = launcherPush({ laneDir: REPO, branch, override, remote: REMOTE });
-    if (push.refusal) throw Object.assign(new Error(push.refusal), { stderr: push.refusal });
+    if (!inLane()) return process.env;
+    let push;
+    try { push = launcherPush({ laneDir: REPO, branch, override, remote: REMOTE }); }
+    catch (error) { push = { refusal: redactPushStderr(error?.message || error) }; }
+    // A refusal ends the run here, whoever asked: nothing more is run in the lane, and no caller can take it for a
+    // git call that failed and go on.
+    if (push.refusal) {
+      laneRefused = true;
+      let open = null;
+      try { open = prNum; } catch { /* refused before a request was looked for */ }
+      emit({ repo: REPO, merged: landed, reason: refusedAs, ref: REF, ...(open ? { pr: Number(open) } : {}),
+        detail: redactPushStderr(push.refusal) }, 3);
+    }
     return push.env;
+  };
+  // The audit gate reads its own settings from the caller's home and runs git in the lane. In a lane every git call of
+  // it, the ones of its helpers too, therefore runs under the checked settings, whatever environment it was given.
+  const auditAccess = () => {
+    if (!inLane()) return {};
+    const checked = pushEnv(REF);
+    return {
+      exec: (cmd, args, opts) => execFileSync(cmd, args, { ...opts, env: checked }),
+      fetchMain: () => { execFileSync('git', ['fetch', '--no-recurse-submodules', 'origin', 'main'], { cwd: REPO, env: pushEnv(REF), encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000 }); },
+    };
   };
   const gitPushMain = (args) => execFileSync('git', ['push', ...args], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...pushEnv(BASE, { override: true }), MAIN_PUSH_OK: '1' } }).toString().trim();
   const tryGit = (args) => { try { return gitC(args); } catch { return null; } };
+  const repoSlug = () => originSlugOf(REPO, { env: pushEnv(REF) });
   const blockers = [];
   const collect = (gate, reason, detail, sha) => blockers.push(blocker(gate, reason, detail, sha));
   const forge = createGhLandProvider({ cwd: REPO });
@@ -959,7 +983,7 @@ async function runCli() {
   const triggerSingleCoupleDrain = (prNum) => {
     if (!LABEL) return { triggered: false, reason: 'no label (nothing for the drain to collect)' };
     try {
-      execFileSync('node', [DRAIN_SCRIPT, `--only=${prNum}`, `--label=${LABEL}`, '--this-repo'], { cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'] });
+      execFileSync('node', [DRAIN_SCRIPT, `--only=${prNum}`, `--label=${LABEL}`, '--this-repo'], { cwd: REPO, env: pushEnv(REF), stdio: ['ignore', 'inherit', 'inherit'] });
       return { triggered: true };
     } catch (e) {
       if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · single-couple drain for #${prNum} did not land it (${String(e.message || e).split('\n')[0]}) — it stays labelled ${LABEL}; the standalone drain lands it later\n`);
@@ -980,7 +1004,8 @@ async function runCli() {
     // NO label of any kind; once the fix daemon healed the red the PR sat green and label-less forever.
     let handOff = null;
     try { handOff = unlabelledHandOffLabel({ mode: PLAN.mode, reason: result?.reason, labelApplied, prNum }); } catch { /* emitted before the PR/plan existed (TDZ) — nothing to hand off */ }
-    if (handOff) {
+    // The forge's own tool runs in the lane as well: after a refusal the request is left to the drain's pass.
+    if (handOff && !laneRefused) {
       try { forge.ensureLabel(handOff, { color: 'FBCA04', description: 'Review pending — an independent review is owed once required checks are green' }); } catch { /* already exists — fine */ }
       try { forge.addLabel(prNum, handOff); result = { ...result, handOffLabel: handOff }; }
       catch (e) { if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not hand #${prNum} off with "${handOff}" (${String(e.message || e).split('\n')[0]})\n`); }
@@ -1029,7 +1054,7 @@ async function runCli() {
     try {
       const root = primaryRootFromClone(REPO) || REPO;
       const path = infraStorePath(root);
-      recordInfraBlockIO({ num: itemNum, ref: REF, sha: refSha, base: BASE, repo: originSlugOf(REPO), cause, body: CREATE_BODY, builderContext: process.env.WE_BUILD_PR_CONTEXT || null }, { path });
+      recordInfraBlockIO({ num: itemNum, ref: REF, sha: refSha, base: BASE, repo: repoSlug(), cause, body: CREATE_BODY, builderContext: process.env.WE_BUILD_PR_CONTEXT || null }, { path });
       recorded = infraHas(readInfraStore(path), itemNum);
     } catch { /* best-effort */ }
     emit({
@@ -1064,6 +1089,9 @@ async function runCli() {
   const ciOnly = ciOnlyDecision({ verify: flags.verify, mode: PLAN.mode });
   if (ciOnly && !ciOnly.ok) emit({ repo: REPO, merged: false, reason: ciOnly.reason, detail: ciOnly.detail }, 3);
 
+  // A lane is checked before anything else is asked of it, in every mode. A folder that is no lane is not asked.
+  pushEnv(REF);
+
   initializeVerifierIdentity(); // Freeze once before repository work; invalid flags run no Git.
 
   // 1. Resolve the SOURCE commit to publish (the lane clone's HEAD, or an explicit --sha). No local
@@ -1074,7 +1102,7 @@ async function runCli() {
   // here is read by any park / label / land decision. Written BEFORE the label call, like the drain's park.
   const ledgerProducerHold = (label, reason, prNumber) => {
     try {
-      const slug = originSlugOf(REPO);
+      const slug = repoSlug();
       if (!slug) return;
       const r = recordParkVerdict({ repo: slug, pr: prNumber, applyLabel: label, reason, headSha: refSha || null, declaredActor: 'producer', source: 'pr-land' });
       if (!r.ok && !AS_JSON) process.stderr.write(`pr-land [${REPO}] · verdict-ledger append (E3 #3929, producer hold, non-fatal) for #${prNumber} — ${r.errors.join('; ')}\n`);
@@ -1082,7 +1110,7 @@ async function runCli() {
   };
   if (!refSha) emit({ repo: REPO, merged: false, reason: 'no-such-src', detail: `source commit "${SRC}" not found — pass --sha=<commit> or run from a checkout whose HEAD carries the lane work` }, 3);
 
-  admitCanonicalAudit({ repo: REPO, ref: REF, sha: refSha, refreshMain: CHECK }, {
+  admitCanonicalAudit({ repo: REPO, ref: REF, sha: refSha, refreshMain: CHECK, ...auditAccess() }, {
     refuse: DRY_RUN ? emit : result => collect('canonical-audit', result.reason, result.detail, refSha),
   });
 
@@ -1323,8 +1351,8 @@ async function runCli() {
   }
 
   // The lane's own record of BASE can be moved, so it is read from the remote before the checks below compare with it.
-  // A lane that is refused leaves the base unread.
-  const baseRead = tryGit(['fetch', '--quiet', REMOTE, baseRefspec]) !== null;
+  // A lane that is refused here ends the run.
+  const baseRead = tryGit(['fetch', '--no-recurse-submodules', '--quiet', REMOTE, baseRefspec]) !== null;
 
   // 1c. #2331 — PRODUCER locus-prefix re-check. The #2170 pre-PR review can edit an item body AFTER the
   //     author's write-time gate ran (and via a route the PostToolUse hook does not see), leaking a bare
@@ -1343,7 +1371,7 @@ async function runCli() {
   const LOCUS_LINT = resolve(fileURLToPath(new URL('./lint-locus-prefix.mjs', import.meta.url)));
   const LOCUS_RANGE = `${REMOTE}/${BASE}..${refSha}`;
   try {
-    execFileSync('node', [LOCUS_LINT, ...buildLocusLintArgs({ root: REPO, range: LOCUS_RANGE })], { cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'] });
+    execFileSync('node', [LOCUS_LINT, ...buildLocusLintArgs({ root: REPO, range: LOCUS_RANGE })], { cwd: REPO, env: pushEnv(REF), stdio: ['ignore', 'inherit', 'inherit'] });
     if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · locus-prefix range sweep ran and is clean (${LOCUS_RANGE})\n`);
   }
   catch (e) {
@@ -1387,7 +1415,7 @@ async function runCli() {
   }
 
   function prLimitDecision() {
-    const repoKeyForLimit = repoKeyForSlug(originSlugOf(REPO)) || 'we';
+    const repoKeyForLimit = repoKeyForSlug(repoSlug()) || 'we';
     let changedFilesForLimit = [];
     // With BASE unread the list stays empty, which exempts nothing.
     if (baseRead) try { changedFilesForLimit = gitC(['diff', '--name-only', '--no-renames', `${REMOTE}/${BASE}...${refSha}`]).split('\n').filter(Boolean); } catch { /* --no-renames: both sides of a rename, as `isCardOnlyDiff` requires; best-effort — an unresolvable diff degrades to "not exempt", never blocks on its own */ }
@@ -1460,7 +1488,16 @@ async function runCli() {
   try {
     // Admission publishes split cards through the shared card-only batch before
     // claiming they are filed; it never changes the verified source SHA above.
-    sizeAdmission = await admitPrSize(buildSizeAdmissionRequest({ ref: REF, pr: prNum, remote: REMOTE, base: BASE, refSha, body: sizeBody }), { cwd: REPO });
+    const checked = pushEnv(REF);
+    sizeAdmission = await admitPrSize(buildSizeAdmissionRequest({ ref: REF, pr: prNum, remote: REMOTE, base: BASE, refSha, body: sizeBody }), {
+      cwd: REPO,
+      // Filing and publication can fetch too, including the batch's base read.
+      env: checked,
+      // Numstat and its tree/blob fallback can fetch promisor objects too.
+      diffStat: createPrDiffStatReader({ cwd: REPO,
+        exec: (cmd, args, opts) => execFileSync(cmd, args, { ...opts, env: checked }),
+      }),
+    });
   } catch {
     sizeAdmission = { status: 'unknown', body: sizeBody, reviewLabel: REVIEW_LABELS.pending };
   }
@@ -1507,7 +1544,7 @@ async function runCli() {
         } catch (error) { createError = error; }
         if (createError) prNum = draftFind('all', String(createError.message))?.number;
         // Reconciliation observes the created PR too; it owes the same durable builder receipt.
-        try { checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF }); }
+        try { checkpointBuildPr(buildContext, { repo: repoSlug(), pr: prNum, ref: REF }); }
         catch (error) {
           draftRepair(prNum);
           draftRefuse('draft-create-uncertain', `builder PR receipt not written: ${error.message}`, prNum);
@@ -1517,7 +1554,7 @@ async function runCli() {
     } else {
     try { const out = forge.create(createParams); prNum = (out.match(/\/pull\/(\d+)/) || [])[1] ?? null; }
     catch (e) { return onCreateFailed(e); }
-    if (prNum != null) checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF });
+    if (prNum != null) checkpointBuildPr(buildContext, { repo: repoSlug(), pr: prNum, ref: REF });
     }
   } else if (LANE_MANIFEST || AUTHOR_MARKER || DELEGATION_MARKER_LINE) {
     // xnsk54v — an existing PR (a re-run, or one opened before the manifest was ready) may lack the manifest
@@ -1590,7 +1627,20 @@ async function runCli() {
   };
   const applyReviewEscalationLabel = () => {
     assertPrHeadMatches();
-    const exec = (cmd, args, opts) => execFileSync(cmd, args, { cwd: REPO, ...opts });
+    // Any net-diff read can fetch: keep the checked settings and the read's extra history/attribute pins.
+    const exec = (cmd, args, opts) => {
+      const at = cmd === 'git' ? args.indexOf('fetch') : -1;
+      // netDiffGit builds a private common directory for diff/log. Carry its location overrides only when
+      // it supplied that scratch cwd, rather than restoring repository selectors inherited from the caller.
+      const isolated = opts?.cwd && opts?.env?.GIT_COMMON_DIR === opts.cwd && opts?.env?.GIT_WORK_TREE === opts.cwd;
+      const keep = ['GIT_NO_REPLACE_OBJECTS', 'GIT_GRAFT_FILE', 'GIT_ATTR_NOSYSTEM', 'GIT_ATTR_SOURCE',
+        ...(isolated ? ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'] : [])];
+      const checked = inLane() || at >= 0 ? {
+        env: { ...pushEnv(REF), ...Object.fromEntries(keep
+          .filter((key) => opts?.env?.[key] !== undefined).map((key) => [key, opts.env[key]])) },
+      } : {};
+      return execFileSync(cmd, at < 0 ? args : args.toSpliced(at + 1, 0, '--no-recurse-submodules'), { cwd: REPO, ...opts, ...checked });
+    };
     // xnsk54v — prefer the SCRATCH manifest (--manifest-file, the new off-tree carrier); fall back to the
     // legacy tree-committed `.lane-manifest.json` off the ref for a lane that still commits it. Loaded BEFORE
     // the net diff so #2390's per-repo `base` can seed the diff basis.
@@ -1603,7 +1653,7 @@ async function runCli() {
     // overlap-stacked), NOT the cumulative diff vs main — the SAME basis the drain backstop uses (#2373's
     // no-drift invariant). The repo key comes from this clone's origin slug; a sibling lane has no base → null →
     // the unchanged `origin/main` basis.
-    const originSlug = (() => { try { const u = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); const m = u.match(/[:/]([^/]+\/[^/]+?)(?:\.git)?$/); return m ? m[1] : null; } catch { return null; } })();
+    const originSlug = (() => { try { const u = gitC(['remote', 'get-url', 'origin']); const m = u.match(/[:/]([^/]+\/[^/]+?)(?:\.git)?$/); return m ? m[1] : null; } catch { return null; } })();
     const baseRev = manifestBaseForRepo(manifest, repoKeyFromSlug(originSlug));
     // #2890-review-fix finding 3 / #2890-review-r2 finding 3 — ALL of the net-diff escalation inputs come from
     // the ONE shared derivation in merge-ai-prs.mjs (`computeNetDiffSignals`), which the drain's scoring loop
@@ -1618,8 +1668,8 @@ async function runCli() {
     sig.changeKindInput = {
       mode: loadReviewAfterMerge().value, num: prNum,
       readFacts: () => {
-        // Pinned and `--no-renames`, so both names of a rename are in it.
-        const list = readPinnedChangedFiles({ headSha: refSha, base: BASE, cwd: REPO });
+        // Pinned and `--no-renames`, so both names of a rename are in it. Read under the lane's checked settings.
+        const list = readPinnedChangedFiles({ headSha: refSha, base: BASE, cwd: REPO, exec });
         return { repo: originSlug, paths: list.files, complete: Array.isArray(list.files),
           ...readRequestFacts({ slug: originSlug, num: prNum, gh: parsedGh(execFileSync) }) };
       },
@@ -1938,8 +1988,9 @@ async function runCli() {
       assertMayMerge({ caller: 'pr-land', pr: null, repo: REPO });
       // Only the break-glass operator gets here: not bound by the merge owner command, but told its answer.
       askMergeOwner({ operator: true });
+      refusedAs = 'fallback-failed';
       const preMergeBaseSha = tryGit(['rev-parse', `${REMOTE}/${BASE}`]) || null;
-      tryGit(['fetch', REMOTE, `${REF}`, '--quiet']);
+      tryGit(['fetch', '--no-recurse-submodules', REMOTE, `${REF}`, '--quiet']);
       gitC(['checkout', BASE]);
       gitC(['merge', '--no-ff', `${REMOTE}/${REF}`, '-m', `merge ${REF} (pr-land git fallback)`]);
       // JIT numbering (#2288 / #xzxc92d): the fallback-git merge is a LAND path too — the last one #2288 left
@@ -1950,10 +2001,12 @@ async function runCli() {
       // surfaced but never unwinds the successful merge (the post-land heal is the collision backstop).
       // #2391 — number+publish is the NUMBERING CRITICAL SECTION (sole-serial-writer, #2288/#2290). Wrap it in
       // the TTL-bounded numbering mutex so this break-glass land never races a concurrent drain onto the same NNN.
+      pushEnv(BASE, { override: true }); // a refusal ends the run, so it is asked for before the lock is taken
       const numLock = withNumberingLock(() => {
         const n = numberPendingHashes(REPO);
         if (n && n.error) process.stderr.write(`pr-land [${REPO}] ⚠ JIT numbering skipped (${n.error}) — a provisional hash may reach ${BASE} un-numbered; run the drain's numbering by hand\n`);
         gitPushMain([REMOTE, `${BASE}:${BASE}`]);
+        landed = true; refusedAs = 'merged-git-fallback';
         return n;
       });
       const numbered = numLock.result;
@@ -1999,12 +2052,12 @@ async function runCli() {
     // on a genuinely TRACKED-dirty tree (a detached checkout could carry those edits into the heal commit).
     if (isPostLandTreeDirty(tryGit(['status', '--porcelain', '--untracked-files=no']))) return { skipped: true, warning: `skipped id-collision heal — the checkout at ${REPO} has TRACKED local changes (won't reset a dirty working tree); if the gate flags "ids must be unique", run scripts/backlog-renumber-collisions.mjs on ${BASE} by hand` };
     try {
-      gitC(['fetch', REMOTE, BASE, '--quiet']);
+      gitC(['fetch', '--no-recurse-submodules', REMOTE, BASE, '--quiet']);
       gitC(['checkout', '--detach', `${REMOTE}/${BASE}`]);
     } catch (e) { return { warning: `skipped id-collision heal — could not sync to ${REMOTE}/${BASE} (${firstLine(e)})` }; }
     let plan;
     try {
-      const out = execFileSync('node', buildRenumberHealArgs({ ontoRef }), { cwd: REPO, encoding: 'utf8' });
+      const out = execFileSync('node', buildRenumberHealArgs({ ontoRef }), { cwd: REPO, env: pushEnv(REF), encoding: 'utf8' });
       plan = JSON.parse((out.trim().split('\n').filter(Boolean).pop()) || '{}');
     } catch (e) { return { warning: `id-collision heal could not run renumber-collisions (${firstLine(e)}) — if the gate flags "ids must be unique", run it by hand on ${BASE}` }; }
     const renumbered = Array.isArray(plan.renumbered) ? plan.renumbered : [];
@@ -2018,7 +2071,7 @@ async function runCli() {
         // #2548 — this self-check runs on an unpushed, freshly-renumbered tree (checkout --detach at
         // origin/main + the heal's own uncommitted writes) that the hand-numbered-item gate cannot tell
         // apart from a real mistake by git state alone; the heal IS the sanctioned numbering path.
-        env: { ...process.env, WE_SKIP_HAND_NUMBERED_GATE: '1' },
+        env: { ...pushEnv(REF), WE_SKIP_HAND_NUMBERED_GATE: '1' },
       });
     }
     catch { return { healed: false, renumbered, warning: `id collision healed (${tag}) but check:standards is RED on the healed tree — NOT pushed; fix on ${BASE} by hand` }; }
@@ -2055,13 +2108,13 @@ async function runCli() {
     // symlink is irrelevant; a tracked-dirty tree could be generating against uncommitted input, which is wrong.
     if (isPostLandTreeDirty(tryGit(['status', '--porcelain', '--untracked-files=no']))) return { done: [], failed: [], skipped: true, warning: `skipped derived-artifact regen — the checkout at ${REPO} has TRACKED local changes; run npm run gen:inventory && npm run gen:reference-index on ${BASE} by hand` };
     try {
-      gitC(['fetch', REMOTE, BASE, '--quiet']);
+      gitC(['fetch', '--no-recurse-submodules', REMOTE, BASE, '--quiet']);
       gitC(['checkout', '--detach', `${REMOTE}/${BASE}`]);
     } catch (e) { return { done: [], failed: [], warning: `skipped derived-artifact regen — could not sync to ${REMOTE}/${BASE} (${firstLine(e)})` }; }
     const done = [];
     const failed = [];
     for (const [cmd, ...args] of buildRegenArgs()) {
-      try { execFileSync(cmd, args, { cwd: REPO, stdio: ['ignore', 'ignore', 'pipe'] }); done.push([cmd, ...args].join(' ')); }
+      try { execFileSync(cmd, args, { cwd: REPO, env: pushEnv(REF), stdio: ['ignore', 'ignore', 'pipe'] }); done.push([cmd, ...args].join(' ')); }
       catch (e) { failed.push({ cmd: [cmd, ...args].join(' '), detail: firstLine(e) }); }
     }
     if (done.length === 0) return { done, failed, warning: failed.length > 0 ? `derived-artifact regen failed (non-fatal): ${failed.map((f) => f.cmd).join(', ')}` : undefined };

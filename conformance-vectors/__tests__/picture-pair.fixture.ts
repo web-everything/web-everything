@@ -46,6 +46,31 @@ export const samples = [
   'hides a held picture and takes it away at least two frames later',
   'writes a held address on an image that is there and takes it back at once',
   'reports a held picture as not settled and calls the case passed',
+  'lets the focus fall back to the page when the pressed file fails',
+  'lets the focus fall back to the page when the pressed figure is taken away',
+  'moves the focus to the other place though it has nothing to press',
+  'names the part that takes the focus by a word, also with two pictures',
+  'keeps a place for a figure that was taken away',
+  'gives the large view no name',
+  'names the large view by a word, also with two pictures',
+  'names the large view only by the difference',
+  'gives the description twice in the large view',
+  'gives the description before the switch',
+  'reads the image beside its control',
+  'loses the description of a failed picture',
+  'keeps the failure words after the file has loaded',
+  'gives no press to a picture that loaded late',
+  'offers no press until the file has arrived',
+  'says that a picture on its way could not be loaded',
+  'adds its controls to three figures',
+  'draws only the first two of three figures',
+  'reads a change at once while the large view is open',
+  'drops a change made while the large view was open',
+  'takes a number below zero as a size',
+  'drops a picture that has no size written',
+  'sets both words under the first picture',
+  'sets both words under the first picture until it has started',
+  'closes with a movement',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -74,43 +99,57 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const is = (sample: Sample) => fault === sample;
   const script = page.script !== false;
   const added = later.filter((step) => step.do === 'add');
-  const given = [...page.pictures, ...added.map((step) => step.picture as Picture)];
   const difference = page.difference ?? added[0]?.difference;
   const narrow = page.width <= 320;
-  /** How many figures the part knows of. */
-  const read = is('reads its figures only once') ? page.pictures.length : given.length;
 
-  let pictures = [...given];
-  if (is('puts Before first by its word')) pictures.sort((a) => (a.word === 'Before' || a.word === 'Ancien' ? -1 : 1));
+  /** What the page holds. */
+  let pictures = [...page.pictures];
+  /** How many figures the part knows of. */
+  let read = pictures.length;
+  /** The place of a figure that the page has taken away. */
+  let gone: number | null = null;
+  const sortByWord = () => {
+    if (is('puts Before first by its word')) pictures.sort((a) => (a.word === 'Before' || a.word === 'Ancien' ? -1 : 1));
+  };
+  sortByWord();
   const failsNow = (p: Picture) =>
     p.load === 'later' || (p.load === 'early' && !is('notices only failures after it started'));
-  const anyFailed = pictures.some(failsNow);
+  const anyFailed = () => pictures.some(failsNow);
   const isHeld = (p: Picture) => p.heldBack !== undefined;
   if (is('drops the place of a held picture')) pictures = pictures.filter((p) => !isHeld(p));
   const hidden = !script && is('hides the page until it has drawn');
 
   /** Whether the image has a width and a height that are numbers above zero. */
   const sized = (p: Picture) => !!p.size && p.size.every((n) => Number.isFinite(n) && (n as number) > 0);
-  const lost = (p: Picture) => !!p.size && !sized(p) && is('drops a picture whose size it cannot read');
-  const drawnNow = () => pictures.map((p, i) => {
+  const lost = (p: Picture) => (!!p.size && !sized(p) && is('drops a picture whose size it cannot read'))
+    || (!p.size && !isHeld(p) && (is('drops a picture that has no size written') || is('drops a picture whose size it cannot read')));
+  const drawnOf = (list: Picture[]) => list.map((p, i) => {
     if (hidden || lost(p) || (is('leaves a picture out') && i === 1)) return false;
-    if (!isHeld(p)) return true;
+    if (!isHeld(p)) return !failsNow(p) && p.load !== 'pending';
     return is('draws an empty picture for a held one')
       || (!!p.src && is('shows a picture marked held back'))
       || (!!p.src && !script && is('shows a held picture before it has started'));
   });
-  const words = hidden || is('writes no words') || (!script && is('writes the words only by script'))
+  const wordsOf = (list: Picture[]) => (hidden || is('writes no words') || (!script && is('writes the words only by script'))
     ? []
-    : pictures
+    : list
       .filter((p) => !(failsNow(p) && is('takes the word away with the picture')))
-      .map((p, i) => (is('writes Before and After by place') ? ['Before', 'After'][i] : p.word));
+      .map((p, i) => (is('writes Before and After by place') ? ['Before', 'After'][i] ?? p.word : p.word)));
 
   const pressable = (p: Picture) => {
     // With three or more figures the part adds nothing.
-    if (!script || given.length > 2 || lost(p) || is('offers no press') || pictures.indexOf(p) >= read) return false;
+    if (!script || (pictures.length > 2 && !is('adds its controls to three figures')) || lost(p) || is('offers no press')
+      || pictures.indexOf(p) >= read) return false;
+    if (p.load === 'pending' && is('offers no press until the file has arrived')) return false;
+    if (p.load === undefined && arrived.includes(p) && is('gives no press to a picture that loaded late')) return false;
     if (isHeld(p)) return is('offers a press on a held picture') || (!!p.src && is('shows a picture marked held back'));
-    if (anyFailed && is('takes both away when one fails')) return false;
+    if (anyFailed() && is('takes both away when one fails')) return false;
     return !failsNow(p) || is('offers a press on a failed picture');
+  };
+  /** Pictures whose file loaded after it had failed. */
+  const arrived: Picture[] = [];
+  const replace = (index: number, change: Partial<Picture>) => {
+    pictures = pictures.map((p, i) => (i === index ? { ...p, ...change } : p));
   };
   // The large view.
   let open = false;
@@ -121,6 +160,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let at = [0, 0];
   let pressed: number | null = null;
   let focus = 'page';
+  let unread = false;
+  let closed = false;
   for (const step of later) {
     const picture = step.picture as number;
     if (step.do === 'press') {
@@ -145,31 +186,62 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (enlarged && is('cannot go back to the whole picture')) continue;
       if (!sized(pictures[shown as number]) && is('does not enlarge without a readable width')) continue;
       enlarged = !enlarged;
+    } else if (step.do === 'add') {
+      pictures = [...pictures, step.picture as Picture];
+      sortByWord();
+      if (!is('reads its figures only once')) {
+        if (!open || is('reads a change at once while the large view is open')) read = pictures.length;
+        else unread = true;
+      }
+    } else if (step.do === 'break') {
+      replace(picture, { load: 'later' });
+    } else if (step.do === 'arrive') {
+      if (!is('keeps the failure words after the file has loaded')) {
+        const { load: _, ...loaded } = pictures[picture] as Picture;
+        pictures = pictures.map((p, i) => (i === picture ? loaded : p));
+        arrived.push(loaded);
+      }
+    } else if (step.do === 'remove') {
+      gone = picture;
     } else if (step.do === 'hold' && !is('keeps a picture that is marked as held back while open')) {
-      pictures = pictures.map((p, i) => (i === picture ? { ...p, heldBack: step.heldBack } : p));
+      replace(picture, { heldBack: step.heldBack as string });
     } else if (step.do === 'scroll' && open && enlarged) {
       at = step.to as number[];
     } else if ((step.do === 'key' || step.do === 'close') && open) {
       if (step.do === 'key' && is('ignores Escape')) continue;
       if (step.do === 'close' && is('has no close control')) continue;
       open = false;
+      closed = true;
+      if (unread && !is('drops a change made while the large view was open')) read = pictures.length;
       const back = is('sends the focus to the picture last shown') ? shown : pressed;
-      focus = is('loses the focus') ? 'page' : `picture:${back}`;
-      // The picture that was pressed is held back by now, so it has no control to go back to.
-      if (back !== null && isHeld(pictures[back])) {
-        const other = pictures.findIndex((p, i) => i !== back && pressable(p));
-        focus = is('lets the focus fall back to the page after a hold') ? 'page' : other < 0 ? 'part' : `picture:${other}`;
+      const from = back === null ? undefined : pictures[back];
+      const left = pictures.filter((_, i) => i !== gone);
+      focus = is('loses the focus') || !from ? 'page' : `picture:${left.indexOf(from)}`;
+      // The picture that was pressed may have no control to go back to by now.
+      const why = !from ? null : back === gone ? 'gone' : isHeld(from) ? 'held'
+        : failsNow(from) && !pressable(from) ? 'failed' : null;
+      if (why) {
+        const other = left.findIndex((p) => p !== from
+          && (pressable(p) || is('moves the focus to the other place though it has nothing to press')));
+        const dropped = (why === 'held' && is('lets the focus fall back to the page after a hold'))
+          || (why === 'failed' && is('lets the focus fall back to the page when the pressed file fails'))
+          || (why === 'gone' && is('lets the focus fall back to the page when the pressed figure is taken away'));
+        focus = dropped ? 'page' : other < 0 ? 'part' : `picture:${other}`;
       }
       shown = marked = worded = null;
     }
   }
 
-  const drawn = drawnNow();
-  const files = pictures.map((p, i) => {
-    const source = is('swaps the pictures under their words') ? pictures[pictures.length - 1 - i] : p;
+  /** The figures that stand in the page at the end. */
+  let onPage = pictures.filter((_, i) => i !== gone || is('keeps a place for a figure that was taken away'));
+  if (is('draws only the first two of three figures')) onPage = onPage.slice(0, 2);
+  const words = wordsOf(onPage);
+  const drawn = drawnOf(onPage);
+  const files = onPage.map((p, i) => {
+    const source = (is('swaps the pictures under their words') ? onPage[onPage.length - 1 - i] : p) as Picture;
     return drawn[i] ? source.src ?? null : null;
   });
-  const controls = pictures.filter(pressable);
+  const controls = onPage.filter(pressable);
 
   const switchThere = open && !is('has no switch') && (read === 2 || is('offers a switch with one picture'));
   const largeWords: string[] = [];
@@ -185,17 +257,40 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   }
   const largeShownFails = shown !== null && !!pictures[shown] && failsNow(pictures[shown]);
 
+  /** What assistive technology is told of a control: the word and the description of its picture. */
+  const nameOf = (p: Picture) => [
+    ...(is('names a control by the description alone') ? [] : [p.word]),
+    ...(is('names a control by the word alone') ? [] : [p.alt]),
+    ...(is('names each control with both pictures')
+      ? pictures.filter((o) => o !== p).flatMap((o) => [o.word, o.alt]) : []),
+  ];
+  const heardOf = (p: Picture) => {
+    if (isHeld(p) || !p.alt) return 0;
+    if (!pressable(p)) return failsNow(p) && is('loses the description of a failed picture') ? 0 : 1;
+    return (nameOf(p).includes(p.alt) ? 1 : 0) + (is('reads the image beside its control') ? 1 : 0);
+  };
+  const shownWords = worded === null ? undefined : pictures[worded];
+  const describedLarge = open && !!shownWords?.alt && largeWords.includes(shownWords.alt);
+  const viewName = () => {
+    if (!open || is('gives the large view no name')) return '';
+    const word = pictures[shown ?? 0]?.word;
+    if (is('names the large view only by the difference')) return read === 2 ? difference : '';
+    return read === 2 && !is('names the large view by a word, also with two pictures') ? difference : word;
+  };
+
   const text: string[] = [];
   if (!hidden && !is('hides the difference text')) text.push(difference ?? '');
-  if (!is('hides the held-back words')) text.push(...pictures.map((p) => p.heldBack ?? ''));
+  if (!is('hides the held-back words')) text.push(...onPage.map((p) => p.heldBack ?? ''));
 
-  const failed = pictures.map((p) => script &&
-    (failsNow(p) && !is('leaves a failed picture without words')) || (anyFailed && is('says that both failed')));
+  const failed = onPage.map((p) => (script && failsNow(p) && !is('leaves a failed picture without words'))
+    || (anyFailed() && is('says that both failed'))
+    || (p.load === 'pending' && is('says that a picture on its way could not be loaded')));
 
   const shape = (p: Picture) => {
     if (p.load === 'pending' && is('takes no room until a picture arrives')) return 0;
     if (is('crops the pictures to one shape')) return 1.2;
     // Without a readable size the box takes the file's own proportions: 390 by 320 in these cases.
+    if (p.size?.some((n) => (n as number) < 0) && is('takes a number below zero as a size')) return 0;
     const [w, h] = sized(p) ? p.size as [number, number]
       : is('stretches a picture whose size it cannot read') ? [1, 1] : [390, 320];
     return Math.round((w / h) * 10) / 10;
@@ -236,22 +331,24 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     words,
     files,
     drawn,
-    places: pictures.length + (is('keeps an empty second place') && given.length === 1 ? 1 : 0)
+    places: onPage.length + (is('keeps an empty second place') && onPage.length === 1 && gone === null ? 1 : 0)
       + (is('draws a third picture') ? 1 : 0),
     controls: controls.length * (is('gives a picture two controls') ? 2 : 1)
       + (focus === 'part' && is('makes the part a stop of the Tab key to give it the focus') ? 1 : 0),
-    signs: pictures.map((p) => pressable(p) && !is('shows no sign that a picture opens')),
+    signs: onPage.map((p) => pressable(p) && !is('shows no sign that a picture opens')),
     text: list('text').filter((part) => text.includes(part)),
     differenceFirst: !is('puts the difference after the pictures'),
     sideways: is('is wider than the screen') || (open && is('lets the whole large view scroll sideways') && enlarged),
     cut: (page.textScale ?? 1) > 1 && narrow && is('cuts words off at large text'),
-    shapes: pictures.map(shape),
-    names: controls.map((p) => [
-      ...(is('names a control by the description alone') ? [] : [p.word]),
-      ...(is('names a control by the word alone') ? [] : [p.alt]),
-      ...(is('names each control with both pictures')
-        ? pictures.filter((o) => o !== p).flatMap((o) => [o.word, o.alt]) : []),
-    ]),
+    shapes: onPage.map(shape),
+    names: controls.map(nameOf),
+    heard: onPage.map(heardOf),
+    // Both words under the first picture leave the second one without its own.
+    wordsWith: onPage.map((_, i) => words.length > 0 && !(i > 0 && (is('sets both words under the first picture')
+      || (!script && is('sets both words under the first picture until it has started'))))),
+    viewName: viewName(),
+    largeHeard: describedLarge ? (is('gives the description twice in the large view') ? 2 : 1) : 0,
+    descriptionFollows: describedLarge && switchThere && !is('gives the description before the switch'),
     open,
     modal: open && !is('leaves the page usable behind the large view'),
     // Read from the file drawn, so no file means no picture shown.
@@ -272,7 +369,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     // Named as the large view is: the text of the difference, or with one picture its word.
     focusRole: focus !== 'part' ? null : is('gives the part that takes the focus no role') ? 'generic' : 'group',
     focusName: focus !== 'part' || is('gives the part that takes the focus no name') ? ''
-      : pictures.length > 1 ? difference : pictures[0].word,
+      : onPage.length > 1 && !is('names the part that takes the focus by a word, also with two pictures')
+        ? difference : onPage[onPage.length - 1]?.word,
     // A held picture has nothing to press.
     enlargeControl: open && !is('has no control to enlarge')
       && (!(worded !== null && isHeld(pictures[worded])) || is('offers to enlarge a held picture')
@@ -290,7 +388,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     largeFailed: open && largeShownFails && !is('says nothing in the large view'),
     file,
     filtered: is('filters the pictures') || (page.colorScheme === 'dark' && is('dims the pictures in dark')),
-    moves: is('opens and enlarges with a movement')
+    moves: is('opens and enlarges with a movement') || (closed && is('closes with a movement'))
       || (is('moves the pictures on a switch') && later.some((step) => step.do === 'switch')),
   };
 }

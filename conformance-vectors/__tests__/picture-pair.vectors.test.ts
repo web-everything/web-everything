@@ -27,7 +27,7 @@ const lines = contract
 describe('picture pair on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(picturePairSuite)).not.toThrow();
-    expect(cases).toHaveLength(35);
+    expect(cases).toHaveLength(45);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
@@ -109,7 +109,16 @@ describe('picture pair on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
+  });
+
+  it.each(samples)('%s fails exactly the cases and keys of its lines', (words) => {
+    const due = lines.filter((line) => line.words === words).map((line) => [line.where.join(' '), line.keys]);
+    const got = cases.flatMap((v) => {
+      const wrong = broken(v, runVector(v, words));
+      return wrong.length ? [[short(v.id), wrong]] : [];
+    });
+    expect([...due].sort()).toEqual([...got].sort());
   });
 
   it.each(lines.map((line) => [line.words, line] as const))('%s breaks its keys in each case of its line', (words, line) => {

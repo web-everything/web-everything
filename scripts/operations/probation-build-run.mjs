@@ -978,7 +978,7 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
       sh('git', ['reset', '--hard', base], { cwd: dir, env: laneEnv });
     },
     cherryPickPrepare: (dir, card) => {
-      sh('git', ['fetch', '--no-tags', card.lanePath, card.sha], { cwd: dir, env: laneEnv });
+      sh('git', ['fetch', '--no-recurse-submodules', '--no-tags', card.lanePath, card.sha], { cwd: dir, env: laneEnv });
       const picked = trySh('git', ['-c', 'rerere.enabled=false', 'cherry-pick', card.sha], { cwd: dir, env: laneEnv });
       if (picked.ok) return { ok: true };
       const conflicts = sh('git', ['diff', '--name-only', '--diff-filter=U'], { cwd: dir, env: laneEnv }).trim();

@@ -1,32 +1,34 @@
 name: Publish @webeverything/contracts
 
 # Publishes the type-only contract distribution package (#872/#874 — the FUI→WE arrow's single source of
-# truth) to npm on a version bump. Stood up per #877: the piece that makes the publish/version ceremony
-# cheap ("publication is not that complex with correct CI", #834). Lower priority / no hurry — this is
-# risk-mitigation for the #872 epic, not a release gate.
+# truth) to npm. This is the only workflow that publishes it.
 #
-# PRIMARY release path is now we:.github/workflows/release-please.yml (#2156): merging the release-please
-# Release PR bumps the version, tags contracts-v*, and publishes. This workflow is the MANUAL FALLBACK —
-# a hand-pushed tag or a workflow_dispatch dry-run — for when you need to publish outside that flow.
+# A person starts it by hand (workflow_dispatch) on the tag `contracts-v<version>`, after an admin has made the GitHub
+# release of that version with its tag. The whole way is told at the top of we:.github/workflows/release-please.yml.
+# A pushed tag starts nothing. A dry run is the default; it uploads nothing.
 #
-# What may be published: the version in .release-please-manifest.json at the run's commit, of the form 1.2.3, and a
-# packed package with that name and version. A real publish also needs the tag contracts-v<version> on that commit.
-# The pack step refuses the placeholder version 0.0.0 and a package that is not whole. A `workflow_dispatch` run
-# defaults to --dry-run so the pipeline can be exercised without uploading.
+# What may be published: a version of the form 1.2.3, taken from the tag the run is on, while the repository's rule for
+# these tags is in force and the environment npm-publish has a person who approves its runs, with a published GitHub release `contracts-v<version>`, whose tag stands on the run's commit,
+# a commit that main itself has been at, and whose release manifest at that commit names the version. The run's commit is
+# what is checked and packed. A dry run on a tag is held to all of this too. Off a tag only a dry run goes on: it packs
+# the run's own commit, with the version in its release manifest, and ends after `pack`. The pack step refuses the
+# placeholder version 0.0.0 and a package that is not whole.
 #
-# `expected` reads the version from the commit; then two jobs. `pack` installs, checks and packs; it can read the repository and nothing else. `publish` takes the
-# packed file, checks its hash, installs nothing and publishes; only it can ask for an identity token or sees the
-# stored token. `publish` runs in the environment npm-publish, which is to be limited to the branch main; a tag's
-# run then stops there, and a run by hand is started from main.
+# `expected` settles the version; then three jobs, each on a machine of its own. `check` runs the repository's check,
+# which loads the code of the pages, and hands nothing on. `pack` starts after it and runs no code of the pages: it
+# installs without install scripts, and packs without the package's own. Both can read the repository and nothing else.
+# No job here uses a cache. `publish` takes the packed file, checks its hash, installs nothing and publishes; only it can
+# ask for an identity token or sees the stored token. `publish` runs on a tag only, also in a dry run, in the environment
+# npm-publish, which can therefore be limited to the tags `contracts-v*`. A version the registry has already is not
+# uploaded again: a real run then compares the published file with the checked package, and ends green only when both
+# hold the same files.
 #
 # How it publishes: with the stored token, unless the repository variable NPM_TRUSTED_PUBLISHING is `true`. Then
-# npm's trusted publishing is used and no stored token is given to the step. A dry run then prints npm's detailed
-# log: the line `oidc Successfully retrieved and set token` says npm trusts this file.
+# npm's trusted publishing is used and no stored token is given to the step. Set the variable only after npm has been
+# told to trust this file; if npm refuses, the publish fails and nothing else is tried. A dry run then prints npm's
+# detailed log: the line `oidc Successfully retrieved and set token` says npm trusts this file.
 
 on:
-  push:
-    tags:
-      - 'contracts-v*'
   workflow_dispatch:
     inputs:
       dry-run:
@@ -37,57 +39,143 @@ on:
 permissions: {} # each job names what it needs
 
 jobs:
-  # Says which version is being released, read from the commit itself. It checks nothing out and installs nothing.
-  # A real publish needs the release tag of that version on this commit; a dry run does not.
+  # Says which version is being released. It checks nothing out and installs nothing.
   expected:
     runs-on: ubuntu-latest
     permissions:
-      contents: read # the release manifest and the tag
+      contents: read # the rule for tags, the environment, the release, its tag, the release manifest and the commits of main
     outputs:
       version: ${{ steps.expected.outputs.version }}
     steps:
       - name: Say which version this release is
         id: expected
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
-          version="$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" | jq -r '.contracts // empty')"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::The release manifest at this commit holds no version of the form 1.2.3; pre-releases are not published."
-            exit 1
+          set -o pipefail
+          repo="$GITHUB_REPOSITORY"
+          manifest_at() {
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$repo/contents/.release-please-manifest.json?ref=$1" \
+              | jq -r '.contracts // empty'
+          }
+          # The repository's rule for release tags must be in force. GitHub leaves the list of exceptions
+          # (bypass_actors) out of the answer to a read token, so a person checks that list by hand. Where the list
+          # is in the answer, it may hold the repository role admin only.
+          tag_rule() {
+            local ids id one verdict stands=false
+            ids="$(gh api "repos/$repo/rulesets?targets=tag&per_page=100" 2>/dev/null \
+              | jq -r 'if type == "array" then .[] | .id | if type == "number" then . else error("unread") end else error("unread") end' 2>/dev/null)" || return 1
+            for id in $ids; do
+              one="$(gh api "repos/$repo/rulesets/$id" 2>/dev/null)" || return 1
+              verdict="$(printf '%s' "$one" | jq -r -s '
+                if length != 1 or (.[0] | type) != "object" then error("unread") else .[0] end
+                | if .target == "tag" and .enforcement == "active"
+                    and .conditions.ref_name.include == ["refs/tags/contracts-v*"] and .conditions.ref_name.exclude == []
+                    and ((["creation", "update", "deletion"]
+                      - [.rules[] | select([.parameters // {} | .[]] | all(. == false)) | .type]) == [])
+                  then
+                    if has("bypass_actors") and ((.bypass_actors | type) != "array"
+                      or any(.bypass_actors[]; .actor_type != "RepositoryRole" or .actor_id != 5))
+                    then "open" else "stands" end
+                  else "other" end' 2>/dev/null)" || return 1
+              case "$verdict" in
+                stands) stands=true ;;
+                other) ;;
+                *) return 1 ;;
+              esac
+            done
+            [ "$stands" = true ]
+          }
+          # The environment of the publishing job must be there, with a person who approves each run. Without this look,
+          # GitHub would make a missing one by itself, with no protection, as soon as that job starts.
+          environment_kept() {
+            gh api "repos/$repo/environments/npm-publish" 2>/dev/null | jq -e -s '
+              length == 1 and ([.[0].protection_rules[] | select(.type == "required_reviewers") | .reviewers[]]
+                | length > 0 and all(.type == "User"))' > /dev/null 2>&1
+          }
+          form='^[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag_form='^refs/tags/contracts-v([0-9]+\.[0-9]+\.[0-9]+)$'
+            if ! [[ "$GITHUB_REF" =~ $tag_form ]]; then
+              echo "::error::The tag of this run is not a release tag of the form contracts-v1.2.3; pre-releases are not published."
+              exit 1
+            fi
+            version="${BASH_REMATCH[1]}"
+            if ! tag_rule; then
+              echo "::error::The repository's rule for release tags is not in force, or cannot be read."
+              exit 1
+            fi
+            if ! environment_kept; then
+              echo "::error::The environment npm-publish is not there, has no person who approves its runs, or cannot be read."
+              exit 1
+            fi
+            draft="$(gh api "repos/$repo/releases/tags/contracts-v$version" --jq .draft)" || draft=''
+            if [ "$draft" != false ]; then
+              echo "::error::GitHub shows no published release of this version."
+              exit 1
+            fi
+            tagged="$(gh api "repos/$repo/commits/tags/contracts-v$version" --jq .sha)" || tagged=''
+            if ! [[ "$tagged" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::GitHub did not say which commit the release tag is on."
+              exit 1
+            fi
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::The release tag of this version is not on the commit of this run. Start the workflow on the tag again."
+              exit 1
+            fi
+            # The commits of main alone, with no files and no checkout.
+            history="$RUNNER_TEMP/history.git"
+            git init --quiet --bare "$history"
+            git -C "$history" remote add origin "$GITHUB_SERVER_URL/$repo.git"
+            git -C "$history" -c http.version=HTTP/1.1 fetch --quiet --no-tags --filter=tree:0 origin refs/heads/main
+            git -C "$history" rev-list --first-parent FETCH_HEAD > "$RUNNER_TEMP/line"
+            if ! grep -q -x -F "$GITHUB_SHA" "$RUNNER_TEMP/line"; then
+              echo "::error::The release tag of this version is not on a commit that main has been at."
+              exit 1
+            fi
+            named="$(manifest_at "$GITHUB_SHA")" || named=''
+            if [ "$named" != "$version" ]; then
+              echo "::error::The release manifest at the tag's commit does not name this version."
+              exit 1
+            fi
+          else
+            if [ "$DRY_RUN" != true ]; then
+              echo "::error::To publish, start this workflow on the release tag contracts-v<version>."
+              exit 1
+            fi
+            version="$(manifest_at "$GITHUB_SHA")" || version=''
+            if ! [[ "$version" =~ $form ]]; then
+              echo "::error::The release manifest at this commit holds no version of the form 1.2.3; pre-releases are not published."
+              exit 1
+            fi
           fi
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "contracts-v$version" ]; then
-            echo "::error::The tag of this run is not the one of the version in the release manifest."
-            exit 1
-          fi
-          if [ "$DRY_RUN" != true ] \
-            && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/contracts-v$version" --jq .sha)" != "$GITHUB_SHA" ]; then
-            echo "::error::The release tag of this version is not on this commit. Run the tagged commit's run again."
-            exit 1
-          fi
+          printf 'Packed commit: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  pack:
+  # Any page can run its own code in here. So nothing of this job goes into the package: no output, file or cache.
+  check:
     needs: expected
     runs-on: ubuntu-latest
     permissions:
       contents: read # checkout and the history fetch
-    outputs:
-      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       # Not `fetch-depth: 0`: every branch with its old files takes about 20 minutes (as in ci.yml's standards job).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 3
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 50 # backlog scope guards need origin/main history
       - name: Fetch main history (blobless)
         timeout-minutes: 9
         run: sh scripts/ci/fetch-main-history.sh
-      # A release branch or its tag can have more than 50 commits of its own since it left main.
+      # A release tag can be more than 50 commits behind main.
       - name: Fetch this commit's own history (blobless)
         timeout-minutes: 4
-        run: git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin "$GITHUB_SHA"
+        env:
+          COMMIT: ${{ github.sha }}
+        run: git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin "$COMMIT"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
@@ -100,6 +188,27 @@ jobs:
       - name: Repo health gate
         run: npm run check:standards
 
+  pack:
+    needs: [expected, check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # checkout
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - name: Set up pnpm
+        run: node scripts/ci/setup-pnpm.mjs
+      # For TypeScript, with which the packed files are read.
+      - name: Install
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+
       - name: Pack the package, and refuse one that is not whole
         id: pack
         env:
@@ -107,7 +216,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/pack"
           mkdir -p "$out/unpacked"
-          (cd contracts && npm pack --pack-destination "$out")
+          (cd contracts && npm pack --pack-destination "$out" --ignore-scripts)
           mv "$out"/*.tgz "$out/package.tgz"
           tar -xzf "$out/package.tgz" -C "$out/unpacked"
           node scripts/ci/check-packed-package.mjs "$out/unpacked/package"
@@ -128,8 +237,9 @@ jobs:
 
   publish:
     needs: [expected, pack]
+    if: github.ref_type == 'tag' # off a tag the run ends after `pack`
     runs-on: ubuntu-latest
-    # One publish at a time, in either workflow, so that the look at `latest` is not overtaken.
+    # One publish at a time, so that the look at the registry is not overtaken.
     concurrency:
       group: npm-publish-contracts
       cancel-in-progress: false
@@ -188,18 +298,34 @@ jobs:
             exit 1
           fi
           tar -czf "$file" -C "$dir" package
-      # A run started again after a newer release must not move `latest` back. The registry is asked without a token.
-      - name: Refuse a version older than the latest published one
+      # A version the registry has already is not uploaded again; a real run compares the published file with the
+      # checked package. A run started again after a newer release must not move `latest` back. The registry is asked
+      # without a token. Only this step says that there is something to upload.
+      - name: Say whether there is something to upload
+        id: newest
         env:
           VERSION: ${{ needs.expected.outputs.version }}
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
+          compare=false
           code="$(curl -sS --retry 3 -o "$RUNNER_TEMP/registry.json" -w '%{http_code}' https://registry.npmjs.org/@webeverything%2Fcontracts)" || code=000
           case "$code" in
             404)
               # Only the registry's own answer says that nothing is published yet.
-              if jq -e -s '. == [{"error":"Not found"}]' "$RUNNER_TEMP/registry.json" > /dev/null 2>&1; then exit 0; fi
+              if jq -e -s '. == [{"error":"Not found"}]' "$RUNNER_TEMP/registry.json" > /dev/null 2>&1; then
+                echo "upload=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               latest='' ;;
             200)
+              there="$(jq -r -s --arg version "$VERSION" 'if length == 1 and (.[0].versions | type) == "object" then (.[0].versions | has($version)) else empty end' "$RUNNER_TEMP/registry.json" 2>/dev/null)" || there=''
+              case "$there" in
+                true)
+                  # A dry run still does its trial.
+                  if [ "$DRY_RUN" != true ]; then compare=true; fi ;;
+                false) ;;
+                *) echo "::error::Which versions the registry has cannot be read. Run this job again."; exit 1 ;;
+              esac
               latest="$(jq -r -s 'if length == 1 then .[0]["dist-tags"].latest | strings | select(test("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\\z")) else empty end' "$RUNNER_TEMP/registry.json" 2>/dev/null)" || latest='' ;;
             *) echo "::error::The registry did not say what it has (HTTP $code). Run this job again."; exit 1 ;;
           esac
@@ -207,17 +333,49 @@ jobs:
             echo "::error::What the registry says is the latest version cannot be read. Run this job again."
             exit 1
           fi
+          if [ "$compare" = true ]; then
+            from='https://registry.npmjs.org/@webeverything/contracts/-/'
+            url="$(jq -r -s --arg version "$VERSION" 'if length == 1 then .[0].versions[$version].dist.tarball | strings else empty end' "$RUNNER_TEMP/registry.json" 2>/dev/null)" || url=''
+            # One file name after that start: nothing curl would take for a pattern or another folder.
+            name="${url#"$from"}"
+            published="$RUNNER_TEMP/published"
+            code=000
+            if [[ "$url" == "$from"* ]] && [[ "$name" =~ ^[0-9A-Za-z._-]+$ ]]; then
+              code="$(curl -sS --retry 3 -o "$published.tgz" -w '%{http_code}' "$url")" || code=000
+            fi
+            readable=false
+            # The same look as for our own file: ordinary files and folders, all under package/.
+            if [ "$code" = 200 ] && kinds="$(tar -tvzf "$published.tgz" 2>/dev/null)" && names="$(tar -tzf "$published.tgz" 2>/dev/null)" \
+              && ! printf '%s\n' "$kinds" | grep -q -v '^[-d]' \
+              && ! printf '%s\n' "$names" | grep -q -v -E '^package(/|$)' \
+              && ! printf '%s\n' "$names" | grep -q -E '(^|/)\.\.(/|$)' \
+              && mkdir "$published" && tar -xzf "$published.tgz" -C "$published" package 2>/dev/null; then
+              readable=true
+            fi
+            if [ "$readable" != true ]; then
+              echo "::error::The file the registry has of this version cannot be fetched and read, so nothing is uploaded."
+              exit 1
+            fi
+            if ! diff -r "$RUNNER_TEMP/expected/package" "$published/package" > /dev/null 2>&1; then
+              echo "::error::The registry has other files under this version than the checked package, so nothing is uploaded."
+              exit 1
+            fi
+            echo "The registry has this version already, with the same files; nothing to upload."
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if ! jq -e -n --arg version "$VERSION" --arg latest "$latest" 'def core: split("-")[0] | split(".") | map(tonumber); ($version | core) >= ($latest | core)' > /dev/null 2>&1; then
             echo "::error::A newer version is published already. A fix of an older line is not published by this workflow."
             exit 1
           fi
+          echo "upload=true" >> "$GITHUB_OUTPUT"
       - name: Publish with trusted publishing
-        if: vars.NPM_TRUSTED_PUBLISHING == 'true'
-        run: npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run) && '--dry-run --loglevel verbose' || '' }}
+        if: vars.NPM_TRUSTED_PUBLISHING == 'true' && steps.newest.outputs.upload == 'true'
+        run: npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public ${{ inputs.dry-run && '--dry-run --loglevel verbose' || '' }}
       - name: Publish
-        if: vars.NPM_TRUSTED_PUBLISHING != 'true'
+        if: vars.NPM_TRUSTED_PUBLISHING != 'true' && steps.newest.outputs.upload == 'true'
         # Public type-only contract (#907): --access public + --provenance. Provenance needs a public package
         # (it writes a public Sigstore transparency log) and the id-token permission above.
-        run: npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run) && '--dry-run' || '' }}
+        run: npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public ${{ inputs.dry-run && '--dry-run' || '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

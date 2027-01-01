@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   IMPACT_GLOSS, IMPACT_LEVELS, PREVENTION_IMPACT_BAR, SEND_BACK_CASES, VERDICTS,
-  blocksAcceptance, buildSubjectMandate, deriveVerdict,
+  blocksAcceptance, buildSubjectMandate, deriveVerdict, normalizeFindings,
 } from '../jury-core.mjs';
 import {
   GUARANTEE_NEEDS_A_TEST_RULE, MANDATE_LENSES, PANEL_LENSES, PROSE_IMPRECISION_RULE,
@@ -40,6 +40,10 @@ const PROMISED = [
   'A test given as the proof of a repair that also passes on the code before is a gamed test',
   'The repair of a fault under case 1, 2 or 3 needs a test that fails on the code before, or a shown run where no test is possible; without either it sends back, rated the same way',
   'A test that is only missing or thin is a note',
+  'For a point of this rule write the `disposition` `blocker` yourself and answer the three questions by the facts',
+  // A check that is added or rewritten and still lets through what it is there to stop.
+  'A check that this change adds or rewrites, and that lets through what it is there to stop, is such a way in',
+  'For it `introduced` and `worseThanBase` are true, `parallelizable` is false, and it is `broken` or above',
   'a point that is one of these cases or of the rule on tests cannot wait, so `parallelizable` is false',
   // A text that is followed as an instruction is judged by what it makes its reader do.
   'A text that sessions, tools or the operator follow as an instruction counts as what it makes them do',
@@ -70,6 +74,16 @@ describe('every seat is told which points send a change back', () => {
     expect(text).toContain('and what the repair and what it touches now do');
     expect(text).toContain('The one exception is send-back case 1');
     expect(buildPanelMandate({ lens: MANDATE_LENSES.SECURITY })).not.toContain('The one exception');
+  });
+
+  it('a later round does not force back a point that has nothing to do with the repair', () => {
+    for (const lens of PANEL_LENSES) {
+      const later = buildPanelMandate({ lens, round: 2 });
+      expect(later).toContain('In this later round that holds only for a point that may still send the change back, or whose harm cannot be put right after the merge');
+      expect(later).toContain('unless its harm cannot be put right after the merge (something lost for good or made public, a lock-out, stored data): then answer by the facts');
+      expect(later).toContain('it can be repaired by itself after the merge, so its `parallelizable` is true');
+      expect(buildPanelMandate({ lens })).not.toContain('In this later round');
+    }
   });
 
   // The second look also carries its own, longer test-gaming rule, pinned on every validator seat.
@@ -115,6 +129,30 @@ describe('the glosses and the mandate cannot drift apart', () => {
     const range = `send-back case 1 to ${SEND_BACK_CASES.length}`;
     for (const level of ['cosmetic', 'degraded']) expect(IMPACT_GLOSS[level].startsWith(`not a ${range}:`)).toBe(true);
     for (const level of ['broken', 'unrecoverable']) expect(IMPACT_GLOSS[level].startsWith(`a ${range} `)).toBe(true);
+  });
+
+  it('the rule on tests is `broken`, and never one of the lower levels', () => {
+    expect(IMPACT_GLOSS.broken).toContain('or a point of the rule on tests');
+    expect(IMPACT_GLOSS.degraded).toContain('never a gamed test, a loosened assertion or a missing proof');
+    expect(IMPACT_GLOSS.cosmetic).toContain('no rule on tests is touched');
+  });
+});
+
+describe('the answers the text asks for have the effect it promises', () => {
+  const verdictOf = (answers) => deriveVerdict({ findings: normalizeFindings([{ summary: 's', impactIfUnfixed: 'broken', prevention: 'a gate', preventionCaptured: true, ...answers }]) });
+
+  it('a check that lets through what it is there to stop goes back, also with its prevention captured', () => {
+    expect(verdictOf({ introduced: true, worseThanBase: true, parallelizable: false })).toBe(VERDICTS.CHANGES);
+  });
+
+  it('a repair without its proof goes back by the word, and would not by the three answers alone', () => {
+    const better = { introduced: true, worseThanBase: false, parallelizable: false };
+    expect(verdictOf({ ...better, disposition: 'blocker' })).toBe(VERDICTS.CHANGES);
+    expect(verdictOf(better)).toBe(VERDICTS.ACCEPT);
+  });
+
+  it('a point outside the repair, seen in a later round, opens no round', () => {
+    expect(verdictOf({ introduced: true, worseThanBase: true, parallelizable: true })).toBe(VERDICTS.ACCEPT);
   });
 });
 
