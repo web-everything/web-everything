@@ -12,10 +12,11 @@ import { planRedTeamActions, readConfirmedBreaks } from './red-team-gate.mjs';
  * such a result is a break that counts from any trusted account. `holds`: some answer sends a finding back, confirmed or
  * not, or a line could not be read. A policy that cannot be read is doubt: it holds, and it is no such break;
  * `unread` says so, since asking another reader of the same policy about it would answer by its defaults.
+ * `policy`: the policy as the caller has read it once, strictly; then nothing is read here.
  */
-export function redTeamResultBreak(parsed, { envs = [{}] } = {}) {
+export function redTeamResultBreak(parsed, { envs = [{}], policy } = {}) {
   let answers;
-  try { answers = envs.map(env => planRedTeamActions(parsed, readConfirmedBreaks({ env, strict: true }).value).sendBack); }
+  try { answers = (policy ? [policy] : envs.map(env => readConfirmedBreaks({ env, strict: true }).value)).map(value => planRedTeamActions(parsed, value).sendBack); }
   catch { return { sendsBack: false, holds: true, unread: true }; }
   const unread = (parsed?.shapedLines?.length ?? 0) > 0;
   return { sendsBack: !unread && answers.every(back => back.some(f => f.confirmed)), holds: unread || answers.some(back => back.length > 0) };

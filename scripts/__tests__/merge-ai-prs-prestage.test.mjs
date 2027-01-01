@@ -8,6 +8,7 @@ vi.mock('node:child_process', async () => (await import('./fixtures/merge-ai-prs
 vi.setConfig({ testTimeout: 120_000 });
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { canConsumePrestagedAdmission, prestageFixClaimHeld } from '../merge-ai-prs.mjs';
 import { reserve } from '../readiness/file-locks.mjs';
@@ -240,6 +241,58 @@ describe('real drain pre-stage path', () => {
       expect(where.length).toBeGreaterThan(0);
       expect([...new Set(where)]).toEqual([slug]);
     } finally { delete prestagePorts.node; }
+  }));
+  it.each(['github-merge-queue', 'drain-direct'])('without GH_REPO too, also when the tool has another default repository (%s)', strategy => world(async ({pr,run,dir,slug}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    prestagePorts.node = () => ({ status: 0, stdout: '', stderr: '' });
+    vi.stubEnv('PRESTAGE_GH_DEFAULT', 'frontier-ui/frontierui');
+    vi.stubEnv('GH_REPO', undefined);
+    try {
+      const next = await run();
+      expect(next.report.failed ?? [], next.stderr).toEqual([]);
+      const creates = next.calls.filter(a => a[0] === 'label' && a[1] === 'create');
+      expect(creates.length).toBeGreaterThan(0);
+      expect(creates.every(a => a.includes('--repo') && a[a.indexOf('--repo') + 1] === slug)).toBe(true);
+      const where = readFileSync(join(dir, 'calls.jsonl.where'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(where.length).toBeGreaterThan(0);
+      expect([...new Set(where)]).toEqual([slug]);
+    } finally { delete prestagePorts.node; vi.unstubAllEnvs(); }
+  }));
+  it('a this-repo pass reads the API freeze with a legacy chalbert origin', () => world(async ({pr,run,slug}) => {
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    const text = JSON.stringify({ frozen:false });
+    const blob = createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
+    const paths = [];
+    const gh = prestagePorts.gh;
+    prestagePorts.gh = (args, env, input) => {
+      const path = args.find(a => a.startsWith('repos/'));
+      if (args.includes('-i') && path) {
+        paths.push(path);
+        let body;
+        if (path.includes('/git/ref/heads/')) body = { object:{ sha } };
+        else if (path.includes('/git/commits/')) body = { tree:{ sha:'freezeTree' } };
+        else if (path.includes('/git/trees/')) body = { truncated:false, tree:[{path:'red-main-freeze.json', type:'blob', mode:'100644', sha:blob}] };
+        else if (path.includes('/contents/red-main-freeze.json')) body = { type:'file', encoding:'base64', size:Buffer.byteLength(text), sha:blob, content:Buffer.from(text).toString('base64') };
+        else if (path.includes('/compare/')) body = { files:pr.files.map(f => ({filename:f.path, status:'modified'})) };
+        else throw new Error(`Unexpected safety read: ${path}`);
+        return { status:0, stdout:'HTTP/2 200 OK\n\n' + JSON.stringify(body), stderr:'' };
+      }
+      return gh(args, env, input);
+    };
+    vi.stubEnv('PRESTAGE_ORIGIN', 'chalbert/web-everything');
+    vi.stubEnv('WE_DRAIN_READS_SOURCE', 'api');
+    vi.stubEnv('WE_DRAIN_RED_MAIN_HOLD', 'off');
+    vi.stubEnv('GH_REPO', undefined);
+    try {
+      const next = await run(false, { redMainFreeze:true });
+      expect(paths).toContain(`repos/${slug}/contents/red-main-freeze.json?ref=${sha}`);
+      expect(paths.every(path => path.startsWith(`repos/${slug}/`))).toBe(true);
+      expect(next.stderr).not.toContain('repo-mismatch');
+      expect(next.report.enqueueOutcomes, next.stderr).toMatchObject([{num:42,outcome:'enqueued'}]);
+    } finally { prestagePorts.gh = gh; vi.unstubAllEnvs(); }
   }));
   // The settings are only in the env handed to `main`: the question at the call must read that one.
   it.each(['github-merge-queue', 'drain-direct'])('the merge owner setting given to main alone is asked at the call too (%s)', strategy => world(async ({pr,run,dir}) => {

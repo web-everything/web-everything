@@ -30,7 +30,7 @@ import { fixtureOid, pinnedPrDiffFixture } from './fixtures/pinned-pr-diff-fixtu
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = resolve(HERE, '..', 'merge-ai-prs.mjs'); // the REAL entrypoint under test
-const LABEL_REPO_URL = 'https://github.com/web-everything/web-everything';
+const LABEL_REPO = 'web-everything/web-everything';
 
 // ── fake gh: answers pr list / pr view from the fixture pointed to by $GATE_FIXTURE; succeeds quietly else ──
 const FAKE_GH = `#!/usr/bin/env node
@@ -45,11 +45,12 @@ function out(o) { fs.writeSync(1, JSON.stringify(o)); process.exit(0); }
 if (a[0] === 'label' && a[1] === 'create' && process.env.GATE_LABEL_LOG) {
   fs.appendFileSync(process.env.GATE_LABEL_LOG, JSON.stringify(a) + '\\n');
 }
-// Label provisioning resolves gh's effective repository before writing a repo-keyed memo.
+// Implicit label provisioning resolves gh's default; --this-repo must use its pinned origin instead.
 if (a[0] === 'repo' && a[1] === 'view' && fields === 'url' && a[a.indexOf('--jq') + 1] === '.url') {
+  fs.appendFileSync(process.env.GATE_FIXTURE + '.repo-reads.log', JSON.stringify(a) + '\\n');
   if (fx._repoRead === 'error') { process.stderr.write('HTTP 502\\n'); process.exit(1); }
   if (fx._repoRead === 'empty') process.exit(0);
-  fs.writeSync(1, '${LABEL_REPO_URL}'); process.exit(0);
+  fs.writeSync(1, 'https://github.com/${LABEL_REPO}'); process.exit(0);
 }
 // Admission verifies the default branch live, independently of the label-memo URL lookup.
 if (a[0] === 'repo' && a[1] === 'view' && fields === 'defaultBranchRef' && a[a.indexOf('--jq') + 1] === '.defaultBranchRef.name') {
@@ -301,12 +302,21 @@ describe('label provisioning through the real drain entrypoint', () => {
       _files: [{ path: 'backlog/label-fixture.md', additions: 1, deletions: 0 }] }],
   });
 
-  it.each(['error', 'empty'])('a %s repository read does not abort either label mint loop', (failure) => {
+  it.each(['error', 'empty'])('--this-repo provisions both label families in origin without a %s default repository read', (failure) => {
     for (const reconcile of [true, false]) {
       const fixture = { ...fixtureFor(`label-repo-${failure}-${reconcile}`), _repoRead: failure };
-      const { result } = runDrainLive(fixture, ['--label=ready-to-merge', ...(reconcile ? [] : ['--no-reconcile-labels'])], { GH_REPO: '' });
+      const fxPath = join(workDir, `fixture-${fixture._id}.json`);
+      const labelLog = `${fxPath}.label-calls.log`;
+      writeFileSync(labelLog, '');
+      const { result } = runDrainLive(fixture, ['--label=ready-to-merge', ...(reconcile ? [] : ['--no-reconcile-labels'])], { GH_REPO: '', GATE_LABEL_LOG: labelLog });
       expect(nums(result.merged)).toContain(990);
-      expect(existsSync(join(workDir, `fixture-${fixture._id}.json.labels.json`))).toBe(false);
+      expect(existsSync(`${fxPath}.repo-reads.log`)).toBe(false);
+      const memo = JSON.parse(readFileSync(`${fxPath}.labels.json`, 'utf8'));
+      expect(memo.labels[`${LABEL_REPO}::review:human`]).toBeTypeOf('number');
+      if (reconcile) expect(memo.labels[`${LABEL_REPO}::ci:failed`]).toBeTypeOf('number');
+      const calls = readFileSync(labelLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(calls.map(a => a[2])).toEqual(expect.arrayContaining(reconcile ? ['ci:failed', 'review:human'] : ['review:human']));
+      expect(calls.every(a => a.includes('--repo') && a[a.indexOf('--repo') + 1] === LABEL_REPO)).toBe(true);
     }
   });
 
@@ -328,8 +338,8 @@ describe('label provisioning through the real drain entrypoint', () => {
     const calls = readFileSync(labelLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     expect(calls.map((a) => a[2])).toEqual(expect.arrayContaining(['ci:failed', 'review:human']));
     const memo = JSON.parse(readFileSync(memoPath, 'utf8'));
-    expect(memo.labels[`${LABEL_REPO_URL}::review:human`]).toBeTypeOf('number');
-    expect(memo.labels[`${LABEL_REPO_URL}::ci:failed`]).toBeTypeOf('number');
+    expect(memo.labels[`${LABEL_REPO}::review:human`]).toBeTypeOf('number');
+    expect(memo.labels[`${LABEL_REPO}::ci:failed`]).toBeTypeOf('number');
   });
 });
 
@@ -433,7 +443,7 @@ describe('the real drain entrypoint consults the gate before merging', () => {
     const { result } = runDrainLive(fixture, ['--label=ready-to-merge', '--no-reconcile-labels']);
     expect(result.merged.find((x) => Number(x.num) === 911)?.headSha).toBe(fixtureOid('sha-merged-911'));
     const memo = JSON.parse(readFileSync(join(workDir, `fixture-${fixture._id}.json.labels.json`), 'utf8'));
-    expect(memo.labels[`${LABEL_REPO_URL}::review:human`]).toBeTypeOf('number');
+    expect(memo.labels[`${LABEL_REPO}::review:human`]).toBeTypeOf('number');
   });
 
   // A merge FAILURE makes the real entrypoint exit non-zero (some merge failed this pass), so runDrainLive's

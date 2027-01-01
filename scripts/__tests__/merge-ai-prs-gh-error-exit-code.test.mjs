@@ -58,11 +58,13 @@ describe('merge-ai-prs CLI — #3383 gh-error exit code split from the dup-id tr
   // `--no-drain-lease` + `--no-red-main-freeze` bypass the two unrelated gates (#2449 whole-process lease,
   // #2681 red-main stop-the-line) that would otherwise touch this machine's real `~/.claude/drain-locks` state
   // ahead of the listing/tripwire code under test.
-  const runCli = (extraEnv = {}, extraArgs = [], refused = false) => {
+  const runCli = (extraEnv = {}, extraArgs = [], refused = false, origin = true) => {
     // Preserve the legacy unnamed-repo error fixtures; named repos use the shared paged reader.
-    const named = !extraEnv.GH_FAIL_LIST && !refused;
-    if (named) execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/web-everything/web-everything.git'], { cwd: repoDir });
-    try { return spawnSync('node', [script, '--this-repo', '--no-drain-lease', '--no-red-main-freeze', '--json', ...extraArgs], {
+    // Without an origin to name its repository only a dry run goes on.
+    // A refused checkout is one of a repository that the drain has no rights for.
+    const named = origin && !extraEnv.GH_FAIL_LIST;
+    if (named) execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${refused ? 'web-everything/elsewhere' : 'web-everything/web-everything'}.git`], { cwd: repoDir });
+    try { return spawnSync('node', [script, '--this-repo', '--no-drain-lease', '--no-red-main-freeze', '--json', ...(named || !origin ? [] : ['--dry-run']), ...extraArgs], {
     cwd: repoDir,
     encoding: 'utf8',
     env: { ...process.env, ...daemonAppEnv(repoDir), PATH: `${shimDir}:${process.env.PATH}`,
@@ -96,6 +98,13 @@ describe('merge-ai-prs CLI — #3383 gh-error exit code split from the dup-id tr
     // now via main's classified `describeGhListError` (`[kind]: <gh stderr line>`), which superseded #2794's
     // `ghListErrText` last-stderr-line format when the two met in the merge.
     expect(payload.detail).toMatch(/failed \[auth\]: HTTP 401: Bad credentials/);
+  });
+
+  it('a pass without a readable origin stops before it lists anything, also when GH_REPO names a repository', () => {
+    const r = runCli({ GH_FAIL_LIST: '1', GH_REPO: 'web-everything/web-everything' }, [], false, false);
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toContain('so nothing is merged');
+    expect(r.stdout + r.stderr).not.toContain('API rate limit');
   });
 
   it('a clean gh listing (no error) exits 0 when the backlog carries no duplicate ids', () => {
