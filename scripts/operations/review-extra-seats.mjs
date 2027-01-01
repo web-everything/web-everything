@@ -84,6 +84,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { reviewSeatRoutes, reviewSeatKey, REVIEW_SEAT_MODELS, ROUTED_ADVISORY_LENSES, EXTRA_JUROR_MANDATE } from './review-dispatch.mjs';
 import {
@@ -1690,10 +1691,15 @@ async function finishRedTeamEffects({
   const confirmed = findings.filter((f) => f.confirmedByRecheck);
   let rowsWritten = 0;
   let rowErrors = 0;
+  const writtenMissRows = [];
   if (record) {
     const missRows = buildMissRows({ pr, repo, rev, runCallId: callId, redTeamProvider: provider, redTeamModel: model, builder, confirmed, changedFiles });
     for (const r of [...(seatRow ? [seatRow] : []), ...missRows.filter((m) => !missRowRecorded(records, m))]) {
-      try { io.append(r); rowsWritten += 1; } catch (e) { rowErrors += 1; io.log(`red team: evidence row (${r.missRole ?? r.seat}) NOT written — ${e.message}`); }
+      try {
+        const written = io.append(r);
+        rowsWritten += 1;
+        if (r.dispatchKind === RED_TEAM_MISS_DISPATCH_KIND) writtenMissRows.push(JSON.parse(JSON.stringify(written ?? r)));
+      } catch (e) { rowErrors += 1; io.log(`red team: evidence row (${r.missRole ?? r.seat}) NOT written — ${e.message}`); }
     }
   }
 
@@ -1739,8 +1745,11 @@ async function finishRedTeamEffects({
           const standingRuling = io.readStandingRuling({ repo, pr: { number: pr, headRefOid: rev, comments } });
           const release = releasedRuledRedTeamResult({ comments, pr, head: rev, sealed: sealedFromStatus(status, rev), repo, standingRuling, env: io.env });
           const storedRows = headRedTeamRows(io.readRecords({ strict: true }), pr, rev, repo);
-          // Condition (5): the seat guard's stored proof, re-applied to a fresh strict store read inside the lock.
-          if (storedRedTeamSecurity(status, storedRows)) return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
+          // Condition (5) rechecks predecessor evidence. This rerun's newly written misses belong to the result
+          // being published, even when it found security. Match the complete persisted row, not just its call ID,
+          // so unrelated or changed evidence arriving before this locked read still refuses publication.
+          const predecessorRows = storedRows.filter(r => !writtenMissRows.some(written => isDeepStrictEqual(r, written)));
+          if (storedRedTeamSecurity(status, predecessorRows)) return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
           if (io.readRecoveryHead({ repo, pr }) !== rev || release?.id !== ruledResult.id || release?.at !== ruledResult.at)
             return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
           io.postComment({ pr, repo, body });

@@ -48,7 +48,7 @@ import {
   selectReviewSeatProvider, reviewSeatTaskType, REVIEW_SEAT_DISPATCH_KIND,
 } from '../../lib/provider-routing.mjs';
 import { ADVISORY_LENSES, MANDATORY_LENSES, findingCorroboratedBy } from '../../lib/jury-core.mjs';
-import { validateScorecard, appendScorecard, writeStore } from '../../conveyor/run-scorecard-store.mjs';
+import { validateScorecard, appendScorecard, readStore, writeStore } from '../../conveyor/run-scorecard-store.mjs';
 import { buildCodexDirectTaskArgv, buildCodexPrompt } from '../../codex-direct-task.mjs';
 import {
   buildAgyPrompt, buildAgyDirectTaskArgv, runAgyDirectExec, parseFlags as parseAgyFlags,
@@ -704,6 +704,68 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
     expect((await runRedTeam(input, io)).status).toBe('not-owed');
     expect(runSeat).toHaveBeenCalledTimes(1); expect(postComment).toHaveBeenCalledTimes(1);
   });
+  it.each(['security', 'non-security', 'other call', 'same call different evidence', 'missing call', 'unreadable findings',
+    'changed own row', 'write failure after persistence'])
+    ('ruled rerun publishes its own new miss rows but holds unrelated evidence: %s', async variant => {
+      const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+      const storeIo = { path: join(policy.root, 'rerun-scorecards.json') };
+      writeStore({ version: 1, records: f.priorRows }, storeIo);
+      const finding = { ...VALID_SEAT_FINDING, summary: 'newly confirmed break',
+        category: variant === 'non-security' ? 'edge-case' : 'security',
+        findingClass: variant === 'non-security' ? 'correctness-in-normal-use' : 'security-reachable-today',
+        classBasis: 'confirmed by the current recheck' };
+      const runSeat = vi.fn(async () => ({ exitCode: 0,
+        report: { lastMessage: answer({ 'red-team': { verdict: 'changes', findings: [finding] } }) } }));
+      const runRecheck = vi.fn(async () => ({ checks: [{ index: 0, confirmed: true, reason: 'confirmed',
+        findingClass: finding.findingClass, classBasis: finding.classBasis }] }));
+      const postComment = vi.fn(), statuses = [];
+      const shouldPost = ['security', 'non-security'].includes(variant);
+      const { io } = ruledSeatIo({ readRecords: options => readStore({ ...storeIo, ...options }).records,
+        append: row => {
+          const written = appendScorecard(row, storeIo);
+          if (variant === 'write failure after persistence' && row.dispatchKind === 'red-team-miss') throw Error('write acknowledgement lost');
+          return written;
+        }, readRedTeamStatus: () => queued,
+        readRecoveryComments: () => f.comments, readRecoveryHead: () => head, listComments: () => f.comments,
+        readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+        cliAvailable: provider => provider === 'codex', writeFile: () => {}, runSeat, runRecheck, postComment,
+        redTeamStatus: status => statuses.push(status),
+        withRedTeamPublicationLock: (_key, fn) => {
+          const stored = readStore({ ...storeIo, strict: true });
+          const misses = stored.records.filter(row => row.dispatchKind === 'red-team-miss');
+          expect(misses).toHaveLength(2); // Both the accepting seat and builder were written before publication.
+          if (variant === 'changed own row') {
+            misses[0].findings[0].summary = 'changed after the write';
+            writeStore(stored, storeIo);
+          } else if (!shouldPost && variant !== 'write failure after persistence') {
+            const unrelated = structuredClone(misses[0]);
+            if (variant === 'other call') unrelated.redTeamCallId = 'another-pass';
+            if (variant === 'same call different evidence') unrelated.findings[0].summary = 'another stored break';
+            if (variant === 'missing call') delete unrelated.redTeamCallId;
+            if (variant === 'unreadable findings') unrelated.findings = null;
+            stored.records.push(unrelated);
+            writeStore(stored, storeIo);
+          }
+          return fn();
+        } });
+      const input = { repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+        redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+        redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } };
+      const out = await runRedTeam(input, io);
+      expect(runSeat).toHaveBeenCalledTimes(1); expect(runRecheck).toHaveBeenCalledTimes(1);
+      expect(out).toMatchObject({ status: shouldPost ? 'ran' : 'failed', confirmedMissCount: 1, foldedVerdict: 'changes',
+        comment: { status: shouldPost ? 'posted' : 'error' } });
+      expect(postComment).toHaveBeenCalledTimes(shouldPost ? 1 : 0);
+      if (shouldPost) {
+        expect(postComment.mock.calls[0][0].body).toContain('newly confirmed break');
+        expect(parseRedTeamComment(postComment.mock.calls[0][0].body).findings[0])
+          .toMatchObject({ category: finding.category, confirmed: true });
+        expect(statuses.at(-1).result).toMatchObject({ status: 'ran', findings: [{ confirmedByRecheck: true }] });
+      }
+      expect((await runRedTeam(input, io)).status).toBe('not-owed');
+      expect(runSeat).toHaveBeenCalledTimes(1);
+      expect(postComment).toHaveBeenCalledTimes(shouldPost ? 1 : 0);
+    });
   it.each(['missing binding', 'wrong binding', 'wrong timestamp', 'missing durable spend', 'queued mismatch',
     'withdrawn release', 'changed result', 'head moved', 'success check', 'unreadable check', 'unknown check'])
     ('queued check cannot authorize a ruled run with %s', async shape => {
