@@ -528,7 +528,7 @@ function runMore(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   const full = ['Show', is('names the button without the number') ? '' : said, 'more', where].filter(Boolean).join(' ');
   const button = offered && !is('draws a link in place of the button');
   const name = button ? full : '';
-  const pressed = offered && later.some((step) => step.do === 'press');
+  const pressed = button && later.some((step) => step.do === 'press');
   const sent = is('sends an event of another name') ? 'show-more' : 'record-more';
   const events = !pressed || is('sends an event that stays inside its shadow root') ? []
     : is('sends the event twice for one press') ? [sent, sent] : [sent];

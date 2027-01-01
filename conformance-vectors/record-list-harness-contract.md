@@ -1361,7 +1361,7 @@ a button that leads nowhere.
 | writes shown of count although nothing was cut | `list/a-group-with-every-record` | `countShown` |
 | draws no button when a limit cut records | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
 | draws no button when a limit cut records | `more/named-without-a-list` | `buttonCount` `nameHolds` |
-| draws a link in place of the button | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` |
+| draws a link in place of the button | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
 | draws a link in place of the button | `more/named-without-a-list` | `buttonCount` `nameHolds` |
 | draws a link in place of the button | `more/a-count-that-cannot-be-read` | `buttonCount` `nameHolds` |
 | names the button without the number | `more/named-with-the-number-and-the-list` | `nameHolds` |
