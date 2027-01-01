@@ -445,15 +445,19 @@ function sayWhatStays(out: string, diags: Diagnostic[]): void {
 /** If the text is one element or fragment, with what is in it, and nothing beside it. */
 function isOneElement(text: string): boolean {
   const named = text.replaceAll('<>', '<x>').replaceAll('</>', '</x>');
-  const pieces = piecesOf(named, endsIn(named));
+  const pieces = piecesOf(named, endsIn(named, true));
   const first = pieces[0];
   return first?.kind === 'open' && first.at === 0 && first.partner !== undefined && pieces[first.partner].end === named.length;
 }
 
-/** Lower each `{EXPR.map(A => BODY)}` whose BODY is one element to a for-each template. */
-function lowerMaps(src: string, diags: Diagnostic[]): string {
+/** More loops than this in one another are not read: each level takes room on the stack, and reads its body again. */
+const DEEPEST_LOOPS = 100;
+const TOO_DEEP = Symbol('loops nested too deep');
+
+/** Lower each `{EXPR.map(A => BODY)}` whose BODY is one element to a for-each template. `depth` counts the loops around. */
+function lowerMaps(src: string, diags: Diagnostic[], depth = 0): string {
   const head = /\{\s*([\w.$]+)\.map\(\s*(?:\(\s*([\w$]+)\s*\)|([\w$]+))\s*=>/g;
-  const ends = endsIn(src);
+  const ends = endsIn(src, true);
   // A condition may expose a skipped map later. Leave diagnostics for skipped braces to the final passes.
   const own = ownBraces(src);
   let out = '';
@@ -470,9 +474,10 @@ function lowerMaps(src: string, diags: Diagnostic[]): string {
     if (call.startsWith('{') && own(found.index)) diags.push({ rule: 'callback-without-value', message: 'the function has a body in braces, which no template says; the loop is left as it is.', fragment: src.slice(found.index, found.index + 80) });
     // Only what begins with "<" can be one element, so no other body is read to its end here.
     if (!body.startsWith('<') || !isOneElement(body) || !own(found.index)) continue;
+    if (depth >= DEEPEST_LOOPS) throw TOO_DEEP;
     // Pull an optional `key={alias.K}` off the body's root element → key="K".
     let keyAttr = '';
-    const [root] = piecesOf(body, endsIn(body));
+    const [root] = piecesOf(body, endsIn(body, true));
     if (root) {
       const tag = body.slice(0, root.end).replace(
         new RegExp(`(?<!\\s)\\s+key=\\{\\s*${alias.replaceAll('$', '\\$')}\\.([\\w$]+)\\s*\\}`),
@@ -484,7 +489,7 @@ function lowerMaps(src: string, diags: Diagnostic[]): string {
       body = tag + body.slice(root.end);
     }
     const open = `<template is="for-each" items="${items}" item="${alias}"${keyAttr}>`;
-    out += `${src.slice(done, found.index)}${open}${lowerMaps(body, diags)}</template>`;
+    out += `${src.slice(done, found.index)}${open}${lowerMaps(body, diags, depth + 1)}</template>`;
     done = head.lastIndex = end;
   }
   return out + src.slice(done);
@@ -645,8 +650,15 @@ export function lower(vdom: string): ConversionResult {
   const diagnostics: Diagnostic[] = [];
   let s = vdom.trim();
   s = lowerEvents(s, diagnostics);
-  s = lowerMaps(s, diagnostics);
-  s = lowerConditionals(s, diagnostics);
+  try {
+    s = lowerMaps(s, diagnostics);
+    s = lowerConditionals(s, diagnostics);
+  } catch (error) {
+    if (error !== TOO_DEEP) throw error;
+    const source = vdom.trim();
+    const tooDeep = { rule: 'nested-too-deep', message: `more than ${DEEPEST_LOOPS} loops stand in one another, which is not read here; the source is left as it is.`, fragment: source.slice(0, 80) };
+    return { code: source, lossy: true, diagnostics: [tooDeep] };
+  }
   // before lowerInterpolation, so the `{use(E)}` read is consumed here and not seen as a bare {expr}.
   s = lowerResource(s, diagnostics);
   s = lowerInterpolation(s, diagnostics);
@@ -686,8 +698,11 @@ interface Piece {
   unread?: string[];
 }
 
-/** Finds where something ends in a source; -1 says nowhere. What has no end is noted, so that nothing is looked at twice. */
-function endsIn(src: string) {
+/**
+ * Finds where something ends in a source; -1 says nowhere. What has no end is noted, so that nothing is looked at twice.
+ * With `jsx`, braces are read as JSX: in the text of an element, a quote or a slash is a letter.
+ */
+function endsIn(src: string, jsx = false) {
   const [noTag, noTemplate] = [0, 1].map(() => new Uint8Array(src.length + 1));
   /** From where on a sign is nowhere any more. */
   const missing = new Map<string, number>();
@@ -717,28 +732,68 @@ function endsIn(src: string) {
   };
   /** For each place that was looked at: the place after the brace that closes around it, or -1. */
   const around = new Int32Array(src.length + 1);
+  /** How many tags with braces in them are being read in one another; each takes room on the stack. */
+  let tagsIn = 0;
+  /**
+   * The place after what begins with the `<` here, if it is a tag that opens or closes an element; else 0. `elements` are the
+   * names of those that are open in the braces. Only one with an end tag counts, so that a `<` of JavaScript opens none.
+   */
+  const pastTag = (at: number, elements: string[]): number => {
+    const closes = src[at + 1] === '/';
+    const name = matchAt(ELEMENT, src, at + (closes ? 2 : 1)) ?? '';
+    const from = at + (closes ? 2 : 1) + name.length;
+    if (closes) {
+      const rest = matchAt(/\s*>/y, src, from);
+      if (rest === undefined || elements.at(-1) !== name) return 0;
+      elements.pop();
+      return from + rest.length;
+    }
+    if (!name && src[from] === '>') {
+      if (after('</>', from + 1) < 0) return 0;
+      elements.push(name);
+      return from + 1;
+    }
+    if (!name || !/[\s/>]/.test(src[from] ?? '') || tagsIn >= DEEPEST_LOOPS) return 0;
+    tagsIn++;
+    const end = afterTag(from, name === 'template');
+    tagsIn--;
+    if (end < 0) return 0;
+    if (src[end - 2] === '/') return end;
+    if (after(`</${name}`, end) < 0) return 0;
+    elements.push(name);
+    return end;
+  };
   /** The place after the brace that closes the one that stands here. */
   const afterBraces = (from: number): number => {
     if (around[from + 1]) return around[from + 1];
-    /** The places seen in each brace that is still open. */
-    const open: number[][] = [[]];
+    /** The places seen in each brace that is still open, and the elements that are open in it. */
+    const open: { seen: number[]; elements: string[] }[] = [{ seen: [], elements: [] }];
     for (let at = from + 1; ;) {
-      const end = at < 0 || at >= src.length ? -1 : around[at] || (src[at] === '}' ? at + 1 : 0);
+      const { seen, elements } = open[open.length - 1];
+      // What was noted of a place holds for one in JavaScript, so not for one in the text of an element.
+      const inText = elements.length > 0;
+      const end = at < 0 || at >= src.length ? -1 : (inText ? 0 : around[at]) || (src[at] === '}' ? at + 1 : 0);
       if (end < 0) {
-        for (const place of open.flat()) around[place] = -1;
+        for (const place of open.flatMap((brace) => brace.seen)) around[place] = -1;
         return -1;
       }
-      open[open.length - 1].push(at);
+      if (!inText) seen.push(at);
       if (end) {
-        for (const place of open.pop()!) around[place] = end;
+        for (const place of open.pop()!.seen) around[place] = end;
         if (!open.length) return end;
         at = end;
         continue;
       }
       const sign = src[at];
-      if (sign === '{') open.push([]);
+      const past = jsx && sign === '<' ? pastTag(at, elements) : 0;
+      if (past) {
+        at = past;
+        continue;
+      }
+      if (sign === '{') open.push({ seen: [], elements: [] });
+      if (inText) at++;
       // A quote or a brace in a comment is neither. A comment begins after a blank or one of `{(,;`; elsewhere it may be an address, a pattern or a text.
-      if (sign === '/' && /[*/]/.test(src[at + 1] ?? '') && /[\s{(,;]/.test(src[at - 1])) {
+      else if (sign === '/' && /[*/]/.test(src[at + 1] ?? '') && /[\s{(,;]/.test(src[at - 1])) {
         const past = after(src[at + 1] === '*' ? '*/' : '\n', at + 2);
         at = past < 0 ? at + 1 : past;
       } else at = /["'`]/.test(sign) ? afterText(at) : at + 1;

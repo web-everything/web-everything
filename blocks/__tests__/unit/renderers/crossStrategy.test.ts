@@ -1155,6 +1155,50 @@ describe('sources that were converted wrongly without a word (card 8780)', () =>
     expect(code).toBe('<template is="for-each" items="xs" item="x"><li>{{ f(x) }}</li></template>');
     expect(lift(code).code).toBe(source);
   });
+
+  const loop = (body: string) => `<template is="for-each" items="users" item="user">${body}</template>`;
+
+  it.each([
+    ["<li>don't</li>", "<li>don't</li>"],
+    ["<li>it's {user.name}</li>", "<li>it's {{ user.name }}</li>"],
+    ['<li>a " b</li>', '<li>a " b</li>'],
+    ['<li>a ` b</li>', '<li>a ` b</li>'],
+    ['<li>a // b</li>', '<li>a // b</li>'],
+    ['<li>a /* b</li>', '<li>a /* b</li>'],
+    ["<li><>don't</></li>", "<li><>don't</></li>"],
+    ["<li><br/>don't</li>", "<li><br/>don't</li>"],
+    ["<li tip={<b>don't</b>}>y</li>", "<li tip={<b>don't</b>}>y</li>"],
+    // `lowerInterpolation` reads no braces in braces, so this one stays, with a word on it.
+    [`<li title="a'b">{f('}')}</li>`, `<li title="a'b">{f('}')}</li>`],
+  ])('a quote or a slash in the text of an element is a letter, also in a loop: %s', (body, lowered) => {
+    expect(lower(`{users.map(user => ${body})}`).code).toBe(loop(lowered));
+  });
+
+  it("a loop in a loop keeps an apostrophe in the inner text", () => {
+    const { code } = lower("{users.map(user => <ul>{user.pets.map(pet => <li>{pet.name}'s</li>)}</ul>)}");
+    expect(code).toBe(loop(`<ul><template is="for-each" items="user.pets" item="pet"><li>{{ pet.name }}'s</li></template></ul>`));
+  });
+
+  it("an apostrophe in the text of a condition's element converts", () => {
+    expect(lower("{a ? <li title={<b>don't</b>}>y</li> : null}").code).toBe(`<template is="if" condition="a"><li title={<b>don't</b>}>y</li></template>`);
+  });
+
+  const deep = (levels: number) => `${'{xs.map(x => <p>'.repeat(levels)}y${'</p>)}'.repeat(levels)}`;
+
+  it('converts 100 loops in one another', () => {
+    const { code, diagnostics } = lower(deep(100));
+    expect(code.match(/<template is="for-each"/g)).toHaveLength(100);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it.each([101, 2400])('leaves the source with %i loops in one another, with a word on it', (levels) => {
+    const source = `<b onClick={go}>z</b>${deep(levels)}`;
+    expect(lower(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'nested-too-deep' }] });
+  });
+
+  it('reads elements nested in attributes without running out of stack', () => {
+    expect(() => lower(`{xs.map(x => ${'<p a={'.repeat(20_000)}`)).not.toThrow();
+  });
 });
 
 describe('a value is read as JavaScript reads it', () => {
