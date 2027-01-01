@@ -257,15 +257,21 @@ test("a chosen adapter's tab gets the files of its project, on the test page's o
     else process.env.ROUTER_ADAPTER = previous;
     require.cache[TAB] = cached;
   }
-  const other = await tab.prepare(await page.context().newPage(), [tab.projectOf(file), dirname(added)]);
+  // No folders are named here: the tab gets those of the adapter's project.
+  const other = await tab.prepare(await page.context().newPage());
   try {
     await tab.open(other);
     await shows(other, 'a'); // the adapter imports from folders beside its own
     expect(await other.evaluate(() => (window as any).ran)).toBe(true);
     const address = (path: string) => `/router-adapter-files${path.split(sep).map(encodeURIComponent).join('/')}`;
-    const status = (path: string) => other.evaluate(async (to) => (await fetch(to)).status, address(path));
-    expect([await status(neighbour), await status(added)]).toEqual([200, 200]);
-    for (const refused of [outside, link, folder, text, resolve('package.json'), `${neighbour}.none.js`]) expect(await status(refused), refused).toBe(404);
+    const status = (path: string, from = other) => from.evaluate(async (to) => (await fetch(to)).status, address(path));
+    expect(await status(neighbour)).toBe(200);
+    for (const refused of [outside, added, link, folder, text, resolve('package.json'), `${neighbour}.none.js`]) expect(await status(refused), refused).toBe(404);
+    // Where a test names folders, its tab gets those and nothing beside them.
+    const wider = await tab.prepare(await page.context().newPage(), [tab.projectOf(file), dirname(added)]);
+    await tab.open(wider);
+    expect([await status(neighbour, wider), await status(added, wider), await status(outside, wider)]).toEqual([200, 200, 404]);
+    await wider.close();
     // A page of another origin gets nothing, whether it asks its own origin or the test site.
     const site = await other.evaluate(() => location.origin);
     const script = (origin: string) => `<script>const done = (word) => parent.postMessage(word, '*');</script><script src="${origin}${address(neighbour)}" onload="done('ran')" onerror="done('refused')"></script>`;
