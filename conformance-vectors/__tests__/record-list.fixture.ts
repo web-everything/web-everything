@@ -73,7 +73,8 @@ export const samples = [
   'keeps the keyboard off a field', 'loses the focus when the row draws again',
   'drops the word of an address it will not link', 'links an address with a user name',
   'links an address with a password alone',
-  'keeps a refused address in a tooltip',
+  'keeps a refused address in a tooltip', 'keeps the user name or password of a refused address in a tooltip',
+  'leaves a group without a name', 'draws and tells the records last first',
   'shows no origin for an address object on the same site',
   // A tile that opens, and the page's element in its note (RL-15, RL-16).
   'makes no link in a tile', 'names the link of a tile by its value alone', 'names the link of a tile by its label alone',
@@ -179,6 +180,7 @@ export const samples = [
   'names the button without the list', 'names a list that was not given', 'offers the button when nothing was cut',
   'drops the button when the count cannot be read', 'takes a count it cannot read for none',
   'writes a count it cannot read as a number', 'puts the button into the list it belongs to',
+  'takes the button away once it is pressed', 'moves the button into the list once it is pressed',
   'sends an event that stays inside its shadow root', 'sends a detail with the event', 'sends the event twice for one press',
   'sends an event of another name',
   // The tone beside a state element, and the action of a row without a title (RL-14, RL-11).
@@ -462,6 +464,7 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   }
   if (is('leaves out a record that has a tone')) drawn = drawn.filter((one) => !one.tone);
   if (is('leaves out a record that lacks a value or a name')) drawn = drawn.filter((one) => !one.lacks);
+  if (is('draws and tells the records last first')) drawn = [...drawn].reverse();
   const names = drawn.map((one) => one.name);
   const shownNames = is('draws the records in another order than it tells them') ? [...names].reverse() : names;
   const toldNames = is('tells the records in another order than it draws them') ? [...names].reverse() : names;
@@ -506,6 +509,7 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     saidAfter: wanted('saidAfter').filter((part) => after.includes(part)),
     noText: wanted('noText').filter((part) => !seen.includes(part)),
     headingName: heading,
+    groupName: is('leaves a group without a name') ? null : heading || null,
     headingLevel,
     rowsToldAs: records > 0 && !is('holds the rows of a group in no list') ? 'list' : null,
     countShown,
@@ -535,10 +539,12 @@ function runMore(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   const expected = vector.expect as Record<string, unknown>;
   const wanted = (key: string) => (expected[key] as string[] | undefined) ?? [];
   return {
-    buttonCount: button ? 1 : 0,
+    // Read before the press and after it: two readings that differ give null.
+    buttonCount: pressed && is('takes the button away once it is pressed') ? null : button ? 1 : 0,
     nameHolds: wanted('nameHolds').filter((part) => name.includes(part)),
     nameLacks: wanted('nameLacks').filter((part) => !name.includes(part)),
-    buttonOutsideList: button ? !is('puts the button into the list it belongs to') : null,
+    buttonOutsideList: !button || (pressed && (is('takes the button away once it is pressed') || is('moves the button into the list once it is pressed'))) ? null
+      : !is('puts the button into the list it belongs to'),
     events,
     eventDetails: events.map(() => (is('sends a detail with the event') ? { of } : null)),
   };
@@ -1364,7 +1370,9 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     noElement: list('noElement').filter(() => !is('reads a note line as markup')),
     // Besides the words and names, a part could keep the address it was given in a tooltip.
     nowhere: list('nowhere').filter((part) => ![text, ...tabStops].some((one) => one.includes(part))
-      && !(is('keeps a refused address in a tooltip') && JSON.stringify([a['action-href'], given]).includes(part))),
+      && !(is('keeps a refused address in a tooltip') && JSON.stringify([a['action-href'], given]).includes(part))
+      && !(is('keeps the user name or password of a refused address in a tooltip') && [...JSON.stringify([a['action-href'], given])
+        .matchAll(/\/\/([^:@/]*):?([^@/]*)@/g)].some(([, user, password]) => user === part || password === part))),
     tabStops,
     actionWords: wordShown ? shown : '',
     actionPieces: is('names the action piece as a link too') ? ['action', 'link'] : ['action'],
