@@ -89,10 +89,10 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `chartName` | the name that assistive technology gets for the chart as one figure, or `null` |
 | `captionSeen` | whether the name that `label` gives is in sight as the chart's caption: drawn larger than one CSS pixel each way, not clipped away, not off the screen and not transparent. Other words that repeat the name, those of a control say, don't count. It is judged by what is drawn, not by what the chart says of itself |
 | `captionSeenBefore` | `captionSeen` as read before the last `set` |
-| `saidMissing` | the records that words in sight, with nothing opened, say have no value or only a partial count, by name, in record order, each once; a list item that says so counts, and so does a line beside the drawing; `null` for one that is said without a name |
+| `saidMissing` | the records that words in sight, with nothing opened, say have no value or only a partial count, by name, in record order, each once; a list item that says so counts, and so does a line beside the drawing; `null` for one that is said without a name. A record whose value is said to be hidden is not one of them, also where the lists hold a partial count for it |
 | `itemSeries` | per record, the `data-series` of its list item, `null` where it has none |
 | `partSigns` | in the form `parts`, whether each part drawn and the list item of its record show one and the same sign (a pattern, a shape or a number, not colour alone), seen whole with nothing opened, and no two records have the same sign |
-| `heightsBefore` | on a line, per record, how high its point stood before the last `set`, with zero where the point of the record to which that `set` gives the value 0 stands afterwards: one less the distance of its point below the highest point before the `set`, divided by the distance of that zero point below the highest point after it; distances are vertical, between the middles of the points; rounded to two decimals; `null` where the record had no point; a height within 0.015 of the expected one, or less than one CSS pixel from it (the difference times the distance of zero below the highest point), is returned as that one. Where the page gives no layout, the case is reported as not run |
+| `heightsBefore` | on a line, per record, how high its point stood before the last `set`, with zero where the point of the record to which that `set` gives the value 0 stands afterwards: one less the distance of its point below the highest point before the `set`, divided by the distance of that zero point below the highest point after it; distances are vertical, between the middles of the points, and each is first divided by the height, in the same drawing, of the element that the points are drawn in, as the plot may have another height after the `set`; rounded to two decimals; `null` where the record had no point; a height within 0.015 of the expected one, or less than one CSS pixel from it (the difference times the distance of zero below the highest point), is returned as that one. Where the page gives no layout, the case is reported as not run |
 | `shares` | per record, the length of its part along the drawing, or its angle on a round one, divided by that of all parts together, gaps not counted, rounded to two decimals; `0` where it has no part; a share within 0.015 of the expected one, or less than one CSS pixel from it along the drawing, is returned as that one. A driver that can't read the drawing's lengths or angles reports the case as incomplete, naming the key. Where the page gives no layout, the case is reported as not run |
 | `nameWhy` | for each record whose text says that it has no name, in record order, the reason given: `hidden`, `unknown` or `none` |
 | `targetDrawn` | whether a target is drawn |
@@ -1090,6 +1090,78 @@ records that open for which it has no line here.
 | writes the key of a record into an attribute | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `nowhere` |
 | keeps the old address of a link that stays | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `linkTargets` |
 | keeps the old address of a link that stays | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `linkTargets` |
+| takes a missing part for zero | `a-hidden-first-part-hides-the-count-of-its-record` | `partial` |
+| takes a missing record for zeros | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `saidMissing` `rows` |
+| takes a missing record for zeros | `parts-do-not-say-that-a-hidden-value-is-partial` | `saidMissing` |
+| says what is missing only behind the control | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `saidMissing` |
+| says what is missing only behind the control | `parts-do-not-say-that-a-hidden-value-is-partial` | `saidMissing` |
+| counts a hidden value in the sum | `a-hidden-first-part-hides-the-count-of-its-record` | `partial` |
+| drops the partial count of the host | `a-value-absent-for-another-reason-keeps-its-partial-count-bars` | `covered` |
+| drops the partial count of the host | `a-value-absent-for-another-reason-keeps-its-partial-count-parts` | `covered` |
+| drops the partial count of the host | `a-value-absent-for-another-reason-keeps-its-partial-count-columns` | `covered` |
+| drops the partial count of the host | `a-value-absent-for-another-reason-keeps-its-partial-count-line` | `covered` |
+| gives the partial count of a hidden value | `a-hidden-number-keeps-its-partial-count-back-bars` | `covered` `nowhere` |
+| gives the partial count of a hidden value | `a-hidden-value-keeps-its-partial-count-back-parts` | `covered` `nowhere` |
+| gives the partial count of a hidden value | `a-hidden-number-keeps-its-partial-count-back-parts` | `covered` `nowhere` |
+| gives the partial count of a hidden value | `a-hidden-number-keeps-its-partial-count-back-columns` | `covered` `nowhere` |
+| gives the partial count of a hidden value | `a-hidden-value-keeps-its-partial-count-back-line` | `covered` `nowhere` |
+| gives the partial count of a hidden value | `a-hidden-number-keeps-its-partial-count-back-line` | `covered` `nowhere` |
+| gives the partial count of a hidden value | `parts-do-not-say-that-a-hidden-value-is-partial` | `covered` `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-record-shows-no-count` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-part-hides-the-count-of-its-record` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-first-part-hides-the-count-of-its-record` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-null-shows-no-count` | `nowhere` |
+| writes the count of a hidden figure in short | `columns-give-no-count-of-a-hidden-record` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-value-keeps-its-partial-count-back-bars` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-number-keeps-its-partial-count-back-bars` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-value-keeps-its-partial-count-back-parts` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-number-keeps-its-partial-count-back-parts` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-value-keeps-its-partial-count-back-columns` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-number-keeps-its-partial-count-back-columns` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-value-keeps-its-partial-count-back-line` | `nowhere` |
+| writes the count of a hidden figure in short | `a-hidden-number-keeps-its-partial-count-back-line` | `nowhere` |
+| writes the count of a hidden figure in short | `parts-do-not-say-that-a-hidden-value-is-partial` | `nowhere` |
+| gives the partial count of a hidden value where a number is given | `a-hidden-number-keeps-its-partial-count-back-bars` | `covered` `nowhere` |
+| gives the partial count of a hidden value where a number is given | `a-hidden-number-keeps-its-partial-count-back-parts` | `covered` `nowhere` |
+| gives the partial count of a hidden value where a number is given | `a-hidden-number-keeps-its-partial-count-back-columns` | `covered` `nowhere` |
+| gives the partial count of a hidden value where a number is given | `a-hidden-number-keeps-its-partial-count-back-line` | `covered` `nowhere` |
+| gives the partial count of a hidden value in a line and parts | `a-hidden-value-keeps-its-partial-count-back-parts` | `covered` `nowhere` |
+| gives the partial count of a hidden value in a line and parts | `a-hidden-number-keeps-its-partial-count-back-parts` | `covered` `nowhere` |
+| gives the partial count of a hidden value in a line and parts | `a-hidden-value-keeps-its-partial-count-back-line` | `covered` `nowhere` |
+| gives the partial count of a hidden value in a line and parts | `a-hidden-number-keeps-its-partial-count-back-line` | `covered` `nowhere` |
+| gives the partial count of a hidden value in a line and parts | `parts-do-not-say-that-a-hidden-value-is-partial` | `covered` `nowhere` |
+| drops the partial count beside every missing value | `a-value-absent-for-another-reason-keeps-its-partial-count-bars` | `covered` |
+| drops the partial count beside every missing value | `a-value-absent-for-another-reason-keeps-its-partial-count-parts` | `covered` |
+| drops the partial count beside every missing value | `a-value-absent-for-another-reason-keeps-its-partial-count-columns` | `covered` |
+| drops the partial count beside every missing value | `a-value-absent-for-another-reason-keeps-its-partial-count-line` | `covered` |
+| hides the count only where the last part is hidden | `a-hidden-first-part-hides-the-count-of-its-record` | `covered` `summaryOwnPartial` `nowhere` |
+| says of a hidden value that a part of it is missing | `parts-do-not-say-that-a-hidden-value-is-partial` | `saidMissing` |
+| calls every missing part no value | `a-hidden-number-keeps-its-partial-count-back-bars` | `whyNot` |
+| calls every missing part no value | `a-hidden-value-keeps-its-partial-count-back-parts` | `whyNot` |
+| calls every missing part no value | `a-hidden-number-keeps-its-partial-count-back-parts` | `whyNot` |
+| calls every missing part no value | `a-hidden-number-keeps-its-partial-count-back-columns` | `whyNot` |
+| calls every missing part no value | `a-hidden-value-keeps-its-partial-count-back-line` | `whyNot` |
+| calls every missing part no value | `a-hidden-number-keeps-its-partial-count-back-line` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-number-keeps-its-partial-count-back-bars` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-value-keeps-its-partial-count-back-parts` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-number-keeps-its-partial-count-back-parts` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-number-keeps-its-partial-count-back-columns` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-value-keeps-its-partial-count-back-line` | `whyNot` |
+| calls a missing part unreadable | `a-hidden-number-keeps-its-partial-count-back-line` | `whyNot` |
+| says a record is partial when none is | `a-hidden-first-part-hides-the-count-of-its-record` | `summaryOwnPartial` |
+| writes the count of a hidden figure | `a-hidden-first-part-hides-the-count-of-its-record` | `covered` `nowhere` |
+| hides the count only when the whole record is hidden | `a-hidden-first-part-hides-the-count-of-its-record` | `covered` `summaryOwnPartial` `nowhere` |
+| counts a withheld record as partial | `a-hidden-first-part-hides-the-count-of-its-record` | `summaryOwnPartial` |
+| shows a number beside a hidden item | `a-hidden-number-keeps-its-partial-count-back-bars` | `whyNot` |
+| shows a number beside a hidden item | `a-hidden-number-keeps-its-partial-count-back-parts` | `whyNot` |
+| shows a number beside a hidden item | `a-hidden-number-keeps-its-partial-count-back-columns` | `whyNot` |
+| shows a number beside a hidden item | `a-hidden-number-keeps-its-partial-count-back-line` | `whyNot` |
+| names no record whose value is missing | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `saidMissing` |
+| names no record whose value is missing | `parts-do-not-say-that-a-hidden-value-is-partial` | `saidMissing` |
+| drops a record without a name | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `rows` |
+| writes a hidden name into an attribute | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `nowhere` |
+| knows a hidden name by its reason alone | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `saidMissing` `rows` `nowhere` |
+| names a record with a hidden name among those with a missing value | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `saidMissing` |
 
 A case name that starts with `link/` is short for `record-chart/<name>`; every other one is short for
 `record-chart/split/<name>`. The sample "says nothing of opening, whatever words it adds for records with links" may,
@@ -1138,8 +1210,9 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-6 | split columns say which records have missing values without opening the table | `columns-missing-part-is-not-zero` `coverage-on-columns-names-the-record` |
 | RC-6 | the partial count stands with the value where the chart is not split | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` |
 | RC-6 | line and columns that are not split say which records have missing values; a hidden name is not said there | `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` `a-hidden-name-is-not-said-among-those-with-a-missing-value` |
-| RC-6 | the partial count of a hidden value is withheld with it (RV-4) | `a-hidden-value-keeps-its-partial-count-back-bars` `a-hidden-value-keeps-its-partial-count-back-columns` |
-| RC-6 | parts say which records have missing values | `parts-say-which-record-has-no-value` `parts-say-which-records-have-missing-values` `parts-with-no-value-at-all-say-every-record` `parts-name-a-record-of-the-rest-that-has-no-value` |
+| RC-6 | the partial count of a hidden value is withheld with it (RV-4) | `a-hidden-value-keeps-its-partial-count-back-bars` `a-hidden-value-keeps-its-partial-count-back-parts` `a-hidden-value-keeps-its-partial-count-back-columns` `a-hidden-value-keeps-its-partial-count-back-line` `a-hidden-number-keeps-its-partial-count-back-bars` `a-hidden-number-keeps-its-partial-count-back-parts` `a-hidden-number-keeps-its-partial-count-back-columns` `a-hidden-number-keeps-its-partial-count-back-line` |
+| RC-6 | a value absent for another reason keeps its partial count (RV-4) | `a-value-absent-for-another-reason-keeps-its-partial-count-bars` `a-value-absent-for-another-reason-keeps-its-partial-count-parts` `a-value-absent-for-another-reason-keeps-its-partial-count-columns` `a-value-absent-for-another-reason-keeps-its-partial-count-line` |
+| RC-6 | parts say which records have missing values, with no name that is hidden and no partial count of a hidden value | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` `parts-do-not-say-that-a-hidden-value-is-partial` `parts-say-which-record-has-no-value` `parts-say-which-records-have-missing-values` `parts-with-no-value-at-all-say-every-record` `parts-name-a-record-of-the-rest-that-has-no-value` |
 | RC-7 | the rest takes in no toned record and none of the first six without a tone, is named Other with its number, and gives its partial count | `the-rest-takes-no-toned-record` |
 | RC-7 | records after the sixth may be drawn as one part | Not graded: it permits |
 | RC-8 | columns and line draw the target of `mark` and write it with `mark-label` | `a-target-is-drawn-and-written-columns` `a-target-is-drawn-and-written-line` |
@@ -1170,7 +1243,7 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-12 | on columns, a record with a partial count of the host is named | `coverage-on-columns-names-the-record` |
 | RC-12 | host text is written as text, never read as markup (RV-10) | `markup-in-host-text-is-text` |
 | RC-12 | `line` and `parts` warn the developer (SHOULD) | Not graded: a warning to a developer is nothing a reader or a page observes |
-| RC-12 | a hidden record shows no partial count of the host, and one with a missing part is named once on columns | `a-hidden-record-shows-no-count` `a-hidden-part-hides-the-count-of-its-record` `columns-give-no-count-of-a-hidden-record` `a-count-stays-when-a-figure-is-absent-for-another-reason` `columns-name-a-record-once-for-both-counts` `a-hidden-null-shows-no-count` |
+| RC-12 | a hidden record shows no partial count of the host, and one with a missing part is named once on columns | `a-hidden-record-shows-no-count` `a-hidden-part-hides-the-count-of-its-record` `a-hidden-first-part-hides-the-count-of-its-record` `columns-give-no-count-of-a-hidden-record` `a-count-stays-when-a-figure-is-absent-for-another-reason` `columns-name-a-record-once-for-both-counts` `a-hidden-null-shows-no-count` |
 | RC-12 | a record hidden as a whole tells nothing of its list | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` |
 | RC-12 | what was given is not shown where an entry says hidden, on `line` and `parts` too (RV-3, MUST NOT) | `a-line-shows-nothing-given-where-hidden` `parts-show-nothing-given-where-hidden` |
 | RC-12 | a wording of the wrong kind is as none (RC-11) | `a-wording-that-is-not-a-list-is-none` `a-list-of-wordings-is-none-on-a-line` |

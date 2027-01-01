@@ -24,6 +24,10 @@ export const samples = [
   'gives a partial sum as if complete', 'says values are missing when none is',
   'gives a sum of zero for a part with nothing to add', 'drops a value past the last part without a word',
   'reads a single number as the first part', 'drops the partial count of the host', 'gives the partial count of a hidden value',
+  'writes the count of a hidden figure in short', 'gives the partial count of a hidden value where a number is given',
+  'gives the partial count of a hidden value in a line and parts', 'drops the partial count beside every missing value',
+  'hides the count only where the last part is hidden',
+  'says of a hidden value that a part of it is missing',
   "writes its own number over the host's wording", 'takes the tone of the record',
   'names every small mark of many records', 'does not say where the small marks are read',
   'draws patterns that differ only in the width of stripes', 'keeps the old key when the marks change to patterns',
@@ -113,7 +117,7 @@ export type Sample = (typeof samples)[number];
 
 /** A right part that is built another way. It must pass every case too. */
 export const rightKinds = [
-  'marks on whole pixels', 'compact patterns', 'a taller plot', 'number signs on a low plot', 'a gap between marks',
+  'marks on whole pixels', 'compact patterns', 'a taller plot', 'a plot of another height after a change', 'number signs on a low plot', 'a gap between marks',
   'the origin beside every link', 'every record as a part of its own',
 ] as const;
 export type RightKind = (typeof rightKinds)[number];
@@ -182,6 +186,9 @@ const saysHiddenHere = (entry: Absence | undefined) => entry?.hidden === true ||
 /** Whether the part takes the name of a record for hidden (RV-1: either spelling). */
 const nameIsHidden = (entry: Absence | undefined, fault?: Sample) =>
   (fault === 'knows a hidden name by its reason alone' ? entry?.reason === 'hidden' : saysHiddenHere(entry));
+
+/** A partial count as a tooltip may give it, in thousands. */
+const short = (one?: { used: number; of: number } | null) => one && [one.used, one.of].map((n) => `${Math.round(n / 1000)}K`);
 
 /** Whether a chart that is not split draws a mark for this value: from zero up, and nothing where there is none. */
 function markOf(value: unknown, fault?: Sample): boolean {
@@ -507,7 +514,8 @@ export function runVector(
     ...toned.keys,
     ...caption(atFirst, attributes, fault),
     ...fold(attributes.form!, fault),
-    heightsBefore: heightsBefore(first.properties as Inputs, properties as Inputs, fault, due, plot),
+    heightsBefore: heightsBefore(first.properties as Inputs, properties as Inputs, fault, due, plot,
+      kind === 'a plot of another height after a change' ? plot * 1.5 : plot),
     nowhere,
   };
 }
@@ -531,10 +539,12 @@ function fold(form: string, fault?: Sample) {
 
 /**
  * How high each point of a line stood before the last `set`, measured against the point of the record that the `set`
- * gives the value zero (RC-3). Both heights are taken below the highest point, which the `set` leaves where it is.
+ * gives the value zero (RC-3). Both are taken below the highest point, which the `set` leaves the highest, and each as a
+ * share of the plot of its own drawing, as a plot may have another height after the `set`.
  */
 function heightsBefore(
   before: Inputs, after: Inputs, fault: Sample | undefined, due: (number | null)[] | undefined, plot: number,
+  plotAfter: number,
 ): (number | null)[] | null {
   // A page that gives no layout has no heights to tell of.
   if (!plot) return null;
@@ -554,13 +564,15 @@ function heightsBefore(
     return points.map((one) => (one === null ? null
       : is('scales each record to the full length') || top === low ? 1 : (one - low) / (top - low)));
   };
-  const first = drawn(before.values);
-  const second = drawn(is('keeps its first drawing when a value is set later') ? before.values : after.values);
+  /** The same in pixels on a plot of this height, as a driver reads them. */
+  const onPlot = (heights: (number | null)[], height: number) => heights.map((one) => (one === null ? null : one * height));
+  const first = onPlot(drawn(before.values), plot);
+  const second = onPlot(drawn(is('keeps its first drawing when a value is set later') ? before.values : after.values), plotAfter);
   const highest = (heights: (number | null)[]) => Math.max(0, ...heights.map((one) => one ?? 0));
-  const toZero = highest(second) - (second[zero] ?? 0);
+  const toZero = (highest(second) - (second[zero] ?? 0)) / plotAfter;
   return first.map((one, i) => {
     if (one === null || !toZero) return null;
-    const share = 1 - (highest(first) - one) / toZero;
+    const share = 1 - (highest(first) - one) / plot / toZero;
     const expected = due?.[i];
     return typeof expected === 'number' && limits.lengthAsDue(share, expected, plot) ? expected : Math.round(share * 100) / 100;
   });
@@ -643,7 +655,10 @@ function runUnsplit(
   const covered = p.labels.map((_, i) => {
     const c = p.coverage?.[i];
     if (!c || is('drops the partial count of the host')
-      || (hiddenAt(i) && !is('gives the partial count of a hidden value'))) return null;
+      || (value(i) === null && !hiddenAt(i) && is('drops the partial count beside every missing value'))
+      || (hiddenAt(i) && !is('gives the partial count of a hidden value')
+        && !(typeof p.values[i] === 'number' && is('gives the partial count of a hidden value where a number is given'))
+        && !((form === 'line' || form === 'parts') && is('gives the partial count of a hidden value in a line and parts')))) return null;
     return c.missing > 0 || is("shows the host's count when nothing is missing") ? [c.used, c.of] : null;
   });
   // A line and columns keep their values behind a control: the records with a missing value are named beside it.
@@ -679,7 +694,8 @@ function runUnsplit(
   const latestName = written === undefined || written === count - 1 || is('leaves the name off the latest value')
     ? null : nameIn(written, 'names a record with a hidden name beside its latest value');
   // Everything this part writes with a record's name, to search for what must be nowhere.
-  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered]);
+  const inShort = is('writes the count of a hidden figure in short') ? p.labels.map((_, i) => (hiddenAt(i) ? short(p.coverage?.[i]) : null)) : [];
+  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered, inShort]);
 
   // A target.
   const mark = a.mark;
@@ -710,7 +726,9 @@ function runUnsplit(
   const onlyBehind = is('says what is missing only behind the control') && form !== 'bars';
   let saidMissing = onlyBehind ? [] : p.labels.flatMap((_, i) => {
     const missing = allRows[i]?.[1] === null && !hiddenAt(i) && !is('names no record whose value is missing');
-    const partial = (p.coverage?.[i]?.missing ?? 0) > 0 && !is("names no record for the host's count");
+    const partial = (p.coverage?.[i]?.missing ?? 0) > 0
+      && (!hiddenAt(i) || is('says of a hidden value that a part of it is missing'))
+      && !is("names no record for the host's count");
     if (!missing && !partial) return [];
     if (grouped.includes(i) && is('leaves a record of the rest that has no value unsaid')) return [];
     return [nameIn(i, 'names a record with a hidden name among those with a missing value')];
@@ -994,6 +1012,8 @@ function runSplit(
   const withheld = hidden.map((one, i) => one
     && !(is('hides the count only where a hidden number is given') && !numberGiven[i])
     &&!(is('hides the count only when the whole record is hidden') && Array.isArray(p.absences?.[i]))
+    && !(is('hides the count only where the last part is hidden') && Array.isArray(p.absences?.[i])
+      && !hides((p.absences[i] as Absence[]).at(-1)))
     && !(is('reads only one spelling of hidden for the count') && !oneSpelling[i]));
   const absent = (i: number) => records[i].cells.some((c) => c.why);
   // The longest stack of the case as built, and of the second build.
@@ -1098,7 +1118,8 @@ function runSplit(
   const hiddenInALabel = is('shows a hidden value in a label')
     ? records.filter((r) => r.cells.some((c) => c.hidden)).map((r) => r.entry) : [];
   const wrote = JSON.stringify([key, partOrder, rows, totals, sentence, named, toneSaid, markTones, hostCounts, hiddenInALabel,
-    hiddenInALabel.length ? records.map((r) => r.text) : []]);
+    hiddenInALabel.length ? records.map((r) => r.text) : [],
+    is('writes the count of a hidden figure in short') ? records.map((_, i) => (withheld[i] ? short(p.coverage?.[i]) : null)) : []]);
   const made = [
     ...(is('reads a part name as markup') ? p.partLabels.flatMap(tagsIn) : []),
     ...(is('reads a host wording as markup') ? records.flatMap((r) => (r.text ?? []).flatMap(tagsIn)) : []),
