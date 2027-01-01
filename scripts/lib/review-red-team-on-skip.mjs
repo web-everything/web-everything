@@ -1379,8 +1379,7 @@ function carrySourceHold({ comments, repo, pr, head, readUnedited }) {
     if (results.some(x => x.at > source.at)) return hold('a later result');
     return carriedClearCounts({ comments, repo, pr, from: source.parsed.rev, readUnedited }) ? null : hold('source no longer counts');
   }
-  // A thread that shows no source result has nothing to compare; the publisher's own checks still apply.
-  if (!results.some(x => x.parsed.rev === from) && !comments.some(c => parseVerdictCarriedMarker(c?.body)?.toSha === from)) return null;
+  if (!results.some(x => x.parsed.rev === from) && !comments.some(c => parseVerdictCarriedMarker(c?.body)?.toSha === from)) return hold('source result missing');
   const { latest, refused } = redTeamResultsToCarry({ comments: comments.filter(c => c !== posted), pr, sha: from,
     unedited: readUnedited({ repo, number: pr }) });
   const marker = body.indexOf(redTeamMarker(pr, head));

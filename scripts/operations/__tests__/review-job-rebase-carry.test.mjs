@@ -916,7 +916,7 @@ describe('the carried-check publisher reads the source again', () => {
   const envelope = note('n2', [`<!-- review-verdict-carried from=${a} to=${b} patch-id=${p} -->`,
     'Review verdict carried across an identical contribution.', resultOf(a).replace(`rev=${a}`, `rev=${b}`)].join('\n'));
   const policyCarry = note('n2', `<!-- we:red-team-advisory pr=1 rev=${b} -->\nRed team not required on this head: prior policy-clear carried from ${a.slice(0, 8)} across a content-preserving rebase (acceptance re-stamped)`);
-  function attempt(comments, build) {
+  function attempt(comments, build, onCheckPosted = () => {}) {
     const dir = mkdtempSync(join(tmpdir(), 'carry-source-'));
     const env = { WE_SHARED_RUNS_DIR: join(dir, 'runs'), WE_RED_TEAM_CHECK_LOCK_DIR: join(dir, 'locks') };
     const runs = [];
@@ -924,6 +924,7 @@ describe('the carried-check publisher reads the source again', () => {
       if (args.includes('POST')) {
         if (String(args[1]).includes('/statuses/')) return '{}';
         runs.push({ ...JSON.parse(options.input), id: 100 + runs.length, app: { id: app } });
+        onCheckPosted(comments);
         return JSON.stringify({ id: 99 + runs.length });
       }
       if (String(args[1]).startsWith('installation/')) return '1';
@@ -939,6 +940,33 @@ describe('the carried-check publisher reads the source again', () => {
   }
   const injected = unedited => ({ env, exec }) => sourceCheckedPublisher({ env,
     run: (args, options) => exec('gh', args, options), readUnedited: () => unedited });
+  describe.each([
+    ['ordinary', source, envelope],
+    ['policy', note('n1', clearA), policyCarry],
+  ])('%s carry refuses missing source evidence', (_, original, carried) => {
+    describe.each([
+      ['source removed', () => []],
+      ['source withdrawn', row => [{ ...row, body: `withdrawn: ${row.body}` }]],
+      ['source no longer parses', row => [{ ...row, body: row.body.replace('<!--', '> <!--') }]],
+      ['source envelope revoked', row => [{ ...row,
+        body: `Merge-only carry refused; fresh review and red team owed. Revoked carry evidence:\n\n${[
+          `<!-- review-verdict-carried from=${'c'.repeat(40)} to=${a} patch-id=${p} -->`, row.body,
+        ].join('\n').replaceAll('<!--', '&lt;!--')}` }]],
+    ])('%s', (_, replaceSource) => {
+      it('posts no check when source evidence is missing before publication', () => {
+        const { out, runs } = attempt([...replaceSource(original), carried], injected(['n1', 'n2']));
+        expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source result missing') });
+        expect(runs).toEqual([]);
+      });
+      it('withdraws the carried check when source evidence disappears during publication', () => {
+        const { out, runs } = attempt([original, carried], injected(['n1', 'n2']), comments => {
+          comments.splice(0, comments.length, ...replaceSource(original), carried);
+        });
+        expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source result missing') });
+        expect(runs.map(run => run.conclusion)).toEqual(['success', 'failure']);
+      });
+    });
+  });
   it('publishes a carry whose source still stands', () => {
     const { out, runs } = attempt([source, envelope], injected(['n1', 'n2']));
     expect(out).toEqual({ ok: true });
@@ -955,12 +983,16 @@ describe('the carried-check publisher reads the source again', () => {
     expect(out.ok).toBe(false);
     expect(runs).toEqual([]);
   });
-  it.each([
-    ['review job', ({ dir, env, exec }) => createReviewJobIo({ root: dir, env, exec }).publishCarriedCheck],
-    ['recovery pass', ({ env, exec }) => carriedCheckPublisher({ repo: repoSlug, env, run: (args, options) => exec('gh', args, options) })],
-  ])('the %s publisher refuses a policy carry whose source is gone', (_, build) => {
-    const { out, runs } = attempt([policyCarry], build);
-    expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source result missing') });
-    expect(runs).toEqual([]);
+  describe.each([
+    ['ordinary', envelope], ['policy', policyCarry],
+  ])('%s carry with a missing source', (_, carried) => {
+    it.each([
+      ['review job', ({ dir, env, exec }) => createReviewJobIo({ root: dir, env, exec }).publishCarriedCheck],
+      ['recovery pass', ({ env, exec }) => carriedCheckPublisher({ repo: repoSlug, env, run: (args, options) => exec('gh', args, options) })],
+    ])('the %s publisher refuses publication', (_, build) => {
+      const { out, runs } = attempt([carried], build);
+      expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source result missing') });
+      expect(runs).toEqual([]);
+    });
   });
 });
