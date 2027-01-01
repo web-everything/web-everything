@@ -35,7 +35,6 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | `8780-L17` | `{x / /<>/ && <template is="if" condition="ok">x</template>}` | the same, for a `<>` in it begins a fragment. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was |
 | `8780-L18` | `{x > /}/.lastIndex && <template is="if" condition="ok">x</template>}`, with a line break before the `>` | a `>` that is the first on its line may end a tag, so no regular expression is read after it, with the same result. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was |
 | `8780-L19` | `{ok && <b a={/["]/.test(x)} > / {/["]/.test(x)}t</b> + "}" + ok ? <template is="if" condition="ok">x</template> : a / b} "`, with a space before the `>` that ends the tag | that `>` is read as "greater than", and the text after it as a regular expression that takes the `{`, with the same result. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was |
-| `8780-L20` | `<p>{'{{x}}'}</p>` | a `{{ }}` that stands inside a JavaScript string is converted too, without a diagnostic. It was so before that PR |
 | `8780-L21` | `<p a={<i c={x > 1} style={{ b: 1 }}/>}/>`, `<p a={<i c="a>b" style={{ b: 1 }}/>}/>`, `<p a={() => 1} style = {{ b: 1 }}/>`, `<p a={<i style={{ b: 1 }}>x</i>}/>` | right, but with a diagnostic that isn't needed. New with that PR |
 | `8780-L22` | `{/* a */ /}/.test(x) && <template is="if" condition="ok">x</template>}` | a regular expression right after a comment isn't read. A `}` in it ends the braces too early, and a directive after it in the JavaScript is converted without a diagnostic. It was so before this change |
 
@@ -43,16 +42,10 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 
 | Id and test | Input | Result now |
 |---|---|---|
-| `8780-W1` | `{a ? <i/> : b ? <u/> : null}` | `<template is="if" condition="a"><i/> : b ? <u/></template>` |
-| `8780-W2` | `{a ? <i/> : <u/>} t {b ? <p/> : null}` | all of it in one `if` |
-| `8780-W3` | `{a && <p>{b && <b>x</b>}</p>}` | the outer `if` ends inside the `<p>`, and the diagnostic says that it was left as it is; with `{x}` in the inner `<b>` it only speaks of `{x}` |
 | `8780-W4` | `{(a ? b : c) && <b class={d}>x</b>}`, `{(a ?? b) && <b class={d}>x</b>}`, `{a?.b && <b class={d}>x</b>}`, `{a === '?' && <b class={d}>x</b>}` | stays as it is, without a diagnostic, as with every `?` in the condition when the body has braces |
-| `8780-W5` | `{/x-?/.test(a) && <p>{b && <b c={d > 1}/>}</p>}` | the inner `if` ends after the `</p>` |
-| `8780-W6` | `<p style={ok ? {a: 1} : null}>x</p>`, `{f({a: 1})}` | `{a: 1}` becomes `{{ a: 1 }}` |
 | `8780-W7` | `{a && <>x</>}` | the fragment stays in the template, and is there twice after `lift` |
-| `8780-W8` | `{xs.map(x => <li>{f(x)}</li>)}` | the loop ends at the first `)}` in its body |
-| `8780-W9` | `{a === "x" && <b onclick={f}>{c}</b>}`, `{/x/.test(a) && <b>{c}</b>}`, and every other condition that is refused | the outer braces stay, with a diagnostic, but what is in them is converted: `on:click` and `{{ c }}`. New with that PR; before it, the condition was written into the attribute, broken where it holds a `"`. Leave all of it as it is, or say in the message that only the outer braces are |
-| `8780-W10` | `{a && <b>` 400 times | 60 ms, and about eight times as much for each doubling |
+| `8780-W9` | `{a === "x" && <b onclick={f}>{c}</b>}`, and every other condition that is refused, with a named handler in it | the braces stay, with a diagnostic, but a named handler in them is still converted to `on:click`. Leave all of it as it is, or say so in the message |
+| `8780-W10` | `{a && <b>` 400 times | stays as it is; 18 ms, and about eight times as much for each doubling |
 
 `lower` still works with patterns. Most of its rows go away if it reads its source once, as `lift` does since PR #8071.
 
