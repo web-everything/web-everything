@@ -401,12 +401,12 @@ function lowerEvents(src: string, diags: Diagnostic[]): string {
 /**
  * Says for a place in the source whether the brace there is one of the template: a child of an element, or of nothing. Braces in
  * other braces are JavaScript that stays, so nothing in them is converted, and that is said. Braces in a tag or in a string
- * aren't converted either.
+ * aren't converted either. Omit diagnostics during structural passes: another conversion may expose these braces later.
  */
-function ownBraces(src: string, diags: Diagnostic[]): (at: number) => boolean {
+function ownBraces(src: string, diags?: Diagnostic[]): (at: number) => boolean {
   const { outer, nested } = new Lift(src);
   return (at) => {
-    if (nested.has(at)) diags.push({ rule: 'braces-in-javascript', message: 'it stands in braces of JavaScript that stay as they are; it is left as it is.', fragment: src.slice(at, at + 80) });
+    if (nested.has(at)) diags?.push({ rule: 'braces-in-javascript', message: 'it stands in braces of JavaScript that stay as they are; it is left as it is.', fragment: src.slice(at, at + 80) });
     return outer.has(at);
   };
 }
@@ -454,7 +454,8 @@ function isOneElement(text: string): boolean {
 function lowerMaps(src: string, diags: Diagnostic[]): string {
   const head = /\{\s*([\w.$]+)\.map\(\s*(?:\(\s*([\w$]+)\s*\)|([\w$]+))\s*=>/g;
   const ends = endsIn(src);
-  const own = ownBraces(src, diags);
+  // A condition may expose a skipped map later. Leave diagnostics for skipped braces to the final passes.
+  const own = ownBraces(src);
   let out = '';
   let done = 0;
   for (let found = head.exec(src); found; found = head.exec(src)) {
@@ -532,9 +533,9 @@ function lowerConditionals(src: string, diags: Diagnostic[]): string {
     return whole;
   };
   const template = (cond: string, body: string): string =>
-    `<template is="if" condition="${lowerExpression(cond)}">${body}</template>`;
+    `<template is="if" condition="${lowerExpression(cond)}">${lowerConditionals(lowerMaps(body, diags), diags)}</template>`;
   // logical-and form: up to the first end tag with a brace after it, else the first tag with one
-  let own = ownBraces(src, diags);
+  let own = ownBraces(src);
   const endTag = nextOf(src, /<\/[\w-]+>\s*\}/g);
   const anyTag = nextOf(src, />\s*\}/g);
   const head = /\{([^{}?]+?)&&\s*(?=<)/g;
@@ -557,7 +558,7 @@ function lowerConditionals(src: string, diags: Diagnostic[]): string {
   }
   src = out + src.slice(done);
   // ternary-with-null-else form
-  own = ownBraces(src, diags);
+  own = ownBraces(src);
   src = src.replace(
     /\{([^{}?]+?)\?\s*([\s\S]*?):\s*null\s*\}/g,
     (whole, written: string, body: string, offset: number) => {

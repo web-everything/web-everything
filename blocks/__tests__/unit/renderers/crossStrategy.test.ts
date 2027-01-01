@@ -45,6 +45,47 @@ const expectSteady = (
 };
 
 describe('lower — vdom JSX → declarative-static', () => {
+  it('lower converts a map inside a converted condition', () => {
+    expect(lower('{ok && <ul>{xs.map(x => <li>x</li>)}</ul>}')).toEqual({
+      code: '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li>x</li></template></ul></template>',
+      lossy: false, diagnostics: [],
+    });
+  });
+
+  it.each([
+    ['{ok ? <ul>{xs.map(x => <li>x</li>)}</ul> : null}', '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li>x</li></template></ul></template>'],
+    ['{xs.map(x => <li>{ok && <b>x</b>}</li>)}', '<template is="for-each" items="xs" item="x"><li><template is="if" condition="ok"><b>x</b></template></li></template>'],
+    ['{xs.map(x => <li>{ok ? <b>x</b> : null}</li>)}', '<template is="for-each" items="xs" item="x"><li><template is="if" condition="ok"><b>x</b></template></li></template>'],
+    ['{ok && <ul>{xs.map(x => <li>{ready ? <b>{ys.map(y => <i>y</i>)}</b> : null}</li>)}</ul>}', '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li><template is="if" condition="ready"><b><template is="for-each" items="ys" item="y"><i>y</i></template></b></template></li></template></ul></template>'],
+    ['{ok ? <ul>{xs.map(x => <li>{ready && <b>{ys.map(y => <i>y</i>)}</b>}</li>)}</ul> : null}', '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li><template is="if" condition="ready"><b><template is="for-each" items="ys" item="y"><i>y</i></template></b></template></li></template></ul></template>'],
+  ])('lower converts mixed nested control flow: %s', (source, code) => {
+    expect(lower(source)).toEqual({ code, lossy: false, diagnostics: [] });
+  });
+
+  it.each([
+    '{f({a && <b/>})}',
+    '{f("{a ? <b/> : null}")}',
+    '{f(<Suspense>{use(a)}<b/></Suspense>)}',
+    '{f({ok && <ul>{xs.map(x => <li>x</li>)}</ul>})}',
+    '{ok || ready && <ul>{xs.map(x => <li>x</li>)}</ul>}',
+  ])('lower preserves control flow inside JavaScript: %s', (source) => {
+    const out = lower(source);
+    expect(out.code).toBe(source);
+    expect(out.lossy).toBe(true);
+    expect(out.diagnostics.length).toBeGreaterThan(0);
+  });
+
+  it('lower keeps apparent control flow in an attribute string as literal text', () => {
+    const source = '<p title="{ok && <ul>{xs.map(x => <li>x</li>)}</ul>}"/>';
+    expect(lower(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
+  });
+
+  it('lower converts a keyed dollar alias and interpolation inside a condition', () => {
+    const out = lower('{ok && <ul>{xs.map($x => <li key={$x.id}>{$x.name}</li>)}</ul>}');
+    expect(out.code).toBe('<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="$x" key="id"><li>{{ $x.name }}</li></template></ul></template>');
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['eager-vs-reactive-interpolation']);
+  });
+
   it('lowers .map() to a for-each template, preserving the alias', () => {
     const out = lower(`{users.map(user => <li>{user.name}</li>)}`);
     expect(norm(out.code)).toBe(
