@@ -82,7 +82,7 @@ const sealAtFinish = (f, { findings = [], comments = [cleanResultComment(f)], ca
   calls.push(key);
   return publishStoredRedTeamResult({ status: key, sealOnly: true, statusDir: redTeamStatusDir(f.env),
     listComments: () => comments, postComment: () => { throw Error('seal at finish never posts'); },
-    readSeatRow: () => seatRow(key.head, findings), publishNeedsYou: () => {} });
+    readSeatRow: () => seatRow(key.head, findings), readHeadRows: () => [], publishNeedsYou: () => {} });
 };
 const payload = head => ({ verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } });
 
