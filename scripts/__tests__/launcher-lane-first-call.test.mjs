@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { laneSettingsRefusal, launcherGitEnv } from '../lib/lane-git-hardening.mjs';
 import { launcherPush } from '../lib/launcher-push-guard.mjs';
@@ -95,7 +95,7 @@ process.exit(r.status === null ? 1 : r.status);
 }
 
 /** The pr-land command. The audit gate is the real one unless `gate` is false. */
-function land(dir, { bin, args, gate = true, realSizeAdmission = false, env = {}, pr = 'listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" })' }) {
+function land(dir, { bin, args, gate = true, realSizeAdmission = false, recordBatch = false, env = {}, pr = 'listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" })' }) {
   const forge = join(root, 'forge');
   mkdirSync(forge, { recursive: true });
   writeFileSync(join(forge, 'gh'), '#!/bin/sh\necho \'[]\'\n', { mode: 0o755 });
@@ -111,6 +111,13 @@ function land(dir, { bin, args, gate = true, realSizeAdmission = false, env = {}
   const preload = join(root, 'preload.mjs');
   writeFileSync(loader, `const stubs = ${JSON.stringify(stubs)};
     export async function resolve(specifier, context, next) {
+      if (${recordBatch} && context.parentURL === ${JSON.stringify(`${scripts}lib/pr-size-admission.mjs`)} && specifier === '../operations/card-batch-file.mjs') {
+        const original = new URL(specifier, context.parentURL).href;
+        const source = 'export * from ' + JSON.stringify(original) + '; import { fileIntoBatch as real } from ' + JSON.stringify(original)
+          + '; export const fileIntoBatch = (input, options) => real(input, { ...options, stateDir: ' + ${JSON.stringify(JSON.stringify(root))}
+          + ', log: () => {}, admit: async () => ({ action: "append", batchRef: "lane/card-batch-filing-test" }), launch: () => {} });';
+        return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
+      }
       if (context.parentURL === ${JSON.stringify(`${scripts}pr-land.mjs`)} && stubs[specifier]) {
         const original = new URL(specifier, context.parentURL).href;
         return { url: 'data:text/javascript,' + encodeURIComponent('export * from ' + JSON.stringify(original) + ';' + stubs[specifier]), shortCircuit: true };
@@ -248,6 +255,32 @@ describe('pr-land checks the lane before its first remote call', () => {
       expect(blobReads.some((c) => c.args.includes('cat-file'))).toBe(true);
       expect(blobReads.every((c) => c.sshPinned && c.hooksOff)).toBe(true);
     }
+  }, 120_000);
+
+  it('keeps split-card publication reads and its base fetch under the checked environment', () => {
+    const dir = checkout(HTTPS);
+    writeFileSync(join(dir, 'a.txt'), 'changed\n'.repeat(301));
+    git(dir, 'add', 'a.txt');
+    git(dir, 'commit', '-qm', 'oversized change');
+    const sha = git(dir, 'rev-parse', 'HEAD');
+    const key = createHash('sha256').update(JSON.stringify([CONSTELLATION_REPOS.we.slug, sha])).digest('hex');
+    mkdirSync(join(dir, 'backlog'));
+    writeFileSync(join(dir, 'backlog/xsplit-test.md'), `size-split-key:${key}. Pending split card.\n`);
+    const { bin, all } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--no-wait'], gate: false, realSizeAdmission: true, recordBatch: true,
+      pr: `listOpenByHead: () => [{ number: 7 }], viewPr: () => ({ headRefOid: ${JSON.stringify(sha)}, labels: [], comments: [], body: "Update a leaf card." })` });
+    expect(ran.result?.reason, ran.out).toBe('opened');
+    const sizeAt = all().findIndex((c) => c.args.includes('--numstat') && c.args.includes('--no-relative'));
+    expect(sizeAt, ran.out).toBeGreaterThan(-1);
+    const publication = all().slice(sizeAt + 1);
+    const fetches = publication.filter((c) => c.args.includes('fetch'));
+    // Distinguish the publisher's base fetch from later review-scoring fetches.
+    expect(fetches.filter((c) => c.args.includes('--no-tags')), ran.out).toHaveLength(1);
+    expect(fetches.every((c) => c.sshPinned && c.hooksOff), JSON.stringify(fetches)).toBe(true);
+    expect(fetches.every((c) => c.args.includes(OWN))).toBe(true);
+    const cardReads = publication.filter((c) => c.args.includes('backlog/xsplit-test.md'));
+    expect(cardReads.length, ran.out).toBeGreaterThan(0);
+    expect(cardReads.every((c) => c.sshPinned && c.hooksOff)).toBe(true);
   }, 120_000);
 
   it('pushes from an ordinary lane to a made-up origin, and every fetch stays in its own repository', () => {

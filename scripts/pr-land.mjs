@@ -1482,6 +1482,8 @@ async function runCli() {
     const checked = pushEnv(REF);
     sizeAdmission = await admitPrSize(buildSizeAdmissionRequest({ ref: REF, pr: prNum, remote: REMOTE, base: BASE, refSha, body: sizeBody }), {
       cwd: REPO,
+      // Filing and publication can fetch too, including the batch's base read.
+      env: checked,
       // Numstat and its tree/blob fallback can fetch promisor objects too.
       diffStat: createPrDiffStatReader({ cwd: REPO,
         exec: (cmd, args, opts) => execFileSync(cmd, args, { ...opts, env: checked }),
