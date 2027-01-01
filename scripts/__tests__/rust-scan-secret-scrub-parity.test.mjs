@@ -135,6 +135,9 @@ describe.skipIf(!hasCargo)('we-scan secret-scrub — cross-language parity with 
       'backlog/011-git-sha-passes.md': 'commit 2acf9e283e0eb72837964d9c58d049789a19dde3 landed\n',
       'backlog/012-hyphen-prose-passes.md': 'the UTF-16-code-unit boundary and JS-first-vs-CSS-first debate\n',
       'agent-memory-src/mem-001.md': `AWS key ${awsDigits()} leaked in logs.\n`,
+      'backlog/013-npm.md': `registry ${['npm', '_', 'a'.repeat(36)].join('')}\n`,
+      'backlog/014-upper-scheme.md': `${['HTTPS://admin', ['hunter2', 'Trombone', '@db.internal'].join('')].join(':')}\n`,
+      'backlog/015-named-key.md': `key ${['s', 'k-ant-', 'a-'.repeat(8)].join('')}\n`,
     };
     for (const [rel, content] of Object.entries(files)) writeFileSync(join(dir, rel), content);
 

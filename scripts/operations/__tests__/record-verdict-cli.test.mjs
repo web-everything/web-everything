@@ -10,7 +10,9 @@
  * sinks (no real filesystem writes), so the property under test is genuinely "one `record-verdict` call
  * advances review-pr's confirm + write-up locally", not "the io shells happen to work in this environment".
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+// The canned security seat of this file answers a clear no to the let-in question.
+vi.mock('../../lib/let-in-answer.mjs', async (original) => (await import('./helpers/clear-no-seat.mjs')).clearNoSeat(await original()));
 
 import { advance, advanceWhileRunning, runStatus, startRun } from '../engine.mjs';
 import { applyPendingEffects } from '../effect-executor.mjs';
