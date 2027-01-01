@@ -27,8 +27,17 @@ abstract class CustomAttribute {
 {% highlight "javascript" %}
 // Define a tooltip behavior
 class TooltipAttribute extends CustomAttribute {
+    #element = null;
+    connectedCallback() {
+        this.#element = this.ownerElement;
+        this.#element.title = this.value;
+    }
     attributeChangedCallback(oldValue, newValue) {
-        this.ownerElement.title = newValue ?? '';
+        if (this.#element) this.#element.title = newValue ?? '';
+    }
+    disconnectedCallback() {
+        this.#element.title = '';
+        this.#element = null;
     }
 }
 
@@ -45,8 +54,17 @@ consume {
 
 // Define a tooltip behavior
 class TooltipAttribute extends CustomAttribute {
+    #element = null;
+    connectedCallback() {
+        this.#element = this.ownerElement;
+        this.#element.title = this.value;
+    }
     attributeChangedCallback(oldValue, newValue) {
-        this.ownerElement.title = newValue ?? '';
+        if (this.#element) this.#element.title = newValue ?? '';
+    }
+    disconnectedCallback() {
+        this.#element.title = '';
+        this.#element = null;
     }
 }
 
@@ -61,8 +79,17 @@ customAttributes.define('my-tooltip', TooltipAttribute);
 {% highlight "javascript" %}
 // Global availability
 class Tooltip extends CustomAttribute {
+  #element = null;
+  connectedCallback() {
+    this.#element = this.ownerElement;
+    this.#element.title = this.value;
+  }
   attributeChangedCallback(oldValue, newValue) {
-    this.ownerElement.title = newValue ?? '';
+    if (this.#element) this.#element.title = newValue ?? '';
+  }
+  disconnectedCallback() {
+    this.#element.title = '';
+    this.#element = null;
   }
 }
 
@@ -80,8 +107,17 @@ consume {
 } of '@web-behaviors';
 
 class Tooltip extends CustomAttribute {
+  #element = null;
+  connectedCallback() {
+    this.#element = this.ownerElement;
+    this.#element.title = this.value;
+  }
   attributeChangedCallback(oldValue, newValue) {
-    this.ownerElement.title = newValue ?? '';
+    if (this.#element) this.#element.title = newValue ?? '';
+  }
+  disconnectedCallback() {
+    this.#element.title = '';
+    this.#element = null;
   }
 }
 
@@ -111,7 +147,7 @@ customAttributes.define(
   <li id="bh-5"><strong>BH-5 It stays with its attribute.</strong> Taken out, put back or moved, the element keeps the object and what the object remembers, and it is connected again when the element is in the page. A move may be heard as disconnected and connected, or as nothing. Only when the attribute itself is removed and set again is there a new object.</li>
   <li id="bh-6"><strong>BH-6 A new value tells.</strong> <code>attributeChangedCallback(oldValue, newValue)</code> is called once at the start, with <code>null</code> and the first value, after the constructor and before <code>connectedCallback</code>; then at each change. Several changes in one go MAY be told as one call, with the value before the first and the last value. A change made while the element is away is told before the next <code>connectedCallback</code>, and not again. An empty value is a value, not <code>null</code>. The same value written again is no change that a behaviour may rely on.</li>
   <li id="bh-7"><strong>BH-7 The attribute goes.</strong> When the attribute is removed, the object is disconnected, once, and hears nothing more. A call with <code>null</code> as the new value may come before that, as in the native form.</li>
-  <li id="bh-8"><strong>BH-8 In time.</strong> All of this has happened after one <code>await</code> and before the next frame; for a behaviour that is loaded, after it has loaded.</li>
+  <li id="bh-8"><strong>BH-8 In time.</strong> All of this has happened after one <code>await</code> and before the next frame; for a behaviour that is loaded, after it has loaded. A change made while the element is away may wait until the element is back (<a href="#bh-6">BH-6</a>).</li>
   <li id="bh-9"><strong>BH-9 One fault stays one.</strong> A callback or constructor that throws is reported to the page's error handling, and every other behaviour goes on. A constructor that threw is not tried again for that attribute, also when the element comes back. A behaviour that adds or removes attributes of its element, or takes the element out, while it is called makes no other one be skipped.</li>
   <li id="bh-10"><strong>BH-10 Names.</strong> A name has a hyphen or a colon, and no capital letter; <code>define</code> refuses others with a <code>SyntaxError</code>, and a name or a class that this registry already has with a <code>NotSupportedError</code>. One exception: where only a loader stands under a name, the class takes its place. New names SHOULD carry a hyphen: a native registry takes no colon. For one behaviour under several names, give each name a subclass of its own.</li>
   <li id="bh-11"><strong>BH-11 Loaded on demand.</strong> A behaviour that is given as a loader is loaded when its name first stands in the page, once, also when several elements have it. If loading fails, the developer is told once, no later change tries again, and the page works on without it.</li>
@@ -126,19 +162,22 @@ customAttributes.define(
   class Counter extends CustomAttribute {
     #total = 0;
     #step = 1;
+    #button = null;
     #add = () => {
       this.#total += this.#step;
-      this.ownerElement.textContent = 'Add (' + this.#total + ')';
+      this.#button.textContent = 'Add (' + this.#total + ')';
     };
     attributeChangedCallback(oldValue, newValue) {
       const step = Number(newValue);
       this.#step = Number.isFinite(step) && step > 0 ? step : 1;
     }
     connectedCallback() {
-      this.ownerElement.addEventListener('click', this.#add);
+      // Kept, because after the attribute is removed there is no element left to read (BH-3).
+      this.#button = this.ownerElement;
+      this.#button.addEventListener('click', this.#add);
     }
     disconnectedCallback() {
-      this.ownerElement.removeEventListener('click', this.#add);
+      this.#button.removeEventListener('click', this.#add);
     }
   }
 

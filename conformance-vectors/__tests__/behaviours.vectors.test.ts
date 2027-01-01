@@ -15,9 +15,11 @@ const canon = (data: unknown) => JSON.stringify(data, (_, value: unknown) => (
   value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value));
 
-/** The keys of the case that do not come out as expected. */
+/** The keys of the case that do not come out as expected: by what they hold only where the case says so. */
 function broken(v: ConformanceVector, got: Record<string, unknown>) {
-  return v.observeVia.filter((key) => canon(got[key]) !== canon((v.expect as Record<string, unknown>)[key]));
+  const due = v.expect as Record<string, unknown>;
+  return v.observeVia.filter((key) => (v.expect.matchers?.[key] === 'deep-equal'
+    ? canon(got[key]) !== canon(due[key]) : got[key] !== due[key]));
 }
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../behaviours-harness-contract.md');
