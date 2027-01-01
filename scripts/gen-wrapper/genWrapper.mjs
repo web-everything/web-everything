@@ -725,7 +725,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
               const now = $element[name];
               if (!Object.is(now, value)) $lost.add(name);
               $settled.set(name, now);
-            } catch { $settled.delete(name); }
+            } catch { $settled.delete(name); $lost.add(name); } // it can't be read: whether it has its value isn't known
           };
           if (globalThis.customElements && !globalThis.customElements.get(${quoted(tag)})) $waits.add($told);
         }

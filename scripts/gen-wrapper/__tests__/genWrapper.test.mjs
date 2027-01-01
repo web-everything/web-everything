@@ -723,6 +723,22 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       expect([element.value, element.size]).toEqual([9, 3]);
     });
 
+    it.each([[{ value: 5, size: 2 }, 2], [{ value: 5 }, 1]])('a given value that cannot be read until it is set is written again after the definition, then %j', async (next, size) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      const set = vi.fn();
+      delete element.value;
+      Object.setPrototypeOf(element, {
+        get value() { if (!set.mock.calls.length) throw new Error('not set yet'); return set.mock.lastCall[0]; }, set value(to) { set(to); },
+      });
+      await define();
+      update(next);
+      expect([set.mock.calls, element.value, element.size]).toEqual([[[5]], 5, size]);
+      element.value = 9;
+      update({ ...next, size: 3 });
+      expect([element.value, element.size]).toEqual([9, 3]);
+    });
+
     it.each(ways)('a person’s change after the definition has replaced a value stays, with an accessor on %s', async (_, way) => {
       const element = { size: 1 };
       const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
