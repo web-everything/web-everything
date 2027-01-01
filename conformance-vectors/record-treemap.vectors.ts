@@ -139,6 +139,10 @@ const bothFull = { 0: full(158400000), 1: full(123456789) };
 const bothShort = { 0: short(158400000), 1: short(123456789) };
 /** One amount and a record beside it whose amount is not known, so the sum says "at least". */
 const justUnder = () => flat([999999, null], { absences: at(1, { reason: 'unknown' }) });
+/** Two large records and two that share the box for several records; the amount of record `partly` is partly known. */
+const withOther = (partly: number) => flat([3000000, 2000000, 600000, 399999], {
+  coverage: at(partly, { used: 1, of: 2, missing: 1 }),
+});
 /** The tree with an amount that is not known, far inside: the whole adds up to 17, Index to 1, Billing to 7. */
 const holed = () => tree({ values: [2, 2, null, 3, 4, null, 1, 5], absences: at(5, { reason: 'unknown' }) });
 /** The tree with a number on the top records only, and on Index where `index` is given. */
@@ -664,6 +668,12 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       boxAmounts: { 0: short(999999) }, sumSeen: cut(999999), sumSeenSays: ['at-least'], sumTold: full(999999),
       sumToldSays: ['at-least'], sumInTable: full(999999),
     }, { ...roomy, attributes: compact }),
+    map('short/the-amount-of-other-is-short', withOther(0), {
+      boxes: [0, 1, 'other'], atLeast: [0], otherSays: [2, 999999], otherAmountIfAny: short(999999),
+    }, { attributes: { ...compact, 'max-boxes': '3' } }),
+    map('short/the-amount-of-other-is-cut-down-when-partly-known', withOther(3), {
+      boxes: [0, 1, 'other'], atLeast: [3], otherSays: [2, 999999], otherAmountIfAny: cut(999999),
+    }, { attributes: { ...compact, 'max-boxes': '3' } }),
     map('short/what-is-left-out-is-full', flat([158400000, 123456789, 2500000], { parents: [null, null, 'zq-z'] }), {
       boxAmounts: bothShort, leftOutAmounts: { 2: full(2500000) }, warned: true,
     }, { ...roomy, attributes: compact }),
@@ -765,6 +775,12 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     vector('sum/of-opened-other-with-what-the-open-record-has-itself', [
       render({ ...five(), values: [2, 9, 7, 5, 3, 1] }, { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'),
     ], { boxes: [3, 4, 0, 5], sumSeen: full(11), sumTold: full(11) }),
+    vector('sum/of-opened-other-with-the-open-record-partly-known', [
+      render({ ...five(), values: [2, 9, 7, 5, 3, 1], coverage: at(0, { used: 1, of: 2, missing: 1 }) },
+        { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'),
+    ], {
+      boxes: [3, 4, 0, 5], sumSeen: full(11), sumSeenSays: ['at-least'], sumTold: full(11), sumToldSays: ['at-least'],
+    }),
     vector('sum/follows-new-amounts', [
       render(large(), { attributes: compact }), set({ properties: { values: [258400000, 123456789] } }),
     ], {
