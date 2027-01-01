@@ -186,6 +186,37 @@ export const samples = [
   // The tone beside a state element, and the action of a row without a title (RL-14, RL-11).
   'marks the tone beside a state element by colour alone', 'draws no tone beside a state element',
   'names the action of a row without a title after nothing',
+  // What a figure stands on (RL-18).
+  'takes no bound', 'says at least for at most', 'says the bound after the number', 'says the bound to the eye only',
+  'leaves the bound out of the name of the link', 'takes no basis', 'says every kind of figure is estimated',
+  'puts the basis before the number', 'says the basis to the eye only', 'leaves the basis out of the name of the link',
+  'puts the tone word before the basis', 'takes the span into the name of the link',
+  'takes the age into the name of the link', 'takes all that it adds into the name of the link',
+  'takes no span', 'writes one of a unit as many', 'says a span of hours as days', 'says a span as a time ahead',
+  'leaves out the last day of a span', 'reads a mixed span by its first part', 'takes a span of nothing',
+  'turns the two days of a span round', 'drops a span it cannot read', 'drops a word it cannot read',
+  'drops the number beside a word it cannot read', 'takes no moment of the count',
+  'says the age of the group in every tile', 'keeps the age it first said', 'counts an old age in days for ever',
+  'says nothing of a moment that tells nothing', 'says a moment ahead as an age to come',
+  'reads a moment without a zone', 'takes no full', 'leaves the day out of the exact time',
+  'takes the clock for a moment that is not given', 'takes no forecast', 'says today and tomorrow',
+  'writes a near moment as its day', 'writes a later moment to the hour', 'cuts the hour instead of rounding it',
+  'writes a near moment to the hour beside a wide range', "writes days and hours in UTC", 'moves a day by the zone',
+  'drops the range', 'leaves out a range with one end', 'turns a range round',
+  'leaves out a range that does not hold the likely day', 'leaves out the day a forecast was made',
+  'lets a forecast count over the value', 'does not tell of a value beside a forecast',
+  'tells twice of a value beside a forecast', 'says nothing of a forecast without a likely day',
+  'says nothing of a forecast without the day it was made', 'says the settings of a hidden value',
+  'keeps the settings of a hidden value in a tip', 'says the bound of a missing value',
+  'says the basis of a missing value', 'drops the span and the age with a missing value',
+  'adds its words beside a text at the end', "adds its words beside the page's element at the end",
+  'adds its words in a story', 'takes no settings on a row', 'calls a figure estimated where nothing is given',
+  'keeps a setting that is taken away', 'keeps its English words on every page',
+  'writes days and ages in English on every page', 'cuts the words that do not fit',
+  'scrolls sideways where the words do not fit', 'writes the number smaller than the words',
+  'puts the words in the other order from right to left', 'says the span before the partial count',
+  'says the age before the span', 'puts the note before what it adds',
+  'adds its words to a row without an end', 'tells of every forecast', 'gives a forecast no link',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -686,7 +717,7 @@ function drawTile(
   return {
     linked: stop.length > 0, stop, controls, address, barred, unfit, hidden, missing, name, label, value, seen, told,
     refusedSaid: saidRefused, warning, shown, silent, around: Boolean(fromNote) && linked,
-    missingSaid: missingWords !== '' && (missing || a.label === undefined),
+    missingSaid: missingWords !== '' && (missing || a.label === undefined), partial,
   };
 }
 
@@ -1196,6 +1227,7 @@ function widened(vector: ConformanceVector, fault?: Sample): ConformanceVector {
 
 function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const vector = widened(given, fault);
+  if (vector.steps[0]?.do === 'render-figure') return runFigure(vector, fault, kind);
   if (vector.steps[0]?.do === 'render-rows') return runCurrent(vector, fault, kind);
   if (vector.steps[0]?.do === 'render-list') return runList(vector, fault);
   if (vector.steps[0]?.do === 'render-more') return runMore(vector, fault);
@@ -1392,5 +1424,359 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     actionNamedAsShown: actionStop[0] === `${word}: ${titleShown}`,
     sideScroll: (narrow && is('keeps one line on a narrow screen')) || scrolls,
   };
-  return { observed, lines, hiddenWord, titleStop, actionStop, refusedNote, origin, actionWord: wordShown && !hidden ? shown : '' };
+  return {
+    observed, lines, parts, hiddenWord, titleStop, actionStop, refusedNote, origin,
+    actionWord: wordShown && !hidden ? shown : '',
+  };
+}
+
+// ---- What a figure stands on (RL-18). ----
+
+/** The clock of every case with a figure. */
+const CLOCK = Date.parse('2027-01-01T12:00:00Z');
+const DAY = 86_400_000;
+
+type Piece = Record<string, unknown>;
+type Forecast = { likely?: string; from?: string; to?: string; made?: string };
+type Coverage = { used: number; of: number; missing: number };
+type FigureProperties = { forecast?: Forecast | null; absence?: Absence; coverage?: Coverage };
+type Given = {
+  tile?: Record<string, string>; row?: Record<string, string>; story?: boolean; properties?: FigureProperties;
+  elements?: Element[]; group?: Record<string, string>; lang?: string; zone?: string; width: number; direction?: string;
+};
+type Later = {
+  do: string; attributes?: Record<string, string | null>; properties?: FigureProperties; of?: string[]; ms?: number;
+};
+
+/** The day that a moment falls on in a zone, as `2027-01-15`. */
+const dayIn = (time: number, zone: string) => new Intl.DateTimeFormat('en-CA', {
+  timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+}).format(new Date(time));
+/** A day that there is, written as `2027-01-15`. */
+const isDay = (text: string) => /^\d{4}-\d\d-\d\d$/.test(text)
+  && !Number.isNaN(Date.parse(text)) && new Date(Date.parse(text)).toISOString().startsWith(text);
+/** A moment with its zone (RE-1), or `null`. */
+function momentOf(text: string, zoneless = false): number | null {
+  const found = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)(Z|[+-]\d\d:?\d\d)?$/.exec(text);
+  if (!found || !isDay(found[1]!) || (!found[3] && !zoneless)) return null;
+  const time = Date.parse(`${found[1]}T${found[2]}${found[3] ?? 'Z'}`);
+  return Number.isNaN(time) ? null : time;
+}
+/** The day before or after a day. */
+const nextDay = (day: string, by: number) => new Date(Date.parse(day) + by * DAY).toISOString().slice(0, 10);
+
+/** What one figure shows and tells: its pieces, the name of its link and what stands behind it. */
+function drawFigure(
+  given: Given, attributes: Record<string, string>, properties: FigureProperties, passed: number,
+  first: Record<string, string>, fault?: Sample, kind?: RightKind,
+) {
+  const is = (sample: Sample) => fault === sample;
+  const a = attributes;
+  const zone = given.zone ?? 'UTC';
+  const now = CLOCK + passed;
+  const own = (words: string, more: Record<string, unknown> = {}): Piece => ({ own: words, ...more });
+  const page = (words: string): Piece => ({ page: words });
+  const cannot = (of: string): Piece[] => (is('drops a word it cannot read') && (of === 'bound' || of === 'basis')
+    ? [] : [own('unreadable', { of })]);
+  const zoneOfWriting = is('writes days and hours in UTC') ? 'UTC' : zone;
+  /** A day as given stays that day in every zone (RV-11). */
+  const givenDay = (day: string) => (is('moves a day by the zone') && zone !== 'UTC'
+    ? nextDay(day, zone.startsWith('America/') ? -1 : 1) : day);
+  const named = (day: string): Piece | null => {
+    const today = dayIn(now, zoneOfWriting);
+    if (!is('says today and tomorrow')) return null;
+    return day === today ? page('today') : day === nextDay(today, 1) ? page('tomorrow') : null;
+  };
+
+  const isTile = given.tile !== undefined;
+  // A likely day that can be read is the tile's value, also for its link.
+  const stands = properties.forecast?.likely !== undefined && a.value === undefined
+    && (isDay(properties.forecast.likely) || momentOf(properties.forecast.likely) !== null)
+    && !is('takes no forecast') && !is('gives a forecast no link');
+  const base = isTile
+    ? drawTile(stands ? { ...a, value: '1' } : a, { absence: properties.absence, coverage: properties.coverage }, [], fault, kind)
+    : null;
+  const end = a.end;
+  const numberAtEnd = end !== undefined && /^-?\d+(\.\d+)?$/.test(end);
+  const textAtEnd = end !== undefined && !numberAtEnd;
+  const elementAtEnd = (given.elements ?? []).some((one) => one.slot === 'end');
+  const rowTakes = !is('takes no settings on a row') && (elementAtEnd
+    ? is("adds its words beside the page's element at the end")
+    : textAtEnd ? is('adds its words beside a text at the end')
+      : numberAtEnd || (end === undefined && is('adds its words to a row without an end')))
+    && (!given.story || is('adds its words in a story'));
+  const takes = isTile || rowTakes;
+  const hidden = base?.hidden ?? false;
+
+  // The forecast, and whose number counts.
+  const entry = is('takes no forecast') ? undefined : properties.forecast ?? undefined;
+  const value = isTile ? a.value : end;
+  const beside = entry !== undefined && value !== undefined;
+  const fromForecast = takes && entry !== undefined && (value === undefined || is('lets a forecast count over the value'));
+  const likelyDay = entry?.likely !== undefined && isDay(entry.likely) ? entry.likely : null;
+  const likelyTime = entry?.likely !== undefined ? momentOf(entry.likely) : null;
+  const noFigure = fromForecast && likelyDay === null && likelyTime === null;
+  const missing = fromForecast ? noFigure : base?.missing ?? false;
+
+  const settings = ['bound', 'basis', 'over', 'as-of', 'full'];
+  const none = settings.every((name) => a[name] === undefined) && entry === undefined;
+  const speak = takes && (!hidden || is('says the settings of a hidden value'));
+  const number = !missing;
+
+  // Bound and basis.
+  let bound: Piece[] = [];
+  if (speak && a.bound !== undefined && !is('takes no bound') && (number || is('says the bound of a missing value'))) {
+    bound = a.bound === 'at-least' ? [own('at-least')]
+      : a.bound === 'at-most' ? [own(is('says at least for at most') ? 'at-least' : 'at-most')] : cannot('bound');
+  }
+  let basis: Piece[] = [];
+  if (speak && a.basis !== undefined && !is('takes no basis') && (number || is('says the basis of a missing value'))) {
+    basis = ['estimated', 'assumed', 'median', 'mean'].includes(a.basis)
+      ? [own(is('says every kind of figure is estimated') ? 'estimated' : a.basis)] : cannot('basis');
+  }
+  if (none && speak && is('calls a figure estimated where nothing is given')) basis = [own('estimated')];
+  const dropNumber = is('drops the number beside a word it cannot read')
+    && [...bound, ...basis].some((one) => one.own === 'unreadable');
+
+  // The span.
+  const lost = missing && is('drops the span and the age with a missing value');
+  let span: Piece[] = [];
+  if (speak && !lost && a.over !== undefined && !is('takes no span')) {
+    const text = a.over;
+    const length = /^(?:PT(\d+)H|P(\d+)([DWMY]))$/.exec(text);
+    const two = /^([\d-]{10})\/([\d-]{10})$/.exec(text);
+    const mixed = /^P(\d+)([DWMY])(?:\d|T)/.exec(text);
+    const units: Record<string, string> = { D: 'day', W: 'week', M: 'month', Y: 'year' };
+    const said = (n: number, unit: string): Piece[] => {
+      if (is('says a span as a time ahead')) return [page(`in ${n} ${unit}s`)];
+      if (n === 1 && is('writes one of a unit as many')) return [page(`over 1 ${unit}s`)];
+      return [own('over', { n, unit: unit === 'hour' && is('says a span of hours as days') ? 'day' : unit })];
+    };
+    let read: Piece[] | null = null;
+    if (length) {
+      const n = Number(length[1] ?? length[2]);
+      if (n > 0 || is('takes a span of nothing')) read = said(n, length[1] ? 'hour' : units[length[3]!]!);
+    } else if (two && isDay(two[1]!) && isDay(two[2]!)) {
+      let [from, to] = [two[1]!, two[2]!];
+      if (is('turns the two days of a span round')) [from, to] = from > to ? [to, from] : [to, from];
+      if (is('leaves out the last day of a span') && to > from) to = nextDay(to, -1);
+      if (from <= to || is('turns the two days of a span round')) read = [own('days', { from, to })];
+    } else if (mixed && is('reads a mixed span by its first part')) {
+      read = said(Number(mixed[1]), units[mixed[2]!]!);
+    }
+    span = read ?? (is('drops a span it cannot read') ? [] : [own('unreadable', { of: 'over' })]);
+  }
+
+  // The moment of the count.
+  let age: Piece[] = [];
+  const group = is('says the age of the group in every tile') ? given.group?.['as-of'] : undefined;
+  let asOf = group ?? a['as-of'];
+  if (asOf === undefined && a.full !== undefined && is('takes the clock for a moment that is not given')) {
+    asOf = new Date(now).toISOString().replace('.000', '');
+  }
+  if (speak && !lost && asOf !== undefined && !is('takes no moment of the count')) {
+    const time = momentOf(asOf, is('reads a moment without a zone'));
+    const at = is('keeps the age it first said') && first['as-of'] === a['as-of'] ? CLOCK : now;
+    const seconds = time === null ? 0 : (at - time) / 1000;
+    if (time === null || seconds < -60) {
+      if (time !== null && is('says a moment ahead as an age to come')) age = [page('as of in 1 min.')];
+      else if (!is('says nothing of a moment that tells nothing')) age = [own('unreadable', { of: 'as-of' })];
+    } else {
+      const ago = (n: number, unit: string) => [own('as-of', { ago: { n, unit } })];
+      if (seconds < 60) age = [own('as-of', { ago: 'now' })];
+      else if (seconds < 3600) age = ago(Math.floor(seconds / 60), 'minute');
+      else if (seconds < 86_400) age = ago(Math.floor(seconds / 3600), 'hour');
+      else if (seconds < 30 * 86_400 || is('counts an old age in days for ever')) age = ago(Math.floor(seconds / 86_400), 'day');
+      else age = [own('as-of', { day: dayIn(time, zoneOfWriting) })];
+      if (a.full !== undefined && !is('takes no full')) {
+        const day = dayIn(time, zoneOfWriting);
+        const today = dayIn(at, zoneOfWriting);
+        const shown = day === today || is('leaves the day out of the exact time') ? 'time'
+          : day.slice(0, 4) === today.slice(0, 4) ? 'day' : 'year';
+        age = [...age, own('exact', { at: asOf, shown })];
+      }
+    }
+  }
+
+  // The forecast.
+  let likely: Piece[] = [];
+  let range: Piece[] = [];
+  let made: Piece[] = [];
+  const fullRange = entry?.from !== undefined && entry.to !== undefined;
+  const wide = fullRange && Date.parse(entry!.to!) - Date.parse(entry!.from!) >= DAY;
+  if (fromForecast && (!hidden || is('says the settings of a hidden value'))) {
+    if (noFigure) likely = is('says nothing of a forecast without a likely day') ? [] : [own('no-figure')];
+    else {
+      if (likelyDay !== null) {
+        const day = givenDay(likelyDay);
+        likely = [named(day) ?? { day }];
+      } else {
+        const near = Math.abs(likelyTime! - now) < 2 * DAY;
+        const asHour = near
+          ? !is('writes a near moment as its day') && (!wide || is('writes a near moment to the hour beside a wide range'))
+          : is('writes a later moment to the hour');
+        const hour = 3_600_000;
+        const rounded = (is('cuts the hour instead of rounding it') ? Math.floor(likelyTime! / hour)
+          : Math.round(likelyTime! / hour)) * hour;
+        const shift = is('writes days and hours in UTC') && zone !== 'UTC';
+        const day = dayIn(likelyTime!, zoneOfWriting);
+        likely = asHour
+          ? [named(day) ?? (shift ? page('the hour in UTC') : { hour: new Date(rounded).toISOString().replace('.000', '') })]
+          : [named(day) ?? { day }];
+      }
+      const holds = !fullRange || (entry!.from! <= (likelyDay ?? entry!.likely!).slice(0, 10)
+        && entry!.to! >= (likelyDay ?? entry!.likely!).slice(0, 10));
+      if (!is('drops the range') && !(is('leaves out a range that does not hold the likely day') && !holds)) {
+        if (fullRange) {
+          let [from, to] = [entry!.from!, entry!.to!];
+          if (is('turns a range round') && from > to) [from, to] = [to, from];
+          range = [own('range', { from: givenDay(from), to: givenDay(to) })];
+        } else if (!is('leaves out a range with one end')) {
+          if (entry!.from !== undefined) range = [own('range-from', { from: givenDay(entry!.from) })];
+          if (entry!.to !== undefined) range = [own('range-to', { to: givenDay(entry!.to) })];
+        }
+      }
+      if (entry!.made === undefined) {
+        if (!is('says nothing of a forecast without the day it was made')) made = [own('unreadable', { of: 'made' })];
+      } else if (!is('leaves out the day a forecast was made')) {
+        const on = givenDay(entry!.made);
+        made = [named(on) ?? own('made', { on })];
+      }
+    }
+  }
+
+  // The number itself.
+  let figureValue: Piece[];
+  if (fromForecast && !hidden) figureValue = likely;
+  else if (!isTile) figureValue = end === undefined ? [] : [page(end)];
+  else if (hidden) figureValue = base!.value === 'Hidden' ? [own('hidden')] : base!.value ? [page(base!.value)] : [];
+  else if (base!.missing || a.value === undefined) figureValue = base!.value ? [own('missing')] : [];
+  else figureValue = [page(a.value!)];
+  if (isTile && stands && !fromForecast) figureValue = [];
+  if (dropNumber) figureValue = [];
+
+  const head = is('says the bound after the number') ? [...figureValue, ...bound] : [...bound, ...figureValue];
+  const figureWords = is('puts the basis before the number') ? [...basis, ...head] : [...head, ...basis];
+
+  const label = isTile ? [page(base!.label)] : [];
+  const partial: Piece[] = base?.partial ? [own('count', { used: properties.coverage!.used, of: properties.coverage!.of })] : [];
+  const note: Piece[] = isTile && a.note !== undefined ? [page(a.note)] : [];
+  let added = [...partial, ...span, ...age, ...range, ...made];
+  if (is('says the span before the partial count')) added = [...span, ...partial, ...age, ...range, ...made];
+  if (is('says the age before the span')) added = [...partial, ...age, ...span, ...range, ...made];
+  let after = is('puts the note before what it adds') ? [...note, ...added] : [...added, ...note];
+  if (is('shows the partial count after the note')) after = [...span, ...age, ...range, ...made, ...note, ...partial];
+
+  let reads = [...label, ...figureWords, ...after];
+  if (!isTile) {
+    const plain = runRow({
+      steps: [{ do: 'render', width: given.width, attributes: a, properties: {} }], expect: {},
+    } as unknown as ConformanceVector, fault, kind);
+    reads = plain.parts.filter(Boolean).flatMap((words) => (words === end
+      ? [...figureWords, ...added] : [page(words)]));
+    if (end === undefined) reads = [...reads, ...figureWords, ...added];
+  }
+  const without = (pieces: Piece[], words: Piece[]) => pieces.filter((one) => !words.includes(one));
+  let tells = reads;
+  if (is('says the bound to the eye only')) tells = without(tells, bound);
+  if (is('says the basis to the eye only')) tells = without(tells, basis);
+
+  // Foreign pages.
+  const english = (pieces: Piece[]) => pieces.map((one) => {
+    if (given.lang === undefined) return one;
+    if (is('keeps its English words on every page') && one.own !== undefined) return page(`English ${String(one.own)}`);
+    if (is('writes days and ages in English on every page') && ['as-of', 'days', 'made'].includes(String(one.own))) {
+      return page('an English date');
+    }
+    return one;
+  });
+
+  // The name of the value's link, and what is read after it.
+  const linked = isTile && base!.linked;
+  let nameParts: Piece[] | null = null;
+  let afterLink: Piece[] | null = null;
+  if (linked) {
+    const tone: Piece[] = base!.name.includes('warning') && a.tone !== undefined ? [own('tone', { tone: a.tone })] : [];
+    const inName = [
+      ...(is('leaves the bound out of the name of the link') ? [] : bound), ...figureValue,
+    ];
+    const saidBasis = is('leaves the basis out of the name of the link') ? [] : basis;
+    let parts = [...label, ...inName, ...(is('puts the tone word before the basis')
+      ? [...tone, ...saidBasis] : [...saidBasis, ...tone])];
+    if (is('puts the tone word before the label')) parts = [...tone, ...label, ...inName, ...saidBasis];
+    if (is('names the link of a tile by its value alone')) parts = figureValue;
+    if (is('names the link of a tile by its label alone')) parts = label;
+    const taken: Piece[] = [
+      ...(is('takes the span into the name of the link') ? span : []),
+      ...(is('takes the age into the name of the link') ? age : []),
+      ...(is('takes all that it adds into the name of the link') ? after : []),
+      ...(is('takes the partial count and the note into the name of the link') || is('puts the link around the whole tile')
+        ? [...partial, ...note] : []),
+    ];
+    nameParts = [...parts, ...taken];
+    afterLink = without(after, taken);
+  }
+
+  // What the part keeps beside what it draws.
+  const tip = hidden && is('keeps the settings of a hidden value in a tip') ? `${value ?? ''} ${a.over ?? ''}` : '';
+  return {
+    reads: english(given.direction === 'rtl' && is('puts the words in the other order from right to left')
+      ? [...reads].reverse() : reads),
+    tells: english(tells), nameParts, afterLink, tip,
+    warnedTimes: beside && takes
+      ? (is('does not tell of a value beside a forecast') ? 0 : is('tells twice of a value beside a forecast') ? 2 : 1)
+      : entry !== undefined && is('tells of every forecast') ? 1 : 0,
+  };
+}
+
+/** One figure as a right part, or a part with one named fault, has it after all the steps of a case. */
+function runFigure(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  const [given, ...later] = vector.steps as unknown as [Given, ...Later[]];
+  const first = given.tile ?? given.row!;
+  let attributes: Record<string, string> = { ...first };
+  let properties: FigureProperties = { ...given.properties };
+  let passed = 0;
+  const draw = () => drawFigure(given, attributes, properties, passed, first, fault, kind);
+  const readings: Record<string, unknown>[] = [];
+  for (const step of later) {
+    if (step.do === 'pass') passed += step.ms!;
+    if (step.do === 'read') {
+      const seen = draw() as Record<string, unknown>;
+      readings.push(Object.fromEntries(step.of!.map((key) => [key, seen[key]])));
+    }
+    if (step.do === 'set' && !is('keeps its first drawing when something is set later')) {
+      const next: Record<string, string> = { ...attributes };
+      for (const [name, value] of Object.entries(step.attributes ?? {})) {
+        if (value !== null) next[name] = value;
+        else if (!is('keeps a setting that is taken away')) delete next[name];
+      }
+      attributes = next;
+      const kept = is('keeps a setting that is taken away') && step.properties?.forecast === null;
+      properties = { ...properties, ...step.properties, ...(kept ? { forecast: properties.forecast } : {}) };
+    }
+  }
+  const drawn = draw();
+  const plainAttributes = Object.fromEntries(Object.entries(attributes)
+    .filter(([name]) => !['bound', 'basis', 'over', 'as-of', 'full'].includes(name)));
+  const { forecast: _, ...plainProperties } = properties;
+  const plain = drawFigure(given, plainAttributes, plainProperties, passed, first, fault, kind);
+  const written = (one: typeof drawn) => JSON.stringify([one.reads, one.tells, one.nameParts, one.tip]);
+  const expected = vector.expect as Record<string, unknown>;
+  const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
+  const narrow = given.width <= 320;
+  return {
+    reads: drawn.reads,
+    tells: drawn.tells,
+    nameParts: drawn.nameParts,
+    afterLink: drawn.afterLink,
+    readings,
+    warnedTimes: drawn.warnedTimes,
+    sameAsWithout: written(drawn) === written(plain),
+    noText: list('noText').filter((part) => !JSON.stringify(drawn.reads).includes(part)),
+    nowhere: list('nowhere').filter((part) => !written(drawn).includes(part)),
+    sideScroll: narrow && (is('scrolls sideways where the words do not fit') || is('keeps one line on a narrow screen')),
+    figureShownWhole: !(narrow && is('cuts the words that do not fit')),
+    numberNotSmaller: !is('writes the number smaller than the words'),
+  };
 }

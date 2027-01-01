@@ -1,6 +1,6 @@
 # Record List, a row's note lines and action, and a tile that opens: how to grade an implementation
 
-Suite: `record-list.vectors.ts`, rules RL-1, RL-3 and RL-5 to RL-17 of the Record List page, and of the Record Table page RV-16 for what
+Suite: `record-list.vectors.ts`, rules RL-1, RL-3 and RL-5 to RL-18 of the Record List page, and of the Record Table page RV-16 for what
 is set on a row or tile after it is drawn and RV-18 for the page's own elements. What it does not grade of the other rules is
 in "Rules and cases". A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
 never asks for class names or a markup shape.
@@ -89,6 +89,18 @@ never asks for class names or a markup shape.
   over the row, also over its sign or edge and the link of its title. The driver checks that it does, else the case has
   not been run.
 
+- `render-figure` (a case `figure/…`, RL-18): with `tile`, build a tile set (`we-record-tiles`) labelled `Work` that
+  holds one tile with these attributes; with `row`, a record list that holds one row with them, or with `story: true` a
+  record story that holds that row. `properties` and `elements` (as in `render`) are those of the tile or row. All is set
+  before it is connected, and the driver waits until it is drawn. `width` is the width of the list or set in CSS pixels.
+  `lang` is the page's language (`en` without it), `zone` the reader's zone (an IANA name, `UTC` without it) and
+  `direction` as in `render`. The clock of the page stands at 2027-01-01T12:00:00Z, and no time passes except by `pass`.
+  With `group`, the page also has a Data State line with these attributes whose `for` names the tile set; the driver
+  checks that the line says its age, else the case has not been run.
+  In these cases `set` sets on that tile or row (a property `forecast` of `null` takes it away), and `read` notes the keys
+  named in `of`. A key that the table below gives to a list or a row is read here of the tile or row and of its set or list.
+- `pass`: this many `ms` pass on the page's clock, and the driver waits until what is due has been drawn.
+
 An element's `kind` says what the driver builds:
 
 | `kind` | The driver builds |
@@ -106,6 +118,46 @@ An element's `kind` says what the driver builds:
 With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
 
 An attribute `tone` of a row in `render-rows` is the row's tone.
+
+## The pieces of a figure
+
+The **part's own words** are the words that the part has for itself, in the page's language. The implementation tells the
+driver its own words for each language a case uses. In a `figure` case a key returns what stands there as a list of
+pieces, in the order in which they stand; punctuation and blanks that only join two pieces are left out. A piece that is
+exactly the part's own words for a code below, in the page's language, is returned as that code; a day or an hour in the
+platform's form as `{ day }` or `{ hour }`; everything else as `{ page: words }`. Words that the implementation gives for
+two different codes are no code: they are returned as `{ page: words }`. On an English page the words are those of the
+column `en`, where it gives some.
+
+| Code | What it is | `en` |
+|---|---|---|
+| `{ own: 'at-least' }`, `{ own: 'at-most' }` | the bound | at least, at most |
+| `{ own: 'estimated' }`, `{ own: 'assumed' }`, `{ own: 'median' }`, `{ own: 'mean' }` | the basis | estimated, assumed, middle value, any other word for the mean |
+| `{ own: 'count', used, of }` | the partial count | 9 of 12 |
+| `{ own: 'over', n, unit }` | the span of a length, `unit` being `hour`, `day`, `week`, `month` or `year` | over 14 days, over 1 day |
+| `{ own: 'days', from, to }` | the span of two days; where both are one day, that day may be written once | Dec 18 to Dec 31 |
+| `{ own: 'as-of', ago }` or `{ own: 'as-of', day }` | the age of the count (`ago` is `{ n, unit }` or `now`), or from 30 days on its day | as of 4 min. ago |
+| `{ own: 'exact', at, shown }` | the exact time of the moment `at`, behind the age | 10:00 AM |
+| `{ own: 'range', from, to }` | the range of a forecast | |
+| `{ own: 'range-from', from }`, `{ own: 'range-to', to }` | a range of which one end is given | |
+| `{ own: 'made', on }` | when the forecast was made | forecast of Jan 1 |
+| `{ own: 'missing' }`, `{ own: 'hidden' }` | the words of RV-1 for a value | |
+| `{ own: 'no-figure' }` | a forecast whose likely day is not given or cannot be read: words for a missing or an unreadable value | |
+| `{ own: 'unreadable', of }` | words that say that `bound`, `basis`, `over`, `as-of` or `made` cannot be read, with or without what was given | |
+| `{ own: 'tone', tone }` | the word of a tone, in the name of a link | warning |
+
+A driver makes days, ages and numbers itself with the platform's own forms in the page's language, and never compares
+with a text that it holds for them. `{ day: 'YYYY-MM-DD' }`, and each day inside a code, is that calendar day with
+`day` numeric and `month` short (`Intl.DateTimeFormat` on the web), the same day in every zone. A part may add the year
+to a day that is not in the year of the clock; a driver takes it with and without. `{ hour }` is the moment given, in
+the reader's zone, with `day` numeric, `month` short, `hour` numeric and `minute` 2-digit; the moment in a case is
+already the nearest full hour. `ago` is written as for Data State (`Intl.RelativeTimeFormat`, short, always with a
+number; `now` is its word for no seconds at all). `shown` is `time` (`hour` numeric, `minute` 2-digit), `day` (also
+`day` and `month`) or `year` (also `year`). The words of a forecast's day and of its range hold days; the words around
+them are the part's.
+
+A forecast's range whose start is after its end, or which does not hold the likely day, is written as given. A part may
+also say that something is wrong with it; a driver leaves such words out.
 
 ## What a driver returns
 
@@ -217,6 +269,13 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `scrolled` | whether the place that the list stands in, or the page, is no longer at its start; the driver scrolls nothing |
 | `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows`; a link that the change itself adds or takes away does not count |
 | `textBefore` | `text` as read before the last `set`: the expected texts that the visible text of the tile contained then |
+| `reads` | the pieces that a reader sees in the tile or row, in reading order, without what the page's Data State line says |
+| `tells` | the pieces that assistive technology gets from the tile or row, in its reading order |
+| `nameParts` | the pieces of the name of the value's link; `null` when the value has no link |
+| `afterLink` | the pieces that assistive technology gets from the tile after that link and that are no part of it, neither of its content nor of its name; empty when there are none; `null` when the value has no link |
+| `sameAsWithout` | whether all that the part writes for the tile or row (words, names, descriptions, tips, and the `data-` names and other attributes of what it draws, not those that the page set) is the same as in a second build of the case in which `bound`, `over`, `as-of`, `full`, `basis` and `forecast` are not given, after the same steps |
+| `figureShownWhole` | whether all words of the tile or row are in sight inside it, no part cut off, covered or replaced by a mark of omission |
+| `numberNotSmaller` | whether the type of the number's words is at least as large as that of each word that the five settings add |
 
 **Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`, `currentAttribute`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
@@ -1404,9 +1463,468 @@ a button that leads nowhere.
 | draws and tells the records last first | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
 | takes the button away once it is pressed | `more/named-with-the-number-and-the-list` | `buttonCount` `buttonOutsideList` |
 | moves the button into the list once it is pressed | `more/named-with-the-number-and-the-list` | `buttonOutsideList` |
+| shows the long name instead of the word | `figure/a-row-with-all-of-them` | `reads` |
+| puts the action before the title | `figure/a-row-with-all-of-them` | `reads` |
+| keeps one line on a narrow screen | `figure/from-right-to-left` | `sideScroll` |
+| keeps one line on a narrow screen | `figure/at-320-pixels` | `sideScroll` |
+| puts the action before the state word | `figure/a-row-with-all-of-them` | `reads` |
+| keeps its first drawing when something is set later | `figure/a-bound-set-later-changed-and-taken-away` | `readings` |
+| keeps its first drawing when something is set later | `figure/a-basis-set-later-changed-and-taken-away` | `readings` |
+| keeps its first drawing when something is set later | `figure/a-span-set-later-changed-and-taken-away` | `readings` |
+| keeps its first drawing when something is set later | `figure/a-moment-set-later-changed-and-taken-away` | `readings` |
+| keeps its first drawing when something is set later | `figure/full-set-later-changed-and-taken-away` | `readings` |
+| keeps its first drawing when something is set later | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` |
+| keeps its first drawing when something is set later | `figure/a-value-hidden-later-takes-them-away` | `reads` `sameAsWithout` `noText` |
+| takes away what is refused or hidden only with the redraw | `figure/a-value-hidden-later-takes-them-away` | `noText` |
+| makes no link in a tile | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
+| makes no link in a tile | `figure/a-bound-alone-in-the-name` | `nameParts` `afterLink` |
+| makes no link in a tile | `figure/a-basis-alone-in-the-name` | `nameParts` `afterLink` |
+| makes no link in a tile | `figure/a-span-alone-stands-outside-the-link` | `nameParts` `afterLink` |
+| makes no link in a tile | `figure/an-age-alone-stands-outside-the-link` | `nameParts` `afterLink` |
+| makes no link in a tile | `figure/a-forecast-that-opens` | `nameParts` `afterLink` |
+| names the link of a tile by its value alone | `figure/all-together-with-a-link` | `nameParts` |
+| names the link of a tile by its value alone | `figure/a-bound-alone-in-the-name` | `nameParts` |
+| names the link of a tile by its value alone | `figure/a-basis-alone-in-the-name` | `nameParts` |
+| names the link of a tile by its value alone | `figure/a-span-alone-stands-outside-the-link` | `nameParts` |
+| names the link of a tile by its value alone | `figure/an-age-alone-stands-outside-the-link` | `nameParts` |
+| names the link of a tile by its value alone | `figure/a-forecast-that-opens` | `nameParts` |
+| names the link of a tile by its label alone | `figure/all-together-with-a-link` | `nameParts` |
+| names the link of a tile by its label alone | `figure/a-bound-alone-in-the-name` | `nameParts` |
+| names the link of a tile by its label alone | `figure/a-basis-alone-in-the-name` | `nameParts` |
+| names the link of a tile by its label alone | `figure/a-span-alone-stands-outside-the-link` | `nameParts` |
+| names the link of a tile by its label alone | `figure/an-age-alone-stands-outside-the-link` | `nameParts` |
+| names the link of a tile by its label alone | `figure/a-forecast-that-opens` | `nameParts` |
+| takes the partial count and the note into the name of the link | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
+| leaves the tone word out of the name of the link | `figure/all-together-with-a-link` | `nameParts` |
+| puts the tone word before the label | `figure/all-together-with-a-link` | `nameParts` |
+| does not say that a tile lacks something | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` `reads` |
+| does not say that a tile lacks something | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| does not say that a tile lacks something | `figure/an-empty-value-has-no-bound-and-no-basis` | `reads` |
+| puts the link around the whole tile | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
+| shows the partial count after the note | `figure/all-together-without-a-link` | `reads` `tells` |
+| shows the partial count after the note | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| shows the partial count after the note | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| shows the partial count after the note | `figure/a-forecast-with-its-other-settings` | `reads` |
+| shows the partial count after the note | `figure/a-page-in-de` | `reads` |
+| shows the partial count after the note | `figure/a-page-in-ja` | `reads` |
+| shows the partial count after the note | `figure/from-right-to-left` | `reads` |
+| shows the partial count after the note | `figure/at-320-pixels` | `reads` |
+| takes the value away where a tile does not open | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` `reads` |
+| takes the value away where a tile does not open | `figure/a-hidden-value-says-none-of-them` | `reads` |
+| takes the value away where a tile does not open | `figure/a-value-hidden-later-takes-them-away` | `reads` |
+| takes the value away where a tile does not open | `figure/a-hidden-forecast-says-nothing-of-itself` | `reads` |
+| takes the value away where a tile does not open | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| takes the value away where a tile does not open | `figure/an-empty-value-has-no-bound-and-no-basis` | `reads` |
+| shows a hidden value | `figure/a-hidden-value-says-none-of-them` | `reads` `nowhere` |
+| shows a hidden value | `figure/a-value-hidden-later-takes-them-away` | `reads` `noText` |
+| shows a hidden value | `figure/a-hidden-forecast-says-nothing-of-itself` | `reads` `sameAsWithout` |
+| leaves the place of a hidden value blank | `figure/a-hidden-value-says-none-of-them` | `reads` |
+| leaves the place of a hidden value blank | `figure/a-value-hidden-later-takes-them-away` | `reads` |
+| leaves the place of a hidden value blank | `figure/a-hidden-forecast-says-nothing-of-itself` | `reads` |
+| gives the partial count of a hidden figure | `figure/a-hidden-value-says-none-of-them` | `reads` |
+| draws no partial count on a tile | `figure/all-together-without-a-link` | `reads` `tells` |
+| draws no partial count on a tile | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| draws no partial count on a tile | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| draws no partial count on a tile | `figure/a-forecast-with-its-other-settings` | `reads` |
+| draws no partial count on a tile | `figure/a-page-in-de` | `reads` |
+| draws no partial count on a tile | `figure/a-page-in-ja` | `reads` |
+| draws no partial count on a tile | `figure/from-right-to-left` | `reads` |
+| draws no partial count on a tile | `figure/at-320-pixels` | `reads` |
+| reads the end before the note | `figure/a-row-with-all-of-them` | `reads` |
+| takes no bound | `figure/bound-at-least` | `reads` `tells` |
+| takes no bound | `figure/bound-at-most` | `reads` |
+| takes no bound | `figure/a-bound-that-is-unknown` | `reads` |
+| takes no bound | `figure/all-together-without-a-link` | `reads` `tells` |
+| takes no bound | `figure/all-together-with-a-link` | `reads` `nameParts` |
+| takes no bound | `figure/a-bound-alone-in-the-name` | `nameParts` |
+| takes no bound | `figure/a-bound-set-later-changed-and-taken-away` | `readings` |
+| takes no bound | `figure/a-row-with-all-of-them` | `reads` |
+| takes no bound | `figure/a-row-with-a-bound-alone` | `reads` |
+| takes no bound | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
+| takes no bound | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| takes no bound | `figure/a-forecast-with-its-other-settings` | `reads` |
+| takes no bound | `figure/a-page-in-de` | `reads` |
+| takes no bound | `figure/a-page-in-ja` | `reads` |
+| takes no bound | `figure/from-right-to-left` | `reads` |
+| takes no bound | `figure/at-320-pixels` | `reads` |
+| says at least for at most | `figure/bound-at-most` | `reads` |
+| says at least for at most | `figure/a-bound-set-later-changed-and-taken-away` | `readings` |
+| says at least for at most | `figure/a-row-with-a-bound-alone` | `reads` |
+| says at least for at most | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
+| says the bound after the number | `figure/bound-at-least` | `reads` `tells` |
+| says the bound after the number | `figure/bound-at-most` | `reads` |
+| says the bound after the number | `figure/a-bound-that-is-unknown` | `reads` |
+| says the bound after the number | `figure/all-together-without-a-link` | `reads` `tells` |
+| says the bound after the number | `figure/all-together-with-a-link` | `reads` |
+| says the bound after the number | `figure/a-bound-set-later-changed-and-taken-away` | `readings` |
+| says the bound after the number | `figure/a-row-with-all-of-them` | `reads` |
+| says the bound after the number | `figure/a-row-with-a-bound-alone` | `reads` |
+| says the bound after the number | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
+| says the bound after the number | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| says the bound after the number | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says the bound after the number | `figure/a-page-in-de` | `reads` |
+| says the bound after the number | `figure/a-page-in-ja` | `reads` |
+| says the bound after the number | `figure/from-right-to-left` | `reads` |
+| says the bound after the number | `figure/at-320-pixels` | `reads` |
+| says the bound to the eye only | `figure/bound-at-least` | `tells` |
+| says the bound to the eye only | `figure/all-together-without-a-link` | `tells` |
+| leaves the bound out of the name of the link | `figure/all-together-with-a-link` | `nameParts` |
+| leaves the bound out of the name of the link | `figure/a-bound-alone-in-the-name` | `nameParts` |
+| takes no basis | `figure/basis-estimated` | `reads` `tells` |
+| takes no basis | `figure/basis-assumed` | `reads` `tells` |
+| takes no basis | `figure/basis-median` | `reads` `tells` |
+| takes no basis | `figure/basis-mean` | `reads` `tells` |
+| takes no basis | `figure/a-basis-that-is-unknown` | `reads` |
+| takes no basis | `figure/full-without-as-of-adds-nothing` | `reads` |
+| takes no basis | `figure/all-together-without-a-link` | `reads` `tells` |
+| takes no basis | `figure/all-together-with-a-link` | `reads` `nameParts` |
+| takes no basis | `figure/a-basis-alone-in-the-name` | `nameParts` |
+| takes no basis | `figure/a-basis-set-later-changed-and-taken-away` | `readings` |
+| takes no basis | `figure/a-row-with-all-of-them` | `reads` |
+| takes no basis | `figure/a-row-with-a-basis-beside-a-link` | `reads` |
+| takes no basis | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| takes no basis | `figure/a-forecast-with-its-other-settings` | `reads` |
+| takes no basis | `figure/a-page-in-de` | `reads` |
+| takes no basis | `figure/a-page-in-ja` | `reads` |
+| takes no basis | `figure/from-right-to-left` | `reads` |
+| takes no basis | `figure/at-320-pixels` | `reads` |
+| says every kind of figure is estimated | `figure/basis-assumed` | `reads` `tells` |
+| says every kind of figure is estimated | `figure/basis-median` | `reads` `tells` |
+| says every kind of figure is estimated | `figure/basis-mean` | `reads` `tells` |
+| says every kind of figure is estimated | `figure/a-basis-set-later-changed-and-taken-away` | `readings` |
+| says every kind of figure is estimated | `figure/a-row-with-a-basis-beside-a-link` | `reads` |
+| puts the basis before the number | `figure/basis-estimated` | `reads` `tells` |
+| puts the basis before the number | `figure/basis-assumed` | `reads` `tells` |
+| puts the basis before the number | `figure/basis-median` | `reads` `tells` |
+| puts the basis before the number | `figure/basis-mean` | `reads` `tells` |
+| puts the basis before the number | `figure/a-basis-that-is-unknown` | `reads` |
+| puts the basis before the number | `figure/full-without-as-of-adds-nothing` | `reads` |
+| puts the basis before the number | `figure/all-together-without-a-link` | `reads` `tells` |
+| puts the basis before the number | `figure/all-together-with-a-link` | `reads` |
+| puts the basis before the number | `figure/a-basis-set-later-changed-and-taken-away` | `readings` |
+| puts the basis before the number | `figure/a-row-with-all-of-them` | `reads` |
+| puts the basis before the number | `figure/a-row-with-a-basis-beside-a-link` | `reads` |
+| puts the basis before the number | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| puts the basis before the number | `figure/a-forecast-with-its-other-settings` | `reads` |
+| puts the basis before the number | `figure/a-page-in-de` | `reads` |
+| puts the basis before the number | `figure/a-page-in-ja` | `reads` |
+| puts the basis before the number | `figure/from-right-to-left` | `reads` |
+| puts the basis before the number | `figure/at-320-pixels` | `reads` |
+| says the basis to the eye only | `figure/basis-estimated` | `tells` |
+| says the basis to the eye only | `figure/basis-assumed` | `tells` |
+| says the basis to the eye only | `figure/basis-median` | `tells` |
+| says the basis to the eye only | `figure/basis-mean` | `tells` |
+| says the basis to the eye only | `figure/all-together-without-a-link` | `tells` |
+| leaves the basis out of the name of the link | `figure/all-together-with-a-link` | `nameParts` |
+| leaves the basis out of the name of the link | `figure/a-basis-alone-in-the-name` | `nameParts` |
+| puts the tone word before the basis | `figure/all-together-with-a-link` | `nameParts` |
+| takes the span into the name of the link | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
+| takes the span into the name of the link | `figure/a-span-alone-stands-outside-the-link` | `nameParts` `afterLink` |
+| takes the age into the name of the link | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
+| takes the age into the name of the link | `figure/an-age-alone-stands-outside-the-link` | `nameParts` `afterLink` |
+| takes all that it adds into the name of the link | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
+| takes all that it adds into the name of the link | `figure/a-span-alone-stands-outside-the-link` | `nameParts` `afterLink` |
+| takes all that it adds into the name of the link | `figure/an-age-alone-stands-outside-the-link` | `nameParts` `afterLink` |
+| takes all that it adds into the name of the link | `figure/a-forecast-that-opens` | `nameParts` `afterLink` |
+| takes no span | `figure/over-one-hour` | `reads` |
+| takes no span | `figure/over-hours` | `reads` |
+| takes no span | `figure/over-one-day` | `reads` |
+| takes no span | `figure/over-days` | `reads` |
+| takes no span | `figure/over-one-week` | `reads` |
+| takes no span | `figure/over-weeks` | `reads` |
+| takes no span | `figure/over-one-month` | `reads` |
+| takes no span | `figure/over-months` | `reads` |
+| takes no span | `figure/over-one-year` | `reads` |
+| takes no span | `figure/over-years` | `reads` |
+| takes no span | `figure/over-two-days` | `reads` |
+| takes no span | `figure/over-the-same-day-twice` | `reads` |
+| takes no span | `figure/over-the-turn-of-a-year` | `reads` |
+| takes no span | `figure/over-a-mix-is-unreadable` | `reads` |
+| takes no span | `figure/over-zero-is-unreadable` | `reads` |
+| takes no span | `figure/over-a-negative-length-is-unreadable` | `reads` |
+| takes no span | `figure/over-a-start-after-its-end-is-unreadable` | `reads` |
+| takes no span | `figure/over-a-day-that-does-not-exist-is-unreadable` | `reads` |
+| takes no span | `figure/all-together-without-a-link` | `reads` `tells` |
+| takes no span | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| takes no span | `figure/a-span-alone-stands-outside-the-link` | `afterLink` |
+| takes no span | `figure/a-span-set-later-changed-and-taken-away` | `readings` |
+| takes no span | `figure/a-row-with-all-of-them` | `reads` |
+| takes no span | `figure/a-row-with-a-span-alone` | `reads` |
+| takes no span | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| takes no span | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| takes no span | `figure/a-forecast-with-its-other-settings` | `reads` |
+| takes no span | `figure/a-page-in-de` | `reads` |
+| takes no span | `figure/a-page-in-ja` | `reads` |
+| takes no span | `figure/from-right-to-left` | `reads` |
+| takes no span | `figure/at-320-pixels` | `reads` |
+| writes one of a unit as many | `figure/over-one-hour` | `reads` |
+| writes one of a unit as many | `figure/over-one-day` | `reads` |
+| writes one of a unit as many | `figure/over-one-week` | `reads` |
+| writes one of a unit as many | `figure/over-one-month` | `reads` |
+| writes one of a unit as many | `figure/over-one-year` | `reads` |
+| says a span of hours as days | `figure/over-one-hour` | `reads` |
+| says a span of hours as days | `figure/over-hours` | `reads` |
+| says a span as a time ahead | `figure/over-one-hour` | `reads` |
+| says a span as a time ahead | `figure/over-hours` | `reads` |
+| says a span as a time ahead | `figure/over-one-day` | `reads` |
+| says a span as a time ahead | `figure/over-days` | `reads` |
+| says a span as a time ahead | `figure/over-one-week` | `reads` |
+| says a span as a time ahead | `figure/over-weeks` | `reads` |
+| says a span as a time ahead | `figure/over-one-month` | `reads` |
+| says a span as a time ahead | `figure/over-months` | `reads` |
+| says a span as a time ahead | `figure/over-one-year` | `reads` |
+| says a span as a time ahead | `figure/over-years` | `reads` |
+| says a span as a time ahead | `figure/all-together-without-a-link` | `reads` `tells` |
+| says a span as a time ahead | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| says a span as a time ahead | `figure/a-span-alone-stands-outside-the-link` | `afterLink` |
+| says a span as a time ahead | `figure/a-span-set-later-changed-and-taken-away` | `readings` |
+| says a span as a time ahead | `figure/a-row-with-all-of-them` | `reads` |
+| says a span as a time ahead | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| says a span as a time ahead | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| says a span as a time ahead | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says a span as a time ahead | `figure/a-page-in-de` | `reads` |
+| says a span as a time ahead | `figure/a-page-in-ja` | `reads` |
+| says a span as a time ahead | `figure/from-right-to-left` | `reads` |
+| says a span as a time ahead | `figure/at-320-pixels` | `reads` |
+| leaves out the last day of a span | `figure/over-two-days` | `reads` |
+| leaves out the last day of a span | `figure/over-the-turn-of-a-year` | `reads` |
+| leaves out the last day of a span | `figure/a-row-with-a-span-alone` | `reads` |
+| reads a mixed span by its first part | `figure/over-a-mix-is-unreadable` | `reads` |
+| takes a span of nothing | `figure/over-zero-is-unreadable` | `reads` |
+| turns the two days of a span round | `figure/over-two-days` | `reads` |
+| turns the two days of a span round | `figure/over-the-turn-of-a-year` | `reads` |
+| turns the two days of a span round | `figure/over-a-start-after-its-end-is-unreadable` | `reads` |
+| turns the two days of a span round | `figure/a-row-with-a-span-alone` | `reads` |
+| drops a span it cannot read | `figure/over-a-mix-is-unreadable` | `reads` |
+| drops a span it cannot read | `figure/over-zero-is-unreadable` | `reads` |
+| drops a span it cannot read | `figure/over-a-negative-length-is-unreadable` | `reads` |
+| drops a span it cannot read | `figure/over-a-start-after-its-end-is-unreadable` | `reads` |
+| drops a span it cannot read | `figure/over-a-day-that-does-not-exist-is-unreadable` | `reads` |
+| drops a word it cannot read | `figure/a-bound-that-is-unknown` | `reads` |
+| drops a word it cannot read | `figure/a-basis-that-is-unknown` | `reads` |
+| drops the number beside a word it cannot read | `figure/a-bound-that-is-unknown` | `reads` |
+| drops the number beside a word it cannot read | `figure/a-basis-that-is-unknown` | `reads` |
+| takes no moment of the count | `figure/as-of-fresh` | `reads` |
+| takes no moment of the count | `figure/as-of-old` | `reads` |
+| takes no moment of the count | `figure/as-of-very-old-says-the-day` | `reads` |
+| takes no moment of the count | `figure/as-of-under-a-minute-ahead-is-now` | `reads` |
+| takes no moment of the count | `figure/as-of-more-than-a-minute-ahead` | `reads` |
+| takes no moment of the count | `figure/as-of-without-a-zone` | `reads` |
+| takes no moment of the count | `figure/as-of-a-day-alone` | `reads` |
+| takes no moment of the count | `figure/as-of-a-day-that-does-not-exist` | `reads` |
+| takes no moment of the count | `figure/as-of-empty` | `reads` |
+| takes no moment of the count | `figure/as-of-counts-on` | `readings` `reads` |
+| takes no moment of the count | `figure/as-of-ahead-gets-known-by-itself` | `readings` `reads` |
+| takes no moment of the count | `figure/as-of-in-full` | `reads` |
+| takes no moment of the count | `figure/full-on-another-day-says-the-day` | `reads` |
+| takes no moment of the count | `figure/full-with-a-moment-that-tells-nothing` | `reads` |
+| takes no moment of the count | `figure/a-tile-with-a-moment-of-its-own-says-its-own` | `reads` |
+| takes no moment of the count | `figure/all-together-without-a-link` | `reads` `tells` |
+| takes no moment of the count | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| takes no moment of the count | `figure/an-age-alone-stands-outside-the-link` | `afterLink` |
+| takes no moment of the count | `figure/a-moment-set-later-changed-and-taken-away` | `readings` |
+| takes no moment of the count | `figure/full-set-later-changed-and-taken-away` | `readings` `reads` |
+| takes no moment of the count | `figure/a-row-with-all-of-them` | `reads` |
+| takes no moment of the count | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| takes no moment of the count | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| takes no moment of the count | `figure/a-page-in-de` | `reads` |
+| takes no moment of the count | `figure/a-page-in-ja` | `reads` |
+| takes no moment of the count | `figure/from-right-to-left` | `reads` |
+| takes no moment of the count | `figure/at-320-pixels` | `reads` |
+| says the age of the group in every tile | `figure/a-tile-without-a-moment-of-its-own-says-none` | `reads` |
+| says the age of the group in every tile | `figure/a-tile-with-a-moment-of-its-own-says-its-own` | `reads` |
+| keeps the age it first said | `figure/as-of-counts-on` | `reads` |
+| keeps the age it first said | `figure/as-of-ahead-gets-known-by-itself` | `reads` |
+| counts an old age in days for ever | `figure/as-of-very-old-says-the-day` | `reads` |
+| says nothing of a moment that tells nothing | `figure/as-of-more-than-a-minute-ahead` | `reads` |
+| says nothing of a moment that tells nothing | `figure/as-of-without-a-zone` | `reads` |
+| says nothing of a moment that tells nothing | `figure/as-of-a-day-alone` | `reads` |
+| says nothing of a moment that tells nothing | `figure/as-of-a-day-that-does-not-exist` | `reads` |
+| says nothing of a moment that tells nothing | `figure/as-of-empty` | `reads` |
+| says nothing of a moment that tells nothing | `figure/as-of-ahead-gets-known-by-itself` | `readings` |
+| says nothing of a moment that tells nothing | `figure/full-with-a-moment-that-tells-nothing` | `reads` |
+| says a moment ahead as an age to come | `figure/as-of-more-than-a-minute-ahead` | `reads` |
+| says a moment ahead as an age to come | `figure/as-of-ahead-gets-known-by-itself` | `readings` |
+| reads a moment without a zone | `figure/as-of-without-a-zone` | `reads` |
+| takes no full | `figure/as-of-in-full` | `reads` |
+| takes no full | `figure/full-on-another-day-says-the-day` | `reads` |
+| takes no full | `figure/an-age-alone-stands-outside-the-link` | `afterLink` |
+| takes no full | `figure/full-set-later-changed-and-taken-away` | `readings` |
+| leaves the day out of the exact time | `figure/full-on-another-day-says-the-day` | `reads` |
+| takes the clock for a moment that is not given | `figure/full-without-as-of-adds-nothing` | `reads` |
+| takes no forecast | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` |
+| takes no forecast | `figure/a-forecast-of-a-day` | `reads` |
+| takes no forecast | `figure/a-forecast-without-from-and-to` | `reads` |
+| takes no forecast | `figure/a-forecast-with-a-from-alone` | `reads` |
+| takes no forecast | `figure/a-forecast-with-a-to-alone` | `reads` |
+| takes no forecast | `figure/a-moment-less-than-two-days-away` | `reads` |
+| takes no forecast | `figure/a-near-moment-is-rounded-to-the-nearest-hour` | `reads` |
+| takes no forecast | `figure/a-later-moment-is-written-as-its-day` | `reads` |
+| takes no forecast | `figure/a-past-moment` | `reads` |
+| takes no forecast | `figure/a-range-on-one-day` | `reads` |
+| takes no forecast | `figure/a-range-wider-than-a-day` | `reads` |
+| takes no forecast | `figure/likely-outside-the-range` | `reads` |
+| takes no forecast | `figure/a-range-that-starts-after-its-end` | `reads` |
+| takes no forecast | `figure/a-likely-day-that-cannot-be-read` | `reads` |
+| takes no forecast | `figure/a-forecast-without-a-likely-day` | `reads` |
+| takes no forecast | `figure/a-forecast-without-the-day-it-was-made` | `reads` |
+| takes no forecast | `figure/a-forecast-with-its-other-settings` | `reads` |
+| takes no forecast | `figure/a-value-beside-a-forecast-counts` | `warnedTimes` |
+| takes no forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
+| takes no forecast | `figure/a-forecast-that-opens` | `nameParts` `afterLink` |
+| takes no forecast | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
+| takes no forecast | `figure/a-near-hour-is-the-readers` | `reads` |
+| takes no forecast | `figure/a-day-is-the-same-day-in-every-zone` | `reads` |
+| says today and tomorrow | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` |
+| says today and tomorrow | `figure/a-forecast-of-a-day` | `reads` |
+| says today and tomorrow | `figure/a-forecast-without-from-and-to` | `reads` |
+| says today and tomorrow | `figure/a-forecast-with-a-from-alone` | `reads` |
+| says today and tomorrow | `figure/a-forecast-with-a-to-alone` | `reads` |
+| says today and tomorrow | `figure/a-moment-less-than-two-days-away` | `reads` `noText` |
+| says today and tomorrow | `figure/a-near-moment-is-rounded-to-the-nearest-hour` | `reads` `noText` |
+| says today and tomorrow | `figure/a-later-moment-is-written-as-its-day` | `reads` |
+| says today and tomorrow | `figure/a-range-on-one-day` | `reads` `noText` |
+| says today and tomorrow | `figure/a-range-wider-than-a-day` | `reads` `noText` |
+| says today and tomorrow | `figure/likely-outside-the-range` | `reads` |
+| says today and tomorrow | `figure/a-range-that-starts-after-its-end` | `reads` |
+| says today and tomorrow | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says today and tomorrow | `figure/a-forecast-that-opens` | `afterLink` |
+| says today and tomorrow | `figure/a-near-hour-is-the-readers` | `reads` `noText` |
+| says today and tomorrow | `figure/a-day-is-the-same-day-in-every-zone` | `reads` |
+| writes a near moment as its day | `figure/a-moment-less-than-two-days-away` | `reads` |
+| writes a near moment as its day | `figure/a-near-moment-is-rounded-to-the-nearest-hour` | `reads` |
+| writes a near moment as its day | `figure/a-range-on-one-day` | `reads` |
+| writes a near moment as its day | `figure/a-near-hour-is-the-readers` | `reads` |
+| writes a later moment to the hour | `figure/a-later-moment-is-written-as-its-day` | `reads` |
+| writes a later moment to the hour | `figure/a-past-moment` | `reads` |
+| writes a later moment to the hour | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
+| cuts the hour instead of rounding it | `figure/a-near-moment-is-rounded-to-the-nearest-hour` | `reads` |
+| writes a near moment to the hour beside a wide range | `figure/a-range-wider-than-a-day` | `reads` |
+| writes days and hours in UTC | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
+| writes days and hours in UTC | `figure/a-near-hour-is-the-readers` | `reads` |
+| moves a day by the zone | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
+| moves a day by the zone | `figure/a-near-hour-is-the-readers` | `reads` |
+| moves a day by the zone | `figure/a-day-is-the-same-day-in-every-zone` | `reads` |
+| drops the range | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` |
+| drops the range | `figure/a-forecast-of-a-day` | `reads` |
+| drops the range | `figure/a-forecast-with-a-from-alone` | `reads` |
+| drops the range | `figure/a-forecast-with-a-to-alone` | `reads` |
+| drops the range | `figure/a-range-on-one-day` | `reads` |
+| drops the range | `figure/a-range-wider-than-a-day` | `reads` |
+| drops the range | `figure/likely-outside-the-range` | `reads` |
+| drops the range | `figure/a-range-that-starts-after-its-end` | `reads` |
+| drops the range | `figure/a-forecast-with-its-other-settings` | `reads` |
+| drops the range | `figure/a-forecast-that-opens` | `afterLink` |
+| leaves out a range with one end | `figure/a-forecast-with-a-from-alone` | `reads` |
+| leaves out a range with one end | `figure/a-forecast-with-a-to-alone` | `reads` |
+| turns a range round | `figure/a-range-that-starts-after-its-end` | `reads` |
+| leaves out a range that does not hold the likely day | `figure/likely-outside-the-range` | `reads` |
+| leaves out a range that does not hold the likely day | `figure/a-range-that-starts-after-its-end` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` |
+| leaves out the day a forecast was made | `figure/a-forecast-of-a-day` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-without-from-and-to` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-with-a-from-alone` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-with-a-to-alone` | `reads` |
+| leaves out the day a forecast was made | `figure/a-moment-less-than-two-days-away` | `reads` |
+| leaves out the day a forecast was made | `figure/a-near-moment-is-rounded-to-the-nearest-hour` | `reads` |
+| leaves out the day a forecast was made | `figure/a-later-moment-is-written-as-its-day` | `reads` |
+| leaves out the day a forecast was made | `figure/a-past-moment` | `reads` |
+| leaves out the day a forecast was made | `figure/a-range-on-one-day` | `reads` |
+| leaves out the day a forecast was made | `figure/a-range-wider-than-a-day` | `reads` |
+| leaves out the day a forecast was made | `figure/likely-outside-the-range` | `reads` |
+| leaves out the day a forecast was made | `figure/a-range-that-starts-after-its-end` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-with-its-other-settings` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-that-opens` | `afterLink` |
+| leaves out the day a forecast was made | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
+| leaves out the day a forecast was made | `figure/a-near-hour-is-the-readers` | `reads` |
+| leaves out the day a forecast was made | `figure/a-day-is-the-same-day-in-every-zone` | `reads` |
+| lets a forecast count over the value | `figure/a-value-beside-a-forecast-counts` | `reads` |
+| lets a forecast count over the value | `figure/a-number-as-end-beside-a-forecast-counts` | `reads` |
+| does not tell of a value beside a forecast | `figure/a-value-beside-a-forecast-counts` | `warnedTimes` |
+| does not tell of a value beside a forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
+| tells twice of a value beside a forecast | `figure/a-value-beside-a-forecast-counts` | `warnedTimes` |
+| tells twice of a value beside a forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
+| says nothing of a forecast without a likely day | `figure/a-likely-day-that-cannot-be-read` | `reads` |
+| says nothing of a forecast without a likely day | `figure/a-forecast-without-a-likely-day` | `reads` |
+| says nothing of a forecast without the day it was made | `figure/a-forecast-without-the-day-it-was-made` | `reads` |
+| says the settings of a hidden value | `figure/a-hidden-value-says-none-of-them` | `reads` `sameAsWithout` |
+| says the settings of a hidden value | `figure/a-value-hidden-later-takes-them-away` | `reads` `sameAsWithout` |
+| says the settings of a hidden value | `figure/a-hidden-forecast-says-nothing-of-itself` | `reads` `sameAsWithout` |
+| keeps the settings of a hidden value in a tip | `figure/a-hidden-value-says-none-of-them` | `sameAsWithout` `nowhere` |
+| keeps the settings of a hidden value in a tip | `figure/a-value-hidden-later-takes-them-away` | `sameAsWithout` |
+| says the bound of a missing value | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| says the bound of a missing value | `figure/an-empty-value-has-no-bound-and-no-basis` | `reads` |
+| says the bound of a missing value | `figure/a-likely-day-that-cannot-be-read` | `reads` |
+| says the basis of a missing value | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| says the basis of a missing value | `figure/an-empty-value-has-no-bound-and-no-basis` | `reads` |
+| says the basis of a missing value | `figure/a-likely-day-that-cannot-be-read` | `reads` |
+| drops the span and the age with a missing value | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| adds its words beside a text at the end | `figure/a-row-whose-end-is-a-text` | `sameAsWithout` |
+| adds its words beside the page's element at the end | `figure/a-row-whose-end-is-an-element` | `sameAsWithout` |
+| adds its words in a story | `figure/a-row-in-a-story` | `sameAsWithout` |
+| takes no settings on a row | `figure/a-row-with-all-of-them` | `reads` |
+| takes no settings on a row | `figure/a-row-with-a-bound-alone` | `reads` |
+| takes no settings on a row | `figure/a-row-with-a-span-alone` | `reads` |
+| takes no settings on a row | `figure/a-row-with-a-basis-beside-a-link` | `reads` |
+| takes no settings on a row | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
+| takes no settings on a row | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
+| calls a figure estimated where nothing is given | `figure/a-tile-without-a-moment-of-its-own-says-none` | `reads` |
+| calls a figure estimated where nothing is given | `figure/nothing-given-adds-nothing` | `reads` |
+| calls a figure estimated where nothing is given | `figure/nothing-given-on-a-row-adds-nothing` | `reads` |
+| calls a figure estimated where nothing is given | `figure/a-bound-set-later-changed-and-taken-away` | `readings` `reads` |
+| calls a figure estimated where nothing is given | `figure/a-basis-set-later-changed-and-taken-away` | `readings` `reads` |
+| calls a figure estimated where nothing is given | `figure/a-span-set-later-changed-and-taken-away` | `readings` `reads` |
+| calls a figure estimated where nothing is given | `figure/a-moment-set-later-changed-and-taken-away` | `readings` `reads` |
+| calls a figure estimated where nothing is given | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` `reads` |
+| keeps a setting that is taken away | `figure/a-bound-set-later-changed-and-taken-away` | `reads` |
+| keeps a setting that is taken away | `figure/a-basis-set-later-changed-and-taken-away` | `reads` |
+| keeps a setting that is taken away | `figure/a-span-set-later-changed-and-taken-away` | `reads` |
+| keeps a setting that is taken away | `figure/a-moment-set-later-changed-and-taken-away` | `reads` |
+| keeps a setting that is taken away | `figure/full-set-later-changed-and-taken-away` | `reads` |
+| keeps a setting that is taken away | `figure/a-forecast-set-later-changed-and-taken-away` | `reads` |
+| keeps its English words on every page | `figure/a-page-in-de` | `reads` |
+| keeps its English words on every page | `figure/a-page-in-ja` | `reads` |
+| writes days and ages in English on every page | `figure/a-page-in-de` | `reads` |
+| writes days and ages in English on every page | `figure/a-page-in-ja` | `reads` |
+| cuts the words that do not fit | `figure/from-right-to-left` | `figureShownWhole` |
+| cuts the words that do not fit | `figure/at-320-pixels` | `figureShownWhole` |
+| scrolls sideways where the words do not fit | `figure/from-right-to-left` | `sideScroll` |
+| scrolls sideways where the words do not fit | `figure/at-320-pixels` | `sideScroll` |
+| writes the number smaller than the words | `figure/from-right-to-left` | `numberNotSmaller` |
+| writes the number smaller than the words | `figure/at-320-pixels` | `numberNotSmaller` |
+| puts the words in the other order from right to left | `figure/from-right-to-left` | `reads` |
+| says the span before the partial count | `figure/all-together-without-a-link` | `reads` `tells` |
+| says the span before the partial count | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| says the span before the partial count | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| says the span before the partial count | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says the span before the partial count | `figure/a-page-in-de` | `reads` |
+| says the span before the partial count | `figure/a-page-in-ja` | `reads` |
+| says the span before the partial count | `figure/from-right-to-left` | `reads` |
+| says the span before the partial count | `figure/at-320-pixels` | `reads` |
+| says the age before the span | `figure/all-together-without-a-link` | `reads` `tells` |
+| says the age before the span | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| says the age before the span | `figure/a-row-with-all-of-them` | `reads` |
+| says the age before the span | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| says the age before the span | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| says the age before the span | `figure/a-page-in-de` | `reads` |
+| says the age before the span | `figure/a-page-in-ja` | `reads` |
+| says the age before the span | `figure/from-right-to-left` | `reads` |
+| says the age before the span | `figure/at-320-pixels` | `reads` |
+| puts the note before what it adds | `figure/all-together-without-a-link` | `reads` `tells` |
+| puts the note before what it adds | `figure/all-together-with-a-link` | `reads` `afterLink` |
+| puts the note before what it adds | `figure/a-value-hidden-later-takes-them-away` | `readings` |
+| puts the note before what it adds | `figure/a-forecast-with-its-other-settings` | `reads` |
+| puts the note before what it adds | `figure/a-page-in-de` | `reads` |
+| puts the note before what it adds | `figure/a-page-in-ja` | `reads` |
+| puts the note before what it adds | `figure/from-right-to-left` | `reads` |
+| puts the note before what it adds | `figure/at-320-pixels` | `reads` |
+| adds its words to a row without an end | `figure/a-row-without-an-end` | `sameAsWithout` |
+| tells of every forecast | `figure/a-forecast-of-a-day` | `warnedTimes` |
+| gives a forecast no link | `figure/a-forecast-that-opens` | `nameParts` `afterLink` |
 
 The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, `more/<name>` for
-`record-list/more/<name>`, and `current/<name>` for `record-list/current/<name>`.
+`record-list/more/<name>`, `current/<name>` for `record-list/current/<name>`, and `figure/<name>` for
+`record-list/figure/<name>`.
 
 ## Not graded
 
@@ -1442,6 +1960,13 @@ it sets the list anew is the page's own work, and whether a sign or a thick edge
 
 No case either: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
 so a driver that replaced a row here would be grading its own code.
+
+Of what a figure stands on (RL-18): whether the part's words mean the right thing, and on a page that is not English
+whether the words for a span could be read as a time from now, is for a person to read. That a tile which names no basis
+is found is the work of a check of the page, not of the part. No case asks whether the developer is told of a word, a span
+or a moment that cannot be read; a row with a `forecast` and no `end`; a forecast beside `as-of`; a likely moment that
+is past by less than two days; what is written after a page with a near moment has been left open; a number as `end`
+written with grouping or an exponent; or a zone name of the part's own, as the tile takes none.
 
 ## Rules and cases
 
@@ -1481,7 +2006,7 @@ so a driver that replaced a row here would be grading its own code.
 | RL-2 | a tile reads label, value, partial count, then note, and `link` comes before `link-refused` before `href` | `tile/partial-count-and-note-stand-outside-the-link` `tile/link-comes-before-link-refused-and-href` `tile/link-refused-comes-before-href` |
 | RL-15 | a tile takes `link`, `href` and `link-refused` | `tile/a-tile-opens-by-href` `tile/a-link-object-opens` `tile/a-link-as-a-text-opens` `tile/a-link-of-false-is-refused` `tile/an-absent-link-is-no-link` |
 | RL-15 | addresses that may not be linked, where a link leads and a flag (RV-6 to RV-8) | `tile/a-script-address-is-refused` `tile/a-mail-address-is-refused` `tile/a-data-address-is-refused` `tile/an-address-with-a-user-name-is-refused` `tile/a-link-object-with-a-script-address-is-refused` `tile/a-link-object-with-a-user-name-is-refused` `tile/another-origin-is-seen-and-read` `tile/a-flagged-link-says-so` |
-| RL-15 | the name: label, colon, value as shown, tone word last | `tile/the-name-takes-the-whole-value` `tile/a-value-with-a-unit` `tile/the-tone-word-comes-last` `tile/markup-in-label-and-value-stays-text` |
+| RL-15 | the name: label, colon, value as shown (its bound and basis: RL-18), tone word last | `tile/the-name-takes-the-whole-value` `tile/a-value-with-a-unit` `tile/the-tone-word-comes-last` `tile/markup-in-label-and-value-stays-text` |
 | RL-15 | a missing label is said in the name | `tile/a-missing-label-is-said-in-the-name` |
 | RL-15 | partial count and note outside the link, read after it | `tile/partial-count-and-note-stand-outside-the-link` |
 | RL-15 | a missing or hidden value has no link | `tile/a-missing-value-has-no-link` `tile/an-unknown-value-has-no-link` `tile/a-hidden-value-has-no-link` |
@@ -1511,6 +2036,17 @@ so a driver that replaced a row here would be grading its own code.
 | RV-18 | where the title's link is refused, an element that is a link, holds one or cannot be looked into is not shown, also when the link comes into it later | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` `an-element-that-gets-a-link-later-is-kept-out` |
 | RV-2 | a row with a hidden title has no tone; a title missing for another reason keeps it | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` |
 | RL-4 | state words of the page, as `state` or an element in that slot, keep the tone beside a hidden title; other words of the page don't, nor does an element that says nothing | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` `only-words-of-a-state-element-keep-the-tone` |
+| RL-18 | a tile, and a row whose `end` is a number, say the bound before the number and the basis after it; unknown words are said to be unreadable | `figure/bound-at-least` `figure/bound-at-most` `figure/basis-estimated` `figure/basis-assumed` `figure/basis-median` `figure/basis-mean` `figure/a-bound-that-is-unknown` `figure/a-basis-that-is-unknown` `figure/a-row-with-a-bound-alone` `figure/a-row-with-a-basis-beside-a-link` `figure/a-row-whose-end-is-below-zero-and-has-a-part` |
+| RL-18 | `over` is a length of one whole unit or two days; what is neither is said to be unreadable | `figure/over-one-hour` `figure/over-hours` `figure/over-one-day` `figure/over-days` `figure/over-one-week` `figure/over-weeks` `figure/over-one-month` `figure/over-months` `figure/over-one-year` `figure/over-years` `figure/over-two-days` `figure/over-the-same-day-twice` `figure/over-the-turn-of-a-year` `figure/over-a-mix-is-unreadable` `figure/over-zero-is-unreadable` `figure/over-a-negative-length-is-unreadable` `figure/over-a-start-after-its-end-is-unreadable` `figure/over-a-day-that-does-not-exist-is-unreadable` `figure/a-row-with-a-span-alone` |
+| RL-18 | `as-of` is the age of the count, in full with `full`; a set’s Data State adds none to a tile | `figure/as-of-fresh` `figure/as-of-old` `figure/as-of-very-old-says-the-day` `figure/as-of-under-a-minute-ahead-is-now` `figure/as-of-more-than-a-minute-ahead` `figure/as-of-without-a-zone` `figure/as-of-a-day-alone` `figure/as-of-a-day-that-does-not-exist` `figure/as-of-empty` `figure/as-of-counts-on` `figure/as-of-ahead-gets-known-by-itself` `figure/as-of-in-full` `figure/full-on-another-day-says-the-day` `figure/full-without-as-of-adds-nothing` `figure/full-with-a-moment-that-tells-nothing` `figure/a-tile-without-a-moment-of-its-own-says-none` `figure/a-tile-with-a-moment-of-its-own-says-its-own` `figure/full-set-later-changed-and-taken-away` |
+| RL-18 | a forecast: the likely day as the value, then the range and when it was made; near and far moments, the reader’s zone, never today or tomorrow | `figure/a-moment-set-later-changed-and-taken-away` `figure/a-forecast-set-later-changed-and-taken-away` `figure/a-forecast-of-a-day` `figure/a-forecast-without-from-and-to` `figure/a-forecast-with-a-from-alone` `figure/a-forecast-with-a-to-alone` `figure/a-moment-less-than-two-days-away` `figure/a-near-moment-is-rounded-to-the-nearest-hour` `figure/a-later-moment-is-written-as-its-day` `figure/a-past-moment` `figure/a-range-on-one-day` `figure/a-range-wider-than-a-day` `figure/likely-outside-the-range` `figure/a-range-that-starts-after-its-end` `figure/a-likely-day-that-cannot-be-read` `figure/a-forecast-without-a-likely-day` `figure/a-forecast-without-the-day-it-was-made` `figure/a-forecast-with-its-other-settings` `figure/a-forecast-that-opens` `figure/a-moment-near-midnight-takes-the-readers-day` `figure/a-near-hour-is-the-readers` `figure/a-day-is-the-same-day-in-every-zone` |
+| RL-18 | `value`, and a number as `end`, count beside `forecast`, and the developer is told | `figure/a-value-beside-a-forecast-counts` `figure/a-number-as-end-beside-a-forecast-counts` |
+| RL-18 | the order: number with bound, basis, partial count, span, range, age or day of the forecast, note; only bound and basis in the link and its name | `figure/all-together-without-a-link` `figure/all-together-with-a-link` `figure/a-bound-alone-in-the-name` `figure/a-basis-alone-in-the-name` `figure/a-span-alone-stands-outside-the-link` `figure/an-age-alone-stands-outside-the-link` `figure/a-row-with-all-of-them` `figure/a-forecast-with-its-other-settings` `figure/a-forecast-that-opens` |
+| RL-18 | without a setting nothing is added; each is followed when set, changed and taken away | `figure/nothing-given-adds-nothing` `figure/nothing-given-on-a-row-adds-nothing` `figure/a-bound-set-later-changed-and-taken-away` `figure/a-basis-set-later-changed-and-taken-away` `figure/a-span-set-later-changed-and-taken-away` `figure/a-moment-set-later-changed-and-taken-away` `figure/full-set-later-changed-and-taken-away` `figure/a-forecast-set-later-changed-and-taken-away` |
+| RL-18 | nothing is added to a row whose `end` is a text or an element, or that has none, or that is in a story | `figure/a-row-whose-end-is-a-text` `figure/a-row-whose-end-is-an-element` `figure/a-row-without-an-end` `figure/a-row-in-a-story` |
+| RL-18 | with a hidden value none is said anywhere; with a missing or unreadable one no bound and no basis, and `over` and `as-of` stay | `figure/a-hidden-value-says-none-of-them` `figure/a-value-hidden-later-takes-them-away` `figure/a-hidden-forecast-says-nothing-of-itself` `figure/a-missing-value-keeps-span-and-age` `figure/an-empty-value-has-no-bound-and-no-basis` `figure/a-likely-day-that-cannot-be-read` `figure/a-forecast-without-a-likely-day` |
+| RL-18 | the part’s words and the platform’s forms follow the page’s language; right to left and 320 pixels show all, and the number is not the smaller one | `figure/a-page-in-de` `figure/a-page-in-ja` `figure/from-right-to-left` `figure/at-320-pixels` |
+| RL-18 | a check of the page finds a tile that names no basis | Not graded: the work of a check of the page |
 
 ## Running them against an implementation
 

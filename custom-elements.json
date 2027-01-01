@@ -8372,6 +8372,41 @@
                 "text": "string"
               },
               "description": "In a story only. Whose entry it is, said before the title."
+            },
+            {
+              "name": "bound",
+              "type": {
+                "text": "'at-least' | 'at-most'"
+              },
+              "description": "On row and tile: whether the figure is a lower or an upper bound (RL-18)."
+            },
+            {
+              "name": "over",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: the span that the figure covers, as an ISO 8601 length of one unit or two days (RL-18)."
+            },
+            {
+              "name": "as-of",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: the moment of the count, a date and time with its zone (RL-18)."
+            },
+            {
+              "name": "full",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On row and tile: say also the exact time of as-of (RL-18)."
+            },
+            {
+              "name": "basis",
+              "type": {
+                "text": "'estimated' | 'assumed' | 'median' | 'mean'"
+              },
+              "description": "On row and tile: what kind of figure it is, where it was not simply counted (RL-18)."
             }
           ],
           "members": [
@@ -8419,6 +8454,15 @@
                 "text": "object"
               },
               "description": "On row, tile and group. Why the title, value or heading is missing."
+            },
+            {
+              "kind": "field",
+              "name": "forecast",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On row and tile: a forecast of the figure, with likely, from, to and made (RL-18)."
             }
           ],
           "slots": [
@@ -8575,6 +8619,41 @@
                 "text": "string"
               },
               "description": "On we-record-tile. The count, as written by the host."
+            },
+            {
+              "name": "bound",
+              "type": {
+                "text": "'at-least' | 'at-most'"
+              },
+              "description": "On row and tile: whether the figure is a lower or an upper bound (RL-18)."
+            },
+            {
+              "name": "over",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: the span that the figure covers, as an ISO 8601 length of one unit or two days (RL-18)."
+            },
+            {
+              "name": "as-of",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: the moment of the count, a date and time with its zone (RL-18)."
+            },
+            {
+              "name": "full",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On row and tile: say also the exact time of as-of (RL-18)."
+            },
+            {
+              "name": "basis",
+              "type": {
+                "text": "'estimated' | 'assumed' | 'median' | 'mean'"
+              },
+              "description": "On row and tile: what kind of figure it is, where it was not simply counted (RL-18)."
             }
           ],
           "members": [
@@ -8604,6 +8683,15 @@
                 "text": "object"
               },
               "description": "On we-record-tile. The used, of and missing counts of a figure."
+            },
+            {
+              "kind": "field",
+              "name": "forecast",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On row and tile: a forecast of the figure, with likely, from, to and made (RL-18)."
             }
           ],
           "slots": [

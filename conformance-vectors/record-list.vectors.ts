@@ -2,7 +2,7 @@
  * Behavioral conformance vectors for the note lines and the action of a Record List row (RL-10 to RL-13), and for what
  * is set on a row after it is drawn (RV-16), and for the page's own elements in a row (RL-14, RV-18). And for what a list
  * with no record says (RL-5). And for a tile that opens and the page's element in its note (RL-15, RL-16). And for the
- * row that is open (RL-17).
+ * row that is open (RL-17). And for what a figure stands on (RL-18).
  * Steps and keys: `record-list-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
@@ -560,6 +560,326 @@ const currentVectors = [
   }, [layOver('heading', 1)], 'short'),
 ];
 
+// RL-18: what a figure stands on. A piece with `own` is the part's own words for it, `page` is words of the page, and
+// `day` and `hour` are written in the platform's own form, all as the harness contract says.
+type Piece = Record<string, unknown>;
+const words = (page: string): Piece => ({ page });
+const ownWords = (own: string, more: Record<string, unknown> = {}): Piece => ({ own, ...more });
+const atLeast = ownWords('at-least');
+const atMost = ownWords('at-most');
+const estimated = ownWords('estimated');
+const part = ownWords('count', { used: 9, of: 12 });
+const span = (n: number, unit: string) => ownWords('over', { n, unit });
+const days = (from: string, to: string) => ownWords('days', { from, to });
+const aged = (n: number, unit: string) => ownWords('as-of', { ago: { n, unit } });
+const agedNow = ownWords('as-of', { ago: 'now' });
+const unreadable = (of: string) => ownWords('unreadable', { of });
+const exactAt = (at: string, shown: string) => ownWords('exact', { at, shown });
+const onDay = (day: string): Piece => ({ day });
+const atHour = (hour: string): Piece => ({ hour });
+const between = (from: string, to: string) => ownWords('range', { from, to });
+const madeOn = (on: string) => ownWords('made', { on });
+
+/** The clock of every case with a figure. */
+const fourAgo = '2027-01-01T11:56:00Z';
+const coverage = { used: 9, of: 12, missing: 3 };
+const counts29: Attributes = { label: 'Open', value: '29' };
+const linked29: Attributes = { ...counts29, href: '/tasks/open' };
+const nothingAdded = [words('Open'), words('29')];
+const allOfThem: Attributes = { bound: 'at-least', basis: 'estimated', over: 'P14D', 'as-of': fourAgo };
+const withNote: Attributes = { ...counts29, ...allOfThem, note: 'Since Monday' };
+const allRead = [
+  words('Open'), atLeast, words('29'), estimated, part, span(14, 'day'), aged(4, 'minute'), words('Since Monday'),
+];
+const afterTheLink = [part, span(14, 'day'), aged(4, 'minute'), words('Since Monday')];
+
+type Figure = {
+  tile?: Attributes; row?: Attributes; story?: boolean; properties?: Record<string, unknown>;
+  elements?: ReturnType<typeof el>[]; group?: Attributes; lang?: string; zone?: string; width?: number;
+  direction?: 'rtl';
+};
+type FigureStep = ({ do: 'set' } & Change) | { do: 'read'; of: string[] } | { do: 'pass'; ms: number };
+
+/** One tile, or one row, with what RL-18 lets it say, and what the page does to it after it is drawn. */
+const figure = (id: string, given: Figure, expect: Record<string, unknown>, after: FigureStep[] = []) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  const { width = 800, ...rest } = given;
+  return {
+    id: `record-list/figure/${id}`,
+    contract,
+    steps: [{ do: 'render-figure', width, ...rest }, ...after],
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+const readNow: FigureStep = { do: 'read', of: ['reads'] };
+const pass = (ms: number): FigureStep => ({ do: 'pass', ms });
+/** What reads as `plain` is given a setting, then another value of it, then none. */
+const later = (
+  id: string, plain: Piece[], first: Change, firstRead: Piece[], second: Change, secondRead: Piece[], none: Change,
+  given: Figure = { tile: counts29 },
+) => figure(id, given, { readings: [{ reads: plain }, { reads: firstRead }, { reads: secondRead }], reads: plain }, [
+  readNow, set(first), readNow, set(second), readNow, set(none),
+]);
+const one29 = (id: string, attributes: Attributes, ...added: Piece[]) => (
+  figure(id, { tile: { ...counts29, ...attributes } }, { reads: [words('Open'), words('29'), ...added] }));
+const over = (id: string, text: string, said: Piece) => one29(id, { over: text }, said);
+const ageOf = (id: string, asOf: string, said: Piece) => one29(id, { 'as-of': asOf }, said);
+
+const ahead = { likely: '2027-01-15', from: '2027-01-12', to: '2027-01-19', made: '2027-01-01' };
+const forecastRead = [onDay('2027-01-15'), between('2027-01-12', '2027-01-19'), madeOn('2027-01-01')];
+const forecast = (
+  id: string, entry: Record<string, unknown>, said: Piece[], more: Figure = {}, expect: Record<string, unknown> = {},
+) => figure(id, { tile: { label: 'Done' }, properties: { forecast: entry }, ...more }, {
+  reads: [words('Done'), ...said], ...expect,
+});
+const noToday = { noText: ['today', 'tomorrow'] };
+const nearOne = (likely: string, more: Record<string, unknown> = {}) => (
+  { likely, made: '2027-01-01', ...more });
+
+const rowTitle = 'Price rounding';
+const row29: Attributes = { title: rowTitle, end: '29' };
+const nothingOnRow = { sameAsWithout: true };
+const fits = { sideScroll: false, figureShownWhole: true, numberNotSmaller: true };
+
+const figureVectors = [
+  // Each setting alone, and all that fit together in the order of the rule.
+  figure('bound-at-least', { tile: { ...counts29, bound: 'at-least' } }, {
+    reads: [words('Open'), atLeast, words('29')], tells: [words('Open'), atLeast, words('29')],
+  }),
+  figure('bound-at-most', { tile: { ...counts29, bound: 'at-most' } }, { reads: [words('Open'), atMost, words('29')] }),
+  ...(['estimated', 'assumed', 'median', 'mean'] as const).map((kind) => figure(`basis-${kind}`, {
+    tile: { ...counts29, basis: kind },
+  }, { reads: [words('Open'), words('29'), ownWords(kind)], tells: [words('Open'), words('29'), ownWords(kind)] })),
+  over('over-one-hour', 'PT1H', span(1, 'hour')),
+  over('over-hours', 'PT24H', span(24, 'hour')),
+  over('over-one-day', 'P1D', span(1, 'day')),
+  over('over-days', 'P14D', span(14, 'day')),
+  over('over-one-week', 'P1W', span(1, 'week')),
+  over('over-weeks', 'P2W', span(2, 'week')),
+  over('over-one-month', 'P1M', span(1, 'month')),
+  over('over-months', 'P3M', span(3, 'month')),
+  over('over-one-year', 'P1Y', span(1, 'year')),
+  over('over-years', 'P2Y', span(2, 'year')),
+  over('over-two-days', '2026-12-18/2026-12-31', days('2026-12-18', '2026-12-31')),
+  over('over-the-same-day-twice', '2026-12-18/2026-12-18', days('2026-12-18', '2026-12-18')),
+  over('over-the-turn-of-a-year', '2026-12-29/2027-01-01', days('2026-12-29', '2027-01-01')),
+  over('over-a-mix-is-unreadable', 'P1M3DT2H', unreadable('over')),
+  over('over-zero-is-unreadable', 'P0D', unreadable('over')),
+  over('over-a-negative-length-is-unreadable', '-P14D', unreadable('over')),
+  over('over-a-start-after-its-end-is-unreadable', '2026-12-31/2026-12-18', unreadable('over')),
+  over('over-a-day-that-does-not-exist-is-unreadable', '2026-02-30/2026-03-02', unreadable('over')),
+  figure('a-bound-that-is-unknown', { tile: { ...counts29, bound: 'about' } }, {
+    reads: [words('Open'), unreadable('bound'), words('29')],
+  }),
+  figure('a-basis-that-is-unknown', { tile: { ...counts29, basis: 'guess' } }, {
+    reads: [words('Open'), words('29'), unreadable('basis')],
+  }),
+
+  // The moment of the count.
+  ageOf('as-of-fresh', fourAgo, aged(4, 'minute')),
+  ageOf('as-of-old', '2026-12-29T12:00:00Z', aged(3, 'day')),
+  ageOf('as-of-very-old-says-the-day', '2026-11-01T12:00:00Z', ownWords('as-of', { day: '2026-11-01' })),
+  ageOf('as-of-under-a-minute-ahead-is-now', '2027-01-01T12:01:00Z', agedNow),
+  ageOf('as-of-more-than-a-minute-ahead', '2027-01-01T12:01:01Z', unreadable('as-of')),
+  ageOf('as-of-without-a-zone', '2027-01-01T11:00:00', unreadable('as-of')),
+  ageOf('as-of-a-day-alone', '2026-12-31', unreadable('as-of')),
+  ageOf('as-of-a-day-that-does-not-exist', '2026-02-30T11:00:00Z', unreadable('as-of')),
+  ageOf('as-of-empty', '', unreadable('as-of')),
+  figure('as-of-counts-on', { tile: { ...counts29, 'as-of': fourAgo } }, {
+    readings: [{ reads: [...nothingAdded, aged(4, 'minute')] }], reads: [...nothingAdded, aged(5, 'minute')],
+  }, [readNow, pass(60000)]),
+  figure('as-of-ahead-gets-known-by-itself', { tile: { ...counts29, 'as-of': '2027-01-01T12:01:30Z' } }, {
+    readings: [{ reads: [...nothingAdded, unreadable('as-of')] }], reads: [...nothingAdded, agedNow],
+  }, [readNow, pass(32000)]),
+  one29('as-of-in-full', { 'as-of': fourAgo, full: '' }, aged(4, 'minute'), exactAt(fourAgo, 'time')),
+  one29('full-on-another-day-says-the-day', { 'as-of': '2026-12-29T12:00:00Z', full: '' }, aged(3, 'day'),
+    exactAt('2026-12-29T12:00:00Z', 'year')),
+  one29('full-without-as-of-adds-nothing', { full: '', basis: 'estimated' }, estimated),
+  one29('full-with-a-moment-that-tells-nothing', { full: '', 'as-of': '' }, unreadable('as-of')),
+
+  // A set whose Data State says the age for all of it.
+  figure('a-tile-without-a-moment-of-its-own-says-none', { tile: counts29, group: { 'as-of': '2027-01-01T11:00:00Z' } }, {
+    reads: nothingAdded,
+  }),
+  figure('a-tile-with-a-moment-of-its-own-says-its-own', {
+    tile: { ...counts29, 'as-of': fourAgo }, group: { 'as-of': '2027-01-01T11:00:00Z' },
+  }, { reads: [...nothingAdded, aged(4, 'minute')] }),
+
+  // All that fit together, with and without a link.
+  figure('all-together-without-a-link', { tile: withNote, properties: { coverage } }, {
+    reads: allRead, tells: allRead,
+  }),
+  figure('all-together-with-a-link', { tile: { ...withNote, href: '/tasks/open', tone: 'warning' }, properties: { coverage } }, {
+    reads: allRead,
+    nameParts: [words('Open'), atLeast, words('29'), estimated, ownWords('tone', { tone: 'warning' })],
+    afterLink: afterTheLink,
+  }),
+  figure('a-bound-alone-in-the-name', { tile: { ...linked29, bound: 'at-least' } }, {
+    nameParts: [words('Open'), atLeast, words('29')], afterLink: [],
+  }),
+  figure('a-basis-alone-in-the-name', { tile: { ...linked29, basis: 'estimated' } }, {
+    nameParts: [words('Open'), words('29'), estimated], afterLink: [],
+  }),
+  figure('a-span-alone-stands-outside-the-link', { tile: { ...linked29, over: 'P14D' } }, {
+    nameParts: [words('Open'), words('29')], afterLink: [span(14, 'day')],
+  }),
+  figure('an-age-alone-stands-outside-the-link', { tile: { ...linked29, 'as-of': fourAgo, full: '' } }, {
+    nameParts: [words('Open'), words('29')], afterLink: [aged(4, 'minute'), exactAt(fourAgo, 'time')],
+  }),
+
+  // Nothing given: nothing added.
+  figure('nothing-given-adds-nothing', { tile: counts29 }, { reads: nothingAdded }),
+  figure('nothing-given-on-a-row-adds-nothing', { row: row29 }, { reads: [words(rowTitle), words('29')] }),
+
+  // Set later, changed and taken away.
+  later('a-bound-set-later-changed-and-taken-away', nothingAdded,
+    { attributes: { bound: 'at-least' } }, [words('Open'), atLeast, words('29')],
+    { attributes: { bound: 'at-most' } }, [words('Open'), atMost, words('29')],
+    { attributes: { bound: null } }),
+  later('a-basis-set-later-changed-and-taken-away', nothingAdded,
+    { attributes: { basis: 'estimated' } }, [...nothingAdded, estimated],
+    { attributes: { basis: 'median' } }, [...nothingAdded, ownWords('median')],
+    { attributes: { basis: null } }),
+  later('a-span-set-later-changed-and-taken-away', nothingAdded,
+    { attributes: { over: 'P14D' } }, [...nothingAdded, span(14, 'day')],
+    { attributes: { over: 'P2W' } }, [...nothingAdded, span(2, 'week')],
+    { attributes: { over: null } }),
+  later('a-moment-set-later-changed-and-taken-away', nothingAdded,
+    { attributes: { 'as-of': fourAgo } }, [...nothingAdded, aged(4, 'minute')],
+    { attributes: { 'as-of': '2027-01-01T10:00:00Z' } }, [...nothingAdded, aged(2, 'hour')],
+    { attributes: { 'as-of': null } }),
+  later('full-set-later-changed-and-taken-away', [...nothingAdded, aged(4, 'minute')],
+    { attributes: { full: '' } }, [...nothingAdded, aged(4, 'minute'), exactAt(fourAgo, 'time')],
+    { attributes: { 'as-of': '2027-01-01T10:00:00Z' } },
+    [...nothingAdded, aged(2, 'hour'), exactAt('2027-01-01T10:00:00Z', 'time')],
+    { attributes: { full: null, 'as-of': fourAgo } }, { tile: { ...counts29, 'as-of': fourAgo } }),
+  later('a-forecast-set-later-changed-and-taken-away', [words('Done'), ownWords('missing')],
+    { properties: { forecast: ahead } }, [words('Done'), ...forecastRead],
+    { properties: { forecast: { ...ahead, likely: '2027-01-18' } } },
+    [words('Done'), onDay('2027-01-18'), between('2027-01-12', '2027-01-19'), madeOn('2027-01-01')],
+    { properties: { forecast: null } }, { tile: { label: 'Done' } }),
+
+  // A row whose end is a number; and where nothing is added.
+  figure('a-row-with-all-of-them', {
+    row: { ...row29, ...allOfThem, note: 'In checkout', state: 'New', action: 'Review', 'action-href': '/reviews/7' },
+  }, {
+    reads: [
+      words(rowTitle), words('In checkout'), words('New'), atLeast, words('29'), estimated, span(14, 'day'),
+      aged(4, 'minute'), words('Review'),
+    ],
+  }),
+  figure('a-row-with-a-bound-alone', { row: { ...row29, bound: 'at-most' } }, {
+    reads: [words(rowTitle), atMost, words('29')],
+  }),
+  figure('a-row-with-a-span-alone', { row: { ...row29, over: '2026-12-18/2026-12-31' } }, {
+    reads: [words(rowTitle), words('29'), days('2026-12-18', '2026-12-31')],
+  }),
+  figure('a-row-with-a-basis-beside-a-link', { row: { ...row29, href: '/items/7', basis: 'mean' } }, {
+    reads: [words(rowTitle), words('29'), ownWords('mean')],
+  }),
+  figure('a-row-whose-end-is-below-zero-and-has-a-part', { row: { title: rowTitle, end: '-2.5', bound: 'at-most' } }, {
+    reads: [words(rowTitle), atMost, words('-2.5')],
+  }),
+  figure('a-row-whose-end-is-a-text', { row: { title: rowTitle, end: '3 days', ...allOfThem } }, nothingOnRow),
+  figure('a-row-whose-end-is-an-element', {
+    row: { ...row29, ...allOfThem }, elements: [el('e', 'end', 'badge', { words: '12' })],
+  }, nothingOnRow),
+  figure('a-row-without-an-end', { row: { title: rowTitle, ...allOfThem } }, nothingOnRow),
+  figure('a-row-in-a-story', {
+    row: { ...row29, ...allOfThem, at: '2026-12-30T10:00:00Z' }, story: true,
+  }, nothingOnRow),
+
+  // Hidden, missing and unreadable values.
+  figure('a-hidden-value-says-none-of-them', {
+    tile: { ...withNote, value: '7731', href: '/tasks/open' }, properties: { coverage, absence: { reason: 'hidden' } },
+  }, { reads: [words('Open'), ownWords('hidden'), words('Since Monday')], sameAsWithout: true, nowhere: ['7731'] }),
+  figure('a-value-hidden-later-takes-them-away', { tile: { ...withNote, value: '7731' } }, {
+    readings: [{ reads: [
+      words('Open'), atLeast, words('7731'), estimated, span(14, 'day'), aged(4, 'minute'), words('Since Monday'),
+    ] }],
+    reads: [words('Open'), ownWords('hidden'), words('Since Monday')], sameAsWithout: true, noText: ['7731'],
+  }, [readNow, set({ properties: { absence: { reason: 'hidden' } } })]),
+  figure('a-hidden-forecast-says-nothing-of-itself', {
+    tile: { label: 'Done' }, properties: { forecast: ahead, absence: { reason: 'hidden' } },
+  }, { reads: [words('Done'), ownWords('hidden')], sameAsWithout: true }),
+  figure('a-missing-value-keeps-span-and-age', { tile: { label: 'Open', ...allOfThem }, properties: { coverage } }, {
+    reads: [words('Open'), ownWords('missing'), part, span(14, 'day'), aged(4, 'minute')],
+  }),
+  figure('an-empty-value-has-no-bound-and-no-basis', { tile: { ...counts29, value: '', bound: 'at-least', basis: 'mean' } }, {
+    reads: [words('Open'), ownWords('missing')],
+  }),
+
+  // A forecast.
+  forecast('a-forecast-of-a-day', ahead, forecastRead, {}, { warnedTimes: 0 }),
+  forecast('a-forecast-without-from-and-to', { likely: '2027-01-15', made: '2027-01-01' },
+    [onDay('2027-01-15'), madeOn('2027-01-01')]),
+  forecast('a-forecast-with-a-from-alone', { likely: '2027-01-15', from: '2027-01-12', made: '2027-01-01' },
+    [onDay('2027-01-15'), ownWords('range-from', { from: '2027-01-12' }), madeOn('2027-01-01')]),
+  forecast('a-forecast-with-a-to-alone', { likely: '2027-01-15', to: '2027-01-19', made: '2027-01-01' },
+    [onDay('2027-01-15'), ownWords('range-to', { to: '2027-01-19' }), madeOn('2027-01-01')]),
+  forecast('a-moment-less-than-two-days-away', nearOne('2027-01-02T09:00:00Z'),
+    [atHour('2027-01-02T09:00:00Z'), madeOn('2027-01-01')], {}, noToday),
+  forecast('a-near-moment-is-rounded-to-the-nearest-hour', nearOne('2027-01-01T21:40:00Z'),
+    [atHour('2027-01-01T22:00:00Z'), madeOn('2027-01-01')], {}, noToday),
+  forecast('a-later-moment-is-written-as-its-day', nearOne('2027-01-09T09:00:00Z'),
+    [onDay('2027-01-09'), madeOn('2027-01-01')]),
+  forecast('a-past-moment', nearOne('2026-12-27T09:00:00Z', { made: '2026-12-20' }),
+    [onDay('2026-12-27'), madeOn('2026-12-20')]),
+  forecast('a-range-on-one-day', nearOne('2027-01-02T09:00:00Z', { from: '2027-01-02', to: '2027-01-02' }),
+    [atHour('2027-01-02T09:00:00Z'), between('2027-01-02', '2027-01-02'), madeOn('2027-01-01')], {}, noToday),
+  forecast('a-range-wider-than-a-day', nearOne('2027-01-02T09:00:00Z', { from: '2027-01-02', to: '2027-01-06' }),
+    [onDay('2027-01-02'), between('2027-01-02', '2027-01-06'), madeOn('2027-01-01')], {}, noToday),
+  forecast('likely-outside-the-range', { likely: '2027-01-20', from: '2027-01-05', to: '2027-01-10', made: '2027-01-01' },
+    [onDay('2027-01-20'), between('2027-01-05', '2027-01-10'), madeOn('2027-01-01')]),
+  forecast('a-range-that-starts-after-its-end', { likely: '2027-01-15', from: '2027-01-19', to: '2027-01-12', made: '2027-01-01' },
+    [onDay('2027-01-15'), between('2027-01-19', '2027-01-12'), madeOn('2027-01-01')]),
+  forecast('a-likely-day-that-cannot-be-read', { likely: 'soon', made: '2027-01-01' },
+    [ownWords('no-figure')], { tile: { label: 'Done', bound: 'at-least', basis: 'estimated' } }),
+  forecast('a-forecast-without-a-likely-day', { made: '2027-01-01' }, [ownWords('no-figure')]),
+  forecast('a-forecast-without-the-day-it-was-made', { likely: '2027-01-15' },
+    [onDay('2027-01-15'), unreadable('made')]),
+  forecast('a-forecast-with-its-other-settings', ahead, [
+    atLeast, onDay('2027-01-15'), estimated, part, span(14, 'day'), between('2027-01-12', '2027-01-19'),
+    madeOn('2027-01-01'), words('Since Monday'),
+  ], {
+    tile: { label: 'Done', bound: 'at-least', basis: 'estimated', over: 'P14D', note: 'Since Monday' },
+    properties: { forecast: ahead, coverage },
+  }),
+  forecast('a-value-beside-a-forecast-counts', ahead, [words('29')], { tile: { label: 'Done', value: '29' } }, {
+    warnedTimes: 1,
+  }),
+  figure('a-number-as-end-beside-a-forecast-counts', { row: row29, properties: { forecast: ahead } }, {
+    reads: [words(rowTitle), words('29')], warnedTimes: 1,
+  }),
+
+  figure('a-forecast-that-opens', { tile: { label: 'Done', href: '/tasks/done' }, properties: { forecast: ahead } }, {
+    nameParts: [words('Done'), onDay('2027-01-15')], afterLink: forecastRead.slice(1),
+  }),
+
+  // The zone of the reader, near midnight.
+  forecast('a-moment-near-midnight-takes-the-readers-day', nearOne('2027-01-15T23:30:00Z'),
+    [onDay('2027-01-16'), madeOn('2027-01-01')], { zone: 'Pacific/Auckland' }),
+  forecast('a-near-hour-is-the-readers', nearOne('2027-01-01T23:00:00Z'),
+    [atHour('2027-01-01T23:00:00Z'), madeOn('2027-01-01')], { zone: 'Asia/Tokyo' }, noToday),
+  forecast('a-day-is-the-same-day-in-every-zone', { likely: '2027-01-15', made: '2027-01-01' },
+    [onDay('2027-01-15'), madeOn('2027-01-01')], { zone: 'America/Los_Angeles' }),
+
+  // Other languages, from right to left, and a narrow place.
+  ...(['de', 'ja'] as const).map((lang) => figure(`a-page-in-${lang}`, {
+    tile: { ...withNote, value: lang === 'de' ? '9.100' : '9,100' }, properties: { coverage }, lang,
+  }, {
+    reads: [
+      words('Open'), atLeast, words(lang === 'de' ? '9.100' : '9,100'), estimated, part, span(14, 'day'),
+      aged(4, 'minute'), words('Since Monday'),
+    ],
+  })),
+  figure('from-right-to-left', { tile: withNote, properties: { coverage }, direction: 'rtl', width: 320 }, {
+    reads: allRead, ...fits,
+  }),
+  figure('at-320-pixels', { tile: withNote, properties: { coverage }, width: 320 }, { reads: allRead, ...fits }),
+];
+
 /** A record list whose rows are given a tone, and what each row then shows and tells of it (RV-2, RL-4). */
 const toned = (id: string, rows: Record<string, unknown>[], expect: Record<string, unknown>) => ({
   id: `record-list/row/${id}`,
@@ -823,6 +1143,7 @@ export const recordListSuite: ConformanceVectorSuite = {
     ...recordVectors,
     ...tileVectors,
     ...currentVectors,
+    ...figureVectors,
 
     toned('only-a-hidden-title-takes-the-row-tone', [
       { attributes: { title: 'Zed clinic', tone: 'error', note: 'Note text', end: '3 days' }, properties: hiddenTitle },
