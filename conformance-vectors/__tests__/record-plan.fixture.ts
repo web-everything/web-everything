@@ -82,6 +82,7 @@ export const samples = [
   'names a kind with no label by its word', 'shows a kind label that was to be hidden',
   'hides a kind only where the reason is the word hidden', 'keeps the sign of a hidden kind', 'reads a kind label as markup',
   'reads the words of an action as markup', 'names every kind of the page in the legend',
+  'names only the kinds of the seen steps in the legend', 'closes a step without a key at new actions',
   'orders the legend as the steps come', 'keeps the legend in one group', 'hatches a waiting kind',
   'fills a waiting kind like work', 'numbers a kind of work before the ninth', 'gives the ninth kind a pattern again',
   'gives every waiting kind the same sign', 'leaves out own signs', 'takes own signs on work only',
@@ -763,7 +764,7 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
   if (is('counts left out steps in the measure')) measured = ordered;
   const measure = Math.max(0, ...measured.map((r) => total(ofKinds(r))));
   type Piece = { step: number; kind: Known | null; from: number; to: number | null; full: boolean };
-  const pieces2: Piece[] = noBar ? [] : shown.flatMap((r) => {
+  const piecesOf = (r: Row): Piece[] => {
     if (hiddenName(r)) return [];
     const items = ofKinds(r);
     const own = is('measures each bar of actions by its own step') ? total(items) : measure;
@@ -789,7 +790,8 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
       found.push({ step: r.place, kind: null, from, to: null, full: total(items) === measure });
     }
     return found;
-  });
+  };
+  const pieces2: Piece[] = noBar ? [] : shown.flatMap(piecesOf);
   const wide = (piece: Piece) => piece.to !== null && (piece.to - piece.from) * step.width >= 12;
   const signOf = (kind: Known): string => {
     if (kind.sign !== null) return kind.sign;
@@ -802,7 +804,9 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     return kind.place < 8 || is('gives the ninth kind a pattern again') ? 'pattern' : number;
   };
   const outline = (kind: Known) => kind.waiting && !is('hatches a waiting kind') && !is('fills a waiting kind like work');
-  const drawnKinds = [...new Set(pieces2.flatMap((piece) => (piece.kind ? [piece.kind] : [])))];
+  // The legend names the kinds of closed steps too, so that opening one moves nothing (PL-15).
+  const legendFrom = is('names only the kinds of the seen steps in the legend') ? shown : everyKept;
+  const drawnKinds = [...new Set((noBar ? [] : legendFrom.flatMap(piecesOf)).flatMap((piece) => (piece.kind ? [piece.kind] : [])))];
   let legend = [...drawnKinds].sort((a, b) => a.place - b.place);
   if (is('names every kind of the page in the legend') && drawnKinds.length) legend = [...known.values()];
   if (is('orders the legend as the steps come')) legend = drawnKinds;
@@ -1129,7 +1133,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const oldKeys = props.keys ?? [];
       props = { ...props, ...lists };
       if (Object.keys(lists).length) {
-        if (!is('keeps a step without a key open by its place')) state.keyless.clear();
+        // New actions or kinds leave the steps as they are (PL-12).
+        const steps = Object.keys(lists).some((name) => name !== 'actions' && name !== 'kinds');
+        if ((steps && !is('keeps a step without a key open by its place'))
+          || is('closes a step without a key at new actions')) state.keyless.clear();
         if (is('closes every step when lists are set anew')) state.opened = [];
         if (is('keeps steps open by their place')) {
           state.opened = state.opened.map((key) => (oldKeys.includes(key) ? props.keys?.[oldKeys.indexOf(key)] : key));

@@ -380,6 +380,15 @@ const opening = [
     read('doneSaid'),
     { do: 'set', properties: { labels: ['Seal'] } },
   ], { before: { doneSaid: ['Signed by two'] }, doneSaid: [null], rowLabels: ['Seal'], buttonStates: ['closed'] }),
+  vector('open/a-step-without-a-key-stays-open-at-new-actions', [
+    render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two' }]),
+    press(0),
+    read('doneSaid', 'buttonStates'),
+    { do: 'set', properties: { actions: [[{ kind: 'sign', time: 'PT1H' }]], kinds: [{ kind: 'sign', label: 'Signs' }] } },
+  ], {
+    before: { doneSaid: ['Signed by two'], buttonStates: ['open'] },
+    actionsSaid: [[['Signs', 60, false, null, null]]], doneSaid: ['Signed by two'], buttonStates: ['open'],
+  }),
   vector('open/tab-reaches-links-and-buttons-in-order', [
     render([
       node('a', 'Build', 2, 4, { link: '/a' }), node('b', 'Compile', 2, 3, { parent: 'a', link: '/b' }),
@@ -622,7 +631,7 @@ const actions = [
     node('a', 'Build', 2, 6, { actions: [act('judge', 'PT1H'), act('judge', 'PT1H')] }),
     node('b', 'Compile', 2, 3, { parent: 'a', actions: [act('write', 'PT9M')] }),
   ], {
-    actionsSaid: [[said(JUDGE, 120)]], innerSumsSaid: [false], actionPieces: [[0, JUDGE, 0, 1]], legendKinds: [JUDGE],
+    actionsSaid: [[said(JUDGE, 120)]], innerSumsSaid: [false], actionPieces: [[0, JUDGE, 0, 1]], legendKinds: [WRITE, JUDGE],
   }),
   vector('actions/closed-says-sums-and-open-one-by-one', [
     render([doing(mixed)], { kinds }), read('actionsSaid'), press(0),
