@@ -122,6 +122,8 @@ export const samples = [
   'does not lead back from other',
   'sends an event on the way back from other',
   // Short numbers.
+  'counts the hidden amount in short numbers only',
+  'warns again for an unknown number word on redraw',
   'ignores number',
   'writes short numbers unasked',
   'ignores a number that the page sets later',
@@ -147,6 +149,8 @@ export const samples = [
   'puts no full sum in its table',
   'writes the short sum in its table',
   // A colour that stays.
+  'gives only mixed unnumbered records the first colour',
+  'warns again for a bad series entry on redraw',
   'ignores series',
   'gives what is below a numbered record no number',
   'takes the number of the top record rather than the nearest',
@@ -169,6 +173,8 @@ export const samples = [
   'ignores series that the page sets later',
   'keeps the colours of a series that is gone',
   // The sum.
+  'hides a sum with something hidden only on an opened level',
+  'writes a hidden amount in the unplaced list',
   'writes no sum above the map',
   'adds up only the boxes that have a place of their own',
   'keeps the sum of the whole on an opened level',
@@ -199,7 +205,8 @@ type Amount = [number, 'full' | 'short' | 'short, cut down'];
 
 /** The texts of an amount that a driver makes with the platform's own number forms. */
 export function amountText([n, form]: Amount, lang: string): string {
-  const whole = new Intl.NumberFormat(lang, { maximumFractionDigits: 20 }).format(n);
+  // Significant digits leave leading fractional zeroes unbounded, including subnormal values.
+  const whole = new Intl.NumberFormat(lang, { maximumSignificantDigits: 21 }).format(n);
   if (form === 'full') return whole;
   const options = (roundingMode: string) => (
     { notation: 'compact', maximumSignificantDigits: 3, roundingMode } as Intl.NumberFormatOptions);
@@ -233,7 +240,12 @@ export function runVector(
   /** Whether a box has no room for the name; `nothing` has none for the short form of the amount either. */
   const noName = (r: number) => fitOf(r) === 'none' || fitOf(r) === 'nothing';
   const warnings = new Set<string>();
-  const warn = (what = 'other') => { if (!is('does not warn the developer')) warnings.add(what); };
+  let warningEpoch = 0;
+  const warn = (what = 'other') => {
+    const repeats = (what === 'number' && is('warns again for an unknown number word on redraw'))
+      || (what.startsWith('series ') && is('warns again for a bad series entry on redraw'));
+    if (!is('does not warn the developer')) warnings.add(repeats ? `${what} redraw ${warningEpoch}` : what);
+  };
 
   const number = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
 
@@ -638,7 +650,9 @@ export function runVector(
         painted.set(item.r, { colour: 'neutral', series: null });
         return;
       }
-      const byPlace = is('gives a record without a number the first colour') && series !== undefined && own === null
+      const firstColour = (is('gives a record without a number the first colour') && series !== undefined)
+        || (is('gives only mixed unnumbered records the first colour') && series?.some(isSeries));
+      const byPlace = firstColour && own === null
         ? 1 : (place % 6) + 1;
       const colour = own === null || is('colours by place though a record has a number')
         ? byPlace : own > 6 && is('has no colour above six') ? 'neutral' as const : ((own - 1) % 6) + 1;
@@ -713,7 +727,8 @@ export function runVector(
   const boxAmountsNow = (key: string) => {
     const short = compactNow() && !is('writes the boxes in full and only the sum short');
     return byExpected(key, view().alone.filter((item) => item.n !== null && wordsIn(item.r).includes('amount'))
-      .map((item) => [item.r, drawn(item.n!, item.partial, short)]));
+      .map((item) => [item.r, drawn(item.n! + (compactNow() && is('counts the hidden amount in short numbers only')
+        ? item.secret : 0), item.partial, short)]));
   };
 
   const sumOffNow = () => attributes['sum-hidden'] !== undefined && !is('ignores sum-hidden');
@@ -723,10 +738,11 @@ export function runVector(
     const now = view();
     const tree = now.tree;
     const whole = tree.childrenOf(null);
-    const records = otherOpen ? now.alone.map((item) => item.r)
+    const records = otherOpen && !is('keeps the total of the level when other is opened') ? now.alone.map((item) => item.r)
       : level === null || is('keeps the sum of the whole on an opened level') ? whole : [tree.indexOf(level)];
     const sums = records.map((r) => tree.sum(r));
     let n = sums.reduce((t, one) => t + (one.n ?? 0), 0);
+    if (compactNow() && is('counts the hidden amount in short numbers only')) n += sums.reduce((t, one) => t + one.secret, 0);
     if (is('adds up only the boxes that have a place of their own')) n = now.alone.reduce((t, item) => t + (item.n ?? 0), 0);
     if (!(n > 0)) return null;
     const partial = sums.some((one) => one.partial);
@@ -736,6 +752,7 @@ export function runVector(
     if (is('keeps the sum in sight only where something is missing')) keep = partial;
     if (is('keeps the sum in sight only where something is hidden')) keep = hidden;
     if (is('hides an incomplete sum on an opened level')) keep = keep && level === null;
+    if (is('hides a sum with something hidden only on an opened level') && hidden && level !== null) keep = partial;
     if (is('keeps the sum in sight where anything in the tree is missing')) {
       keep = whole.map((r) => tree.sum(r)).some((one) => one.partial || one.hidden);
     }
@@ -811,6 +828,7 @@ export function runVector(
       const where = (steps[steps.indexOf(step) - 1] as Step).on!;
       act(where, step.key!);
     } else if (step.do === 'set') {
+      warningEpoch += 1;
       const path = trailOf().keys;
       stackedBefore = view().alone.length < 2 || wasColumn;
       if (step.width !== undefined) {
@@ -948,7 +966,10 @@ export function runVector(
 
   const missing = wordsGone ? [] : all.filter((item) => item.why !== null && !(item.itself && is('does not say what the open box lacks')));
   const unplaced = !wordsGone && level === null && !is('drops a box whose parent is not there')
-    ? tree.unplaced.map((i) => [i, p.values?.[i]]) : [];
+    ? tree.unplaced.map((i) => [i, is('writes a hidden amount in the unplaced list') && tree.own(i).why === 'hidden'
+      ? p.values?.[i] : tree.own(i).n]) : [];
+  const leftOutWritten: [number, string][] = unplaced.flatMap(([i, value]) => (
+    typeof value === 'number' ? [[i as number, kept(value, 'writes the short form beside the map')]] : []));
   const trail = trailOf().names;
   const emptyWords = !nothing ? ''
     : attributes.empty !== undefined && !is('ignores the empty text') ? attributes.empty
@@ -963,6 +984,8 @@ export function runVector(
     hideName ? '' : caption, level === null ? '' : trail.join(' '), emptyWords, zeroWords, unit,
     ...shown.flatMap((item) => [name(item), noted(item) ?? '', item.n === null ? item.why : spelled(item.n)]),
     ...missing.flatMap((item) => [name(item), item.why]),
+    ...unplaced.map(([, value]) => typeof value === 'number' ? spelled(value) : ''),
+    ...leftOutWritten.map(([, text]) => text),
   ].join(' ');
   const extras: string[] = [];
   if (is('keeps a hidden number in a tooltip')) {
@@ -989,7 +1012,9 @@ export function runVector(
     });
   }
   const addresses = [...shown.map((item) => linked(item) ?? ''), ...Object.values(boxLinks), ...Object.values(boxKeyLinks)];
-  const everything = [seen, caption, sum?.seen ?? '', sum?.told ?? '', ...addresses, ...extras].join(' ');
+  const everything = [seen, caption, sum?.seen ?? '', sum?.told ?? '', sum?.inTable ?? '',
+    ...Object.values(boxAmountsNow('boxAmounts')).map((amount) => Array.isArray(amount)
+      ? amountText(amount as Amount, lang) : String(amount)), ...addresses, ...extras].join(' ');
   const amountOf = (r: number) => alone.find((item) => item.r === r)?.n;
   /** The amounts in the names of the boxes, and in the texts on hover and focus, that hold one. */
   const amountsIn = (key: string, says: [string, string[]][], shortened: Sample) => byExpected(key, says.flatMap(([r, parts]) => {
@@ -1045,8 +1070,7 @@ export function runVector(
     sumTold: sum?.told ? seenAs(sum.told, expected.sumTold) : null,
     sumToldSays: sum?.toldWords ?? [],
     sumInTable: sum?.inTable ? seenAs(sum.inTable, expected.sumInTable) : null,
-    leftOutAmounts: byExpected('leftOutAmounts', unplaced.flatMap(([i, value]) => (
-      typeof value === 'number' ? [[i as number, kept(value, 'writes the short form beside the map')] as [number, string]] : []))),
+    leftOutAmounts: byExpected('leftOutAmounts', leftOutWritten),
     sumUnit: unit !== '' && !(compactOn && is('leaves the unit off a short number')),
     boxColours: Object.fromEntries([...painted].map(([box, one]) => [box, one.colour])),
     boxColoursBefore,
@@ -1128,9 +1152,11 @@ export function runVector(
     focusName: focusNow === 'drawing' && !is('gives the drawing no name') ? levelName(tree) : '',
     warned: warnings.size > 0,
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
-    sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || givenAway.length > 0 || is('counts the hidden amount in the sums')
+    sameWhateverHidden: !(is('writes a hidden amount in the unplaced list') && tree.unplaced.some((r) => tree.own(r).why === 'hidden'))
+      && (!secrets || !(is('keeps a hidden number in a tooltip') || givenAway.length > 0 || is('counts the hidden amount in the sums')
+      || (compactOn && is('counts the hidden amount in short numbers only'))
       || is('shares the level as if the hidden amount counted')
-      || (is('works out the share beside the map with the hidden amount') && Object.values(beside).some((share) => share !== null))),
+      || (is('works out the share beside the map with the hidden amount') && Object.values(beside).some((share) => share !== null)))),
     noElement: list('noElement').filter((tag) => !(markup && tag === 'i') && !madeByTip().includes(tag)
       && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),

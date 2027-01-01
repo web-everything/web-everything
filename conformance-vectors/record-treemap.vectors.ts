@@ -253,6 +253,9 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     }, { boxes: [0, 1, 2], areas: [2, 1, 7], neutralApart: true }, { attributes: { level: 'zq-a' } }),
 
     // Wrong trees.
+    map('hidden/a-record-that-could-not-be-placed-keeps-its-amount-out', flat([5, 73519], {
+      parents: [null, 'zq-missing'], absences: at(1, { reason: 'hidden' }),
+    }), { unplaced: [[1, null]], leftOutAmounts: {}, nowhere: hiddenNumbers, sameWhateverHidden: true }),
     map('wrong/no-parent-there', flat([5, 3, 4], { parents: [null, null, 'zq-z'] }), {
       boxes: [0, 1], unplaced: [[2, 4]], warned: true,
     }),
@@ -608,6 +611,17 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('text/a-small-number-is-not-zero', flat([0.0004]), { boxes: [0], readsZero: [] }),
 
     // Short numbers.
+    map('short/a-hidden-amount-stays-out', withHidden(), {
+      boxAmounts: { 0: short(6), 1: short(7), 4: short(4) }, sumSeen: short(17), sumTold: full(17),
+      sumInTable: full(17), nowhere: hiddenNumbers, sameWhateverHidden: true,
+    }, { attributes: compact }),
+    map('short/a-sub-1e-20-value-stays-nonzero', flat([1e-21]), {
+      boxAmounts: { 0: full(1e-21) }, sumSeen: full(1e-21), sumTold: full(1e-21), sumInTable: full(1e-21),
+    }, { attributes: compact }),
+    vector('short/an-unknown-word-warns-once-across-redraws', [
+      render(large(), { attributes: { number: 'short' } }),
+      set({ properties: { values: [160000000, 120000000] } }), set({ width: 700 }),
+    ], { warnings: 1 }),
     map('short/without-number-everything-is-full', large(), {
       boxAmounts: bothFull, sumSeen: full(281856789), sumUnit: true, warnings: 0,
     }, { ...roomy, attributes: hours }),
@@ -713,6 +727,12 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('colour/no-number-anywhere', flat([9, 7, 5], { series: [null, null, null] }), {
       boxes: [0, 1, 2], looksAsWithoutSeries: true, warnings: 0,
     }),
+    map('colour/mixed-records-use-positional-fallback', flat([9, 7, 5, 3], { series: [4, null, 2, null] }), {
+      boxes: [0, 1, 2, 3], boxColours: { 0: 4, 1: 2, 2: 2, 3: 4 },
+    }),
+    vector('colour/a-bad-series-entry-warns-once-across-redraws', [
+      render(noNumber(0), inSearch), set({ properties: { values: [2, 1, null, 3, 4, 5, 1, 5] } }), set({ width: 700 }),
+    ], { warnings: 1 }),
     vector('colour/set-later', [render(flat([9, 7, 5])), set({ properties: { series: [3, 5, 2] } })], {
       boxColours: { 0: 3, 1: 5, 2: 2 }, boxSeries: { 0: 2, 1: 4, 2: 1 }, events: [],
     }),
@@ -721,6 +741,13 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     ], { boxColoursBefore: { 0: 3, 1: 5, 2: 2 }, looksAsWithoutSeries: true, events: [] }),
 
     // The sum.
+    vector('sum/of-opened-other', [
+      render(five(), { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'),
+    ], { sumSeen: full(9), sumTold: full(9) }),
+    map('sum/something-hidden-on-an-opened-level-keeps-it-in-sight', withHidden(), {
+      sumSeen: full(1), sumSeenSays: ['hidden'], sumTold: full(1), sumToldSays: ['hidden'],
+      nowhere: hiddenNumbers, sameWhateverHidden: true,
+    }, { attributes: { ...sumOff, level: 'zq-c' } }),
     map('sum/stands-above-the-map', tree(), {
       sumSeen: full(20), sumSeenSays: [], sumTold: full(20), sumToldSays: [], sumUnit: true,
     }, { attributes: hours }),

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordTreemapSuite } from '../record-treemap.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { runVector, samples, type Sample } from './record-treemap.fixture.js';
+import { amountText, runVector, samples, type Sample } from './record-treemap.fixture.js';
 import { eachOnItsOwnPage } from './refused-presses.js';
 
 const short = (id: string) => id.replace('record-treemap/', '');
@@ -28,9 +28,20 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
   .map(([words, where, keys]) => ({ words: words as Sample, where: quoted(where), keys: quoted(keys) }));
 
 describe('record treemap on the model', () => {
+  it('amountText-preserves-sub-1e-20-values', () => {
+    for (const n of [1e-20, 1e-21, 1.2345e-25, Number.MIN_VALUE]) {
+      for (const lang of ['en', 'de', 'ja']) {
+        for (const form of ['full', 'short', 'short, cut down'] as const) {
+          const written = amountText([n, form], lang);
+          expect(Number(written.replace(',', '.'))).toBe(n);
+        }
+      }
+    }
+  });
+
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTreemapSuite)).not.toThrow();
-    expect(cases).toHaveLength(159);
+    expect(cases).toHaveLength(167);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
@@ -42,6 +53,47 @@ describe('record treemap on the model', () => {
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it('every amount-format attribute has a hidden-absence invariance case', () => {
+    const changes = new Set(cases.flatMap((v) => v.steps.flatMap((step) => {
+      const attributes = (step as { attributes?: Record<string, unknown> }).attributes ?? {};
+      return Object.keys(attributes).filter((key) => key === 'number');
+    })));
+    expect([...changes]).toEqual(['number']);
+    for (const attribute of changes) {
+      expect(cases.some((v) => {
+        const render = v.steps[0] as { attributes?: Record<string, unknown>; properties?: { absences?: unknown[] } };
+        return render.attributes?.[attribute] === 'compact' && (JSON.stringify(render.properties?.absences) ?? '').includes('hidden')
+          && v.expect.sameWhateverHidden === true;
+      }), attribute).toBe(true);
+    }
+  });
+
+  it('no returned observation contains a hidden amount', () => {
+    for (const v of cases) {
+      const changed = structuredClone(v);
+      const render = changed.steps[0] as { lang?: string; properties?: { absences?: unknown[]; values?: unknown[] } };
+      const properties = render.properties;
+      const sentinels: number[] = [];
+      properties?.values?.forEach((_, i, values) => {
+        if (/"reason":"hidden"|"hidden":true/.test(JSON.stringify(properties.absences?.[i]) ?? '')) {
+          const sentinel = 9876543210123 + i;
+          values[i] = sentinel;
+          sentinels.push(sentinel);
+        }
+      });
+      if (!sentinels.length) continue;
+      const got = runVector(changed);
+      expect(got, short(v.id)).toEqual(runVector(v));
+      for (const sentinel of sentinels) {
+        for (const [key, observation] of Object.entries(got)) {
+          expect(JSON.stringify(observation), `${short(v.id)}:${key}`).not.toContain(String(sentinel));
+          expect(JSON.stringify(observation), `${short(v.id)}:${key}`)
+            .not.toContain(amountText([sentinel, 'full'], render.lang ?? 'en'));
+        }
+      }
+    }
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
