@@ -32,6 +32,8 @@
  *  - `{COND && BODY}` shows a COND that is `0` or `NaN`, which the directive doesn't. Both spellings are the correspondence above.
  *  - `.map` / `&&` bodies are single elements (possibly nested); comma/await/complex expressions
  *    in the iterable or condition are out of scope.
+ *  - Lowering descends at most 128 control-flow bodies. Beyond that, the original source is returned
+ *    unchanged with a `nested-too-deep` diagnostic.
  *  - Interpolation is converted in TEXT position (`>{x}<`); attribute expressions (`class={x}`)
  *    are out of scope (kept verbatim; `title="{{x}}"` is kept with a diagnostic).
  *  - The explicit `item="A"` alias on the declarative side is this compiler's reversible canonical;
@@ -450,8 +452,14 @@ function isOneElement(text: string): boolean {
   return first?.kind === 'open' && first.at === 0 && first.partner !== undefined && pieces[first.partner].end === named.length;
 }
 
+// Bound both the call stack and repeated scans of nested bodies. Only lower() catches this sentinel,
+// so no later pass can convert a partially lowered result after the limit is reached.
+const DEEPEST_LOWERING = 128;
+const LOWERING_TOO_DEEP = new Error('lowering nested too deep');
+
 /** Lower each `{EXPR.map(A => BODY)}` whose BODY is one element to a for-each template. */
-function lowerMaps(src: string, diags: Diagnostic[]): string {
+function lowerMaps(src: string, diags: Diagnostic[], depth = 0): string {
+  if (depth > DEEPEST_LOWERING) throw LOWERING_TOO_DEEP;
   const head = /\{\s*([\w.$]+)\.map\(\s*(?:\(\s*([\w$]+)\s*\)|([\w$]+))\s*=>/g;
   const ends = endsIn(src);
   // A condition may expose a skipped map later. Leave diagnostics for skipped braces to the final passes.
@@ -484,7 +492,7 @@ function lowerMaps(src: string, diags: Diagnostic[]): string {
       body = tag + body.slice(root.end);
     }
     const open = `<template is="for-each" items="${items}" item="${alias}"${keyAttr}>`;
-    out += `${src.slice(done, found.index)}${open}${lowerMaps(body, diags)}</template>`;
+    out += `${src.slice(done, found.index)}${open}${lowerMaps(body, diags, depth + 1)}</template>`;
     done = head.lastIndex = end;
   }
   return out + src.slice(done);
@@ -526,14 +534,15 @@ function nextOf(src: string, pattern: RegExp): (from: number) => number | undefi
 }
 
 /** Lower `{COND && BODY}` and `{COND ? BODY : null}` to an if template. */
-function lowerConditionals(src: string, diags: Diagnostic[]): string {
+function lowerConditionals(src: string, diags: Diagnostic[], depth = 0): string {
+  if (depth > DEEPEST_LOWERING) throw LOWERING_TOO_DEEP;
   /** Leaves all of it. Without braces in it, `lowerInterpolation` says so. */
   const leave = (whole: string): string => {
     if (/[{}]/.test(whole.slice(1, -1)) && /<[A-Za-z/>]/.test(whole)) diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; its own braces are left as they are, and what stands in it may be converted.', fragment: whole });
     return whole;
   };
   const template = (cond: string, body: string): string =>
-    `<template is="if" condition="${lowerExpression(cond)}">${lowerConditionals(lowerMaps(body, diags), diags)}</template>`;
+    `<template is="if" condition="${lowerExpression(cond)}">${lowerConditionals(lowerMaps(body, diags, depth + 1), diags, depth + 1)}</template>`;
   // logical-and form: up to the first end tag with a brace after it, else the first tag with one
   let own = ownBraces(src);
   const endTag = nextOf(src, /<\/[\w-]+>\s*\}/g);
@@ -644,13 +653,21 @@ function lowerResource(src: string, diags: Diagnostic[]): string {
 export function lower(vdom: string): ConversionResult {
   const diagnostics: Diagnostic[] = [];
   let s = vdom.trim();
-  s = lowerEvents(s, diagnostics);
-  s = lowerMaps(s, diagnostics);
-  s = lowerConditionals(s, diagnostics);
-  // before lowerInterpolation, so the `{use(E)}` read is consumed here and not seen as a bare {expr}.
-  s = lowerResource(s, diagnostics);
-  s = lowerInterpolation(s, diagnostics);
-  sayWhatStays(s, diagnostics);
+  try {
+    s = lowerEvents(s, diagnostics);
+    s = lowerMaps(s, diagnostics);
+    s = lowerConditionals(s, diagnostics);
+    // before lowerInterpolation, so the `{use(E)}` read is consumed here and not seen as a bare {expr}.
+    s = lowerResource(s, diagnostics);
+    s = lowerInterpolation(s, diagnostics);
+    sayWhatStays(s, diagnostics);
+  } catch (error) {
+    if (error !== LOWERING_TOO_DEEP) throw error;
+    return {
+      code: vdom, lossy: true,
+      diagnostics: [{ rule: 'nested-too-deep', message: `lowering exceeds ${DEEPEST_LOWERING} nested control-flow bodies; the source is left as it is.`, fragment: vdom.slice(0, 80) }],
+    };
+  }
   return { code: s, lossy: diagnostics.length > 0, diagnostics };
 }
 

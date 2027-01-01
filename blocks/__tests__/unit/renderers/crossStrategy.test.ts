@@ -45,6 +45,46 @@ const expectSteady = (
 };
 
 describe('lower — vdom JSX → declarative-static', () => {
+  const nestedMaps = (depth: number) => '{xs.map(x => <p>'.repeat(depth) + 'x' + '</p>)}'.repeat(depth);
+
+  it.each([
+    ['maps', (body: string) => body],
+    ['maps inside &&', (body: string) => `{ok && <section>${body}</section>}`],
+    ['maps inside a ternary', (body: string) => `{ok ? <section>${body}</section> : null}`],
+  ])('lower preserves excessive nesting with a diagnostic: %s', (_, wrap) => {
+    const source = wrap(nestedMaps(2_400));
+    expect(lower(source)).toEqual({
+      code: source,
+      lossy: true,
+      diagnostics: [{ rule: 'nested-too-deep', message: expect.stringContaining('128'), fragment: source.slice(0, 80) }],
+    });
+  });
+
+  it('lower converts 128 nested maps and preserves the input at 129', () => {
+    expect(lower(nestedMaps(128))).toEqual({
+      code: '<template is="for-each" items="xs" item="x"><p>'.repeat(128) + 'x' + '</p></template>'.repeat(128),
+      lossy: false, diagnostics: [],
+    });
+    expect(lower(nestedMaps(129))).toMatchObject({ code: nestedMaps(129), diagnostics: [{ rule: 'nested-too-deep' }] });
+  });
+
+  it('lower counts enclosing conditions in the nesting limit and discards partial edits', () => {
+    const source = `  <button onClick={save}/>{ok && <section>${nestedMaps(128)}</section>}  `;
+    expect(lower(source)).toEqual({
+      code: source, lossy: true,
+      diagnostics: [{ rule: 'nested-too-deep', message: expect.stringContaining('128'), fragment: source.slice(0, 80) }],
+    });
+    expect(lower(`{ok && <section>${nestedMaps(127)}</section>}`).diagnostics).toEqual([]);
+  });
+
+  it('lower does not count sibling maps as nested calls or retain a previous depth failure', () => {
+    lower(nestedMaps(129));
+    expect(lower(nestedMaps(1).repeat(300))).toEqual({
+      code: '<template is="for-each" items="xs" item="x"><p>x</p></template>'.repeat(300),
+      lossy: false, diagnostics: [],
+    });
+  });
+
   it('lower converts a map inside a converted condition', () => {
     expect(lower('{ok && <ul>{xs.map(x => <li>x</li>)}</ul>}')).toEqual({
       code: '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li>x</li></template></ul></template>',
