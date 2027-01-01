@@ -8,7 +8,7 @@ const SOURCE = 'scripts/conveyor/advisory-fix-mark.mjs';
 export default {
   id: 'overtaken-repair-duplicate-advisories',
   title: 'one overtaken repair spends one advisory episode despite duplicate bodies and timestamps',
-  card: 'PR #8176 red-team send-back x1b8hlo',
+  card: 'PR #8176 red-team send-back 5726',
   fixedBy: { sha: 'uncommitted', where: 'lane/we-repair-debt-7days', paths: [SOURCE] },
   fixPresent: { marker: 'advisoryNoteKey' },
   async run({ sourceRoot = ROOT, log } = {}) {
