@@ -95,7 +95,7 @@ process.exit(r.status === null ? 1 : r.status);
 }
 
 /** The pr-land command. The audit gate is the real one unless `gate` is false. */
-function land(dir, { bin, args, gate = true, env = {}, pr = 'listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" })' }) {
+function land(dir, { bin, args, gate = true, realSizeAdmission = false, env = {}, pr = 'listOpenByHead: () => [], viewPr: () => ({ labels: [], comments: [], body: "" })' }) {
   const forge = join(root, 'forge');
   mkdirSync(forge, { recursive: true });
   writeFileSync(join(forge, 'gh'), '#!/bin/sh\necho \'[]\'\n', { mode: 0o755 });
@@ -104,7 +104,7 @@ function land(dir, { bin, args, gate = true, env = {}, pr = 'listOpenByHead: () 
     ...(gate ? {} : { './operations/canonical-audit-gate.mjs': 'export const checkCanonicalAuditForOpen = () => ({ ok: true });' }),
     './lib/lane-verify.mjs': 'export const readVerifyMarker = () => null; export const verifyGateDecision = () => ({ ok: true });',
     './conveyor/fix-procedure.mjs': 'export const pushRefusal = () => null; export const repoKeyForCheckout = () => "we";',
-    './lib/pr-size-admission.mjs': 'export const createSizeAdmissionRunner = () => async request => ({ body: request.body, status: "small" });',
+    ...(realSizeAdmission ? {} : { './lib/pr-size-admission.mjs': 'export const createSizeAdmissionRunner = () => async request => ({ body: request.body, status: "small" });' }),
     './lib/forge-land-provider.mjs': `export const createGhLandProvider = () => ({ ensureLabel: () => {}, addLabel: () => {}, removeLabel: () => {}, editBody: () => {}, guardBodyWrites: () => {}, ${pr} });`,
   };
   const loader = join(root, 'loader.mjs');
@@ -219,6 +219,35 @@ describe('pr-land checks the lane before its first remote call', () => {
     expect(all().some((c) => c.args.includes('diff'))).toBe(true);
     expect(existsSync(transport), ran.out).toBe(true);
     expect(existsSync(join(dir, '.git', 'objects', tree.slice(0, 2), tree.slice(2)))).toBe(false);
+  }, 120_000);
+
+  it.each(['text', 'binary'])('runs the real size-admission reader under the checked environment (%s)', (kind) => {
+    const dir = checkout(HTTPS);
+    if (kind === 'binary') {
+      writeFileSync(join(dir, '.gitattributes'), 'a.txt -diff\n');
+      git(dir, 'add', '.gitattributes');
+      git(dir, 'commit', '-qm', 'binary attributes');
+    }
+    const sha = git(dir, 'rev-parse', 'HEAD');
+    const { bin, all } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--no-wait'], gate: false, realSizeAdmission: true,
+      pr: `listOpenByHead: () => [{ number: 7 }], viewPr: () => ({ headRefOid: ${JSON.stringify(sha)}, labels: [], comments: [], body: "Update a leaf card." })` });
+    expect(ran.result?.reason, ran.out).toBe('opened');
+    // Unlike review scoring, the production size reader uses --no-relative and --text.
+    const sizeDiffs = all().filter((c) => c.args.includes('--numstat') && c.args.includes('--no-relative'));
+    expect(sizeDiffs, ran.out).toHaveLength(1);
+    expect(sizeDiffs[0].args).toContain('--text');
+    expect(sizeDiffs[0]).toMatchObject({ sshPinned: true, hooksOff: true });
+    const sizeAt = all().findIndex((c) => c.args.includes('--numstat') && c.args.includes('--no-relative'));
+    const sizeReads = all().slice(sizeAt - 3, sizeAt + 1);
+    expect(sizeReads.slice(0, 3).every((c) => c.args.includes('rev-parse'))).toBe(true);
+    expect(sizeReads.every((c) => c.sshPinned && c.hooksOff)).toBe(true);
+    if (kind === 'binary') {
+      const blobReads = all().filter((c) => c.args.includes('--literal-pathspecs'));
+      expect(blobReads.some((c) => c.args.includes('ls-tree'))).toBe(true);
+      expect(blobReads.some((c) => c.args.includes('cat-file'))).toBe(true);
+      expect(blobReads.every((c) => c.sshPinned && c.hooksOff)).toBe(true);
+    }
   }, 120_000);
 
   it('pushes from an ordinary lane to a made-up origin, and every fetch stays in its own repository', () => {

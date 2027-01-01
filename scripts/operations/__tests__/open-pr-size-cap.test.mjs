@@ -580,7 +580,7 @@ describe('pr-land CLI size failure boundaries', () => {
   // Execute the production block with injected IO without running publication or Git commands.
   const block = source.slice(source.indexOf('  let sizeBody = CREATE_BODY;'), source.indexOf('\n  if (prNum == null) {', source.indexOf('  let sizeBody = CREATE_BODY;')));
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const executeBlock = new AsyncFunction('forge', 'admitPrSize', 'prNum', 'REVIEW_LABELS', 'buildSizeAdmissionRequest', 'publication', `
+  const executeBlock = new AsyncFunction('forge', 'admitPrSize', 'prNum', 'REVIEW_LABELS', 'buildSizeAdmissionRequest', 'publication', 'createPrDiffStatReader', 'pushEnv', 'execFileSync', `
     const CREATE_BODY = 'create body', REPO = '.';
     const { REF, REMOTE, BASE, refSha, SRC } = publication;
     const composePrBody = (body) => body;
@@ -589,7 +589,8 @@ describe('pr-land CLI size failure boundaries', () => {
     return { sizeAdmission, createParams };
   `);
   const runBlock = (forge, admit, prNum, labels, publication = { REF: 'lane/test', REMOTE: 'origin', BASE: 'main', refSha: 'sha', SRC: 'HEAD' }) =>
-    executeBlock(forge, admit, prNum, labels, prLand.buildSizeAdmissionRequest, publication);
+    executeBlock(forge, admit, prNum, labels, prLand.buildSizeAdmissionRequest, publication,
+      sizeAdmission.createPrDiffStatReader, () => ({}), () => { throw new Error('unexpected Git call in body-only fixture'); });
 
   it.each([null, 5854])('the real runner outer fallback preserves the body passed to the forge (PR %s)', async (prNum) => {
     const original = prNum == null ? 'create body' : 'Author body\r\n\r\n## Testing\r\nKeep this.  ';
@@ -680,7 +681,7 @@ describe('pr-land CLI size failure boundaries', () => {
     await runBlock(forge, admit, prNum, REVIEW_LABELS, publication);
     const pushedSha = gitC.mock.calls[0][0][2].split(':')[0];
     expect(admit).toHaveBeenCalledWith({ ref: publication.REF, pr: prNum, base: 'upstream/release',
-      sha: pushedSha, body: prNum == null ? 'create body' : 'live body' }, { cwd: '.' });
+      sha: pushedSha, body: prNum == null ? 'create body' : 'live body' }, { cwd: '.', diffStat: expect.any(Function) });
   });
 
   it.each([false, true])('only edits an existing PR after a successful live body read (read succeeds: %s)', async (readSucceeds) => {

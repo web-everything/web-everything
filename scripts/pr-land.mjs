@@ -106,7 +106,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { blocker, formatBlockers, mergeBlockers } from './lib/open-pr-preflight.mjs';
-import { createSizeAdmissionRunner } from './lib/pr-size-admission.mjs';
+import { createPrDiffStatReader, createSizeAdmissionRunner } from './lib/pr-size-admission.mjs';
 
 /** Shared, injected admission for direct and operation-based producers. */
 export function admitPrSize(request, effects = {}) {
@@ -1479,7 +1479,14 @@ async function runCli() {
   try {
     // Admission publishes split cards through the shared card-only batch before
     // claiming they are filed; it never changes the verified source SHA above.
-    sizeAdmission = await admitPrSize(buildSizeAdmissionRequest({ ref: REF, pr: prNum, remote: REMOTE, base: BASE, refSha, body: sizeBody }), { cwd: REPO });
+    const checked = pushEnv(REF);
+    sizeAdmission = await admitPrSize(buildSizeAdmissionRequest({ ref: REF, pr: prNum, remote: REMOTE, base: BASE, refSha, body: sizeBody }), {
+      cwd: REPO,
+      // Numstat and its tree/blob fallback can fetch promisor objects too.
+      diffStat: createPrDiffStatReader({ cwd: REPO,
+        exec: (cmd, args, opts) => execFileSync(cmd, args, { ...opts, env: checked }),
+      }),
+    });
   } catch {
     sizeAdmission = { status: 'unknown', body: sizeBody, reviewLabel: REVIEW_LABELS.pending };
   }

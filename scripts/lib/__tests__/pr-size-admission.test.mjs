@@ -1346,7 +1346,9 @@ describe('shared reader — real git evidence', () => {
       }
       writeFileSync(join(cwd, 'production.mjs'), `${kind === 'NUL bytes' ? '\0' : ''}${'code\n'.repeat(301)}`);
       commit('oversized');
-      expect(git(['diff', '--numstat', '-z', 'main...HEAD'])).toContain('-\t-\tproduction.mjs\0');
+      // Make this fixture's observation independent of inherited attributesFile pins.
+      const attributes = kind === 'global -diff' ? ['-c', `core.attributesFile=${join(cwd, 'global-attributes')}`] : [];
+      expect(git([...attributes, 'diff', '--numstat', '-z', 'main...HEAD'])).toContain('-\t-\tproduction.mjs\0');
       const read = sizeAdmission.createPrDiffStatReader({ cwd });
       expect(read).toBeTypeOf('function');
       const measured = sizeAdmission.measureNonTestLines(read({ base: 'main', sha: 'HEAD' }).text);
