@@ -679,6 +679,9 @@ ${propDefs}
 ${props.length ? `    let $last: unknown;
     const $previous = new Map<string, unknown>();
     const $first = new Map<string, unknown>();
+    const $none = new Set<string>(); // what the element did not have when it was looked at
+    const $owed = new Map<string, unknown>(); // left out, and held back from its first value by what is given: what it reads now
+    const $settled = new Map<string, unknown>(); // what each given one read when the last draw that wrote anything was over
     let $looked = false;
 ` : ''}    return () => {
 ${props.length ? `      const $given = new Map<string, unknown>([
@@ -688,31 +691,90 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
-        if ($node.el !== $last) { $previous.clear(); $first.clear(); $looked = false; $last = $node.el; }
+        if ($node.el !== $last) { $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $looked = false; $last = $node.el; }
+        const $look = (name: string) => {
+          $none.delete(name);
+          try {
+            if (!(name in $element)) $none.add(name);
+            $first.set(name, $element[name]);
+          } catch { $first.set(name, undefined); }
+        };
         // What the element has before anything is set, all at once, because one property can change another. One that
         // can't be read yet is still set; when it is left out again, it is cleared.
         if (!$looked && [...$given.values()].some((value) => value !== undefined)) {
           $looked = true;
-          for (const name of $given.keys()) try { $first.set(name, $element[name]); } catch { $first.set(name, undefined); }
+          for (const name of $given.keys()) $look(name);
         }
         // What is left out again goes back first, so that it can't replace what is given.
         // Twice, as one may be cut by a limit that goes back after it: the second time only what does not read as at first.
         const $back = [...$given.keys()].filter((name) => $given.get(name) === undefined && $previous.has(name));
+        // With it goes what was held back before, unless it has changed since: that is somebody else's value.
+        const $again = $back.length > 0;
+        for (const [name, value] of $owed) if ($given.get(name) === undefined) try {
+          if (!Object.is($element[name], value)) $owed.delete(name);
+          else if ($again) $back.push(name);
+        } catch { /* it can't be read now */ }
+        // One that no longer reads as the last draw left it was changed by somebody else, such as a person: that stays.
+        const $writes = $back.length > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
+        const $theirs = new Map<string, unknown>();
+        if ($writes) for (const [name, value] of $settled) try {
+          const now = $element[name];
+          if (!Object.is(now, value)) $theirs.set(name, now);
+        } catch { /* it can't be read, and is written again */ }
         const $failed = new Map<string, unknown>();
+        const $write = (name: string) => {
+          try { $element[name] = $first.get(name); } catch (error) { if (!$failed.has(name)) $failed.set(name, error); } // told below
+        };
         for (const again of [false, true]) for (const name of $back) {
           if (again) try { if (Object.is($element[name], $first.get(name))) continue; } catch { continue; } // it can't be read
-          try { $element[name] = $first.get(name); } catch (error) { if (!$failed.has(name)) $failed.set(name, error); } // told below
+          $write(name);
         }
-        for (const name of $back) if (!$failed.has(name)) $previous.delete(name); // one that failed is tried again
+        for (const name of $back) {
+          if (!$failed.has(name)) $previous.delete(name);
+          else { $previous.set(name, $previous); $owed.delete(name); } // one that failed is tried again at the next update
+        }
+        // The element may have been defined since: what it did not have at first, it can have now.
+        for (const [name, value] of $given) if (value !== undefined && $none.has(name) && !$previous.has(name)) $look(name);
+        // Restoring another property, also by a setter that throws, can change one even when its prop is unchanged. So all
+        // that is given is written again; what somebody else has changed only if it has been moved since, when its turn comes.
+        const $changed = (name: string) => {
+          if (!$back.length) return false;
+          try { return !$theirs.has(name) || !Object.is($element[name], $theirs.get(name)); } catch { return true; } // it can't be read
+        };
+        const $refused: unknown[] = [];
         for (const [name, value] of $given) {
           if (value === undefined) continue;
-          // Restoring another property, also by a setter that throws, can change this one even when its prop is unchanged.
-          if ($back.length || !$previous.has(name) || !Object.is($previous.get(name), value)) {
+          $owed.delete(name);
+          if ($changed(name) || !$previous.has(name) || !Object.is($previous.get(name), value)) try {
             $element[name] = value;
             $previous.set(name, value);
+            $theirs.delete(name);
+          } catch (error) { // the others are still written
+            $previous.set(name, $previous); // no prop has this value: it is written again at the next update
+            $refused.push(error);
           }
         }
-        for (const error of $failed.values()) throw error; // the first one, when what is given has been written
+        // What does not read as at first waits, also when a value given here, such as a new limit, has moved it.
+        for (const name of new Set([...$owed.keys(), ...$back])) {
+          if ($given.get(name) !== undefined || !$first.has(name) || $none.has(name) || $failed.has(name)) continue;
+          try {
+            const now = $element[name];
+            const mine = $back.includes(name) || Object.is(now, $owed.get(name)) || [...$given.values()].some((value) => Object.is(value, now));
+            if (mine && !Object.is(now, $first.get(name))) $owed.set(name, now);
+            else $owed.delete(name);
+          } catch { /* it can't be read now, and waits on */ }
+        }
+        // Nothing is noted while the element only keeps one for later: its definition can still change them all.
+        if ($writes && [...$given].some(([name, value]) => value !== undefined && $none.has(name) && Object.hasOwn($element, name))) $settled.clear();
+        else if ($writes) for (const [name, value] of $given) if (!$theirs.has(name)) try {
+          if (value === undefined) $settled.delete(name);
+          else $settled.set(name, $element[name]);
+        } catch { $settled.delete(name); } // it can't be read
+        // Every failure is told when what is given has been written: the first is thrown, so that Vue's own handling of
+        // errors gets it, and the others are reported.
+        const $errors = [...$failed.values(), ...$refused];
+        for (const error of $errors.slice(1)) reportError(error);
+        if ($errors.length) throw $errors[0];
       };
 ` : ''}      return h(
         ${quoted(tag)},
