@@ -864,8 +864,11 @@ export function capExplicitRelatedGate({ gate, uncapped = false, runGit, readRep
 
 /** The checkout that `dir` is in: the nearest folder upwards that has a `.git`, or '' when there is none. */
 function checkoutTop(dir) {
-  for (let at = dir; ; at = dirname(at)) {
-    try { lstatSync(join(at, '.git')); return at; } catch { /* not this folder */ }
+  // Git follows cwd links; inspect that same checkout, including links to a subfolder.
+  for (let at = realpathSync(dir); ; at = dirname(at)) {
+    try { lstatSync(join(at, '.git')); return at; } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
     if (dirname(at) === at) return '';
   }
 }

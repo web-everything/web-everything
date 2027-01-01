@@ -90,7 +90,7 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  * `release --lane=N --release-reserved`. (NOTE: this script only PROVISIONS the reserved lane; the live repoint
  * of the machine-global `~/.claude/…/memory` symlink at it is the SUPERVISED, human-gated half of #2350.)
  */
-import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, opendirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createLaneDepsRuntime, ensureLaneDeps, depsReady as laneDepsReady, resolvePnpmStoreDir } from './lib/lane-deps-installer.mjs';
 import { fileURLToPath } from 'node:url';
@@ -5597,7 +5597,23 @@ function whyBorrowed(repo, laneNums) {
  *  `remove` and `trim` ask it when they judge a lane and again, under the lane's lock, before it is moved. A worktree
  *  of the lane's own has its commits in the lane's git folder. A reserved `lease` is only removed when the lane's whole
  *  contents were given up by name, so its folders are not searched. */
-function heldRepositoryReason(dir, lease) {
+export function heldRepositoryReason(dir, lease) {
+  // Deinitialising a submodule empties its work tree, but its only commits may remain here.
+  // Check before the reserved-lease exception too; unknown contents must keep the lane.
+  const modules = join(dir, '.git', 'modules');
+  let modulesStat;
+  try { modulesStat = lstatSync(modules); } catch (error) {
+    if (error.code !== 'ENOENT') return `its stored submodule repositories cannot be checked (${error.message})`;
+  }
+  if (modulesStat) {
+    if (!modulesStat.isDirectory()) return 'its stored submodule repositories are not an ordinary directory';
+    try {
+      const entries = opendirSync(modules);
+      try {
+        if (entries.readSync()) return 'it holds stored submodule repositories (.git/modules)';
+      } finally { entries.closeSync(); }
+    } catch (error) { return `its stored submodule repositories cannot be read (${error.message})`; }
+  }
   const state = nestedRepositoryState(dir, LANE_GIT_ENV);
   const gone = existsSync(join(dir, '.git', 'HEAD')) && !existsSync(join(dir, '.git', 'index'));
   const listed = nestedRepositoryReason(state) ?? (state === 'broken' || gone ? 'its index is damaged or missing' : null);

@@ -317,6 +317,19 @@ describe('a lane that cannot be read', () => {
     },
     loose: () => inner(join(two, 'loose')),
     'under an ignored path': () => { ignored(); return inner(join(two, 'tmp', 'loose')); },
+    'a deinitialised submodule stored in .git/modules': () => {
+      const source = join(base, 'submodule-source');
+      inner(source);
+      git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', source, 'sub'], two);
+      git([...who, 'commit', '--quiet', '-am', 'holds a submodule'], two);
+      git(['push', '--quiet', 'origin', 'HEAD:main'], two);
+      git(['fetch', '--quiet', 'origin'], two);
+      commit(join(two, 'sub'), 'local-commit.txt');
+      git(['submodule', 'deinit', '--force', 'sub'], two);
+      expect(readdirSync(join(two, 'sub'))).toEqual([]);
+      expect(nestedRepositoryState(two, laneGitHardeningEnv(env))).toBeNull();
+      return join(two, '.git', 'modules', 'sub', 'HEAD');
+    },
     bare: () => {
       ignored();
       const bare = join(two, 'tmp', 'bare.git');
@@ -336,6 +349,9 @@ describe('a lane that cannot be read', () => {
     Object.keys(held).map((kind) => [command, kind, args])))('%s keeps a lane that holds another repository: %s', (_command, kind, args) => {
     const file = held[kind]();
     const r = run(args);
+    if (kind === 'a deinitialised submodule stored in .git/modules') {
+      expect(r.text).toContain('it holds stored submodule repositories (.git/modules)');
+    }
     expect(existsSync(file), r.text).toBe(true);
     expect(existsSync(join(two, '.git')), r.text).toBe(true);
   });

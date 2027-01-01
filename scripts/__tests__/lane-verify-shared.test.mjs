@@ -310,7 +310,7 @@ function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = r
     SIBLING_PATHS: { plugs: '../frontierui/plugs', webtheme: '../frontierui/webtheme' },
     execFileSync: (_command, args, options) => runGit(args, options.cwd),
     defaultFileConfig: loadVerifySettingsFile(), resolveVerifySettings, SELECTION_FLAG: 'WE_DIFF_TEST_SELECTION',
-    lstatSync, isAbsolute, nestedRepositoryState,
+    lstatSync, realpathSync, isAbsolute, nestedRepositoryState,
     process: { env: {} },
   });
 }
@@ -593,6 +593,27 @@ it('F4 unreadable or dirty alias input makes the key unavailable', () => {
   writeFileSync(join(root, 'frontierui', 'code.txt'), 'dirty');
   expect(gate.aliasPolicyInputs(options)).toBeNull();
   expect(key({}, { aliasInputs: null })).toBeNull();
+});
+it.each(['root', 'subfolder'])('F4 linked alias to a %s checks the physical checkout for nested repositories', kind => {
+  const physical = join(root, 'physical');
+  git(root, ['clone', '-q', laneA, physical]);
+  mkdirSync(join(physical, 'plugs'));
+  const alias = join(root, 'frontierui', 'linked');
+  symlinkSync(kind === 'root' ? physical : join(physical, 'plugs'), alias, 'dir');
+  const options = { root: laneA, aliasPaths: ['../frontierui/linked'] };
+  expect(gate.aliasPolicyInputs(options)).toEqual([{ path: '../frontierui/linked', sha }]);
+  expect(gate.captureVerifierIdentity({ root: alias }).scriptsClean).toBe(true);
+  // The nested repository is outside the alias subfolder; its checkout must still refuse reuse.
+  git(physical, ['clone', '-q', laneA, 'held']);
+  git(physical, ['add', 'held']);
+  git(physical, ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'nested repository']);
+  expect(gate.aliasPolicyInputs(options)).toBeNull();
+  expect(gate.verifyPolicyKey({}, { ...options, aliasInputs: gate.aliasPolicyInputs(options), verifier: { sha, scriptsClean: true } })).toBeNull();
+  expect(gate.captureVerifierIdentity({ root: alias }).scriptsClean).toBe(false);
+});
+it('F4 a dangling linked alias refuses policy reuse', () => {
+  symlinkSync(join(root, 'missing-checkout'), join(root, 'frontierui', 'linked'), 'dir');
+  expect(gate.aliasPolicyInputs({ root: laneA, aliasPaths: ['../frontierui/linked'] })).toBeNull();
 });
 it.each(['related', 'selected', 'pr', 'since-last-green', 'capped-fallback', 'shrink'])
   ('F5 complete %s selection cannot publish', mode => {
