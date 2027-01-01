@@ -253,6 +253,15 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     expect(() => recordRedTeamStatus({ ...f.input, retryCount: 1 }, { env: f.env,
       host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' })).toThrow(expect.objectContaining({ code: 'RED_TEAM_RETRY_ADMITTED' }));
   });
+  it('a security miss that arrives during admission refuses the ruled run and keeps the retry unspent', () => {
+    const f = setup(), readWitness = f.options.readWitness;
+    const clean = [{ status: 'ok', findings: [] }];
+    let reads = 0;
+    f.options.readWitness = key => ({ ...readWitness(key),
+      headRows: ++reads === 1 ? clean : [...clean, { findings: [{ summary: 'auth bypass', category: 'security' }] }] });
+    expect(() => productionJobIo(f.options).redTeamStatus(f.input)).toThrow('ruled rerun release withdrawn or result changed');
+    expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+  });
   it('production queued publication preserves the admitted ruled run through the seat guard', async () => {
     const f = setup(), checks = [{ id: 1, app: checkApp, ...redTeamCheckRunPayload({ repo, pr, headSha: head,
       status: 'finished', hold: 'confirmed break' }) }];
