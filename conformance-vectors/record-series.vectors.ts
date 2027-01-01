@@ -205,6 +205,18 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
     small('left-out/unreadable-time', {}, { times: [...hours('09:00', '10:00'), 'soon'], values: [40, 60, 50] }, {
       strokes: [[0, 1]], leftOutCount: 1,
     }),
+    // After `to`: not drawn, counted, and not the latest, though its time is the latest of all.
+    small('left-out/after-the-period', {}, { times: hours('09:00', '10:00', '13:00'), values: [40, 60, 82] }, {
+      strokes: [[0, 1]], leftOutCount: 1, nameHas: ['60'], nameTimes: hours('10:00'), nameLacks: ['82'],
+    }),
+    // A time is a date and time with an offset (SS-1).
+    small('left-out/time-without-an-offset', {}, { times: [...hours('09:00', '10:00'), '2026-03-02T11:00'], values: [40, 60, 82] }, {
+      strokes: [[0, 1]], leftOutCount: 1, nameHas: ['60'], nameTimes: hours('10:00'), nameLacks: ['82'],
+    }),
+    small('steps/a-reading-before-the-start-is-not-carried-in', { stepped: '' },
+      { times: hours('07:00', '09:00', '10:00'), values: [30, 40, 60] }, {
+        strokes: [[1, 2]], strokeStarts: hours('09:00'), leftOutCount: 1,
+      }),
     small('input/no-start', { from: undefined }, two, { noRole: 'img', strokes: [], visibleWords: true }),
     small('input/no-end', { to: undefined }, two, { noRole: 'img', strokes: [], visibleWords: true }),
     small('input/unreadable-end', { to: 'soon' }, two, { noRole: 'img', strokes: [], visibleWords: true }),
@@ -218,6 +230,9 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
     }),
     small('empty/every-value-missing', { empty: 'Nothing measured' }, { times: hours('09:00', '10:00'), values: [null, null] }, {
       noRole: 'img', text: ['Nothing measured'], missingCount: 2,
+    }),
+    small('empty/no-readings-and-no-words-from-the-page', {}, { times: [], values: [] }, {
+      noRole: 'img', visibleWords: true,
     }),
     small('series/more-than-one-draws-no-line', {}, { ...two, series: ['a', 'b'] }, {
       noRole: 'img', strokes: [], visibleWords: true,

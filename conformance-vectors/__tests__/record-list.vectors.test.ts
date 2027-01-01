@@ -31,7 +31,7 @@ const lines = contract
 describe('a record list row, a tile that opens and an empty list on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(168);
+    expect(cases).toHaveLength(185);
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
@@ -41,6 +41,26 @@ describe('a record list row, a tile that opens and an empty list on the model', 
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
     expect(cases.flatMap((v) => broken(v, runVector(v, undefined, kind)).map((key) => `${short(v.id)} ${key}`))).toEqual([]);
+  });
+
+  it.each([
+    ['draws a link in place of the button', '3'],
+    ['draws a link in place of the button', 'unknown'],
+    ['draws no button when a limit cut records', '3'],
+    ['drops the button when the count cannot be read', 'unknown'],
+    [undefined, '0'],
+  ] as const)('a press step with no eligible button produces no events: %s, count=%s', (fault, count) => {
+    const v = cases.find((one) => short(one.id) === 'more/named-with-the-number-and-the-list')!;
+    const got = runVector({
+      ...v,
+      steps: [
+        { do: 'render-more', width: 800, attributes: { count, of: 'Open' } },
+        { do: 'press' },
+      ],
+    }, fault);
+    expect(got.buttonCount).toBe(0);
+    expect(got.events).toEqual([]);
+    expect(got.eventDetails).toEqual([]);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {

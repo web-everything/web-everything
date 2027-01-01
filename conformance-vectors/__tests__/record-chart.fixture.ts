@@ -52,6 +52,17 @@ export const samples = [
   'takes any list in absences as hidden', 'hides the count only where a hidden number is given',
   'takes a reason from a list on a chart that is not split', 'keeps room on the scale for a hidden number',
   'draws no stack beside a hidden record',
+  // A chart that is not split.
+  'starts the scale at the lowest value', 'draws a value below zero like one above it',
+  'does not say which records are not drawn', 'names no record whose value is missing',
+  'joins a line across a gap', 'does not mark a value alone between two gaps', 'writes no latest value',
+  'takes the last record for the latest', 'leaves the name off the latest value', 'gives the chart no name',
+  'gives no reason for a missing name', 'drops a record without a name', 'draws no target',
+  'does not write the target', 'writes the target without its name', 'draws a target it cannot use',
+  'drops a target it cannot use without a word', 'takes a toned record into the rest',
+  'groups the rest after the third record', 'names the rest without its number',
+  'gives the rest no partial count', 'tells the tone of a record by colour alone',
+  'says nothing when there is no record',
   // A record that opens (RC-20).
   'makes no link on a record', 'puts the link on the value of a record', 'takes the value into the name of a link',
   'says the value away from its link', 'gives each record the address of the next', 'repeats the last address for the records past the list',
@@ -88,13 +99,15 @@ export const samples = [
   'sends the whole address of this page along', 'opens a press on a mark with nothing held back',
   'asks for a linked address before any press', 'writes the key of a record into an attribute',
   'keeps the old address of a link that stays', 'knows a hidden name by its reason alone',
+  'names a record with a hidden name among those not drawn', 'names a record with a hidden name beside its latest value',
+  'names a record with a hidden name among those with a missing value',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 /** A right part that is built another way. It must pass every case too. */
 export const rightKinds = [
   'marks on whole pixels', 'compact patterns', 'a taller plot', 'number signs on a low plot', 'a gap between marks',
-  'the origin beside every link',
+  'the origin beside every link', 'every record as a part of its own',
 ] as const;
 export type RightKind = (typeof rightKinds)[number];
 
@@ -102,7 +115,7 @@ type Absence = { reason?: string; hidden?: boolean } | null;
 
 interface Inputs {
   labels: string[];
-  partLabels: string[];
+  partLabels?: string[];
   values: unknown[];
   texts?: (string[] | null)[];
   absences?: (Absence[] | Absence)[];
@@ -163,11 +176,18 @@ const saysHiddenHere = (entry: Absence | undefined) => entry?.hidden === true ||
 const nameIsHidden = (entry: Absence | undefined, fault?: Sample) =>
   (fault === 'knows a hidden name by its reason alone' ? entry?.reason === 'hidden' : saysHiddenHere(entry));
 
+/** Whether a chart that is not split draws a mark for this value: from zero up, and nothing where there is none. */
+function markOf(value: unknown, fault?: Sample): boolean {
+  if (value === null || value === undefined) return fault === 'draws a mark for a missing record';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+  return value > 0 || (value < 0 && fault === 'draws a value below zero like one above it');
+}
+
 /** Where each record's link stands in a right chart, or one with a named fault, and what a press or the keys find. */
 function drawLinks(p: LinkInputs, form: string, fault?: Sample, kind?: RightKind) {
   const is = (sample: Sample) => fault === sample;
   const page = new URL('https://app.example/list');
-  const split = (form === 'bars' || form === 'columns') && p.partLabels.length > 0;
+  const split = (form === 'bars' || form === 'columns') && (p.partLabels?.length ?? 0) > 0;
   const given = p.links ?? [];
   const records = p.labels.map((label, i) => {
     let at = i;
@@ -177,10 +197,10 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample, kind?: RightKind
     const value = p.values[i];
     const parts = split && Array.isArray(value) ? value as unknown[] : undefined;
     const hiddenParts = split
-      ? p.partLabels.filter((_, part) => saysHiddenHere((Array.isArray(entry) ? entry[part] : entry) as Absence)).length
+      ? p.partLabels!.filter((_, part) => saysHiddenHere((Array.isArray(entry) ? entry[part] : entry) as Absence)).length
       : 0;
     // A split record is hidden as a whole by one entry, or when every part is hidden.
-    const allHidden = hiddenParts === p.partLabels.length
+    const allHidden = hiddenParts === p.partLabels?.length
       && !(Array.isArray(entry) && is('keeps the link of a split record whose parts are all hidden'));
     const valueHidden = split
       ? allHidden || (!Array.isArray(entry) && saysHiddenHere(entry as Absence))
@@ -239,7 +259,7 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample, kind?: RightKind
     const marks = valueHidden || nameHidden ? 0 : parts
       ? parts.filter((one, part) => typeof one === 'number' && one > 0
         && !saysHiddenHere((Array.isArray(entry) ? entry[part] : entry) as Absence)).length
-      : typeof value === 'number' && value > 0 ? 1 : 0;
+      : markOf(value, fault) ? 1 : 0;
     return {
       i, address, facts, linked, name, label, marks, parts, flag, object,
       refusedSaid: allowed && (barred || unfit) && !is('drops the link of a refused address without a word'),
@@ -437,6 +457,7 @@ function recordTones(p: LinkInputs, form: string, fault?: Sample) {
       marked: tone,
       row: tone ?? (tabled && is('keeps the tone of a hidden name on the table row') ? under : null),
       said: tone ?? (is('says the tone of a hidden name to assistive technology') ? under : null),
+      plain: is('tells the tone of a record by colour alone') ? null : tone,
       looks: tone !== null || (under !== null && is('draws the shape of the tone of a record with a hidden name')),
       tooltip: is('keeps the tone of a hidden name in a tooltip') ? under : null,
     };
@@ -447,6 +468,7 @@ function recordTones(p: LinkInputs, form: string, fault?: Sample) {
       recordTonesMarked: records.map((r) => [r.marked, r.row]),
       recordToneSaid: records.map((r) => r.said),
       recordLooksToned: records.map((r) => r.looks),
+      toneWithoutColour: records.map((r) => r.plain),
     },
   };
 }
@@ -472,49 +494,186 @@ function runDrawing(
   const step = vector.steps[0] as unknown as { attributes: Record<string, string>; properties: Inputs };
   const p = step.properties;
   const form = step.attributes.form;
+  // With no list of part names there is nothing to split.
+  const unsplit = p.partLabels === undefined
+    || ((form === 'line' || form === 'parts') ? !(fault === 'splits a line or parts by the part names')
+      : p.partLabels.length === 0 && !(fault === 'reads an empty list of part names as split'));
+  // A chart that is not split: one value per record, and no part name anywhere.
+  if (unsplit) return runUnsplit(vector, fault, kind, drawing);
+  return runSplit(vector, fault, kind, drawing);
+}
+
+function runUnsplit(
+  vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
+): Record<string, unknown> {
+  const step = vector.steps[0] as unknown as { attributes: Record<string, string>; properties: Inputs };
+  const p = step.properties;
+  const a = step.attributes;
+  const form = a.form;
+  const is = (sample: Sample) => fault === sample;
+  const expected = vector.expect as Record<string, unknown>;
+  const plot = drawing.plot ?? (kind === 'a taller plot' ? 2000 : kind === 'number signs on a low plot' ? 40 : 100);
+  // A hidden name is written nowhere: not in the list or table, and in no sentence beside the drawing.
+  const names = p.labels.map((given, i) => (nameIsHidden(p.labelAbsences?.[i], fault) ? null : given ?? null));
+  const nameIn = (i: number, leak: Sample) => (is(leak) ? p.labels[i] : names[i]) ?? null;
+  const allRows = p.labels.map((_, i) => {
+    const label = names[i]!;
+    const value = p.values[i] === null && is('takes a missing record for zeros') ? 0 : p.values[i];
+    const said = p.absences?.[i];
+    const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
+    // A list is not a value here. What was given may be shown, never where an entry says hidden.
+    if (Array.isArray(value)) return [label, hidden && fault === 'shows what was given beside a hidden entry' ? String(value) : null];
+    // An item that says hidden hides the whole value, also one that could be read.
+    if (hidden && fault !== 'shows a number beside a hidden item') return [label, null];
+    if (Array.isArray(said) && fault === 'takes any list in absences as hidden') return [label, null];
+    // A text is no number here: the part says that it cannot read it (RV-3).
+    if (typeof value === 'string') return [label, null];
+    const own = p.texts?.[i] as unknown;
+    const read = !is("writes its own number over the host's wording") && (typeof own === 'string'
+      || (own !== undefined && own !== null && fault === 'reads a list of wordings where the chart is not split'));
+    if (typeof value === 'number' && value < 0 && is('drops the number of a value below zero')) return [label, null];
+    return [label, read ? String(own) : value];
+  });
+  const rows = is('drops a record without a name') ? allRows.filter(([label]) => label !== null) : allRows;
+  // The reason of a value that is not given: a list says only hidden.
+  const why = (i: number) => {
+    const said = p.absences?.[i];
+    const items = Array.isArray(said) ? said : [said];
+    if (items.some((e) => e?.hidden === true || e?.reason === 'hidden')) return 'hidden';
+    if (typeof p.values[i] === 'string') return 'unreadable';
+    const own = Array.isArray(said) && fault !== 'takes a reason from a list on a chart that is not split' ? [] : items;
+    return own.some((e) => e?.reason === 'unknown') ? 'unknown' : 'none';
+  };
+  const count = p.labels.length;
+  // What is drawn: one mark for a number above zero, and a line also has a point on zero.
+  const value = (i: number) => (p.values[i] === null && is('takes a missing record for zeros') ? 0 : p.values[i]);
+  const hiddenAt = (i: number) => why(i) === 'hidden';
+  const drawn = p.labels.map((_, i) => !hiddenAt(i)
+    && (markOf(value(i), fault) || (form === 'line' && value(i) === 0)));
+  const height = p.labels.map((_, i) => (drawn[i] ? Math.abs(typeof value(i) === 'number' ? (value(i) as number) : 0) : 0));
+  const top = Math.max(0, ...height);
+  const low = is('starts the scale at the lowest value') ? Math.min(...height.filter((_, i) => drawn[i])) : 0;
+  const lengths = height.map((one, i) => {
+    if (!drawn[i]) return 0;
+    const exact = is('scales each record to the full length') || top === low ? 1 : (one - low) / (top - low);
+    const share = kind === 'marks on whole pixels' ? Math.round(exact * 113) / 113 : exact;
+    const due = (expected.lengths as number[] | undefined)?.[i];
+    return due !== undefined && limits.lengthAsDue(share, due, plot) ? due : Math.round(share * 100) / 100;
+  });
+
+  // The host's partial count of a record, when it is shown.
+  const covered = p.labels.map((_, i) => {
+    const c = p.coverage?.[i];
+    if (!c || is('drops the partial count of the host') || hiddenAt(i)) return null;
+    return c.missing > 0 || is("shows the host's count when nothing is missing") ? [c.used, c.of] : null;
+  });
+  // A line and columns keep their values behind a control: the records with a missing value are named beside it.
+  const behind = (form === 'columns' || form === 'line') && !is('says what is missing only behind the control');
+  const namedBeside = p.labels.flatMap((_, i) => {
+    if (!behind) return [];
+    const missing = allRows[i]?.[1] === null && !is('names no record whose value is missing');
+    const partial = (p.coverage?.[i]?.missing ?? 0) > 0 && !is("names no record for the host's count");
+    return missing || partial ? [[nameIn(i, 'names a record with a hidden name among those with a missing value')]] : [];
+  });
+  const saidNotDrawn = is('does not say which records are not drawn') ? [] : p.labels.flatMap((_, i) => {
+    const one = value(i);
+    return typeof one === 'number' && one < 0 && !drawn[i]
+      ? [nameIn(i, 'names a record with a hidden name among those not drawn')] : [];
+  });
+
+  // A line: its strokes, and the latest value that it writes outside the table.
+  const strokes: number[][] = [];
+  let open = false;
+  drawn.forEach((one, i) => {
+    if (!one) {
+      if (!is('joins a line across a gap')) open = false;
+      return;
+    }
+    if (!open) strokes.push([]);
+    strokes[strokes.length - 1]!.push(i);
+    open = true;
+  });
+  const valued = p.labels.flatMap((_, i) => (drawn[i] ? [i] : []));
+  const latest: number | undefined = is('takes the last record for the latest') ? count - 1 : valued[valued.length - 1];
+  const written = latest === undefined || is('writes no latest value') ? undefined : latest;
+
+  const latestName = written === undefined || written === count - 1 || is('leaves the name off the latest value')
+    ? null : nameIn(written, 'names a record with a hidden name beside its latest value');
+  // Everything this part writes with a record's name, to search for what must be nowhere.
+  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName]);
+
+  // A target.
+  const mark = a.mark;
+  const takesTarget = mark !== undefined && (form === 'columns' || form === 'line');
+  const usable = takesTarget && mark.trim() !== '' && Number.isFinite(Number(mark));
+  const targetDrawn = (usable && !is('draws no target')) || (takesTarget && !usable && is('draws a target it cannot use'));
+  const targetWritten = usable && !is('does not write the target')
+    ? [is('writes the target without its name') ? null : a['mark-label'] ?? null, Number(mark)] : null;
+
+  // The rest: records without a tone after the sixth one without a tone.
+  let untoned = 0;
+  const keeps = is('groups the rest after the third record') ? 3 : 6;
+  const grouped: number[] = [];
+  const firstSix: number[] = [];
+  p.labels.forEach((_, i) => {
+    const toned = Boolean(p.tones?.[i]);
+    if (!toned) {
+      untoned += 1;
+      if (untoned <= 6) firstSix.push(i);
+    }
+    if (kind === 'every record as a part of its own' || form !== 'parts') return;
+    if (toned ? is('takes a toned record into the rest') && i >= 6 : untoned > keeps) grouped.push(i);
+  });
+
+  const empty = count === 0 && !is('says nothing when there is no record') ? a.empty : undefined;
+  return {
+    keys: 0,
+    rows,
+    whyNot: allRows.flatMap(([, one], i) => {
+      if (one !== null) return [];
+      return [is('calls every missing part no value') ? 'none' : is('calls a missing part unreadable') ? 'unreadable' : why(i)];
+    }),
+    nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
+    recordMarks: drawn.map((one) => (one ? 1 : 0)),
+    lengths,
+    covered,
+    namedBeside,
+    saidNotDrawn,
+    strokes: is('does not mark a value alone between two gaps') ? strokes.filter((one) => one.length > 1) : strokes,
+    latestValue: written === undefined ? null : (value(written) ?? null),
+    latestName,
+    chartName: is('gives the chart no name') ? null : a.label ?? null,
+    nameWhy: is('drops a record without a name') ? [] : p.labels.flatMap((label, i) => {
+      const entry = p.labelAbsences?.[i];
+      const hidden = nameIsHidden(entry, fault);
+      if (!hidden && label !== null && label !== undefined) return [];
+      if (is('gives no reason for a missing name')) return ['none'];
+      return [hidden ? 'hidden' : entry?.reason === 'unknown' ? 'unknown' : 'none'];
+    }),
+    targetDrawn,
+    targetWritten,
+    targetRefused: takesTarget && !usable && !is('drops a target it cannot use without a word'),
+    restTakesNoToned: !grouped.some((i) => Boolean(p.tones?.[i])),
+    restAfterSix: !grouped.some((i) => firstSix.includes(i)),
+    restNamed: grouped.length === 0 || !is('names the rest without its number'),
+    restCounted: !grouped.some((i) => p.values[i] === null) || !is('gives the rest no partial count'),
+    text: ((expected.text as string[] | undefined) ?? []).filter((one) => one === empty),
+  };
+}
+
+function runSplit(
+  vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
+): Record<string, unknown> {
+  const step = vector.steps[0] as unknown as {
+    attributes: Record<string, string>; properties: Inputs & { partLabels: string[] };
+  };
+  const p = step.properties;
+  const form = step.attributes.form;
   const columns = form === 'columns';
   // The model's plot in CSS pixels.
   const plot = drawing.plot ?? (kind === 'a taller plot' ? 2000 : kind === 'number signs on a low plot' ? 40 : 100);
   const expected = vector.expect as Record<string, unknown>;
-  const unsplit = (form === 'line' || form === 'parts') ? !(fault === 'splits a line or parts by the part names')
-    : p.partLabels.length === 0 && !(fault === 'reads an empty list of part names as split');
-  // A chart that is not split: one value per record, and no part name anywhere.
-  if (unsplit) {
-    const rows = p.labels.map((given, i) => {
-      // A hidden name is written nowhere.
-      const label = nameIsHidden(p.labelAbsences?.[i], fault) ? null : given;
-      const value = p.values[i];
-      const said = p.absences?.[i];
-      const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
-      // A list is not a value here. What was given may be shown, never where an entry says hidden.
-      if (Array.isArray(value)) return [label, hidden && fault === 'shows what was given beside a hidden entry' ? String(value) : null];
-      // An item that says hidden hides the whole value, also one that could be read.
-      if (hidden && fault !== 'shows a number beside a hidden item') return [label, null];
-      if (Array.isArray(said) && fault === 'takes any list in absences as hidden') return [label, null];
-      // A text is no number here: the part says that it cannot read it (RV-3).
-      if (typeof value === 'string') return [label, null];
-      const own = p.texts?.[i] as unknown;
-      const read = typeof own === 'string'
-        || (own !== undefined && own !== null && fault === 'reads a list of wordings where the chart is not split');
-      return [label, read ? String(own) : value];
-    });
-    const wrote = JSON.stringify(rows);
-    // The reason of a value that is not given: a list says only hidden.
-    const why = (i: number) => {
-      const said = p.absences?.[i];
-      const items = Array.isArray(said) ? said : [said];
-      if (items.some((e) => e?.hidden === true || e?.reason === 'hidden')) return 'hidden';
-      if (typeof p.values[i] === 'string') return 'unreadable';
-      const own = Array.isArray(said) && fault !== 'takes a reason from a list on a chart that is not split' ? [] : items;
-      return own.some((e) => e?.reason === 'unknown') ? 'unknown' : 'none';
-    };
-    return {
-      keys: 0,
-      rows,
-      whyNot: rows.flatMap(([, value], i) => (value === null ? [why(i)] : [])),
-      nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
-    };
-  }
+  const is = (sample: Sample) => fault === sample;
   // A sign needs a column about this wide. The box is 300 px unless a step says otherwise.
   const widths = vector.steps.map((s) => (s as unknown as { width?: number }).width);
   const narrowAt = (width = 300) => columns && width / p.labels.length < 24;
@@ -522,7 +681,6 @@ function runDrawing(
   const signsChange = narrowAt(widths[0]) !== narrow;
   // The mark length below which its sign does not fit: a number of 14 px, or else a pattern. Narrow columns use patterns.
   const signRoom = kind === 'compact patterns' ? 0 : kind === 'number signs on a low plot' && !narrow ? 14 : 2;
-  const is = (sample: Sample) => fault === sample;
   const places = p.partLabels.map((_, part) => part);
   const asWritten = (own: string) => (/^\d+$/.test(own) ? Number(own) : own);
   let past = 0;
@@ -609,7 +767,8 @@ function runDrawing(
         || (c.value === 0 && is('draws a mark for a part of zero'))
         || (c.value === null && r.entry !== null && is('draws a mark for a missing part'))
         || (r.entry === null && is('draws a mark for a missing record'))
-        || (c.value !== null && c.value < 0 && is('draws a mark for a missing part')))
+        || (c.value !== null && c.value < 0 && is('draws a mark for a missing part'))
+        || (c.value !== null && c.value < 0 && is('draws a value below zero like one above it')))
       .filter((c) => !(is('lets a very small part vanish') && c.value !== null && c.value / longest < 0.005))
       .map((c) => c.part);
     if (is('groups the parts after the sixth')) drawn = drawn.filter((part) => part < 6);
@@ -644,7 +803,10 @@ function runDrawing(
   const lengths = records.map((r, i) => {
     if (r.total === null || blank) return 0;
     if (is('scales each record to the full length')) return 1;
-    return measured(stacks[i] / scale, (expected.lengths as number[] | undefined)?.[i]);
+    const low = is('starts the scale at the lowest value')
+      ? Math.min(...records.flatMap((one, n) => (one.total === null ? [] : [stacks[n]]))) : 0;
+    const share = scale === low ? 1 : (stacks[i] - low) / (scale - low);
+    return measured(share, (expected.lengths as number[] | undefined)?.[i]);
   });
   const partLengths = records.map((r, i) => {
     const drawn = blank ? [] : r.cells.filter((c) => c.value !== null && c.value > 0);

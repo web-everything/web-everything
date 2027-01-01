@@ -22,10 +22,28 @@ export const badgeSuite: ConformanceVectorSuite = {
       observeVia: ['text', 'tone'],
     },
     {
+      id: 'badge/tone/none-given-is-neutral', contract,
+      steps: [{ do: 'render', attributes: {}, text: 'Idle' }],
+      expect: { text: ['Idle'], tone: 'neutral', matchers: { text: 'deep-equal' } },
+      observeVia: ['text', 'tone'],
+    },
+    {
+      id: 'badge/tone/info', contract,
+      steps: [{ do: 'render', attributes: { tone: 'info' }, text: 'New' }],
+      expect: { text: ['New'], tone: 'info', matchers: { text: 'deep-equal' } },
+      observeVia: ['text', 'tone'],
+    },
+    {
+      id: 'badge/tone/warning', contract,
+      steps: [{ do: 'render', attributes: { tone: 'warning' }, text: 'Late' }],
+      expect: { text: ['Late'], tone: 'warning', matchers: { text: 'deep-equal' } },
+      observeVia: ['text', 'tone'],
+    },
+    {
       id: 'badge/icon/mark-before-the-words', contract,
       steps: [{ do: 'render', attributes: { tone: 'success', icon: '✓' }, text: 'Done' }],
-      expect: { textInOrder: ['✓', 'Done'], pieces: ['marker', 'value'], hiddenFromAt: ['marker'], matchers: { textInOrder: 'deep-equal', pieces: 'deep-equal', hiddenFromAt: 'deep-equal' } },
-      observeVia: ['textInOrder', 'pieces', 'hiddenFromAt'],
+      expect: { tone: 'success', textInOrder: ['✓', 'Done'], pieces: ['marker', 'value'], hiddenFromAt: ['marker'], matchers: { textInOrder: 'deep-equal', pieces: 'deep-equal', hiddenFromAt: 'deep-equal' } },
+      observeVia: ['tone', 'textInOrder', 'pieces', 'hiddenFromAt'],
     },
     {
       id: 'badge/icon/written-as-text', contract,
@@ -42,6 +60,12 @@ export const badgeSuite: ConformanceVectorSuite = {
     {
       id: 'badge/label/empty-draws-nothing', contract,
       steps: [{ do: 'render', attributes: { tone: 'error', icon: '!' }, text: '' }],
+      expect: { drawn: false },
+      observeVia: ['drawn'],
+    },
+    {
+      id: 'badge/label/spaces-draw-nothing', contract,
+      steps: [{ do: 'render', attributes: { tone: 'error', icon: '!' }, text: '   ' }],
       expect: { drawn: false },
       observeVia: ['drawn'],
     },

@@ -6,6 +6,14 @@ import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/card';
 const body = [{ element: 'p', text: 'Twelve jobs' }];
+/** Several children, each with an id by which a driver knows its own element again. */
+const three = [
+  { id: 'first', element: 'p', text: 'Twelve jobs' },
+  { id: 'second', element: 'p', text: 'Two late' },
+  { id: 'third', element: 'p', text: 'None failed' },
+];
+const inOrder = ['Twelve jobs', 'Two late', 'None failed'];
+const ids = ['first', 'second', 'third'];
 
 export const cardSuite: ConformanceVectorSuite = {
   standard: 'card',
@@ -26,8 +34,20 @@ export const cardSuite: ConformanceVectorSuite = {
     {
       id: 'card/heading/empty-title-gives-none', contract,
       steps: [{ do: 'render', part: 'card', attributes: { title: '' }, children: body }],
-      expect: { noHeading: true, text: ['Twelve jobs'], matchers: { text: 'deep-equal' } },
-      observeVia: ['noHeading', 'text'],
+      expect: { noHeading: true, noPieces: ['header', 'name'], text: ['Twelve jobs'], matchers: { noPieces: 'deep-equal', text: 'deep-equal' } },
+      observeVia: ['noHeading', 'noPieces', 'text'],
+    },
+    {
+      id: 'card/heading/no-title-gives-none', contract,
+      steps: [{ do: 'render', part: 'card', attributes: {}, children: body }],
+      expect: { role: 'article', noHeading: true, noPieces: ['header', 'name'], text: ['Twelve jobs'], matchers: { noPieces: 'deep-equal', text: 'deep-equal' } },
+      observeVia: ['role', 'noHeading', 'noPieces', 'text'],
+    },
+    {
+      id: 'card/body/children-in-order-and-kept', contract,
+      steps: [{ do: 'render', part: 'card', attributes: { title: 'Queue' }, children: three }],
+      expect: { textInOrder: inOrder, elementsKept: ids, matchers: { textInOrder: 'deep-equal', elementsKept: 'deep-equal' } },
+      observeVia: ['textInOrder', 'elementsKept'],
     },
     {
       id: 'card/heading/no-tooltip', contract,
@@ -52,6 +72,15 @@ export const cardSuite: ConformanceVectorSuite = {
       steps: [{ do: 'render', part: 'section-card', attributes: {}, children: body }],
       expect: { noRole: 'region', text: ['Twelve jobs'], matchers: { text: 'deep-equal' } },
       observeVia: ['noRole', 'text'],
+    },
+    {
+      id: 'card/section/named-by-another-element', contract,
+      steps: [
+        { do: 'page', id: 'heading', text: 'Ready' },
+        { do: 'render', part: 'section-card', attributes: { 'aria-labelledby': 'heading' }, children: three },
+      ],
+      expect: { role: 'region', name: 'Ready', textInOrder: inOrder, elementsKept: ids, matchers: { textInOrder: 'deep-equal', elementsKept: 'deep-equal' } },
+      observeVia: ['role', 'name', 'textInOrder', 'elementsKept'],
     },
   ],
 };

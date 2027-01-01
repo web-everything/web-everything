@@ -1,8 +1,8 @@
 # Record List, a row's note lines and action, and a tile that opens: how to grade an implementation
 
-Suite: `record-list.vectors.ts`, rules RL-5 and RL-10 to RL-17 of the Record List page, and of the Record Table page RV-16 for what
-is set on a row or tile after it is drawn and RV-18 for the page's own elements. It does not grade the other rules of the
-page. A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
+Suite: `record-list.vectors.ts`, rules RL-1, RL-3 and RL-5 to RL-17 of the Record List page, and of the Record Table page RV-16 for what
+is set on a row or tile after it is drawn and RV-18 for the page's own elements. What it does not grade of the other rules is
+in "Rules and cases". A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
 never asks for class names or a markup shape.
 
 ## Steps
@@ -31,8 +31,14 @@ never asks for class names or a markup shape.
 - `focus`: put the keyboard focus on the link of the row's title.
 - `render-list`: build one `list` with `attributes`, holding this many `records` before it is connected, and wait until it is
   drawn: `list` (`we-record-list`), `tiles` (`we-record-tiles`), `group` (`we-record-group`) or `items` (`we-record-items`).
-  A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. The language and the
-  styles are as for `render`.
+  A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. With `entries`,
+  the records are those, in that order: the attributes of each row or tile, which gets no others, or in `items` the
+  values of `items`, given as they are, also one that is no text. The language and the styles are as for `render`.
+- `render-more`: build a record list of the page's own, whose `label` is the `of` of `attributes` (`Open` where there
+  is none), holding two rows, and after it one control (`we-record-more`) with `attributes`, inside a shadow root of
+  the page's; wait until it is drawn. A driver listens on the document for events, from before the control is built.
+- `press`: press the middle of the control's button, once, and wait until what follows from it is done. A control
+  without a button is not pressed.
 - `records`: the page takes records away from the end, or adds new ones there, until the list holds this many, and waits
   until it is drawn. It calls nothing of the list. In `items` it sets `items` anew.
 - `take-out`: the page takes the element `element` out of the row again, and waits until it is drawn.
@@ -153,6 +159,23 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `emptyTimes` | how many times the text of `empty` is in sight in the list |
 | `saysNothingThere` | whether the list shows words of its own or of `empty` beside its name and its records |
 | `toldAs` | `list` or `group`: as what assistive technology gets the list or the tile set |
+| `recordsShown` | for each record that the list shows, from the top or the start of reading onwards, the words it shows as the record's name: a row's title, a tile's label, a text itself; `null` where the part's own words stand in place of a name or a text (one that is missing or cannot be read) |
+| `recordsTold` | the same names as assistive technology gets them, one for each record, in its reading order |
+| `itemNames` | for each record that assistive technology gets, the name that is given to it beside what it holds (on the web an `aria-label` or `aria-labelledby` on the list item), `null` where none is given |
+| `unreadableItems` | how many of the listed texts are said to be unreadable |
+| `wordsAfter` | whether the list of texts shows words of its own after the last listed text, or where the texts would stand when none is listed; its name does not count, and neither do the words for nothing |
+| `saidAfter` | the expected texts that those words contain |
+| `headingName` | the visible words of the group's heading, all that assistive technology gets as the heading's name; empty without a heading |
+| `headingLevel` | the level of that heading, a number; `null` without a heading |
+| `rowsToldAs` | `list` when assistive technology gets the rows of the group as the items of a list, else `null` |
+| `countShown` | the visible words that give the group's count, outside the heading; empty where there are none |
+| `buttonCount` | how many buttons of the control the keyboard stops on |
+| `nameHolds` | the expected texts that the name of that button contains; none without a button |
+| `nameLacks` | the expected texts that the name does not contain |
+| `buttonOutsideList` | whether assistive technology gets the button as no part of the list of the page's that `of` names; `null` without a button |
+| `eventDetails` | for each event of `events`, the detail that it carries, `null` where it carries none |
+| `actionNamedAsShown` | whether the name of the action's link is the action's word, a colon, a blank and then exactly the words that the row shows where its title would stand (in a row that shows nothing else than these and the action) |
+| `looksTonedUncoloured` | `looksToned` with every colour set to one text colour on one background colour |
 | `toldName` | the name it gets for it |
 | `tabStopsBefore` | `tabStops` as read before the last `set` |
 | `pressValue` | the one path followed, and nothing else, when the middle of the value's words is pressed, or of the words in its place; `null` when the press follows nothing. Addresses are compared by where they lead: the driver resolves the expected text and the address followed against the page's address (RV-6), and where the two are then the same in every part (scheme, user name, password, host, port, path, query and fragment) it returns the expected text, else the address followed |
@@ -187,7 +210,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `overTakesPress` | whether a press on each point of the page's button in what was laid over a row reaches that button, and follows no address |
 | `saysSelected` | whether assistive technology is told of a row, or of anything in one, that it is selected, checked or pressed |
 | `said` | each text written into a live region, from the start of the case, in order |
-| `events` | the name of each event that the list or anything in it sends of its own, from the start of the case, in order; what the platform sends by itself for drawing, focus and input does not count |
+| `events` | the name of each event that the list, the control for more, or anything in them sends of its own, from the start of the case, in order; what the platform sends by itself for drawing, focus and input does not count. In a case with `render-more`, only what a listener on the document hears |
 | `scrolled` | whether the place that the list stands in, or the page, is no longer at its start; the driver scrolls nothing |
 | `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows`; a link that the change itself adds or takes away does not count |
 | `textBefore` | `text` as read before the last `set`: the expected texts that the visible text of the tile contained then |
@@ -213,6 +236,9 @@ a button that leads nowhere.
 | says nothing of a list with no record | `list/a-group-emptied-later` | `emptyTimes` `saysNothingThere` |
 | says nothing of a list with no record | `list/texts-empty-from-the-start` | `emptyTimes` `saysNothingThere` |
 | says nothing of a list with no record | `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/tiles-empty-without-words` | `saysNothingThere` |
+| says nothing of a list with no record | `list/a-group-empty-without-words` | `saysNothingThere` |
+| says nothing of a list with no record | `list/texts-empty-without-words` | `saysNothingThere` |
 | says nothing once the last record goes | `list/emptied-later` | `emptyTimes` `saysNothingThere` |
 | says nothing once the last record goes | `list/emptied-twice` | `emptyTimes` `saysNothingThere` |
 | says nothing once the last record goes | `list/tiles-emptied-later` | `emptyTimes` `saysNothingThere` |
@@ -235,6 +261,7 @@ a button that leads nowhere.
 | calls a list with no record a list | `list/empty-without-words` | `toldAs` |
 | calls a list with no record a list | `list/tiles-empty-from-the-start` | `toldAs` |
 | calls a list with no record a list | `list/tiles-emptied-later` | `toldAs` |
+| calls a list with no record a list | `list/tiles-empty-without-words` | `toldAs` |
 | stays a list once the last record goes | `list/emptied-later` | `toldAs` |
 | stays a list once the last record goes | `list/emptied-twice` | `toldAs` |
 | stays a list once the last record goes | `list/tiles-emptied-later` | `toldAs` |
@@ -245,6 +272,7 @@ a button that leads nowhere.
 | leaves a list with no record without its name | `list/empty-without-words` | `toldName` |
 | leaves a list with no record without its name | `list/tiles-empty-from-the-start` | `toldName` |
 | leaves a list with no record without its name | `list/tiles-emptied-later` | `toldName` |
+| leaves a list with no record without its name | `list/tiles-empty-without-words` | `toldName` |
 | joins the note lines into one | `more-note-lines-in-order` | `lines` |
 | joins the note lines into one | `unreadable-note-line-is-said` | `lineCount` `unreadableLines` |
 | joins the note lines into one | `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
@@ -272,6 +300,7 @@ a button that leads nowhere.
 | names the action by its word alone | `a-closed-element-with-a-name-is-not-missing` | `tabStops` |
 | names the action by its word alone | `words-that-change-are-followed` | `tabStops` |
 | names the action by its word alone | `an-element-taken-out-gives-the-text-back` | `tabStops` |
+| names the action by its word alone | `a-row-without-a-title-names-its-action-by-what-it-says` | `actionNamedAsShown` |
 | shows the long name instead of the word | `action-named-after-the-record` | `actionWords` |
 | shows the long name instead of the word | `action-with-its-own-subject` | `actionWords` |
 | puts the action before the title | `action-named-after-the-record` | `textInOrder` |
@@ -321,6 +350,7 @@ a button that leads nowhere.
 | sends the action to the record | `address-set-later` | `pressAction` |
 | sends the action to the record | `action-link-wins-over-action-href` | `pressAction` |
 | sends the action to the record | `the-link-object-comes-first-beside-an-element` | `pressAction` |
+| sends the action to the record | `a-row-without-a-title-names-its-action-by-what-it-says` | `pressAction` |
 | makes a small press area | `action-named-after-the-record` | `actionBigEnough` |
 | makes a small press area | `narrow-screen-keeps-the-action` | `actionBigEnough` |
 | draws a button that leads nowhere | `no-address-no-action` | `tabStops` |
@@ -405,6 +435,7 @@ a button that leads nowhere.
 | shows the title without its link | `the-keyboard-reaches-a-field` | `tabStops` |
 | names the action after a title that is hidden | `hidden-title-set-later` | `notTold` |
 | names the action after a title that is hidden | `a-hidden-title-shows-no-element` | `notTold` |
+| names the action after a title that is hidden | `a-row-without-a-title-names-its-action-by-what-it-says` | `actionNamedAsShown` |
 | drops the action with a hidden title | `hidden-title-set-later` | `actionShown` |
 | drops the action with a hidden title | `a-hidden-title-shows-no-element` | `actionShown` |
 | takes away what is refused or hidden only with the redraw | `refusal-set-later` | `pressAction` |
@@ -1272,19 +1303,110 @@ a button that leads nowhere.
 | keeps a refused address in a tooltip | `an-address-with-a-password-alone-is-no-link` | `nowhere` |
 | keeps a refused address in a tooltip | `user-name-link-object-is-no-link` | `nowhere` |
 | keeps a refused address in a tooltip | `password-only-link-object-is-no-link` | `nowhere` |
+| sorts the records it is given | `list/every-record-in-order` | `recordsShown` `recordsTold` |
+| sorts the records it is given | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` |
+| sorts the records it is given | `list/a-group-cut-by-a-limit` | `recordsShown` |
+| sorts the records it is given | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
+| sorts the records it is given | `list/a-text-that-cannot-be-shown` | `recordsShown` |
+| sorts the records it is given | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
+| shows two records that are alike once | `list/every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
+| shows two records that are alike once | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
+| shows two records that are alike once | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
+| leaves out a record that has a tone | `list/every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
+| leaves out a record that has a tone | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
+| leaves out a record that lacks a value or a name | `list/every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
+| leaves out a record that lacks a value or a name | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
+| leaves out a record that lacks a value or a name | `list/a-text-that-cannot-be-shown` | `recordsShown` `unreadableItems` |
+| draws the records in another order than it tells them | `list/every-record-in-order` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-group-cut-by-a-limit` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-text-that-cannot-be-shown` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
+| tells the records in another order than it draws them | `list/every-record-in-order` | `recordsTold` |
+| names each item of a list | `list/every-record-in-order` | `itemNames` |
+| names each item of a list | `list/tiles-every-record-in-order` | `itemNames` |
+| leaves a list with records without its name | `list/every-record-in-order` | `toldName` |
+| leaves a list with records without its name | `list/tiles-every-record-in-order` | `toldName` |
+| calls a list or tile set with records a group | `list/filled-again` | `toldAs` |
+| calls a list or tile set with records a group | `list/every-record-in-order` | `toldAs` |
+| calls a list or tile set with records a group | `list/tiles-every-record-in-order` | `toldAs` |
+| calls a set of tiles with records a group | `list/tiles-every-record-in-order` | `toldAs` |
+| says the words for nothing beside records | `list/filled-again` | `emptyTimes` `saysNothingThere` |
+| says the words for nothing beside records | `list/texts-and-how-many-more` | `emptyTimes` |
+| has words of its own for nothing in a record list only | `list/tiles-empty-without-words` | `saysNothingThere` |
+| has words of its own for nothing in a record list only | `list/a-group-empty-without-words` | `saysNothingThere` |
+| has words of its own for nothing in a record list only | `list/texts-empty-without-words` | `saysNothingThere` |
+| does not say how many texts are not listed | `list/texts-and-how-many-more` | `saidAfter` |
+| does not say how many texts are not listed | `list/texts-with-none-listed` | `saidAfter` |
+| does not say how many texts are not listed | `list/a-number-not-listed-that-cannot-be-read` | `wordsAfter` |
+| says how many are not listed only beside a listed text | `list/texts-with-none-listed` | `saidAfter` |
+| calls a list of texts empty although some are not listed | `list/texts-with-none-listed` | `emptyTimes` |
+| says how many are not listed although all are | `list/a-text-that-cannot-be-shown` | `wordsAfter` |
+| drops a text it cannot show | `list/a-text-that-cannot-be-shown` | `recordsShown` `unreadableItems` |
+| writes a text it cannot show as it comes | `list/a-text-that-cannot-be-shown` | `recordsShown` `unreadableItems` `noText` |
+| says after the others that it cannot show a text | `list/a-text-that-cannot-be-shown` | `recordsShown` |
+| takes a number not listed that it cannot read for none | `list/a-number-not-listed-that-cannot-be-read` | `wordsAfter` |
+| writes a number not listed that it cannot read as a number | `list/a-number-not-listed-that-cannot-be-read` | `noText` |
+| writes how many are not listed as one more listed text | `list/texts-and-how-many-more` | `recordsShown` |
+| writes how many are not listed as one more listed text | `list/texts-with-none-listed` | `recordsShown` |
+| writes how many are not listed as one more listed text | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
+| writes no heading for a group with records | `list/a-group-cut-by-a-limit` | `headingName` `headingLevel` |
+| writes no heading for a group with records | `list/a-group-with-every-record` | `headingName` `headingLevel` |
+| takes the count into the heading | `list/a-group-cut-by-a-limit` | `headingName` |
+| takes the count into the heading | `list/a-group-with-every-record` | `headingName` |
+| writes every group heading at level three | `list/a-group-cut-by-a-limit` | `headingLevel` |
+| writes a heading at level two where no level is given | `list/a-group-with-every-record` | `headingLevel` |
+| holds the rows of a group in no list | `list/a-group-cut-by-a-limit` | `rowsToldAs` |
+| holds the rows of a group in no list | `list/a-group-with-every-record` | `rowsToldAs` |
+| writes the count alone when a limit cut the group | `list/a-group-cut-by-a-limit` | `countShown` |
+| writes shown of count although nothing was cut | `list/a-group-with-every-record` | `countShown` |
+| draws no button when a limit cut records | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
+| draws no button when a limit cut records | `more/named-without-a-list` | `buttonCount` `nameHolds` |
+| draws a link in place of the button | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
+| draws a link in place of the button | `more/named-without-a-list` | `buttonCount` `nameHolds` |
+| draws a link in place of the button | `more/a-count-that-cannot-be-read` | `buttonCount` `nameHolds` |
+| names the button without the number | `more/named-with-the-number-and-the-list` | `nameHolds` |
+| names the button without the number | `more/named-without-a-list` | `nameHolds` |
+| names the button without the list | `more/named-with-the-number-and-the-list` | `nameHolds` |
+| names the button without the list | `more/a-count-that-cannot-be-read` | `nameHolds` |
+| names a list that was not given | `more/named-without-a-list` | `nameLacks` |
+| offers the button when nothing was cut | `more/nothing-cut` | `buttonCount` |
+| drops the button when the count cannot be read | `more/a-count-that-cannot-be-read` | `buttonCount` `nameHolds` |
+| takes a count it cannot read for none | `more/a-count-that-cannot-be-read` | `nameLacks` |
+| writes a count it cannot read as a number | `more/a-count-that-cannot-be-read` | `nameLacks` |
+| puts the button into the list it belongs to | `more/named-with-the-number-and-the-list` | `buttonOutsideList` |
+| sends an event that stays inside its shadow root | `more/named-with-the-number-and-the-list` | `events` `eventDetails` |
+| sends a detail with the event | `more/named-with-the-number-and-the-list` | `eventDetails` |
+| sends the event twice for one press | `more/named-with-the-number-and-the-list` | `events` `eventDetails` |
+| sends an event of another name | `more/named-with-the-number-and-the-list` | `events` |
+| marks the tone beside a state element by colour alone | `a-tone-beside-a-state-element-is-seen-without-colour` | `looksTonedUncoloured` |
+| draws no tone beside a state element | `a-tone-of-state-words-stays-beside-a-hidden-title` | `looksToned` |
+| draws no tone beside a state element | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
+| draws no tone beside a state element | `a-tone-beside-a-state-element-is-seen-without-colour` | `looksToned` `looksTonedUncoloured` |
+| names the action of a row without a title after nothing | `a-row-without-a-title-names-its-action-by-what-it-says` | `actionNamedAsShown` |
 
-The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
-`record-list/current/<name>`.
+The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, `more/<name>` for
+`record-list/more/<name>`, and `current/<name>` for `record-list/current/<name>`.
 
 ## Not graded
 
-Whether the words for an unreadable line and a refused action mean the right thing: a person reads them. Also not
+Whether the words for an unreadable line or text, a refused action, a missing title, a number that is not listed or a
+count that cannot be read mean the right thing: a person reads them. Also not
 graded: the size of the title's link (RL-13), as what a group and a list of texts with no record is told (RL-5 names the list and
-the tile set), the name of the action on a row without a title, a link flagged
-`text-names-another-address`, the words for a link object whose address may not be linked, what the
-followed page is told about this one, and that a search leaves the action out.
+the tile set), the words for a link object whose address may not be linked, and what the
+followed page is told about this one.
 
 No case yet: a group on which something is set later, and where the focus goes then (RV-16).
+
+Of RL-11, no case asks what a search does with the action: the rule says that a search beside the list leaves it out,
+the search is a part of its own that a case would have to build, and neither rule says whether "leaves out" is about
+the words that are searched or about what is hidden. A link object with the flag `text-names-another-address` on the
+action has no case yet.
+
+Of a list of texts (RL-7), no case asks its name under `label` or what it is told as, nor the words in which the number
+not listed is said, beyond that the number is in them.
+
+Of the control for more (RL-8), no case builds one without `count`: the rule does not say whether that is nothing cut
+or a count that cannot be read. Nor does a case ask what stands on it after a press, or whether it can be pressed again.
 
 Of a tile (RL-15), whether the words for a warning, a refusal or a missing label mean the right thing is for a person
 to read, and what the list behind a link holds is for the page to answer.
@@ -1300,14 +1422,39 @@ it sets the list anew is the page's own work, and whether a sign or a thick edge
 No case either: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
 so a driver that replaced a row here would be grading its own code.
 
-Of the page's own elements in a row, no case yet: an element given again or moved in a redraw, what was typed in a field, one element
-given for two places of a row, and an element of a tag that is not defined yet. That the page answers for its own
-addresses, names, sizes and colours is asked of the page.
-
 ## Rules and cases
 
 | Rule | What it asks | Cases, or why it is not graded |
 |---|---|---|
+| RL-1 | a record list with a record is a list to assistive technology | `list/filled-again` |
+| RL-1 | its name is `label`; a set of tiles with records is a list; each item is read from its own text and given no other name | `list/every-record-in-order` `list/tiles-every-record-in-order` |
+| RL-3 | a group is named by a visible heading of the level given, holds its rows as a list, and writes its count beside the heading, as shown of count when cut | `list/a-group-cut-by-a-limit` `list/a-group-with-every-record` |
+| RL-5 | a list, tile set, group or list of texts with no record says so, also when it empties later | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` |
+| RL-5 | without `empty` a list says words of its own | `list/empty-without-words` |
+| RL-5 | an empty list or tile set is a group named by `label` | `list/empty-from-the-start` `list/emptied-later` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` |
+| RL-5 | without `empty`, a tile set, group or list of texts says words of its own | `list/tiles-empty-without-words` `list/a-group-empty-without-words` `list/texts-empty-without-words` |
+| RL-6 | every record given, in that order, nothing sorted, filtered or merged | `list/every-record-in-order` `list/tiles-every-record-in-order` |
+| RL-7 | the texts are listed; the number not listed is said; an unreadable item or `more` is said | `list/texts-and-how-many-more` `list/texts-with-none-listed` `list/a-text-that-cannot-be-shown` `list/a-number-not-listed-that-cannot-be-read` |
+| RL-8 | one button, named with the numbers, only when something was cut, outside the list | `more/named-with-the-number-and-the-list` `more/named-without-a-list` `more/nothing-cut` |
+| RL-8 | a count that cannot be read is said as unknown, and the button stays | `more/a-count-that-cannot-be-read` |
+| RL-9 | a press sends `record-more` | `more/named-with-the-number-and-the-list` |
+| RL-9 | the host shows the cut records and moves the focus; the opened state is not saved | Not graded: the page’s duty |
+| RL-10 | the lines of `notes`, each its own, after `note` and before the state word, in order, as text | `more-note-lines-in-order` `yes-no-and-zero-note-lines` `note-line-written-as-text` |
+| RL-10 | null and empty draw nothing; what is no text, finite number or boolean is said to be unreadable | `empty-note-lines-draw-nothing` `unreadable-note-line-is-said` `a-number-that-is-not-finite-is-said` |
+| RL-11 | the word, a link named by the word and what it acts on, marked as the action only | `action-named-after-the-record` `action-with-its-own-subject` `the-action-takes-the-elements-words-once` `address-set-later` |
+| RL-11 | `actionLink` comes before `action-refused` before `action-href`; a refused address keeps the word and says so | `action-link-wins-over-action-href` `the-link-object-comes-first-beside-an-element` `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refused-by-attribute-with-no-address` `refusal-set-later` |
+| RL-11 | addresses that may not be linked, and the origin of another one (RV-6 to RV-8) | `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` `a-script-address-keeps-the-word-and-says-so` `an-address-with-a-user-name-is-no-link` `an-address-with-a-password-alone-is-no-link` `user-name-link-object-is-no-link` `password-only-link-object-is-no-link` `an-address-object-shows-its-origin-on-the-same-site` `another-site-shows-its-origin` |
+| RL-11 | no address or no word, no action | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` `no-word-no-action` |
+| RL-11 | on a row without a title, the action is named by what the row says in its place | `a-row-without-a-title-names-its-action-by-what-it-says` |
+| RL-11 | a search leaves the action out; a flag `text-names-another-address` on the action | Not graded: no case yet |
+| RL-11 | two rows of one title give `action-of` | Not graded: the page’s duty |
+| RL-12 | two links, neither inside the other; title, elements and action are reached in reading order and nothing else | `title-link-and-action` `the-keyboard-reaches-the-pages-controls` `the-keyboard-reaches-a-field` |
+| RL-12 | a press on the rest of the row follows the title’s link or nothing, is that link, and covers no action and no element | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` |
+| RL-14 | the page’s element stands in place of the text of that name, stays the row’s child, several in their order | `elements-in-the-four-places` `two-elements-for-one-place` `the-pages-end-stays-on-the-title-line` |
+| RL-14 | a hidden title shows no element; the element’s words name the action; a tone is still said beside a state element that says nothing | `a-hidden-title-shows-no-element` `the-action-takes-the-elements-words-once` `words-that-change-are-followed` `only-words-of-a-state-element-keep-the-tone` |
+| RL-14 | a tone beside a state element has its shape or word | `a-tone-beside-a-state-element-is-seen-without-colour` |
+| RL-14 | an element given again or moved in a redraw, what was typed in a field, one element for two places, a tag not defined yet | Not graded: no case yet |
+| RL-14 | the addresses, names, sizes and colours of the page’s elements | Not graded: the page’s duty |
 | RL-13 | `end` on the title's line as long as all that stands on that line fits there whole, at every width, when the note wraps and from right to left; below when it doesn't, whole and without sideways scrolling; read and told as RL-2 says | `end-stays-on-the-title-line-when-the-note-wraps` `the-pages-end-stays-on-the-title-line` `an-end-too-long-goes-below-whole` `end-beside-the-title-in-a-wide-row` `end-on-the-title-line-from-right-to-left` |
 | RL-13 | the state word, or the page's element in its place, stands on the title's line between the title and `end`, and counts for what fits there | `state-and-end-stay-on-the-title-line` `an-end-that-does-not-fit-beside-the-state-goes-below` `an-end-that-does-not-fit-beside-the-pages-state-goes-below` |
 | RL-2 | a tile reads label, value, partial count, then note, and `link` comes before `link-refused` before `href` | `tile/partial-count-and-note-stand-outside-the-link` `tile/link-comes-before-link-refused-and-href` `tile/link-refused-comes-before-href` |
