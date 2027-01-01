@@ -674,8 +674,10 @@ const RIGHTS_HELP = 'If this is meant, change the file\'s entry in RIGHTS in scr
   + 'an event this test does not know. Add an unknown filter, right or event to FILTERS, RIGHT_NAMES or EVENT_NAMES first, '
   + 'then write its name in RIGHTS. `job 2` is the second job of the file: '
   + 'RIGHTS does not name it yet. Write its id there, in lower case, not its number. '
-  + '`step 3` is the third step of its job: write its `name` there or, where it has none, its action without `@` and what follows, or the '
-  + 'first line of its script.';
+  + '`step 3` is the third step of its job, where the steps under `parallel` are counted too: write its `name` there or, '
+  + 'where it has none, its action without `@` and what follows, or the first line of its script. A second step of the '
+  + 'same description gets ` (2)` behind it, and so on: write that too. A step whose own description reads like `step 3` '
+  + 'is taken for a copied number: give it another `name`.';
 
 /**
  * Where an entry of `RIGHTS` holds a `job 2`, `step 3` or `?` copied from a message. It would take any job, step, right,
@@ -1163,6 +1165,22 @@ describe('workflows and local actions: outside actions are pinned', () => {
     change(entry);
     return placeholdersIn(entry);
   };
+
+  it.each([
+    ['the number behind a repeated description', '` (2)`'],
+    ['that steps under `parallel` are counted', 'steps under `parallel` are counted too'],
+    ['what to do with a step that reads like a number', 'give it another `name`'],
+  ])('tells, in its help, %s', (_label, words) => {
+    expect(RIGHTS_HELP).toContain(words);
+  });
+
+  it('says in the release workflow that the older tag is not used', () => {
+    expect(read(`${W}release-please.yml`)).toContain('The tag contracts-v0.1.0 is older than this way of publishing');
+  });
+
+  it('cites, for the baseline pull request, no note that the release workflow no longer has', () => {
+    expect(read(`${W}update-visual-baselines.yml`)).not.toContain('release-please.yml');
+  });
 
   it('finds no placeholder in an entry that names everything', () => {
     expect(madeUp()).toEqual([]);
@@ -2484,7 +2502,7 @@ describe('publishing: only a release, and one way at a time', () => {
   const DRAFT_ASKED = ['api', `repos/${REPO}/releases/tags/contracts-v1.2.3`, '--jq', '.draft'];
   const COMMIT_ASKED = ['api', `repos/${REPO}/commits/tags/contracts-v1.2.3`, '--jq', '.sha'];
   // The questions about the rule for release tags. The numbers of the rule sets are made up.
-  const RULES_ASKED = ['api', `repos/${REPO}/rulesets?targets=tag&per_page=100`];
+  const RULES_ASKED = ['api', '--paginate', `repos/${REPO}/rulesets?targets=tag&per_page=100`];
   const ruleAsked = id => ['api', `repos/${REPO}/rulesets/${id}`];
   const PLACE_ASKED = ['api', `repos/${REPO}/environments/npm-publish`];
   const place = (reviewers, ...more) => JSON.stringify(
@@ -2503,6 +2521,7 @@ answer() {
     404) echo '{"message":"Not Found"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
     422) echo '{"message":"No commit found for SHA"}'; echo 'gh: No commit found for SHA (HTTP 422)' >&2; exit 1 ;;
     500) echo 'gh: made up (HTTP 500)' >&2; exit 1 ;;
+    'then 500 '*) printf '%s\\n' "${'$'}{1#then 500 }"; echo 'gh: made up (HTTP 500)' >&2; exit 1 ;;
   esac
   if [ -n "$1" ]; then printf '%s\\n' "$1"; fi
   exit 0
@@ -2712,6 +2731,7 @@ exit 64
       ['another role is excepted', { sets: [ruleSet({ bypass_actors: [{ ...ADMIN, actor_id: 4 }] })] }],
       ['the list of exceptions is no list', { sets: [ruleSet({ bypass_actors: null })] }],
       ['GitHub fails at the list', { list: '500' }],
+      ['GitHub fails at the second page of the list', { list: 'then 500 [{"id":11}]' }],
       ['the list is not found', { list: '404' }],
       ['the list is no list', { list: '{"id":11}' }],
       ['the list is cut short', { list: '[{"id":"made-up-value-cut-sho' }],
@@ -2724,6 +2744,14 @@ exit 64
       expect(run).toMatchObject({ exit: 1, left: 'empty' });
       expect(saidAs(run.printed(), NOT_IN_FORCE)).toBe('that line only');
     });
+  });
+
+  it('asks for every page of the rule sets, and reads them all', () => {
+    const sets = [ruleSet({ enforcement: 'disabled' }), ruleSet()];
+    const run = which({ list: '[{"id":11}]\n[{"id":22}]', sets });
+    expect(run).toMatchObject({ exit: 0, left: 'version=1.2.3' });
+    expect(run.calls().slice(0, 3)).toEqual(ruleCalls(11, 22));
+    expect(which({ list: '[{"id":11}]\n{"message":"made up"}' })).toMatchObject({ exit: 1, left: 'empty' });
   });
 
   describe('the environment of the publishing job', () => {
@@ -2953,7 +2981,7 @@ exit 64
     'https://registry.npmjs.org/@webeverything%2Fcontracts',
   ];
   const FILE_URL = 'https://registry.npmjs.org/@webeverything/contracts/-/contracts-1.2.3.tgz';
-  const FILE_ASKED = ['-sS', '--retry', '3', '-o', '$RUNNER_TEMP/published.tgz', '-w', '%{http_code}', FILE_URL];
+  const FILE_ASKED = ['-sS', '--retry', '3', '--max-filesize', '5000000', '-o', '$RUNNER_TEMP/published.tgz', '-w', '%{http_code}', FILE_URL];
   /** A registry that answers these calls and no other: it writes the answer into the file and prints the status. */
   const REGISTRY = `#!/bin/sh
 ${noted('curl')}
@@ -2990,7 +3018,7 @@ exit 64
           STUB_CURL_EXIT: String(curlExit), STUB_FILE: join(temp, 'there.tgz'), STUB_FILE_CODE: fileCode,
           STUB_FILE_EXIT: String(fileExit),
         },
-        stubs: { curl: REGISTRY }, tools: ['jq', 'cp', 'tar', 'gzip', 'grep', 'mkdir', 'diff'], file,
+        stubs: { curl: REGISTRY }, tools: ['jq', 'cp', 'tar', 'gzip', 'grep', 'mkdir', 'diff', 'head', 'wc'], file,
       });
       const filled = list => ['curl', ...list.map(arg => arg.replace('$RUNNER_TEMP', () => temp))];
       const wrong = (...lists) => callsDiff(run.calls(), lists.map(filled));
@@ -3095,6 +3123,15 @@ exit 64
       ['it holds a path with `..`', { published: [...CHECKED, ['package/../made-up.ts']] }],
     ])('is red, and uploads nothing, when %s', (_label, answers) => {
       const run = newest(file, { answer: HELD, ...answers });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', wrongWithFile: [] });
+      expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
+    });
+
+    it.each([
+      ['it unpacks to more than the limit', () => [...CHECKED, ['package/big.ts', 'a'.repeat(20_000_000)]]],
+      ['it holds more entries than the limit', () => [...CHECKED, ...Array.from({ length: 2000 }, (_, n) => [`package/${n}.ts`])]],
+    ])('is red before it is unpacked, and uploads nothing, when %s', (_label, published) => {
+      const run = newest(file, { answer: HELD, published: published() });
       expect(run).toMatchObject({ exit: 1, left: 'empty', wrongWithFile: [] });
       expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
     });
@@ -3615,6 +3652,106 @@ exit 64
     ['no package.json', { 'a.ts': '' }],
   ])('refuses %s', (_label, files) => {
     expect(checkPacked(files).exit).toBe(1);
+  });
+
+  it('refuses an import that runs of its own name where `exports` names a declaration', () => {
+    const manifest = { name: 'made-up', exports: { '.': './x.js', './t': './x.d.ts' } };
+    expect(checkPacked(manifested(manifest, { ...A, 'b.js': "import 'made-up/t';" })).exit).toBe(1);
+    expect(checkPacked(manifested(manifest, { ...A, 'b.ts': "import type { T } from 'made-up/t';" }))).toMatchObject({ exit: 0 });
+  });
+
+  it.each([
+    ['an array', ['./x.d.ts', './x.js'], "import 'made-up/t';"],
+    ['a default before node', { default: './x.d.ts', node: './x.js' }, "import 'made-up/t';"],
+    ['node before a default', { node: './x.d.ts', default: './x.js' }, "require('made-up/t');"],
+    ['an import condition', { import: './x.d.ts', default: './x.js' }, "import('made-up/t');"],
+    ['a require condition', { require: './x.d.ts', default: './x.js' }, "require('made-up/t');"],
+    ['nested arrays and conditions', [{ node: [null, './x.d.ts'] }, './x.js'], "export * from 'made-up/t';"],
+    ['a conditional array fallback', [{ browser: './x.js' }, './x.d.ts', './x.js'], "import 'made-up/t';"],
+  ])('refuses a declaration selected before later JavaScript in %s', (_label, target, source) => {
+    const run = checkPacked(manifested({ name: 'made-up', exports: { './t': target } }, { ...A, 'b.js': source }));
+    expect(run.exit, run.printed()).toBe(1);
+  });
+
+  it.each([
+    ['the root', ['./x.d.ts', './x.js'], 'made-up'],
+    ['a pattern', { './*': ['./x.d.ts', './x.js'] }, 'made-up/t'],
+  ])('refuses a declaration before JavaScript through %s', (_label, exports, name) => {
+    const run = checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': `import '${name}';` }));
+    expect(run.exit, run.printed()).toBe(1);
+  });
+
+  it.each([
+    ['JavaScript first in an array', ['./x.js', './x.d.ts']],
+    ['a default before a declaration condition', { default: './x.js', node: './x.d.ts' }],
+    ['null and unmatched types in an array', [null, { types: './x.d.ts' }, './x.js', './x.d.ts']],
+    ['a blocked condition skipped by an array', [{ default: null, node: './x.d.ts' }, './x.js']],
+    ['a nested default without a runtime match', { default: { types: './x.d.ts' }, node: './x.js' }],
+    ['a types condition before JavaScript', { types: './x.d.ts', 'types@>=5': './x.d.ts', default: './x.js' }],
+  ])('allows %s in a runtime self-import', (_label, target) => {
+    const run = checkPacked(manifested({ name: 'made-up', exports: { './t': target } }, { ...A, 'b.js': "import 'made-up/t';" }));
+    expect(run.exit, run.printed()).toBe(0);
+  });
+
+  it.each(["import 'made-up/t';", "require.resolve('made-up/t');", "import.meta.resolve('made-up/t');"])(
+    'refuses a default that blocks later conditions: %s', source => {
+      const exports = { './t': { default: null, node: './x.js' } };
+      expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': source })).exit).toBe(1);
+    });
+
+  describe.each(['require.resolve', 'import.meta.resolve'])('%s, which only gives an address', call => {
+    const passes = (exports, name, more = '') => checkPacked(
+      manifested({ name: 'made-up', exports }, { ...A, 'b.js': `const a = ${call}('${name}');${more}` })).exit === 0;
+    const NAMED = { '.': './x.js', './t': './x.d.ts', './u': { default: './x.d.ts' }, './v': { types: './x.d.ts' }, './w': null };
+
+    it.each(['made-up/t', 'made-up/u', './x.d.ts'])('may name a declaration: %s', name => {
+      expect(passes(NAMED, name)).toBe(true);
+    });
+
+    it.each([
+      ['a module source', 'b.mjs', './x.d.ts', 'made-up/t', { './t': './x.d.ts' }],
+      ['a CommonJS source', 'b.cjs', './x.d.cts', 'made-up/t', { './t': './x.d.cts' }],
+      ['an ES module declaration', 'b.mjs', './x.d.mts', 'made-up/t', { './t': './x.d.mts' }],
+      ['the root export', 'b.js', './x.d.ts', 'made-up', './x.d.ts'],
+      ['an export pattern', 'b.js', './x.d.ts', 'made-up/x', { './*': './x.d.ts' }],
+      ['an export array under a condition', 'b.js', './x.d.ts', 'made-up/t', { './t': { default: [null, './x.d.ts'] } }],
+      ['a declaration before JavaScript in an array', 'b.js', './x.d.ts', 'made-up/t', { './t': ['./x.d.ts', './x.js'] }],
+      ['a declaration before JavaScript in conditions', 'b.js', './x.d.ts', 'made-up/t', { './t': { default: './x.d.ts', node: './x.js' } }],
+    ])('may find a declaration through %s', (_label, source, target, name, exports) => {
+      const run = checkPacked(manifested({ name: 'made-up', exports }, {
+        ...A, [target.slice(2)]: '', [source]: `const declarationPath = ${call}('${name}');`,
+      }));
+      expect(run.exit, run.printed()).toBe(0);
+    });
+
+    it.each(['made-up/v', 'made-up/w', 'made-up/gone', './gone.d.ts'])('is refused where there is nothing to find: %s', name => {
+      expect(passes(NAMED, name)).toBe(false);
+    });
+
+    it.each(["import 'made-up/t';", "require('made-up/t');", "import('made-up/t');", "import './x.d.ts';"])('leaves refused what runs beside it: %s', text => {
+      expect(passes(NAMED, 'made-up/t', ` ${text}`)).toBe(false);
+    });
+  });
+
+  // Made-up values as keys and targets.
+  it.each([
+    ['quoted text with blanks', "made_up_name='made up secret with blanks'"],
+    ['a lower-case name', 'made_up_token_name=made-up-value'],
+    ['more than one line', 'made_up_name=made-up-first-line\nmade-up-second-line'],
+    ['a value cut short', 'made-up-value-cut-sho'],
+  ])('says which entry is not in a form Node takes, and none of its text: %s', (_label, value) => {
+    for (const [change, place] of [
+      [{ exports: { './a': './x.js', [value]: './x.js' } }, '`exports`, entry 2'],
+      [{ exports: { './a': './x.js', './b': value } }, '`exports`, entry 2'],
+      [{ exports: { './a': './*.js', './b': value } }, '`exports`, entry 1'],
+      [{ exports: './x.js', imports: { '#a': './x.js', [value]: './x.js' } }, '`imports`, entry 2'],
+      [{ exports: value }, '(`exports`)'],
+    ]) {
+      const run = checkPacked(manifested(change, A));
+      expect(run.exit).toBe(1);
+      expect(run.printed().includes(place), place).toBe(true);
+      expect(/made[ _-]up/.test(run.printed()), 'text from inside a file is printed').toBe(false);
+    }
   });
 
   // Made-up values. What is printed names files and counts, never text from inside a file.

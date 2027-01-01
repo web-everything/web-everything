@@ -14,6 +14,7 @@ name: release-please
 #   4. A person starts we:.github/workflows/publish-contracts.yml on the tag `contracts-v<version>`, with dry-run off.
 #      That workflow alone packs and publishes. Whoever approves the run looks first that the repository's rule for
 #      release tags excepts admins only: GitHub does not show the run that list.
+# The tag contracts-v0.1.0 is older than this way of publishing and isn't used; the first version published is a newer one.
 #
 # 0.x lock (per owner, 2026-07-02): bump-minor-pre-major + bump-patch-for-minor-pre-major (in
 # release-please-config.json) keep the package below 1.0.0 — a breaking change bumps the MINOR (0.x -> 0.(x+1))

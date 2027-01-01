@@ -103,7 +103,7 @@ jobs:
       # working tree (no baseline change) is a no-op: no branch, no PR.
       #
       # KNOWN GAP: this step authors the branch push + PR with the default `secrets.GITHUB_TOKEN`. Per
-      # GitHub's own recursion guard (same behavior release-please.yml documents for its Release PR), a
+      # GitHub's own recursion guard, a
       # push/PR made with the default GITHUB_TOKEN does NOT trigger `pull_request`-triggered workflows —
       # so ci.yml's `test` job (main's sole required status check, branch-protection `strict` mode) will
       # never report on this PR, and it can sit permanently unmergeable through the normal route. Until a

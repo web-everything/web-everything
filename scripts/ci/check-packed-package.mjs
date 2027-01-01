@@ -14,8 +14,11 @@
 // Imports checked, read with TypeScript's parser from every .js .jsx .ts .tsx file and their m and c forms: import,
 // export from, import(), require(), require.resolve(), import.meta.resolve(), new URL(…, import.meta.url),
 // `declare module` of a path, and `/// <reference>` of a path; by a path or by the package's own name. An import that
-// runs needs a file that can run; one for types only needs source or a declaration. A computed name, a file the parser
+// runs needs a file that can run; one for types only needs source or a declaration. `require.resolve()` and
+// `import.meta.resolve()` run nothing, so they may also name a declaration. A computed name, a file the parser
 // cannot read, and a source ending written in capitals are refused.
+// Runtime self-imports check every reachable non-`types` target, respecting array order and `default` cutoffs.
+// Conditions are considered possible independently; this does not choose a caller's active condition set.
 //
 // What is promised: in a package that passes, each path the check looks up is there, by the rules above and below. What
 // is not: the check is no copy of Node's resolver, and that Node really loads an entry is shown only by loading it. The
@@ -27,7 +30,7 @@
 // `createRequire`), `Worker`, `fetch` and files read by a built path; `@import` in a style sheet; that a .json file
 // is JSON; types written in a script; a script that imports a .ts file (Node does not load that from an installed
 // package) or a style sheet (bundlers take it, Node does not); a declaration as the file to run in `exports` or
-// `imports` (right for a package of types only); any other file Node does not run, as `.css`, or `.ts` in an installed
+// `imports`, unless source runs an import of it by the package's own name (right for a package of types only); any other file Node does not run, as `.css`, or `.ts` in an installed
 // package, which the contracts package is made of, so it is never refused; an `.mjs` file behind `require`, which Node
 // 22.1 does not load; conditions that shut each other out, as `{"import": {"require": …}}`, which nobody loads; which
 // names a `*` of `imports` is asked with (one packed file has to fit); which condition of `exports` or `imports` a caller
@@ -133,17 +136,23 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const keys = isObject(manifest.exports) ? Object.keys(manifest.exports) : [];
 const bySubpath = keys.some(key => key.startsWith('.'));
 /** The entries of `exports` by subpath, or of `imports`. Node finds no usual name by a key ending `/` or with two `*`. */
-const goodMap = (map, named, other) => Object.entries(map).every(([key, value]) => named(key)
-  && !key.endsWith('/') && key.split('*').length <= 2 && goodValue(value, other) && knownAt(value));
+const goodEntry = ([key, value], named, other) => named(key)
+  && !key.endsWith('/') && key.split('*').length <= 2 && goodValue(value, other) && knownAt(value);
+/** The place of the first entry that is not good, counted from 1; 0 when all are. A place holds no text of the file. */
+const badAt = (map, named, other) => Object.entries(map).findIndex(entry => !goodEntry(entry, named, other)) + 1;
 const starred = value => (typeof value === 'string' ? value.includes('*') : Object.values(value ?? {}).some(starred));
+const badExport = bySubpath
+  ? badAt(manifest.exports, key => key === '.' || key.startsWith('./'), none)
+  : 0;
+const starredAt = bySubpath ? Object.values(manifest.exports).findIndex(starred) + 1 : 0;
 const goodExports = !starred(manifest.exports) && (bySubpath
-  ? goodMap(manifest.exports, key => key === '.' || key.startsWith('./'), none)
+  ? badExport === 0
   : goodValue(manifest.exports, none) && knownAt(manifest.exports));
 // A target of `imports` may also be another package: not a URL, a built-in module, nothing or a scope alone, and, like
 // a path, without a part that steps away or a character of an address.
 const packageName = target => target !== '' && !/^[./]|^@[^/]*$/.test(target) && !odd.test(target) && !steps(target)
   && !URL.canParse(target) && !isBuiltin(target);
-const goodImports = goodMap(manifest.imports ?? {}, key => key.startsWith('#') && key !== '#' && !key.startsWith('#/'), packageName);
+const badImport = badAt(manifest.imports ?? {}, key => key.startsWith('#') && key !== '#' && !key.startsWith('#/'), packageName);
 
 // Each entry is one target, how it must be there and, from `imports`, its key. `types` is a condition in `exports` and `imports` only.
 const named = [];
@@ -157,7 +166,13 @@ const add = (value, kind, conditions = false, key = undefined) => {
 };
 add(manifest.exports, 'file', true);
 if (!named.length) stop('it names no `exports`.');
-if (!goodExports || !goodImports) stop('its `exports` or `imports` is not in a form Node takes.');
+if (!goodExports || badImport) {
+  const field = goodExports ? 'imports' : 'exports';
+  // Of two faults in one map, the earlier entry is told.
+  const place = goodExports ? badImport : Math.min(...[badExport, starredAt].filter(Boolean));
+  const told = Number.isFinite(place) ? `\`${field}\`, entry ${place}` : `\`${field}\``;
+  stop(`its \`exports\` or \`imports\` is not in a form Node takes (${told}).`);
+}
 const own = named.length;
 for (const [key, value] of Object.entries(manifest.imports ?? {})) add(value, 'file', true, key);
 // A target of `imports` that does not start with a dot is another package.
@@ -194,10 +209,32 @@ const gone = named.filter(entry => !there(entry)).length;
 
 const selfName = typeof manifest.name === 'string' ? manifest.name : undefined;
 const isSelf = to => selfName !== undefined && (to === selfName || to.startsWith(`${selfName}/`));
-const runs = value => {
-  if (typeof value === 'string') return true;
-  if (!value || typeof value !== 'object') return false;
-  return Object.entries(value).some(([key, entry]) => !/^types(@|$)/.test(key) && runs(entry));
+/** Possible selections outside `types`: strings, null (blocked), or undefined (no matching condition). */
+const runtimeTargets = value => {
+  if (value === null || typeof value !== 'object') return new Set([value]);
+  const targets = new Set();
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const choices = runtimeTargets(entry);
+      for (const target of choices) if (typeof target === 'string') targets.add(target);
+      // Node tries the next array entry only when this one has no target, not when its file cannot run.
+      if (!choices.has(null) && !choices.has(undefined)) return targets;
+    }
+    return targets.add(null);
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    if (/^types(@|$)/.test(key)) continue;
+    const choices = runtimeTargets(entry);
+    for (const target of choices) if (target !== undefined) targets.add(target);
+    // A matching default stops at null too; an unmatched nested condition still allows the next key.
+    if (key === 'default' && !choices.has(undefined)) return targets;
+  }
+  return targets.add(undefined);
+};
+/** A later runnable target cannot rescue a declaration that a runtime self-import may select. */
+const runs = (value, lookedUp) => {
+  const targets = [...runtimeTargets(value)].filter(target => typeof target === 'string');
+  return targets.length > 0 && (lookedUp || targets.every(target => !DECLARATION.test(target)));
 };
 /** Does a target of this `exports` entry have types, looked for as for a path: the file or what stands beside it? */
 const typedAt = value => {
@@ -217,7 +254,7 @@ function exportsHold(to, kind) {
   }).sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length);
   const entry = Object.hasOwn(map, subpath) ? map[subpath] : map[pattern];
   if (kind === 'effect') return entry !== null && entry !== undefined;
-  return kind === 'types' ? typedAt(entry) : runs(entry);
+  return kind === 'types' ? typedAt(entry) : runs(entry, kind === 'lookup');
 }
 
 const KINDS = { '.tsx': ts.ScriptKind.TSX, '.jsx': ts.ScriptKind.JSX };
@@ -225,7 +262,7 @@ const literal = node => (node && ts.isStringLiteralLike(node) ? node.text : unde
 const isMeta = node => node && ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword;
 const isMetaUrl = node => node && ts.isPropertyAccessExpression(node) && node.name.text === 'url' && isMeta(node.expression);
 
-/** How a call takes a module name: `strict` calls must name it as written text. */
+/** How a call takes a module name: `strict` calls must name it as written text, a `lookup` only gives its address. */
 function loads(call) {
   const callee = call.expression;
   if (callee.kind === ts.SyntaxKind.ImportKeyword) return { strict: true };
@@ -233,7 +270,7 @@ function loads(call) {
   if (!ts.isPropertyAccessExpression(callee)) return undefined;
   const of = callee.expression;
   const name = callee.name.text;
-  if (name === 'resolve' && (isMeta(of) || (ts.isIdentifier(of) && of.text === 'require'))) return { strict: true };
+  if (name === 'resolve' && (isMeta(of) || (ts.isIdentifier(of) && of.text === 'require'))) return { strict: true, lookup: true };
   if (name !== 'require') return undefined;
   return { strict: ts.isIdentifier(of) && of.text === 'module' };
 }
@@ -242,10 +279,10 @@ function loads(call) {
 function references(source, declaration) {
   const found = [];
   const typed = !JS_ENDING.test(source.fileName);
-  const module = (node, typesOnly, effect = false) => {
+  const module = (node, typesOnly, effect = false, lookup = false) => {
     const text = literal(node);
     // In a declaration, an import for its effect alone takes any file that is there.
-    const kind = declaration && effect ? 'effect' : declaration || typesOnly ? 'types' : 'run';
+    const kind = declaration && effect ? 'effect' : declaration || typesOnly ? 'types' : lookup ? 'lookup' : 'run';
     if (text === undefined || /^(\.\.?(\/|$)|\/)/.test(text) || isSelf(text)) found.push([text, kind]);
   };
   const look = node => {
@@ -257,7 +294,7 @@ function references(source, declaration) {
     else if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name)) module(node.name, true);
     else if (ts.isCallExpression(node)) {
       const how = loads(node);
-      if (how && (how.strict || literal(node.arguments[0]) !== undefined)) module(node.arguments[0], false);
+      if (how && (how.strict || literal(node.arguments[0]) !== undefined)) module(node.arguments[0], false, false, how.lookup);
     } else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL'
       && isMetaUrl(node.arguments?.[1])) {
       const text = literal(node.arguments[0]);
@@ -300,6 +337,7 @@ for (const name of files) {
       if (to.endsWith('/') && !isFolder(from)) return true;
       if (kind === 'url') return !isFile(from) && !isFolder(from);
       if (kind === 'effect') return !isFile(from) && !forTypes(from);
+      if (kind === 'lookup' && isFile(from)) return false;
       return !(kind === 'types' ? forTypes(from) : toRun(from, typed));
     });
     if (lacks) broken.push(shown);

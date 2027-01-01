@@ -65,8 +65,8 @@ jobs:
           # is in the answer, it may hold the repository role admin only.
           tag_rule() {
             local ids id one verdict stands=false
-            ids="$(gh api "repos/$repo/rulesets?targets=tag&per_page=100" 2>/dev/null \
-              | jq -r 'if type == "array" then .[] | .id | if type == "number" then . else error("unread") end else error("unread") end' 2>/dev/null)" || return 1
+            ids="$(gh api --paginate "repos/$repo/rulesets?targets=tag&per_page=100" 2>/dev/null \
+              | jq -r -s '.[] | if type == "array" then .[] | .id | if type == "number" then . else error("unread") end else error("unread") end' 2>/dev/null)" || return 1
             for id in $ids; do
               one="$(gh api "repos/$repo/rulesets/$id" 2>/dev/null)" || return 1
               verdict="$(printf '%s' "$one" | jq -r -s '
@@ -341,14 +341,17 @@ jobs:
             published="$RUNNER_TEMP/published"
             code=000
             if [[ "$url" == "$from"* ]] && [[ "$name" =~ ^[0-9A-Za-z._-]+$ ]]; then
-              code="$(curl -sS --retry 3 -o "$published.tgz" -w '%{http_code}' "$url")" || code=000
+              code="$(curl -sS --retry 3 --max-filesize 5000000 -o "$published.tgz" -w '%{http_code}' "$url")" || code=000
             fi
             readable=false
-            # The same look as for our own file: ordinary files and folders, all under package/.
-            if [ "$code" = 200 ] && kinds="$(tar -tvzf "$published.tgz" 2>/dev/null)" && names="$(tar -tzf "$published.tgz" 2>/dev/null)" \
+            # The same look as for our own file: ordinary files and folders, all under package/. Far above our size, and
+            # looked at first: at most 20 MB unpacked, and at most 2000 entries.
+            if [ "$code" = 200 ] && [ "$(gzip -dc "$published.tgz" 2>/dev/null | head -c 20000001 | wc -c)" -le 20000000 ] \
+              && kinds="$(tar -tvzf "$published.tgz" 2>/dev/null)" && names="$(tar -tzf "$published.tgz" 2>/dev/null)" \
               && ! printf '%s\n' "$kinds" | grep -q -v '^[-d]' \
               && ! printf '%s\n' "$names" | grep -q -v -E '^package(/|$)' \
               && ! printf '%s\n' "$names" | grep -q -E '(^|/)\.\.(/|$)' \
+              && [ "$(printf '%s\n' "$names" | grep -c '')" -le 2000 ] \
               && mkdir "$published" && tar -xzf "$published.tgz" -C "$published" package 2>/dev/null; then
               readable=true
             fi
