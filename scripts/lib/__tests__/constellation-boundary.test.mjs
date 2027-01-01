@@ -1064,6 +1064,28 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     expect(limited()).toEqual([1, 1]);
   });
 
+  it.each(['#', '?'])('fails that run also where only the files that git lists have the deleted package.json, with a "%s"', (mark) => {
+    const manifest = `scripts/p${mark}v/package.json`;
+    write('contracts/x.cjs', `require('../scripts/p${mark}v');\n`);
+    write('scripts/p/index.js', '');
+    const before = commit();
+    const limited = () => scan(before).errors.map((error) => [
+      error.descriptor.files.includes(manifest), partitionLocal([error], { local: true, fileSet: new Set([manifest]) }).blocking.length]);
+    expect(limited()).toEqual([[false, 0]]);
+    write(manifest, '{"main":"../../contracts/y.cjs"}');
+    write('contracts/y.cjs', '');
+    git('add', '--', manifest);
+    expect(limited()).toEqual([]);
+    rmSync(join(root, manifest));
+    expect(limited()).toEqual([[true, 1]]);
+    // Committed on the branch, then deleted in git too: only the last commit has it.
+    write(manifest, '{"main":"../../contracts/y.cjs"}');
+    commit();
+    expect(limited()).toEqual([]);
+    git('rm', '-q', '--', manifest);
+    expect(limited()).toEqual([[true, 1]]);
+  });
+
   it('reports a failure to look at the place where it happened', () => {
     const failure = () => {
       const { errors: [{ message, descriptor }, ...rest] } = scan(base);
