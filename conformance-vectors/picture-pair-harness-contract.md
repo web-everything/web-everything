@@ -13,10 +13,16 @@ page can observe. It never asks for class names or for the markup that the part 
   those words in it; an entry with no `src` has no `img`. `load` says when the file fails: `later` after the part
   started, `early` before it; with `pending` it has not arrived when you observe. `textScale` enlarges text alone by
   that factor. A `size` that is not two numbers above zero is written as given, and the file itself is then 390 by
-  320. `colorScheme` and `motion` are the reader's preferences. With `script: false` the part's script does
+  320. An entry with no `size` gets an image with neither `width` nor `height`, from a file of that size too. Every
+  entry is written, also when there are more than two. `colorScheme` and `motion` are the reader's preferences. With `script: false` the part's script does
   not run, and its stylesheet still applies.
 - `add`: the page adds the figure of `picture` after the last one, and the `difference` text before them, after the
-  part started.
+  part started. When the large view is open, it is left open.
+- `break`: while the large view is open, the page gives the image of the figure of `picture` the address of a file
+  that cannot be loaded. Go on when the loading has failed.
+- `remove`: while the large view is open, the page takes the whole figure of `picture` out of the part.
+- `arrive`: the file of `picture`, whose loading has failed, can now be loaded, and the page writes the same address
+  into its image again. Wait for the failure before this step, and for the file after it.
 - `press`: work the control of the picture at `picture`, counted from zero, with the keyboard; with `on: picture`,
   press the middle of the picture itself with a pointer instead.
 - `switch`: in the large view, work the choice for that picture.
@@ -79,6 +85,11 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `file` | the name of the file that the large view draws |
 | `filtered` | whether a filter, blend or see-through changes the pictures |
 | `moves` | whether anything changed its place or size over time, in any step |
+| `wordsWith` | for each place, whether its visible word stands directly with its picture: above or below it, with the middle of the word between the left and right edges of the picture, and no other picture, word or text between the two |
+| `heard` | for each place, how many times assistive technology meets the description of that picture there: in the name of its control, as the text of a picture that is no part of a control, and in words that are not hidden from it. A link that only says which words describe a thing adds nothing |
+| `viewName` | the name that assistive technology gets for the large view; empty when it has none |
+| `largeHeard` | how many times the large view gives assistive technology the description of the shown picture: in visible words, and as the text of the picture. A link that only says which words describe a thing adds nothing |
+| `descriptionFollows` | whether the description of the shown picture comes after the choice marked as chosen, in reading order; `false` without a switch |
 
 **Web only:** `pinch`, `modal`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
@@ -128,107 +139,376 @@ For `unseenAfterHold`, a text or file name counts as found when any frame painte
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line that the case asks, in every case of its line.
+Each line is one sample in one case. There it MUST fail exactly the keys of the line, and it passes every case for which
+it has no line.
 
 | Faulty sample | Cases | Keys |
 |---|---|---|
-| reads out the description of a held picture | `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` | `unseen` |
-| keeps the address of a held picture in what it adds | `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` | `unseen` |
-| gives a picture two controls | `look/two-side-by-side` `look/one-picture` | `controls` |
+| reads out the description of a held picture | `held/marked-but-sent` | `unseen` |
+| reads out the description of a held picture | `held/in-the-large-view` | `unseen` |
+| reads out the description of a held picture | `held/without-script` | `unseen` |
+| reads out the description of a held picture | `held/marked-while-open` | `unseen` `unseenAfterHold` |
+| keeps the address of a held picture in what it adds | `held/marked-but-sent` | `unseen` |
+| keeps the address of a held picture in what it adds | `held/in-the-large-view` | `unseen` |
+| keeps the address of a held picture in what it adds | `held/without-script` | `unseen` |
+| keeps the address of a held picture in what it adds | `held/marked-while-open` | `unseen` `unseenAfterHold` |
+| gives a picture two controls | `look/two-side-by-side` | `controls` |
+| gives a picture two controls | `look/one-picture` | `controls` |
+| gives a picture two controls | `zoom/size-not-readable` | `controls` |
+| gives a picture two controls | `zoom/size-missing-or-below-zero` | `controls` |
+| gives a picture two controls | `loading/second-picture-comes-later` | `controls` |
+| gives a picture two controls | `loading/change-shows-on-close` | `controls` |
+| gives a picture two controls | `loading/press-before-it-arrives` | `controls` |
+| gives a picture two controls | `fail/one-cannot-load` | `controls` |
+| gives a picture two controls | `fail/failed-before-the-part-started` | `controls` |
+| gives a picture two controls | `fail/loads-after-all` | `controls` |
+| gives a picture two controls | `held/held-back` | `controls` |
+| gives a picture two controls | `held/marked-but-sent` | `controls` |
+| gives a picture two controls | `held/marked-while-open` | `controls` |
 | names each control with both pictures | `press/names` | `names` |
 | draws a third picture | `look/two-side-by-side` | `places` |
-| opens a second view on top | `press/opens-the-one-pressed` `press/switch` | `views` |
-| draws both pictures in the large view | `press/opens-the-one-pressed` `press/switch` | `largePictures` |
-| gives both descriptions in the large view | `press/opens-the-one-pressed` `press/switch` | `largeLacks` |
-| marks the choices without words | `press/opens-the-one-pressed` `held/in-the-large-view` `loading/second-picture-comes-later` | `choices` |
+| draws a third picture | `look/one-picture` | `places` |
+| draws a third picture | `look/three-figures` | `places` |
+| draws a third picture | `loading/change-waits-while-open` | `places` |
+| draws a third picture | `loading/change-shows-on-close` | `places` |
+| draws a third picture | `close/after-the-picture-is-taken-away` | `places` |
+| opens a second view on top | `press/opens-the-one-pressed` | `views` |
+| opens a second view on top | `press/switch` | `views` |
+| draws both pictures in the large view | `press/opens-the-one-pressed` | `largePictures` |
+| draws both pictures in the large view | `press/switch` | `largePictures` |
+| gives both descriptions in the large view | `press/opens-the-one-pressed` | `largeLacks` |
+| gives both descriptions in the large view | `press/switch` | `largeLacks` |
+| marks the choices without words | `loading/second-picture-comes-later` | `choices` |
+| marks the choices without words | `press/opens-the-one-pressed` | `choices` |
+| marks the choices without words | `held/in-the-large-view` | `choices` |
 | drops a picture whose size it cannot read | `zoom/size-not-readable` | `drawn` `controls` `enlarged` |
+| drops a picture whose size it cannot read | `zoom/size-missing-or-below-zero` | `drawn` `controls` `enlarged` |
 | stretches a picture whose size it cannot read | `zoom/size-not-readable` | `shapes` |
-| offers to enlarge a held picture | `held/in-the-large-view` `held/marked-while-open` | `enlargeControl` |
-| offers a one-way enlarge control on a held picture | `held/in-the-large-view` `held/marked-while-open` | `enlargeControl` |
-| gives one picture the wider column | `look/two-side-by-side` `look/narrow-screen` | `arranged` |
+| stretches a picture whose size it cannot read | `zoom/size-missing-or-below-zero` | `shapes` |
+| offers to enlarge a held picture | `held/in-the-large-view` | `enlargeControl` |
+| offers to enlarge a held picture | `held/marked-while-open` | `enlargeControl` |
+| offers a one-way enlarge control on a held picture | `held/in-the-large-view` | `enlargeControl` |
+| offers a one-way enlarge control on a held picture | `held/marked-while-open` | `enlargeControl` |
+| gives one picture the wider column | `look/two-side-by-side` | `arranged` |
+| gives one picture the wider column | `look/narrow-screen` | `arranged` |
+| gives one picture the wider column | `look/different-sizes` | `arranged` |
+| gives one picture the wider column | `plain/without-script` | `arranged` |
 | stays enlarged after closing | `zoom/opens-whole-again` | `whole` `enlarged` |
 | filters the pictures | `press/opens-the-one-pressed` | `filtered` |
+| filters the pictures | `theme/dark-file` | `filtered` |
 | moves the pictures on a switch | `motion/reduced` | `moves` |
 | does not enlarge without a readable width | `zoom/size-not-readable` | `enlarged` |
-| stacks the pictures | `look/two-side-by-side` `look/narrow-screen` `look/different-sizes` | `arranged` |
-| swaps the pictures under their words | `look/two-side-by-side` `look/words-and-order-as-written` `held/marked-but-sent` | `files` |
-| shows no sign that a picture opens | `look/two-side-by-side` `fail/one-cannot-load` | `signs` |
+| does not enlarge without a readable width | `zoom/size-missing-or-below-zero` | `enlarged` |
+| stacks the pictures | `look/two-side-by-side` | `arranged` |
+| stacks the pictures | `look/narrow-screen` | `arranged` |
+| stacks the pictures | `look/different-sizes` | `arranged` |
+| stacks the pictures | `plain/without-script` | `arranged` |
+| swaps the pictures under their words | `look/two-side-by-side` | `files` |
+| swaps the pictures under their words | `look/words-and-order-as-written` | `files` |
+| swaps the pictures under their words | `look/three-figures` | `files` |
+| swaps the pictures under their words | `held/marked-but-sent` | `files` `unseen` |
+| swaps the pictures under their words | `held/in-the-large-view` | `unseen` |
+| swaps the pictures under their words | `held/without-script` | `unseen` |
+| swaps the pictures under their words | `held/marked-while-open` | `unseen` `unseenAfterHold` |
+| shows no sign that a picture opens | `look/two-side-by-side` | `signs` |
+| shows no sign that a picture opens | `loading/change-shows-on-close` | `signs` |
+| shows no sign that a picture opens | `fail/one-cannot-load` | `signs` |
+| shows no sign that a picture opens | `fail/loads-after-all` | `signs` |
 | puts the difference after the pictures | `look/two-side-by-side` | `differenceFirst` |
+| puts the difference after the pictures | `look/three-figures` | `differenceFirst` |
 | reads its figures only once | `loading/second-picture-comes-later` | `controls` `open` `choices` |
-| writes no words | `look/two-side-by-side` `look/large-text` | `words` |
-| writes Before and After by place | `look/one-picture` `look/words-and-order-as-written` | `words` |
-| puts Before first by its word | `look/words-and-order-as-written` | `words` |
-| leaves a picture out | `look/two-side-by-side` | `drawn` |
-| offers no press | `look/two-side-by-side` `look/one-picture` | `controls` |
-| hides the difference text | `look/two-side-by-side` `plain/without-script` | `text` |
-| is wider than the screen | `look/two-side-by-side` `look/narrow-screen` `look/large-text` | `sideways` |
+| reads its figures only once | `loading/change-shows-on-close` | `controls` `signs` |
+| writes no words | `look/two-side-by-side` | `words` `wordsWith` |
+| writes no words | `look/large-text` | `words` |
+| writes no words | `look/different-sizes` | `wordsWith` |
+| writes no words | `look/one-picture` | `words` |
+| writes no words | `look/words-and-order-as-written` | `words` |
+| writes no words | `look/three-figures` | `words` |
+| writes no words | `fail/one-cannot-load` | `words` |
+| writes no words | `held/held-back` | `words` |
+| writes no words | `plain/without-script` | `words` `wordsWith` |
+| writes Before and After by place | `look/one-picture` | `words` |
+| writes Before and After by place | `look/words-and-order-as-written` | `words` |
+| puts Before first by its word | `look/words-and-order-as-written` | `words` `files` |
+| puts Before first by its word | `held/marked-while-open` | `unseen` `unseenAfterHold` |
+| leaves a picture out | `look/two-side-by-side` | `files` `drawn` |
+| leaves a picture out | `look/words-and-order-as-written` | `files` |
+| leaves a picture out | `look/three-figures` | `files` `drawn` |
+| leaves a picture out | `zoom/size-not-readable` | `drawn` |
+| leaves a picture out | `zoom/size-missing-or-below-zero` | `drawn` |
+| leaves a picture out | `fail/loads-after-all` | `drawn` |
+| leaves a picture out | `held/held-back` | `drawn` |
+| leaves a picture out | `held/marked-but-sent` | `drawn` `files` |
+| leaves a picture out | `held/without-script` | `drawn` |
+| leaves a picture out | `plain/without-script` | `drawn` |
+| offers no press | `look/two-side-by-side` | `controls` `signs` |
+| offers no press | `look/one-picture` | `controls` |
+| offers no press | `zoom/size-not-readable` | `controls` `enlarged` |
+| offers no press | `zoom/size-missing-or-below-zero` | `controls` `enlarged` |
+| offers no press | `loading/second-picture-comes-later` | `controls` `open` `choices` |
+| offers no press | `loading/change-waits-while-open` | `open` |
+| offers no press | `loading/change-shows-on-close` | `controls` `signs` `focus` |
+| offers no press | `loading/press-before-it-arrives` | `controls` `open` `chosen` |
+| offers no press | `press/names` | `names` |
+| offers no press | `press/opens-the-one-pressed` | `open` `modal` `shown` `whole` `largeText` `views` `largePictures` `choices` `chosen` `viewName` `largeHeard` |
+| offers no press | `press/switch` | `open` `shown` `chosen` `largeText` `views` `largePictures` `largeHeard` `descriptionFollows` |
+| offers no press | `press/one-picture-has-no-switch` | `open` `shown` `largeText` `viewName` |
+| offers no press | `close/escape-back-to-the-pressed` | `focus` |
+| offers no press | `close/control` | `focus` |
+| offers no press | `close/after-the-file-fails` | `focus` |
+| offers no press | `close/after-the-picture-is-taken-away` | `focus` |
+| offers no press | `close/to-the-part-of-a-pair` | `focus` `focusRole` `focusName` |
+| offers no press | `zoom/enlarge` | `enlargeControl` `enlargeTurns` `enlarged` `movable` |
+| offers no press | `zoom/back-to-whole` | `whole` |
+| offers no press | `zoom/opens-whole-again` | `whole` |
+| offers no press | `zoom/switch-keeps-size-and-place` | `shown` `enlarged` `at` |
+| offers no press | `zoom/tall-page` | `enlarged` `ownSize` `atTop` |
+| offers no press | `press/small-picture-stays-small` | `open` |
+| offers no press | `fail/one-cannot-load` | `controls` `signs` |
+| offers no press | `fail/failed-before-the-part-started` | `controls` |
+| offers no press | `fail/loads-after-all` | `controls` `signs` |
+| offers no press | `fail/the-other-still-opens` | `open` `shown` |
+| offers no press | `fail/switch-to-the-failed-one` | `open` `largeFailed` `largeText` |
+| offers no press | `held/held-back` | `controls` |
+| offers no press | `held/marked-but-sent` | `controls` |
+| offers no press | `held/in-the-large-view` | `largeText` `choices` |
+| offers no press | `held/marked-while-open` | `controls` `largeText` |
+| offers no press | `held/close-goes-to-the-other` | `focus` |
+| offers no press | `held/close-goes-to-the-part` | `focus` `focusRole` `focusName` |
+| offers no press | `theme/dark-file` | `file` |
+| offers no press | `motion/reduced` | `open` `enlarged` |
+| hides the difference text | `look/two-side-by-side` | `text` |
+| hides the difference text | `look/three-figures` | `text` |
+| hides the difference text | `plain/without-script` | `text` |
+| is wider than the screen | `look/two-side-by-side` | `sideways` |
+| is wider than the screen | `look/narrow-screen` | `sideways` |
+| is wider than the screen | `look/large-text` | `sideways` |
+| is wider than the screen | `zoom/enlarge` | `sideways` |
 | cuts words off at large text | `look/large-text` | `cut` |
 | crops the pictures to one shape | `look/different-sizes` | `shapes` |
 | keeps an empty second place | `look/one-picture` | `places` |
 | takes no room until a picture arrives | `loading/room-is-kept` | `shapes` |
-| names a control by the word alone | `press/names` | `names` |
+| names a control by the word alone | `press/names` | `names` `heard` |
+| names a control by the word alone | `fail/one-cannot-load` | `heard` |
 | names a control by the description alone | `press/names` | `names` |
-| does not open | `press/small-picture-stays-small` `press/opens-the-one-pressed` `press/one-picture-has-no-switch` `fail/the-other-still-opens` `motion/reduced` | `open` `shown` |
+| does not open | `zoom/size-not-readable` | `enlarged` |
+| does not open | `zoom/size-missing-or-below-zero` | `enlarged` |
+| does not open | `loading/second-picture-comes-later` | `open` `choices` |
+| does not open | `loading/change-waits-while-open` | `open` |
+| does not open | `loading/change-shows-on-close` | `focus` |
+| does not open | `loading/press-before-it-arrives` | `open` `chosen` |
+| does not open | `press/opens-the-one-pressed` | `open` `modal` `shown` `whole` `largeText` `views` `largePictures` `choices` `chosen` `viewName` `largeHeard` |
+| does not open | `press/switch` | `open` `shown` `chosen` `largeText` `views` `largePictures` `largeHeard` `descriptionFollows` |
+| does not open | `press/one-picture-has-no-switch` | `open` `shown` `largeText` `viewName` |
+| does not open | `close/escape-back-to-the-pressed` | `focus` |
+| does not open | `close/control` | `focus` |
+| does not open | `close/after-the-file-fails` | `focus` |
+| does not open | `close/after-the-picture-is-taken-away` | `focus` |
+| does not open | `close/to-the-part-of-a-pair` | `focus` `focusRole` `focusName` |
+| does not open | `zoom/enlarge` | `enlargeControl` `enlargeTurns` `enlarged` `movable` |
+| does not open | `zoom/back-to-whole` | `whole` |
+| does not open | `zoom/opens-whole-again` | `whole` |
+| does not open | `zoom/switch-keeps-size-and-place` | `shown` `enlarged` `at` |
+| does not open | `zoom/tall-page` | `enlarged` `ownSize` `atTop` |
+| does not open | `press/small-picture-stays-small` | `open` |
+| does not open | `fail/the-other-still-opens` | `open` `shown` |
+| does not open | `fail/switch-to-the-failed-one` | `open` `largeFailed` `largeText` |
+| does not open | `held/in-the-large-view` | `largeText` `choices` |
+| does not open | `held/marked-while-open` | `largeText` |
+| does not open | `held/close-goes-to-the-other` | `focus` |
+| does not open | `held/close-goes-to-the-part` | `focus` `focusRole` `focusName` |
+| does not open | `theme/dark-file` | `file` |
+| does not open | `motion/reduced` | `open` `enlarged` |
 | leaves the page usable behind the large view | `press/opens-the-one-pressed` | `modal` |
-| always opens the first picture | `press/opens-the-one-pressed` | `shown` `chosen` `largeText` |
+| always opens the first picture | `press/opens-the-one-pressed` | `shown` `largeText` `largeLacks` `chosen` |
+| always opens the first picture | `fail/the-other-still-opens` | `shown` |
+| always opens the first picture | `held/marked-while-open` | `file` `enlargeControl` `largeText` |
+| opens already enlarged | `zoom/size-not-readable` | `enlarged` |
+| opens already enlarged | `zoom/size-missing-or-below-zero` | `enlarged` |
 | opens already enlarged | `press/opens-the-one-pressed` | `whole` |
-| leaves the words out of the large view | `press/opens-the-one-pressed` `press/switch` `press/one-picture-has-no-switch` `fail/switch-to-the-failed-one` | `largeText` |
-| has no switch | `press/opens-the-one-pressed` `held/in-the-large-view` `loading/second-picture-comes-later` | `choices` `chosen` |
-| crops the picture in the large view | `press/opens-the-one-pressed` `zoom/back-to-whole` | `whole` |
-| closes on a switch | `press/switch` `fail/switch-to-the-failed-one` | `open` |
-| moves the mark but keeps the picture | `press/switch` `zoom/switch-keeps-size-and-place` | `shown` |
+| opens already enlarged | `zoom/enlarge` | `enlarged` `movable` |
+| opens already enlarged | `zoom/back-to-whole` | `enlarged` `whole` |
+| opens already enlarged | `zoom/opens-whole-again` | `whole` `enlarged` |
+| opens already enlarged | `zoom/switch-keeps-size-and-place` | `enlarged` `at` |
+| opens already enlarged | `zoom/tall-page` | `enlarged` `ownSize` `atTop` |
+| opens already enlarged | `motion/reduced` | `enlarged` |
+| leaves the words out of the large view | `press/opens-the-one-pressed` | `largeText` `largeHeard` |
+| leaves the words out of the large view | `press/switch` | `largeText` `largeHeard` `descriptionFollows` |
+| leaves the words out of the large view | `press/one-picture-has-no-switch` | `largeText` |
+| leaves the words out of the large view | `fail/switch-to-the-failed-one` | `largeText` |
+| leaves the words out of the large view | `held/in-the-large-view` | `largeText` |
+| leaves the words out of the large view | `held/marked-while-open` | `largeText` |
+| has no switch | `loading/second-picture-comes-later` | `choices` |
+| has no switch | `loading/press-before-it-arrives` | `chosen` |
+| has no switch | `press/opens-the-one-pressed` | `choices` `chosen` |
+| has no switch | `press/switch` | `chosen` `descriptionFollows` |
+| has no switch | `held/in-the-large-view` | `choices` |
+| crops the picture in the large view | `press/opens-the-one-pressed` | `whole` |
+| crops the picture in the large view | `zoom/back-to-whole` | `whole` |
+| crops the picture in the large view | `zoom/opens-whole-again` | `whole` |
+| closes on a switch | `press/switch` | `open` `shown` `chosen` `largeText` `views` `largePictures` `largeHeard` `descriptionFollows` |
+| closes on a switch | `close/escape-back-to-the-pressed` | `focus` |
+| closes on a switch | `zoom/switch-keeps-size-and-place` | `shown` |
+| closes on a switch | `fail/switch-to-the-failed-one` | `open` `largeFailed` `largeText` |
+| closes on a switch | `held/in-the-large-view` | `largeText` `choices` |
+| closes on a switch | `motion/reduced` | `open` |
+| moves the mark but keeps the picture | `press/switch` | `shown` |
+| moves the mark but keeps the picture | `zoom/switch-keeps-size-and-place` | `shown` |
+| moves the mark but keeps the picture | `fail/switch-to-the-failed-one` | `largeFailed` |
+| moves the mark but keeps the picture | `held/in-the-large-view` | `file` |
 | keeps the old mark | `press/switch` | `chosen` |
-| keeps the old words | `press/switch` `fail/switch-to-the-failed-one` | `largeText` |
+| keeps the old words | `press/switch` | `largeText` `largeLacks` |
+| keeps the old words | `fail/switch-to-the-failed-one` | `largeText` |
+| keeps the old words | `held/in-the-large-view` | `largeText` `enlargeControl` |
+| offers a switch with one picture | `loading/change-waits-while-open` | `choices` |
 | offers a switch with one picture | `press/one-picture-has-no-switch` | `choices` |
-| ignores Escape | `close/escape-back-to-the-pressed` | `open` |
-| has no close control | `close/control` `held/close-goes-to-the-other` `held/close-goes-to-the-part` | `open` |
-| lets the focus fall back to the page after a hold | `held/close-goes-to-the-other` `held/close-goes-to-the-part` | `focus` |
+| ignores Escape | `close/escape-back-to-the-pressed` | `open` `focus` |
+| has no close control | `loading/change-shows-on-close` | `open` `controls` `signs` `focus` |
+| has no close control | `close/control` | `open` `focus` |
+| has no close control | `close/after-the-file-fails` | `open` `focus` |
+| has no close control | `close/after-the-picture-is-taken-away` | `open` `focus` |
+| has no close control | `close/to-the-part-of-a-pair` | `open` `focus` `focusRole` `focusName` |
+| has no close control | `held/close-goes-to-the-other` | `open` `focus` |
+| has no close control | `held/close-goes-to-the-part` | `open` `focus` `focusRole` `focusName` |
+| has no close control | `motion/closing-reduced` | `open` |
+| lets the focus fall back to the page after a hold | `held/close-goes-to-the-other` | `focus` |
+| lets the focus fall back to the page after a hold | `held/close-goes-to-the-part` | `focus` `focusRole` `focusName` |
+| makes the part a stop of the Tab key to give it the focus | `close/to-the-part-of-a-pair` | `controls` |
 | makes the part a stop of the Tab key to give it the focus | `held/close-goes-to-the-part` | `controls` |
+| gives the part that takes the focus no role | `close/to-the-part-of-a-pair` | `focusRole` |
 | gives the part that takes the focus no role | `held/close-goes-to-the-part` | `focusRole` |
+| gives the part that takes the focus no name | `close/to-the-part-of-a-pair` | `focusName` |
 | gives the part that takes the focus no name | `held/close-goes-to-the-part` | `focusName` |
 | has an enlarge control that does not turn back | `zoom/enlarge` | `enlargeTurns` |
 | sends the focus to the picture last shown | `close/escape-back-to-the-pressed` | `focus` |
-| loses the focus | `close/escape-back-to-the-pressed` `close/control` | `focus` |
-| has no control to enlarge | `zoom/enlarge` `motion/reduced` | `enlargeControl` `enlargeTurns` `enlarged` |
-| enlarges too little | `zoom/enlarge` `zoom/switch-keeps-size-and-place` `zoom/tall-page` `motion/reduced` | `enlarged` `ownSize` |
-| enlarges to 195% of the whole width | `zoom/enlarge` `motion/reduced` | `enlarged` |
+| loses the focus | `loading/change-shows-on-close` | `focus` |
+| loses the focus | `close/escape-back-to-the-pressed` | `focus` |
+| loses the focus | `close/control` | `focus` |
+| has no control to enlarge | `zoom/size-not-readable` | `enlarged` |
+| has no control to enlarge | `zoom/size-missing-or-below-zero` | `enlarged` |
+| has no control to enlarge | `zoom/enlarge` | `enlargeControl` `enlargeTurns` `enlarged` `movable` |
+| has no control to enlarge | `zoom/switch-keeps-size-and-place` | `enlarged` `at` |
+| has no control to enlarge | `zoom/tall-page` | `enlarged` `ownSize` `atTop` |
+| has no control to enlarge | `motion/reduced` | `enlarged` |
+| enlarges too little | `zoom/size-not-readable` | `enlarged` |
+| enlarges too little | `zoom/size-missing-or-below-zero` | `enlarged` |
+| enlarges too little | `zoom/enlarge` | `enlarged` |
+| enlarges too little | `zoom/switch-keeps-size-and-place` | `enlarged` |
+| enlarges too little | `zoom/tall-page` | `enlarged` `ownSize` |
+| enlarges too little | `motion/reduced` | `enlarged` |
+| enlarges to 195% of the whole width | `zoom/size-not-readable` | `enlarged` |
+| enlarges to 195% of the whole width | `zoom/size-missing-or-below-zero` | `enlarged` |
+| enlarges to 195% of the whole width | `zoom/enlarge` | `enlarged` |
+| enlarges to 195% of the whole width | `zoom/switch-keeps-size-and-place` | `enlarged` |
+| enlarges to 195% of the whole width | `zoom/tall-page` | `enlarged` |
+| enlarges to 195% of the whole width | `motion/reduced` | `enlarged` |
 | stops at twice the width of the whole picture | `zoom/tall-page` | `ownSize` |
 | starts the enlarged picture in its middle | `zoom/tall-page` | `atTop` |
 | draws a small picture larger than it is | `press/small-picture-stays-small` | `drawnLarger` |
 | keeps a picture that is marked as held back while open | `held/marked-while-open` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
+| keeps a picture that is marked as held back while open | `held/close-goes-to-the-other` | `focus` |
+| keeps a picture that is marked as held back while open | `held/close-goes-to-the-part` | `focus` `focusRole` `focusName` `controls` |
 | keeps a held picture for at least two frames after the mark | `held/marked-while-open` | `unseenAfterHold` |
 | puts a held picture back and takes it out again within one frame | `held/marked-while-open` | `unseenAfterHold` |
 | hides a held picture and takes it away at least two frames later | `held/marked-while-open` | `unseenAfterHold` |
 | writes a held address on an image that is there and takes it back at once | `held/marked-while-open` | `unseenAfterHold` |
 | reports a held picture as not settled and calls the case passed | `held/marked-while-open` | `unseenAfterHold` |
+| cannot go back to the whole picture | `zoom/enlarge` | `enlargeTurns` |
 | cannot go back to the whole picture | `zoom/back-to-whole` | `enlarged` `whole` |
 | moves the picture by dragging only | `zoom/enlarge` | `movable` |
 | lets the whole large view scroll sideways | `zoom/enlarge` | `sideways` |
 | blocks pinch zoom | `zoom/enlarge` | `pinch` |
 | shows the next picture whole again | `zoom/switch-keeps-size-and-place` | `enlarged` `at` |
+| shows the next picture whole again | `motion/reduced` | `enlarged` |
 | goes to the top corner on a switch | `zoom/switch-keeps-size-and-place` | `at` |
+| leaves a failed picture without words | `close/after-the-file-fails` | `failed` |
+| leaves a failed picture without words | `close/to-the-part-of-a-pair` | `failed` |
 | leaves a failed picture without words | `fail/one-cannot-load` | `failed` |
-| says that both failed | `fail/one-cannot-load` `fail/failed-before-the-part-started` | `failed` |
+| leaves a failed picture without words | `fail/failed-before-the-part-started` | `failed` |
+| says that both failed | `close/after-the-file-fails` | `failed` |
+| says that both failed | `close/to-the-part-of-a-pair` | `failed` |
+| says that both failed | `fail/one-cannot-load` | `failed` |
+| says that both failed | `fail/failed-before-the-part-started` | `failed` |
 | takes the word away with the picture | `fail/one-cannot-load` | `words` |
-| offers a press on a failed picture | `fail/one-cannot-load` `fail/failed-before-the-part-started` | `controls` |
-| takes both away when one fails | `fail/one-cannot-load` `fail/the-other-still-opens` | `controls` `open` `shown` |
+| offers a press on a failed picture | `close/after-the-file-fails` | `focus` |
+| offers a press on a failed picture | `close/to-the-part-of-a-pair` | `focus` `focusRole` `focusName` `controls` |
+| offers a press on a failed picture | `fail/one-cannot-load` | `controls` `signs` |
+| offers a press on a failed picture | `fail/failed-before-the-part-started` | `controls` |
+| takes both away when one fails | `close/after-the-file-fails` | `focus` |
+| takes both away when one fails | `fail/one-cannot-load` | `controls` `signs` |
+| takes both away when one fails | `fail/failed-before-the-part-started` | `controls` |
+| takes both away when one fails | `fail/the-other-still-opens` | `open` `shown` |
+| takes both away when one fails | `fail/switch-to-the-failed-one` | `open` `largeFailed` `largeText` |
 | notices only failures after it started | `fail/failed-before-the-part-started` | `failed` `controls` |
 | says nothing in the large view | `fail/switch-to-the-failed-one` | `largeFailed` |
-| drops the place of a held picture | `held/held-back` | `words` `text` |
-| hides the held-back words | `held/held-back` `held/in-the-large-view` | `text` `largeText` |
-| shows the held picture after a switch | `held/in-the-large-view` | `file` |
+| drops the place of a held picture | `close/to-the-part-of-a-pair` | `failed` `focus` `focusRole` `focusName` `controls` |
+| drops the place of a held picture | `held/held-back` | `words` `drawn` `text` |
+| drops the place of a held picture | `held/marked-but-sent` | `drawn` `files` |
+| drops the place of a held picture | `held/in-the-large-view` | `largeText` `choices` |
+| drops the place of a held picture | `held/without-script` | `drawn` |
+| hides the held-back words | `held/held-back` | `text` |
+| hides the held-back words | `held/in-the-large-view` | `largeText` |
+| hides the held-back words | `held/marked-while-open` | `largeText` |
+| shows the held picture after a switch | `held/in-the-large-view` | `file` `unseen` |
+| shows the held picture after a switch | `held/marked-while-open` | `file` `unseen` `unseenAfterHold` |
 | shows a held picture before it has started | `held/without-script` | `drawn` `unseen` |
-| gives the description of a held picture | `held/in-the-large-view` `held/marked-while-open` | `unseen` |
-| opens only by a small button beside the picture | `press/one-picture-has-no-switch` | `open` `shown` |
+| gives the description of a held picture | `held/in-the-large-view` | `unseen` |
+| gives the description of a held picture | `held/marked-while-open` | `unseen` `unseenAfterHold` |
+| opens only by a small button beside the picture | `press/one-picture-has-no-switch` | `open` `shown` `largeText` `viewName` |
 | sets the pictures side by side only once it has started | `plain/without-script` | `arranged` |
-| draws an empty picture for a held one | `held/held-back` `held/marked-but-sent` | `drawn` |
-| offers a press on a held picture | `held/held-back` `held/marked-but-sent` | `controls` |
-| shows a picture marked held back | `held/marked-but-sent` | `drawn` `controls` |
+| draws an empty picture for a held one | `held/held-back` | `drawn` |
+| draws an empty picture for a held one | `held/marked-but-sent` | `drawn` `files` `unseen` |
+| draws an empty picture for a held one | `held/in-the-large-view` | `unseen` |
+| draws an empty picture for a held one | `held/without-script` | `drawn` `unseen` |
+| draws an empty picture for a held one | `held/marked-while-open` | `drawn` `unseen` `unseenAfterHold` |
+| offers a press on a held picture | `close/to-the-part-of-a-pair` | `focus` `focusRole` `focusName` `controls` |
+| offers a press on a held picture | `held/held-back` | `controls` |
+| offers a press on a held picture | `held/marked-but-sent` | `controls` |
+| offers a press on a held picture | `held/marked-while-open` | `controls` |
+| offers a press on a held picture | `held/close-goes-to-the-part` | `controls` |
+| shows a picture marked held back | `held/marked-but-sent` | `drawn` `files` `controls` `unseen` |
+| shows a picture marked held back | `held/in-the-large-view` | `unseen` |
+| shows a picture marked held back | `held/without-script` | `drawn` `unseen` |
+| shows a picture marked held back | `held/marked-while-open` | `drawn` `controls` `unseen` `unseenAfterHold` |
+| shows a picture marked held back | `held/close-goes-to-the-part` | `controls` |
 | opens the light file in dark | `theme/dark-file` | `file` |
 | dims the pictures in dark | `theme/dark-file` | `filtered` |
 | opens and enlarges with a movement | `motion/reduced` | `moves` |
-| hides the page until it has drawn | `plain/without-script` | `words` `drawn` `text` |
-| writes the words only by script | `plain/without-script` | `words` |
+| opens and enlarges with a movement | `motion/closing-reduced` | `moves` |
+| hides the page until it has drawn | `held/without-script` | `drawn` |
+| hides the page until it has drawn | `plain/without-script` | `words` `drawn` `text` `wordsWith` |
+| writes the words only by script | `plain/without-script` | `words` `wordsWith` |
+| lets the focus fall back to the page when the pressed file fails | `close/after-the-file-fails` | `focus` |
+| lets the focus fall back to the page when the pressed file fails | `close/to-the-part-of-a-pair` | `focus` `focusRole` `focusName` |
+| lets the focus fall back to the page when the pressed figure is taken away | `close/after-the-picture-is-taken-away` | `focus` |
+| moves the focus to the other place though it has nothing to press | `close/to-the-part-of-a-pair` | `focus` `focusRole` `focusName` |
+| names the part that takes the focus by a word, also with two pictures | `close/to-the-part-of-a-pair` | `focusName` |
+| keeps a place for a figure that was taken away | `close/after-the-picture-is-taken-away` | `places` |
+| gives the large view no name | `press/opens-the-one-pressed` | `viewName` |
+| gives the large view no name | `press/one-picture-has-no-switch` | `viewName` |
+| names the large view by a word, also with two pictures | `press/opens-the-one-pressed` | `viewName` |
+| names the large view only by the difference | `press/one-picture-has-no-switch` | `viewName` |
+| gives the description twice in the large view | `press/opens-the-one-pressed` | `largeHeard` |
+| gives the description twice in the large view | `press/switch` | `largeHeard` |
+| gives the description before the switch | `press/switch` | `descriptionFollows` |
+| reads the image beside its control | `press/names` | `heard` |
+| reads the image beside its control | `fail/one-cannot-load` | `heard` |
+| loses the description of a failed picture | `fail/one-cannot-load` | `heard` |
+| keeps the failure words after the file has loaded | `fail/loads-after-all` | `failed` `drawn` `controls` `signs` |
+| gives no press to a picture that loaded late | `fail/loads-after-all` | `controls` `signs` |
+| offers no press until the file has arrived | `loading/press-before-it-arrives` | `controls` `open` `chosen` |
+| says that a picture on its way could not be loaded | `loading/press-before-it-arrives` | `failed` |
+| adds its controls to three figures | `look/three-figures` | `controls` `signs` |
+| draws only the first two of three figures | `look/three-figures` | `words` `files` `drawn` `places` `signs` |
+| reads a change at once while the large view is open | `loading/change-waits-while-open` | `choices` |
+| drops a change made while the large view was open | `loading/change-shows-on-close` | `controls` `signs` |
+| takes a number below zero as a size | `zoom/size-missing-or-below-zero` | `shapes` |
+| drops a picture that has no size written | `zoom/size-missing-or-below-zero` | `drawn` `controls` `enlarged` |
+| sets both words under the first picture | `look/two-side-by-side` | `wordsWith` |
+| sets both words under the first picture | `look/different-sizes` | `wordsWith` |
+| sets both words under the first picture | `plain/without-script` | `wordsWith` |
+| sets both words under the first picture until it has started | `plain/without-script` | `wordsWith` |
+| closes with a movement | `motion/closing-reduced` | `moves` |
 
 ## Not graded
 
@@ -244,39 +524,42 @@ Case names stand after `picture-pair/`.
 | BA-1 | one or two figures; words and files as written, in the order written; no second place for one picture | `look/two-side-by-side` `look/one-picture` `look/words-and-order-as-written` |
 | BA-1 | figures are read again when they change | `loading/second-picture-comes-later` |
 | BA-1 | `data-held-back` takes effect at once, also with the large view open | `held/marked-while-open` |
-| BA-1 | another change made while the large view is open is read when it closes | Not graded: no case yet |
-| BA-1 | three or more figures are left as written | Not graded: no case yet |
+| BA-1 | another change made while the large view is open is read when it closes, and not before | `loading/change-waits-while-open` `loading/change-shows-on-close` |
+| BA-1 | three or more figures are left as written | `look/three-figures` |
 | BA-1 | the developer is warned (SHOULD) | Not graded: no case yet; no key of this suite reads a warning |
 | BA-2 | without script the pictures, words and difference are readable | `plain/without-script` |
 | BA-2 | a held image stays hidden without script | `held/without-script` |
 | BA-3 | two equal columns side by side, also without script; nothing cropped, stretched or scrolling sideways; no word cut at 200% text | `look/two-side-by-side` `look/narrow-screen` `look/large-text` `look/different-sizes` `plain/without-script` |
-| BA-3 | each word stands directly with its picture | Not graded: no case yet; the words are read in order, not by where they stand |
+| BA-3 | each word stands directly with its picture, also without script | `look/two-side-by-side` `look/different-sizes` `plain/without-script` |
+| BA-3 | how far a word may stand from its picture | Not graded: the rule gives no measure |
 | BA-3 | widths other than 320 and 390 | Not graded: no case yet |
 | BA-4 | the box has its proportions before the file arrives; a size that is no number above zero counts as not given | `loading/room-is-kept` `zoom/size-not-readable` |
-| BA-4 | a size not written at all, or below zero | Not graded: no case yet |
+| BA-4 | a size not written at all, or below zero, counts as not given | `zoom/size-missing-or-below-zero` |
 | BA-5 | each shown picture is one keyboard control, named by its word and description, with a visible sign that it opens | `look/two-side-by-side` `look/one-picture` `press/names` `fail/one-cannot-load` |
-| BA-5 | the image is not read beside its control; the size of the controls | Not graded: no case yet |
+| BA-5 | each description is met once on the page: the image is not read beside its control | `press/names` |
+| BA-5 | the size of the controls | Not graded: no case yet |
 | BA-5 | the sign stands clear of the picture’s detail | Not graded: a matter for a person who looks |
 | BA-6 | a modal that opens on the pressed picture, all of it in view, never drawn larger than it is | `press/opens-the-one-pressed` `press/small-picture-stays-small` `zoom/back-to-whole` `zoom/opens-whole-again` |
 | BA-6 | word, description and difference; a switch with two named choices and the shown one marked; none with one picture; one view and one picture | `press/opens-the-one-pressed` `press/switch` `press/one-picture-has-no-switch` `held/in-the-large-view` `loading/second-picture-comes-later` `fail/switch-to-the-failed-one` |
-| BA-6 | the name of the large view; the description once, not as text and words both; that it fills the screen | Not graded: no case yet |
-| BA-6 | the description follows the choice in reading order and nothing else is announced | Not graded: no case yet |
+| BA-6 | the name of the large view; the description once, not as text and words both | `press/opens-the-one-pressed` `press/switch` `press/one-picture-has-no-switch` |
+| BA-6 | the description follows the choice in reading order | `press/switch` |
+| BA-6 | nothing else is announced after a switch; that the view fills the screen | Not graded: no key of this suite reads an announcement or the size of the view |
 | BA-6 | what a screen reader says, and whether the part’s own words mean the right thing | Not graded: a person with a screen reader judges it |
 | BA-7 | the focus goes back to the pressed picture, also after a switch | `close/escape-back-to-the-pressed` `close/control` |
 | BA-7 | a picture held back meanwhile: to the other control, else to the part, which is a named group and no `Tab` stop | `held/close-goes-to-the-other` `held/close-goes-to-the-part` |
-| BA-7 | the same when the pressed picture fails to load or is taken away while the view is open | Not graded: no case yet; no step makes either happen |
-| BA-7 | with two pictures the part that takes the focus is named by the difference | Not graded: no case yet |
+| BA-7 | the same when the pressed picture fails to load or is taken away while the view is open | `close/after-the-file-fails` `close/after-the-picture-is-taken-away` `close/to-the-part-of-a-pair` |
+| BA-7 | with two pictures the part that takes the focus is named by the difference | `close/to-the-part-of-a-pair` |
 | BA-8 | one control enlarges to twice the width and no less than its own, and back; the top first; moved by the platform’s scrolling; only the picture scrolls sideways; zoom not blocked | `zoom/enlarge` `zoom/back-to-whole` `zoom/tall-page` |
 | BA-8 | a switch keeps the size and the place | `zoom/switch-keeps-size-and-place` |
 | BA-9 | a picture that cannot load says so, keeps its word and has nothing to press; the other works; also before the start and after a switch | `fail/one-cannot-load` `fail/failed-before-the-part-started` `fail/the-other-still-opens` `fail/switch-to-the-failed-one` |
-| BA-9 | a failed picture keeps its description on the page | Not graded: no case yet |
-| BA-9 | a file that loads later takes the words away | Not graded: no case yet |
-| BA-9 | a picture that has not arrived can be pressed | Not graded: no case yet |
+| BA-9 | a failed picture keeps its description on the page | `fail/one-cannot-load` |
+| BA-9 | a file that loads later takes the words away | `fail/loads-after-all` |
+| BA-9 | a picture that has not arrived can be pressed | `loading/press-before-it-arrives` |
 | BA-10 | the held words and no picture, no alt, no copy of image or address, nothing to press, in the large view and without script too | `held/held-back` `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` `held/without-script` |
 | BA-10 | the browser does not fetch a held file that the page wrote by mistake | Not graded: the page’s HTML asks for it |
 | BA-11 | the large view shows the file the page chose, and no filter or dimming | `theme/dark-file` `press/opens-the-one-pressed` |
 | BA-12 | with reduced motion, opening, switching and enlarging move nothing over time | `motion/reduced` |
-| BA-12 | closing moves nothing over time | Not graded: no case yet |
+| BA-12 | closing moves nothing over time | `motion/closing-reduced` |
 | BA-13 | the part leaves the text of the difference before the pictures | `look/two-side-by-side` |
 | BA-13 | alt text, sizes, words that fit, one full file, no held address anywhere, dark files for both | Not graded: the page’s duty; a person checks it |
 
