@@ -6590,10 +6590,7 @@
               "type": {
                 "text": "number"
               },
-              "description": "The page shown, counted from 1.",
-              "x-webeverything": {
-                "changedByUse": true
-              }
+              "description": "The page shown, counted from 1."
             },
             {
               "name": "page-size",
@@ -6641,10 +6638,7 @@
               },
               "description": "Reads and sets the page shown, counted from 1.",
               "reflects": true,
-              "attribute": "page",
-              "x-webeverything": {
-                "changedByUse": true
-              }
+              "attribute": "page"
             },
             {
               "kind": "field",
