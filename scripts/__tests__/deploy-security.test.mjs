@@ -2061,7 +2061,7 @@ describe('publishing: only a release, and one way at a time', () => {
   const PACK = 'Pack the package, and refuse one that is not whole';
   const SAME = 'Check the packed file is the one that was made';
   const EXPECTED = 'Check the packed package is the one expected';
-  const NEWEST = 'Refuse a version older than the latest published one';
+  const NEWEST = 'Say whether there is something to upload';
   const SETUP_NODE = 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020';
   const CHECKOUT = {
     uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3, with: { 'fetch-depth': 50 },
@@ -2101,11 +2101,12 @@ describe('publishing: only a release, and one way at a time', () => {
       },
     },
   ];
-  const COMMIT = '${{ needs.expected.outputs.commit }}';
+  const COMMIT = '${{ github.sha }}';
   /** The job that publishes, whole: it checks nothing out and installs nothing. */
   const publishJob = (start, from, dry, dryLogged) => ({
     ...start,
     'runs-on': 'ubuntu-latest',
+    if: "github.ref_type == 'tag'",
     environment: 'npm-publish',
     concurrency: { group: 'npm-publish-contracts', 'cancel-in-progress': false, queue: 'max' },
     'timeout-minutes': 15,
@@ -2165,7 +2166,6 @@ describe('publishing: only a release, and one way at a time', () => {
       on: {
         workflow_dispatch: {
           inputs: {
-            version: { description: 'The released version, as 1.2.3 (may be empty in a dry run)', type: 'string', default: '' },
             'dry-run': { description: 'Run npm publish with --dry-run (no upload)', type: 'boolean', default: true },
           },
         },
@@ -2174,13 +2174,10 @@ describe('publishing: only a release, and one way at a time', () => {
       jobs: {
         expected: {
           'runs-on': 'ubuntu-latest', permissions: { contents: 'read' },
-          outputs: {
-            version: '${{ steps.expected.outputs.version }}', commit: '${{ steps.expected.outputs.commit }}',
-          },
+          outputs: { version: '${{ steps.expected.outputs.version }}' },
           steps: [{
-            name: WHICH, id: 'expected', 'timeout-minutes': 5, env: {
-              GH_TOKEN: '${{ github.token }}', DRY_RUN: '${{ inputs.dry-run }}', ASKED_VERSION: '${{ inputs.version }}',
-            },
+            name: WHICH, id: 'expected', 'timeout-minutes': 5,
+            env: { GH_TOKEN: '${{ github.token }}', DRY_RUN: '${{ inputs.dry-run }}' },
           }],
         },
         check: {
@@ -2329,11 +2326,18 @@ describe('publishing: only a release, and one way at a time', () => {
     ['a run by hand that publishes unless told not to', doc => {
       doc.on.workflow_dispatch.inputs['dry-run'].default = false;
     }],
-    ['the run\'s commit packed', doc => { delete doc.jobs.pack.steps[0].with.ref; }],
-    ['the history of the run\'s commit fetched', doc => {
-      stepNamed(doc, 'check', OWN_HISTORY.name).env.COMMIT = '${{ github.sha }}';
+    ['a version asked for by hand again', doc => { doc.on.workflow_dispatch.inputs.version = { type: 'string' }; }],
+    ['a commit handed on from the first job again', doc => { doc.jobs.expected.outputs.commit = 'made-up'; }],
+    ['a pack of what the ref says then, not of the run\'s commit', doc => { delete doc.jobs.pack.steps[0].with.ref; }],
+    ['main packed, not the run\'s commit', doc => { doc.jobs.pack.steps[0].with.ref = 'main'; }],
+    ['the history of another commit fetched', doc => {
+      stepNamed(doc, 'check', OWN_HISTORY.name).env.COMMIT = 'main';
     }],
-    ['the run\'s commit checked', doc => { delete doc.jobs.check.steps[0].with.ref; }],
+    ['the ref checked, not the run\'s commit', doc => { delete doc.jobs.check.steps[0].with.ref; }],
+    ['a publish job that also runs off a tag', doc => { delete doc.jobs.publish.if; }],
+    ['a dry run let to the publish job off a tag', doc => {
+      doc.jobs.publish.if = "github.ref_type == 'tag' || inputs.dry-run";
+    }],
     ['a pack that does not wait for the check', doc => { doc.jobs.pack.needs = ['expected']; }],
     ['a check that stops nothing', doc => { stepNamed(doc, 'check', HEALTH.name)['continue-on-error'] = true; }],
     ['a check job that may fail', doc => { doc.jobs.check['continue-on-error'] = true; }],
@@ -2475,6 +2479,14 @@ describe('publishing: only a release, and one way at a time', () => {
   ];
   const DRAFT_ASKED = ['api', `repos/${REPO}/releases/tags/contracts-v1.2.3`, '--jq', '.draft'];
   const COMMIT_ASKED = ['api', `repos/${REPO}/commits/tags/contracts-v1.2.3`, '--jq', '.sha'];
+  // The questions about the rule for release tags. The numbers of the rule sets are made up.
+  const RULES_ASKED = ['api', `repos/${REPO}/rulesets?targets=tag&per_page=100`];
+  const ruleAsked = id => ['api', `repos/${REPO}/rulesets/${id}`];
+  const RULES = [{ type: 'creation' }, { type: 'update', parameters: { update_allows_fetch_and_merge: false } }, { type: 'deletion' }];
+  const ADMIN = { actor_type: 'RepositoryRole', actor_id: 5, bypass_mode: 'always' };
+  const ruleSet = ({ include = ['refs/tags/contracts-v*'], exclude = [], ...change } = {}) => JSON.stringify(
+    { target: 'tag', enforcement: 'active', conditions: { ref_name: { include, exclude } }, rules: RULES, ...change });
+  const LISTED = '[{"id":11}]';
   // It answers the questions listed and no other. 404, 422 and 500 are answers GitHub gives with a status.
   const gh = answers => `#!/bin/sh
 ${noted('gh')}
@@ -2529,10 +2541,13 @@ exit 64
   }
   afterAll(() => { if (made) rmSync(made.dir, { recursive: true, force: true }); });
 
-  /** Runs the step that settles the version and the commit. `tag` names a commit of the made-up history. */
+  /**
+   * Runs the step that settles the version. `at` names the commit of the run in the made-up history, `tag` that of the
+   * release tag. `sets` are the answers about the rule sets 11 and 22.
+   */
   function which({
-    tag = 'run', manifest = '{"contracts":"1.2.3"}', draft = 'false', commit, ref = 'refs/heads/main', dry = 'false',
-    version = '1.2.3', server,
+    at = 'run', tag = at, manifest = '{"contracts":"1.2.3"}', draft = 'false', commit,
+    ref = 'refs/tags/contracts-v1.2.3', dry = 'false', server, list = LISTED, sets = [ruleSet()],
   } = {}) {
     const { ids, server: origin } = history();
     const tagged = commit ?? ids[tag];
@@ -2541,42 +2556,76 @@ exit 64
       writeFileSync(join(temp, 'summary'), '');
       const run = runScript(String(stepNamed(loaded(BY_HAND), 'expected', WHICH).run), {
         env: {
-          GITHUB_REPOSITORY: REPO, GITHUB_SHA: ids.run, GITHUB_REF: ref, GITHUB_SERVER_URL: server ?? origin,
-          GITHUB_STEP_SUMMARY: join(temp, 'summary'), RUNNER_TEMP: temp, DRY_RUN: dry, ASKED_VERSION: version,
+          GITHUB_REPOSITORY: REPO, GITHUB_SHA: ids[at], GITHUB_REF: ref, GITHUB_SERVER_URL: server ?? origin,
+          GITHUB_STEP_SUMMARY: join(temp, 'summary'), RUNNER_TEMP: temp, DRY_RUN: dry,
           STUB_MANIFEST: manifest, STUB_DRAFT: draft, STUB_COMMIT: tagged,
+          STUB_LIST: list, STUB_SET_11: sets[0] ?? '', STUB_SET_22: sets[1] ?? '',
         },
         stubs: {
-          gh: gh([[manifestAsked(ids.run), 'STUB_MANIFEST'], [manifestAsked(tagged), 'STUB_MANIFEST'],
-            [DRAFT_ASKED, 'STUB_DRAFT'], [COMMIT_ASKED, 'STUB_COMMIT']]),
+          gh: gh([[RULES_ASKED, 'STUB_LIST'], [ruleAsked(11), 'STUB_SET_11'], [ruleAsked(22), 'STUB_SET_22'],
+            [manifestAsked(ids[at]), 'STUB_MANIFEST'], [DRAFT_ASKED, 'STUB_DRAFT'], [COMMIT_ASKED, 'STUB_COMMIT']]),
         },
         tools: ['jq', 'grep', 'git'], ids,
       });
-      const named = readFileSync(join(temp, 'summary'), 'utf8')
-        === `Packed commit: ${tagged}\nCommit of this run: ${ids.run}\n`;
+      const named = readFileSync(join(temp, 'summary'), 'utf8') === `Packed commit: ${ids[at]}\n`;
       return { ...run, named };
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
   }
-  const askedFor = tag => {
+  const ruleCalls = (...numbers) => [['gh', ...RULES_ASKED], ...numbers.map(id => ['gh', ...ruleAsked(id)])];
+  const askedFor = at => {
     const { ids } = history();
-    return [['gh', ...DRAFT_ASKED], ['gh', ...COMMIT_ASKED], ['gh', ...manifestAsked(ids[tag])]];
+    return [...ruleCalls(11), ['gh', ...DRAFT_ASKED], ['gh', ...COMMIT_ASKED], ['gh', ...manifestAsked(ids[at])]];
   };
 
-  describe('the version and the commit that are published', () => {
-    it.each(['run', 'merged', 'before', 'old'])('takes a release whose tag is on `%s`, a commit main has been at', tag => {
-      const run = which({ tag });
-      expect(run).toMatchObject({ exit: 0, left: `version=1.2.3 commit=${tag}`, named: true });
-      expect(callsDiff(run.calls(), askedFor(tag))).toEqual([]);
+  describe('the version that is published', () => {
+    it.each(['run', 'merged', 'before', 'old', 'ahead'])(
+      'takes the release of the tag the run is on, at `%s`, a commit main has been at', at => {
+        const run = which({ at });
+        expect(run).toMatchObject({ exit: 0, left: 'version=1.2.3', named: true });
+        expect(callsDiff(run.calls(), askedFor(at))).toEqual([]);
+      });
+
+    it.each([['on another branch', 'branch'], ['on a commit from inside a merged pull request', 'side']])(
+      'stops when the run and its tag are %s', (_label, at) => {
+        const run = which({ at });
+        expect(run).toMatchObject({ exit: 1, left: 'empty' });
+        expect(saidAs(run.printed(), 'is not on a commit that main has been at')).toBe('that line and more');
+      });
+
+    it('stops when the tag is not on the commit of the run', () => {
+      const run = which({ tag: 'merged' });
+      expect(run).toMatchObject({ exit: 1, left: 'empty' });
+      expect(saidAs(run.printed(), 'is not on the commit of this run')).toBe('that line and more');
     });
 
     it.each([
-      ['on another branch', 'branch'], ['on a commit from inside a merged pull request', 'side'],
-      ['ahead of the run', 'ahead'],
-    ])('stops when the tag is %s', (_label, tag) => {
-      const run = which({ tag });
+      'refs/tags/made-up-value', 'refs/tags/contracts-v', 'refs/tags/contracts-v1.2', 'refs/tags/contracts-vv1.2.3',
+      'refs/tags/contracts-v1.2.3-rc.0', 'refs/tags/contracts-v1.2.3/made-up-value',
+      'refs/tags/made-up-value/contracts-v1.2.3', 'refs/tags/contracts-v1.2.3\nmade-up-value',
+      "refs/tags/made_up_name='made-up-value with blanks'",
+    ])('stops, asks nothing and names no value, on the tag %j', ref => {
+      for (const dry of ['false', 'true']) {
+        const run = which({ ref, dry });
+        expect(run).toMatchObject({ exit: 1, left: 'empty' });
+        expect(run.calls().length).toBe(0);
+        expect(saidAs(run.printed(), 'is not a release tag of the form')).toBe('that line and more');
+        expect(run.printed().includes('made-up-value'), 'a value from outside is printed').toBe(false);
+      }
+    });
+
+    const OFF_TAG = '::error::To publish, start this workflow on the release tag contracts-v<version>.\n';
+    it.each([
+      ['a real run on main', { ref: 'refs/heads/main' }],
+      ['a real run on a branch named like a release tag', { ref: 'refs/heads/contracts-v1.2.3' }],
+      ['the dry-run setting is empty', { ref: 'refs/heads/main', dry: '' }],
+      ['the dry-run setting is not known', { ref: 'refs/heads/main', dry: 'made-up-value' }],
+    ])('says to start it on the tag, and asks nothing, for %s', (_label, answers) => {
+      const run = which(answers);
       expect(run).toMatchObject({ exit: 1, left: 'empty' });
-      expect(saidAs(run.printed(), 'is not on a commit that main has been at')).toBe('that line and more');
+      expect(run.calls().length).toBe(0);
+      expect(saidAs(run.printed(), OFF_TAG)).toBe('that line only');
     });
 
     it.each([
@@ -2594,15 +2643,6 @@ exit 64
       ['the manifest has no version', { manifest: '{"contracts":"1.2.3/../.."}' }],
       ['GitHub fails at the manifest', { manifest: '500' }],
       ['the tag is answered with not found', { commit: '404' }],
-      ['the run is on another branch', { ref: 'refs/heads/made-up-value' }],
-      ['the run is on a tag', { ref: 'refs/tags/contracts-v1.2.3' }],
-      ['no version is given', { version: '' }],
-      ['the version has two numbers', { version: '1.2' }],
-      ['the version has a letter before it', { version: 'v1.2.3' }],
-      ['the version is a pre-release', { version: '1.2.3-rc.0' }],
-      ['the version has a second line', { version: '1.2.3\nmade-up-value' }],
-      ['the version is other words', { version: "made_up_name='made-up-value with blanks'" }],
-      ['it is not said to be a dry run', { dry: '', version: '' }],
       ['the commits of main cannot be fetched', { server: 'file:///made-up-nowhere' }],
     ])('stops, and names no value from outside, when %s', (_label, answers) => {
       const run = which(answers);
@@ -2610,22 +2650,71 @@ exit 64
       expect(run.printed().includes('made-up-value'), 'a value from outside is printed').toBe(false);
     });
 
-    it('packs the run\'s own commit in a dry run with no version, on any branch, and asks only the manifest', () => {
-      const run = which({ dry: 'true', version: '', ref: 'refs/heads/made-up', draft: '404', tag: 'run' });
-      expect(run).toMatchObject({ exit: 0, left: 'version=1.2.3 commit=run', named: true });
-      expect(callsDiff(run.calls(), [['gh', ...manifestAsked(history().ids.run)]])).toEqual([]);
+    it('packs the run\'s own commit in a dry run off a tag, on any branch, and asks only the manifest', () => {
+      const run = which({ at: 'branch', dry: 'true', ref: 'refs/heads/made-up', draft: '404', list: '[]' });
+      expect(run).toMatchObject({ exit: 0, left: 'version=1.2.3', named: true });
+      expect(callsDiff(run.calls(), [['gh', ...manifestAsked(history().ids.branch)]])).toEqual([]);
     });
 
     it.each(['404', '{}', '{"contracts":"1.2.3-rc.0"}', '{"contracts":"made_up_name=made-up-value"}'])(
-      'stops a dry run with no version when the manifest is %s', manifest => {
-        expect(which({ dry: 'true', version: '', manifest })).toMatchObject({ exit: 1, left: 'empty' });
+      'stops a dry run off a tag when the manifest is %s', manifest => {
+        const run = which({ dry: 'true', ref: 'refs/heads/made-up', manifest });
+        expect(run).toMatchObject({ exit: 1, left: 'empty' });
+        expect(run.printed().includes('made-up-value'), 'a value from outside is printed').toBe(false);
       });
 
-    it('checks a dry run with a version as it checks a publish', () => {
-      expect(which({ dry: 'true', tag: 'merged' })).toMatchObject({ exit: 0, left: 'version=1.2.3 commit=merged' });
-      for (const answers of [{ draft: 'true' }, { tag: 'side' }, { ref: 'refs/heads/made-up' }]) {
+    it('checks a dry run on a tag as it checks a publish', () => {
+      expect(which({ dry: 'true', at: 'merged' })).toMatchObject({ exit: 0, left: 'version=1.2.3' });
+      for (const answers of [{ draft: 'true' }, { tag: 'merged' }, { at: 'side' }, { manifest: '{}' }, { list: '[]' }]) {
         expect(which({ dry: 'true', ...answers })).toMatchObject({ exit: 1, left: 'empty' });
       }
+    });
+  });
+
+  describe('the rule for release tags', () => {
+    const NOT_IN_FORCE = '::error::The repository\'s rule for release tags is not in force, or cannot be read.\n';
+    const without = type => RULES.filter(rule => rule.type !== type);
+
+    it.each([
+      ['its list of exceptions is left out', {}],
+      ['its exceptions are the admin role only', { sets: [ruleSet({ bypass_actors: [ADMIN] })] }],
+      ['it has no exceptions', { sets: [ruleSet({ bypass_actors: [] })] }],
+      ['another rule set comes before it', { list: '[{"id":11},{"id":22}]', sets: [ruleSet({ enforcement: 'disabled' }), ruleSet()] }],
+    ])('is in force when %s', (_label, answers) => {
+      expect(which(answers)).toMatchObject({ exit: 0, left: 'version=1.2.3' });
+    });
+
+    it.each([
+      ['there is no rule set', { list: '[]' }],
+      ['it is switched off', { sets: [ruleSet({ enforcement: 'disabled' })] }],
+      ['it is only tried out', { sets: [ruleSet({ enforcement: 'evaluate' })] }],
+      ['it is for branches', { sets: [ruleSet({ target: 'branch' })] }],
+      ['it has another pattern', { sets: [ruleSet({ include: ['refs/tags/made-up-value*'] })] }],
+      ['it has one pattern more', { sets: [ruleSet({ include: ['refs/tags/contracts-v*', 'refs/tags/made-up-value*'] })] }],
+      ['it has one exclusion', { sets: [ruleSet({ exclude: ['refs/tags/contracts-v9*'] })] }],
+      ['`creation` is missing', { sets: [ruleSet({ rules: without('creation') })] }],
+      ['`update` is missing', { sets: [ruleSet({ rules: without('update') })] }],
+      ['`deletion` is missing', { sets: [ruleSet({ rules: without('deletion') })] }],
+      ['a rule has an exception in its parameters', { sets: [ruleSet({
+        rules: [...without('update'), { type: 'update', parameters: { update_allows_fetch_and_merge: true } }],
+      })] }],
+      ['there is a further exception', { sets: [ruleSet({
+        bypass_actors: [ADMIN, { actor_type: 'Integration', actor_id: 5 }],
+      })] }],
+      ['another role is excepted', { sets: [ruleSet({ bypass_actors: [{ ...ADMIN, actor_id: 4 }] })] }],
+      ['the list of exceptions is no list', { sets: [ruleSet({ bypass_actors: null })] }],
+      ['GitHub fails at the list', { list: '500' }],
+      ['the list is not found', { list: '404' }],
+      ['the list is no list', { list: '{"id":11}' }],
+      ['the list is cut short', { list: '[{"id":"made-up-value-cut-sho' }],
+      ['GitHub fails at the single one', { sets: ['500'] }],
+      ['the single one is cut short', { sets: ['{"target":"made-up-value-cut-sho'] }],
+      ['the single one is empty', { sets: [''] }],
+      ['one of two cannot be read', { list: '[{"id":11},{"id":22}]', sets: [ruleSet(), '500'] }],
+    ])('stops the run, with one sentence, when %s', (_label, answers) => {
+      const run = which(answers);
+      expect(run).toMatchObject({ exit: 1, left: 'empty' });
+      expect(saidAs(run.printed(), NOT_IN_FORCE)).toBe('that line only');
     });
   });
 
@@ -2825,33 +2914,54 @@ exit 64
     });
   });
 
-  // The one call of the step that looks at the latest version. The shell of the stand-in fills in the folder.
+  // The calls of the step that looks at the registry. The shell of the stand-in fills in the folder.
   const NEWEST_ASKED = [
     '-sS', '--retry', '3', '-o', '$RUNNER_TEMP/registry.json', '-w', '%{http_code}',
     'https://registry.npmjs.org/@webeverything%2Fcontracts',
   ];
-  /** A registry that answers this call and no other: it writes the answer into the file and prints the status. */
+  const FILE_URL = 'https://registry.npmjs.org/@webeverything/contracts/-/contracts-1.2.3.tgz';
+  const FILE_ASKED = ['-sS', '--retry', '3', '-o', '$RUNNER_TEMP/published.tgz', '-w', '%{http_code}', FILE_URL];
+  /** A registry that answers these calls and no other: it writes the answer into the file and prints the status. */
   const REGISTRY = `#!/bin/sh
 ${noted('curl')}
-if ${asked(NEWEST_ASKED)}; then :; else exit 64; fi
-printf '%s' "$STUB_ANSWER" > "$RUNNER_TEMP/registry.json"
-printf '%s' "$STUB_CODE"
-exit "$STUB_CURL_EXIT"
+if ${asked(NEWEST_ASKED)}; then
+  printf '%s' "$STUB_ANSWER" > "$RUNNER_TEMP/registry.json"
+  printf '%s' "$STUB_CODE"
+  exit "$STUB_CURL_EXIT"
+fi
+if ${asked(FILE_ASKED)}; then
+  cp "$STUB_FILE" "$RUNNER_TEMP/published.tgz"
+  printf '%s' "$STUB_FILE_CODE"
+  exit "$STUB_FILE_EXIT"
+fi
+exit 64
 `;
   const latest = (version, ...has) => JSON.stringify(
-    { 'dist-tags': { latest: version }, versions: Object.fromEntries(has.map(one => [one, {}])) });
-  function newest(file, { answer = latest('1.2.2'), code = '200', curlExit = 0, version = '1.2.3', dry = 'false' } = {}) {
+    { 'dist-tags': { latest: version }, versions: Object.fromEntries(has.map(one => [one, { dist: { tarball: FILE_URL } }])) });
+  const CHECKED = [[MANIFEST, manifestOf({})], ['package/a.ts', 'made up\n']];
+  /** `published`: the entries of the registry's file, or its bytes. The checked package holds CHECKED. */
+  function newest(file, {
+    answer = latest('1.2.2'), code = '200', curlExit = 0, version = '1.2.3', dry = 'false',
+    published = CHECKED, fileCode = '200', fileExit = 0,
+  } = {}) {
     const temp = mkdtempSync(join(tmpdir(), 'registry-'));
     try {
+      for (const [name, text] of CHECKED) {
+        mkdirSync(join(temp, 'expected', name, '..'), { recursive: true });
+        writeFileSync(join(temp, 'expected', name), text);
+      }
+      writeFileSync(join(temp, 'there.tgz'), Array.isArray(published) ? packedOf(published) : published);
       const run = runScript(String(named(loaded(file), NEWEST).run), {
         env: {
           RUNNER_TEMP: temp, VERSION: version, DRY_RUN: dry, STUB_ANSWER: answer, STUB_CODE: code,
-          STUB_CURL_EXIT: String(curlExit),
+          STUB_CURL_EXIT: String(curlExit), STUB_FILE: join(temp, 'there.tgz'), STUB_FILE_CODE: fileCode,
+          STUB_FILE_EXIT: String(fileExit),
         },
-        stubs: { curl: REGISTRY }, tools: ['jq'], file,
+        stubs: { curl: REGISTRY }, tools: ['jq', 'cp', 'tar', 'gzip', 'grep', 'mkdir', 'diff'], file,
       });
-      const listed = [['curl', ...NEWEST_ASKED.map(arg => arg.replace('$RUNNER_TEMP', () => temp))]];
-      return { ...run, wrongCalls: callsDiff(run.calls(), listed) };
+      const filled = list => ['curl', ...list.map(arg => arg.replace('$RUNNER_TEMP', () => temp))];
+      const wrong = (...lists) => callsDiff(run.calls(), lists.map(filled));
+      return { ...run, wrongCalls: wrong(NEWEST_ASKED), wrongWithFile: wrong(NEWEST_ASKED, FILE_ASKED) };
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -2911,18 +3021,78 @@ exit "$STUB_CURL_EXIT"
   });
 
   describe.each(PACKERS)('%s and a version the registry has already', file => {
+    const HELD = latest('1.2.3', '1.2.3');
+
     it.each([
-      ['it is the latest', latest('1.2.3', '1.2.3')],
+      ['it is the latest', HELD],
       ['a newer one is out', latest('1.3.0', '1.2.3', '1.3.0')],
-    ])('uploads nothing and ends green when %s', (_label, answer) => {
+    ])('compares the published file, uploads nothing and ends green when %s', (_label, answer) => {
       const run = newest(file, { answer });
-      expect(run).toMatchObject({ exit: 0, left: 'upload=false', wrongCalls: [] });
-      expect(saidAs(run.printed(), 'has this version already')).toBe('that line and more');
+      expect(run).toMatchObject({ exit: 0, left: 'upload=false', wrongWithFile: [] });
+      expect(saidAs(run.printed(), 'with the same files; nothing to upload')).toBe('that line and more');
+    });
+
+    const DIFFERS = '::error::The registry has other files under this version than the checked package, so nothing is uploaded.\n';
+    it.each([
+      ['a file has other contents', [CHECKED[0], ['package/a.ts', 'made-up-value\n']]],
+      ['it has one file more', [...CHECKED, ['package/made-up-value.ts']]],
+      ['it has one file less', [CHECKED[0]]],
+      ['a file has another name', [CHECKED[0], ['package/made-up-value.ts', 'made up\n']]],
+    ])('is red, and uploads nothing, when %s', (_label, published) => {
+      for (const answer of [HELD, latest('1.3.0', '1.2.3')]) {
+        const run = newest(file, { answer, published });
+        expect(run).toMatchObject({ exit: 1, left: 'empty', wrongWithFile: [] });
+        expect(saidAs(run.printed(), DIFFERS)).toBe('that line only');
+      }
+    });
+
+    const UNREAD = '::error::The file the registry has of this version cannot be fetched and read, so nothing is uploaded.\n';
+    it.each([
+      ['it is not found', { fileCode: '404' }],
+      ['the registry fails at it', { fileCode: '500' }],
+      ['it is answered with a redirect', { fileCode: '302' }],
+      ['the request fails after a status', { fileExit: 18 }],
+      ['it is no packed file', { published: 'made-up-value' }],
+      ['it is cut short', { published: packedOf(CHECKED).subarray(0, 40) }],
+      ['it holds nothing', { published: [] }],
+      ['it holds a symbolic link', { published: [...CHECKED, ['package/b.ts', '', KINDS.symbolicLink, 'a.ts']] }],
+      ['it holds a hard link', { published: [...CHECKED, ['package/b.ts', '', KINDS.hardLink, 'package/a.ts']] }],
+      ['it holds a pipe', { published: [...CHECKED, ['package/p', '', KINDS.pipe]] }],
+      ['it holds a file outside `package/`', { published: [...CHECKED, ['other/a.ts']] }],
+      ['it holds a path with `..`', { published: [...CHECKED, ['package/../made-up.ts']] }],
+    ])('is red, and uploads nothing, when %s', (_label, answers) => {
+      const run = newest(file, { answer: HELD, ...answers });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', wrongWithFile: [] });
+      expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
+    });
+
+    // The address comes from the registry's answer. None of these is asked for.
+    it.each([
+      ['another host', 'https://made-up-value.invalid/contracts-1.2.3.tgz'],
+      ['a host that only begins like the registry', FILE_URL.replace('.org/', '.org.made-up-value.invalid/')],
+      ['no TLS', FILE_URL.replace('https:', 'http:')],
+      ['another package', FILE_URL.replace('/contracts/-/', '/made-up-value/-/')],
+      ['a way out of the folder', FILE_URL.replace('/-/', '/-/../')],
+      ['a pattern of curl', FILE_URL.replace('1.2.3.tgz', '{a,b}.tgz')],
+      ['a second line', `${FILE_URL}\nmade-up-value`],
+      ['no text', 1],
+      ['nothing', undefined],
+    ])('is red, and fetches no file, when the address is %s', (_label, tarball) => {
+      const answer = JSON.stringify({ 'dist-tags': { latest: '1.2.3' }, versions: { '1.2.3': { dist: { tarball } } } });
+      const run = newest(file, { answer });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', wrongCalls: [] });
+      expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
+    });
+
+    it('reads the latest version first, and fetches no file when that cannot be read', () => {
+      const run = newest(file, { answer: latest('-', '1.2.3') });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', wrongCalls: [] });
+      expect(saidAs(run.printed(), 'cannot be read. Run this job again.')).toBe('that line and more');
     });
 
     it('still does the trial of a dry run', () => {
       expect(newest(file, { answer: latest('1.2.3', '1.2.3'), dry: 'true' }))
-        .toMatchObject({ exit: 0, left: 'upload=true' });
+        .toMatchObject({ exit: 0, left: 'upload=true', wrongCalls: [] });
       expect(newest(file, { answer: latest('1.3.0', '1.2.3'), dry: 'true' })).toMatchObject({ exit: 1, left: 'empty' });
     });
 
