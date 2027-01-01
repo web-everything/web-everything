@@ -61,7 +61,7 @@ vi.mock('../../lib/red-team-status-labels.mjs', () => ({ syncRedTeamStatusLabels
 const dirs = [];
 afterEach(() => { interruption.boundary = null; dirs.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })); });
 const repo = 'web-everything/web-everything', pr = 7537, head = 'a'.repeat(40);
-const payload = () => ({ verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head }, diffText: '+code', netChangedFiles: ['scripts/example.mjs'] } } });
+const payload = () => ({ verdict: { verdict: 'accept' }, findings: { read: { repo, pr, netBasis: { rev: head }, diffText: '+code', netChangedFiles: ['scripts/example.mjs'] } } });
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 // The lookup orders review runs by their read-step start and fails closed (run-start-missing) when
 // several runs for one PR lack it, so synthetic runs carry an explicit start like real ones do.

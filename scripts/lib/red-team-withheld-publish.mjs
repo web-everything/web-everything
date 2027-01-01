@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic, withFileLock } from './atomic-json-file.mjs';
 import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
-import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow, headRedTeamRows } from '../operations/review-extra-seats.mjs';
+import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow, headRedTeamRows, RED_TEAM_PUBLICATION_HOLD_MS } from '../operations/review-extra-seats.mjs';
+import { withRedTeamCheckLock } from './red-team-check-run.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
 import { conflictingBreakFlags, publishableEvidence, breakOnAnotherRow, wholeRedTeamPass, rowsRecordBreak, recordedBreak } from './review-red-team-policy.mjs';
@@ -23,21 +24,23 @@ const written = v => v !== undefined && v !== null && v !== '' && !(Array.isArra
 const keyOf = f => sealedBreakKeys([{ ...f, confirmedByRecheck: true }])[0];
 const placeOf = f => { const [category, , file, line, summary] = JSON.parse(keyOf(f)); return JSON.stringify([category, file, line, summary]); };
 const agrees = (shown, stored) => DETAIL_FIELDS.every(name => {
+  // A "no" about security stands only where the row says "no" too; no answer there is not a "no".
+  if (name === 'couldBeSecurity' && shown[name] === false) return stored[name] === false;
   if (!written(shown[name]) || !written(stored[name])) return true;
-  if (name === 'couldBeSecurity') return !(shown[name] === false && stored[name] !== false);
   if (name === 'reportedSecurityClass') return shown[name] === stored[name];
   return keyOf({ ...stored, [name]: shown[name] }) === keyOf(stored);
 });
 
 /** A status's findings with the fields they lack read back from the seat row's finding at the same place. A field both
- *  have must say the same; null when none of that place does. PURE. */
+ *  have must say the same; null when none of that place does, when a "no" about security has no row finding behind it,
+ *  or when the status leaves out an unconfirmed finding of the row (a missing break is `breakOnAnotherRow`'s). PURE. */
 function completeFromSeat(findings, seatFindings) {
   const unused = [...seatFindings];
   const out = [];
   for (const shown of findings) {
     const place = placeOf(shown);
     const here = unused.filter(s => recordedBreak(s) === recordedBreak(shown) && placeOf(s) === place);
-    if (!here.length) { out.push(shown); continue; }
+    if (!here.length) { if (shown.couldBeSecurity === false) return null; out.push(shown); continue; }
     const stored = here.find(s => agrees(shown, s));
     if (!stored) return null;
     unused.splice(unused.indexOf(stored), 1);
@@ -45,7 +48,7 @@ function completeFromSeat(findings, seatFindings) {
       && !(name === 'couldBeSecurity' && stored[name] === false));
     out.push({ ...shown, ...Object.fromEntries(added.map(name => [name, stored[name]])) });
   }
-  return out;
+  return unused.every(recordedBreak) ? out : null;
 }
 
 /** Only fixed text plus scrubbed, single-line category/location fields; keep the gate's exact grammar. */
@@ -75,6 +78,9 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
   readSeatRow,
   writeStatus,
   publishNeedsYou = publishAttention, now = () => new Date().toISOString(),
+  // The lock of this head that evidence writes and publications share.
+  withHeadLock = (key, fn) => withRedTeamCheckLock({ repo: key.repo, pr: key.pr, headSha: key.head }, fn),
+  clock = Date.now,
 } = {}) {
   const { repo, pr, head } = status;
   if (typeof repo !== 'string' || !Number.isInteger(Number(pr)) || Number(pr) <= 0
@@ -87,6 +93,18 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       throw Error('red-team publication status identity mismatch');
     }
     if (!needsPublish(status)) return { status: 'skipped' };
+    const provider = (!listComments || !postComment) ? createGhProvider() : null;
+    // The slow comment read comes first, outside the head lock.
+    let comments, commentsError;
+    try {
+      comments = listComments ? listComments() : provider.readComments(repo, pr);
+      if (!Array.isArray(comments)) throw Error('red-team comments unreadable');
+    } catch (error) { commentsError = error; }
+    // Everything from here runs under the head lock: the rows are read inside it, and no evidence write lands between
+    // that read and the post. Held for file work and one comment post; another publisher gives up after 3 s and is run
+    // again, an evidence write waits (see RED_TEAM_EVIDENCE_LOCK_TRIES).
+    let lockedAt, outcome, thrown;
+    const decide = () => {
     let headRows;
     const rows = () => headRows ??= readHeadRows({ repo, pr, head });
     // The stored evidence's confirmed breaks, sealed into the status: the single authority every disposition reader holds on.
@@ -178,11 +196,9 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
         result = { ...result, findings };
       }
     }
-    const provider = (!listComments || !postComment) ? createGhProvider() : null;
     let conflict = false, headHeld = false;
     try {
-      const comments = listComments ? listComments() : provider.readComments(repo, pr);
-      if (!Array.isArray(comments)) throw Error('red-team comments unreadable');
+      if (commentsError) throw commentsError;
       if (redTeamCommentPosted(comments, pr, head)) {
         // The exact-head seat row is the single authority for a bare `ran`: when it cannot be read, nothing proves the
         // posted comment shows its breaks, so the head is held (with an operator alert), never cleared by the comment.
@@ -263,11 +279,23 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
         if (JSON.stringify(status.sealedPosted ?? null) !== JSON.stringify(posted)) { status = { ...status, sealedPosted: posted }; sealDirty = true; }
       }
       if (sealDirty) { writeStatus(status); sealDirty = false; }
+      // A writer stops waiting for the lock at some point: after this long, nothing read here is posted.
+      if (clock() - lockedAt > RED_TEAM_PUBLICATION_HOLD_MS) return { status: 'retry' };
       if (postComment) postComment({ repo, pr, body });
       else provider.postComment(repo, pr, body);
     } catch { return failedAttempt(); }
     const { legacyHoldPublished: _posted, ...kept } = status;
     writeStatus({ ...kept, publishedAt: now(), result: { ...result, comment: 'posted' } });
     return { status: 'posted' };
+    };
+    withHeadLock({ repo, pr, head }, () => {
+      lockedAt = clock();
+      // The lock turns a throw into a failure value; carry it out unchanged.
+      try { outcome = decide(); } catch (error) { thrown = { error }; }
+      return { ok: true };
+    });
+    if (thrown) throw thrown.error;
+    // Lock not taken: nothing read, sealed or posted; the next sweep runs this again.
+    return outcome ?? { status: 'retry' };
   });
 }
