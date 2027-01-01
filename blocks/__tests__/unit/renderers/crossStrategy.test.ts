@@ -45,6 +45,49 @@ const expectSteady = (
 };
 
 describe('lower — vdom JSX → declarative-static', () => {
+  it('lower preserves 2400 nested maps with a diagnostic instead of overflowing the stack', () => {
+    const source = '{xs.map(x => <p>'.repeat(2400) + 'x' + '</p>)}'.repeat(2400);
+    const out = lower(source);
+    expect(out.code).toBe(source);
+    expect(out.lossy).toBe(true);
+    expect(out.diagnostics.map(({ rule }) => rule)).toContain('nested-too-deep');
+  });
+
+  it.each([99, 100])('lower converts %i nested map bodies within its recursion limit', (depth) => {
+    const source = '{xs.map(x => <p>'.repeat(depth) + 'x' + '</p>)}'.repeat(depth);
+    expect(lower(source)).toEqual({
+      code: '<template is="for-each" items="xs" item="x"><p>'.repeat(depth) + 'x' + '</p></template>'.repeat(depth),
+      lossy: false, diagnostics: [],
+    });
+  });
+
+  it.each([
+    ['maps', '{xs.map(x => <p>'.repeat(101) + 'x' + '</p>)}'.repeat(101)],
+    ['parenthesized keyed maps', '{xs.map(($x) => (<p key={$x.id}>'.repeat(101) + 'x' + '</p>))}'.repeat(101)],
+    ['maps exposed by an and condition', '{ok && <div>' + '{xs.map(x => <p>'.repeat(100) + 'x' + '</p>)}'.repeat(100) + '</div>}'],
+    ['maps exposed by a ternary', '{ok ? <div>' + '{xs.map(x => <p>'.repeat(100) + 'x' + '</p>)}'.repeat(100) + '</div> : null}'],
+  ])('lower preserves the whole source when %s exceed the recursion limit', (_, nested) => {
+    const source = ` \n<button onClick={() => save()}/>{ys.map(y => <b/>)}${nested}<i>{name}</i>\n `;
+    const out = lower(source);
+    expect(out).toEqual({ code: source, lossy: true, diagnostics: [{
+      rule: 'nested-too-deep',
+      message: 'structural lowering exceeds 100 nested bodies; the source is left as it is.',
+      fragment: source.slice(0, 80),
+    }] });
+    // A failed conversion does not consume a shared budget or change the next call.
+    expect(lower('{xs.map(x => <p>x</p>)}')).toEqual({
+      code: '<template is="for-each" items="xs" item="x"><p>x</p></template>',
+      lossy: false, diagnostics: [],
+    });
+  });
+
+  it('lower counts recursive depth rather than sibling maps', () => {
+    expect(lower('{xs.map(x => <p>x</p>)}'.repeat(101))).toEqual({
+      code: '<template is="for-each" items="xs" item="x"><p>x</p></template>'.repeat(101),
+      lossy: false, diagnostics: [],
+    });
+  });
+
   it('lower converts a map inside a converted condition', () => {
     expect(lower('{ok && <ul>{xs.map(x => <li>x</li>)}</ul>}')).toEqual({
       code: '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li>x</li></template></ul></template>',
