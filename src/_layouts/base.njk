@@ -114,9 +114,11 @@
             <a href="https://github.com/chalbert/webeverything" class="header-icon" aria-label="GitHub">
                 <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>
             </a>
+            {% if devPanel.on %}
             <button id="claude-panel-toggle" class="header-icon" aria-label="Spec Explorer" title="Spec Explorer">
                 <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><circle cx="12" cy="10" r="1" fill="currentColor" stroke="none"></circle><circle cx="8" cy="10" r="1" fill="currentColor" stroke="none"></circle><circle cx="16" cy="10" r="1" fill="currentColor" stroke="none"></circle></svg>
             </button>
+            {% endif %}
         </div>
     </header>
 
@@ -172,7 +174,29 @@
     })();
     </script>
 
-    <!-- Spec Explorer side panel (dev only — loads from Vite dev server) -->
+    <script>
+    (function() {
+        // ── Header height → CSS var ───────────────────────────
+        // The site header wraps/grows as nav changes, so nothing below it
+        // can assume a fixed offset. Measure it and expose --header-height: the
+        // small-screen menu and a side panel take their place from it.
+        var header = document.querySelector('.site-header');
+        function syncHeaderHeight() {
+            if (!header) return;
+            document.documentElement.style.setProperty(
+                '--header-height', header.offsetHeight + 'px'
+            );
+        }
+        syncHeaderHeight();
+        window.addEventListener('resize', syncHeaderHeight);
+        if (window.ResizeObserver && header) {
+            new ResizeObserver(syncHeaderHeight).observe(header);
+        }
+    })();
+    </script>
+
+    {% if devPanel.on %}
+    <!-- Spec Explorer side panel (only with WE_DEV_PANEL=1 npm run dev, see src/_data/devPanel.js) -->
     <div id="claude-panel" class="claude-panel" aria-hidden="true">
         <div id="claude-panel-resizer" class="claude-panel-resizer" role="separator" aria-orientation="vertical" aria-label="Resize Spec Explorer"></div>
         <iframe id="claude-panel-frame" class="claude-panel-frame"></iframe>
@@ -239,24 +263,6 @@
                 setPanelWidth(panel.getBoundingClientRect().width, false);
             }
         });
-
-        // ── Header height → CSS var ───────────────────────────
-        // The site header wraps/grows as nav changes, so the panel can't
-        // assume a fixed offset. Measure it and expose --header-height so the
-        // panel's `top`/`height` track the real header and its own header bar
-        // never hides behind the sticky site header.
-        var header = document.querySelector('.site-header');
-        function syncHeaderHeight() {
-            if (!header) return;
-            document.documentElement.style.setProperty(
-                '--header-height', header.offsetHeight + 'px'
-            );
-        }
-        syncHeaderHeight();
-        window.addEventListener('resize', syncHeaderHeight);
-        if (window.ResizeObserver && header) {
-            new ResizeObserver(syncHeaderHeight).observe(header);
-        }
 
         function open() {
             if (!loaded) {
@@ -437,6 +443,7 @@
         });
     })();
     </script>
+    {% endif %}
 
     {#- #865: load the FUI mode-C in-document SDK and mount the chrome shell. Module import, so a load
         failure is silent and the SSR baseline above remains the rendered chrome (progressive enhancement).

@@ -21,7 +21,6 @@ beforeAll(async () => {
   server = await createServer(mergeConfig(ours, {
     configFile: false,
     logLevel: 'silent',
-    appType: 'custom',
     root: ROOT,
     cacheDir: join(outside, 'cache'),
     optimizeDeps: { noDiscovery: true, include: [] },
@@ -74,16 +73,19 @@ describe('the files the dev server serves', () => {
       mkdirSync(dirname(join(checkout, name)), { recursive: true });
       writeFileSync(join(checkout, name), name.endsWith('.json') ? JSON.stringify(KEPT) : KEPT);
     };
-    const own = await createServer({ configFile: false, logLevel: 'silent', appType: 'custom', root: ROOT, cacheDir: join(outside, 'cache-own'),
+    const own = await createServer({ configFile: false, logLevel: 'silent', root: ROOT, cacheDir: join(outside, 'cache-own'),
       optimizeDeps: { noDiscovery: true, include: [] },
       server: { middlewareMode: true, hmr: false, ws: false, watch: null, fs: { ...server.config.server.fs, allow: [checkout] } } });
     try {
-      plant('plain.txt');
-      const plain = await ask(`/@fs${checkout}/plain.txt`, own);
-      expect(plain.status).toBe(200);
-      expect(plain.text).toContain(KEPT);
+      for (const name of ['plain.txt', 'plain.html']) {
+        plant(name);
+        const plain = await ask(`/@fs${checkout}/${name}`, own);
+        expect(plain.status, name).toBe(200);
+        expect(plain.text, name).toContain(KEPT);
+      }
       const names = ['.env', '.env.local', '.npmrc', '.git/config', 'some.pem', 'some.key', 'some.crt', '.cloudflare.env', 'deploy.env',
-        '.dev.vars', '.netrc', 'some.p12', 'some.pfx', 'id_rsa', 'id_ed25519', '.claude/settings.local.json', '.conveyor/state.json'];
+        '.dev.vars', '.netrc', 'some.p12', 'some.pfx', 'id_rsa', 'id_ed25519', '.claude/settings.local.json', '.conveyor/state.json', '.conveyor/state.html',
+        '.operations/runs/one.json', '.operations/runs/one.html', '.kept.html'];
       for (const name of names.flatMap((n) => [n, `inner/${n}`])) {
         plant(name);
         for (const query of ['', '?raw', '?url', '?import&raw']) {

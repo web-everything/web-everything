@@ -18,7 +18,8 @@ named specifier (`@plateau/dev-panel`) would require a **real installed package*
 The lightweight, equally-escapable (dev-only) form is a **direct sibling-path import**
 (`../plateau-app/tools/dev-panel/vite-plugin`), riding the same `../<sibling>` checkout assumption
 the `@frontierui/*` / `weRoot` aliases already depend on. This is the single-Plateau-copy mechanism
-#1579 landed.
+#1579 landed. WE has since made its dev panel optional: it reads the same sibling path with Vite's
+`loadConfigFromFile`, and only with `WE_DEV_PANEL=1` (`scripts/dev/dev-panel-plugins.mjs`).
 
 **Why:** this flipped the initial "alias it like `@frontierui/plugs`" plan mid-execution — plugs is
 *app* code (alias works), a plugin is *config* code (alias is inert). [[project_dev_panel_plugin_duplicated]]
