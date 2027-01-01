@@ -81,10 +81,10 @@ describe('Carbon promotion settings and advisory guards', () => {
       expect(resolve({}, read)).toEqual({ value: 10, source: 'default' });
     }
   });
-  it('ships enabled watch-only Carbon with ten agreeing PRs as the reporting target', () => {
+  it('ships watch-only Carbon switched off, with ten agreeing PRs as the reporting target', () => {
     expect(resolveShadowSeatModel({ env: {} })).toEqual({ value: 'gemini-4-carbon-high', source: 'settings' });
     expect(resolveShadowPromotionPrs({ env: {} })).toEqual({ value: 10, source: 'settings' });
-    expect(resolveReviewSeatSafeguards({ env: {}, platform: {}, log: () => {} }).value.shadowEnabled).toBe(true);
+    expect(resolveReviewSeatSafeguards({ env: {}, platform: {}, log: () => {} }).value.shadowEnabled).toBe(false);
   });
   it('keeps non-Carbon Gemini capped at zero unless its existing env cap enables it', () => {
     expect(resolveProviderCap('agy-gemini', {})).toBe(0);
