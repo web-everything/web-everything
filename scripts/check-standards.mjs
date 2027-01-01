@@ -136,6 +136,7 @@ import { localChangedSet } from './lib/verify-lane-gate.mjs';
 import { scanDiffBranchCoverage } from './lib/diff-branch-coverage.mjs';
 import { isHash } from './backlog/id.mjs';
 import { scanText as scanPrivacyText, loadAllowlist as loadPrivacyAllowlist, selectChangedFiles as privacyChangedFiles, introducedFindings as introducedPrivacyFindings } from './lib/privacy-terms.mjs';
+import { introducedCredentials } from './lib/secret-scrub.mjs';
 import { userInfo } from 'node:os';
 import { pinnedMergeBase as privacyMergeBase } from './readiness/test-selection.mjs';
 
@@ -1578,7 +1579,8 @@ try {
 
 mark("6f-i. PUBLISH-SEAM secret sweep on the committed corpus (#3015, under #2978 Fork 3)");
 
-// R971 privacy changed-file check: git-derived edits plus explicit files, never linked-file expansion.
+// R971 privacy changed-file check: git-derived edits plus explicit files, never linked-file expansion. The same loop
+// refuses a credential-shaped value that the change adds (we:scripts/lib/secret-scrub.mjs#introducedCredentials).
 // R972: even prerequisite failures must remain blocking through partitionLocal under --local.
 let privacyFailureFile = LOCAL_FILES_LIST?.[0] ?? 'scripts/settings/privacy-terms-allowlist.json';
 try {
@@ -1620,6 +1622,11 @@ try {
     for (const finding of scanUnrealpathedCliGuards([{ file, content: content.toString('utf8') }])) {
       err(`${file}:${finding.line} compares a module URL with an unresolved CLI path; use pathToFileURL(realpathSync(process.argv[1])).href.`,
         { kind: 'cli-realpath', file });
+    }
+    // Credentials in every changed file; the corpus sweep above reads only cards and memory notes.
+    for (const hit of introducedCredentials(content.toString('utf8'), baseline.toString('utf8'))) {
+      err(`${file}:${hit.line} adds a credential-shaped value (${hit.pattern}); remove it, rotate it if it was ever real, and build a test value from parts.`,
+        { kind: 'privacy-terms', file });
     }
     const hits = introducedPrivacyFindings(
       scanPrivacyText(content, options), scanPrivacyText(baseline, options));

@@ -121,7 +121,7 @@ export function isHighEntropyToken(tok) {
 // Deny-at-the-write-seam (the #883 write-time-gate precedent). Each matcher returns a human reason.
 export const SECRET_PATTERNS = [
   [new RegExp('-----' + 'BEGIN [A-Z ]*(?:PRIVATE' + ' KEY|CERTIFICATE)'), 'PEM key/cert block'],
-  [/\b(?:sk|pk|rk)-[A-Za-z0-9]{16,}/, 'api-key-shaped token (sk-/pk-/rk-)'],
+  [/\b(?:sk|pk|rk)-(?:(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})/, 'api-key-shaped token (sk-/pk-/rk-)'],
   [/\bgh[posru]_[A-Za-z0-9]{16,}/, 'GitHub token (ghp_/gho_/…)'],
   [/\bgithub_pat_[A-Za-z0-9_]{40,}/, 'GitHub fine-grained PAT (github_pat_…)'],
   [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, 'Slack token (xox…)'],
@@ -361,6 +361,107 @@ const PUBLISH_MATCH_REGEXES = PUBLISH_SECRET_PATTERNS.map(([re]) => globalPublis
 const PUBLISH_LABEL_RE = globalPublishCopy(CRED_LABEL);
 const PUBLISH_IPV6_RE = globalPublishCopy(PII_PATTERNS[2][0]);
 const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) => [name, category]));
+
+// The shapes that name a credential by themselves. The entropy and labeled-value detectors are left out here: source
+// code holds hashes and `token = …` lines all over, and this check can stop a merge.
+const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
+
+// How far one address is read. An unreadable expression is reported using this entire bounded range.
+const LOGIN_LIMIT = 16_384;
+/** Where the `${` at `from` closes, read with its quotes; -1 when it does not within `limit`. */
+function expressionEnd(text, from, limit) {
+  let depth = 0;
+  for (let i = from + 1; i < limit; i++) {
+    const char = text[i];
+    if (char === '{') depth++;
+    else if (char === '}') { if (--depth === 0) return i + 1; }
+    // Comments and regular expressions need a language parser. Never guess their quote/brace boundaries.
+    else if (char === '/') return -1;
+    else if (char === '"' || char === "'" || char === '`') {
+      for (i++; i < limit && text[i] !== char; i++) {
+        if (text[i] === '\\') i++;
+        else if (text[i] === '\n' && char !== '`') return -1; // only a template goes on over the line
+      }
+    }
+  }
+  return -1;
+}
+/** PURE: source URLs with passwords or unreadable expressions; `password` is null for an uncertain range. */
+function sourceCredentialUrls(text) {
+  const urls = [];
+  let done = 0;
+  for (let mark = text.indexOf('://'); mark !== -1; mark = text.indexOf('://', mark + 3)) {
+    // The scheme is read back from its mark, so a long text of letters and dots is read once.
+    let start = -1;
+    for (let i = mark - 1; i >= done && /[a-z0-9+.-]/.test(text[i]); i--) {
+      if (/[a-z]/.test(text[i]) && !/\w/.test(text[i - 1] ?? '')) start = i;
+    }
+    if (start === -1) continue;
+    const limit = Math.min(text.length, mark + 3 + LOGIN_LIMIT);
+    let separator = -1;
+    let unsure = false;
+    let end = -1;
+    for (let i = mark + 3; i < limit; i++) {
+      const char = text[i];
+      if (char === '$' && text[i + 1] === '{') {
+        const close = expressionEnd(text, i, limit);
+        if (close === -1) { unsure = true; break; }
+        i = close - 1;
+      } else if (char === '@') { end = i; break; }
+      else if (/[\s/]/.test(char)) break;
+      else if (char === ':' && separator === -1) separator = i;
+    }
+    if (end !== -1) {
+      if (separator !== -1 && end > separator + 1) urls.push({ start, value: text.slice(start, end + 1), password: text.slice(separator + 1, end) });
+    } else if (unsure) {
+      // No delimiter is trustworthy after parsing fails, including newlines, colons and early @ signs.
+      // Compare the full read range so a changed default cannot hide behind an unchanged prefix.
+      urls.push({ start, value: text.slice(start, limit), password: null });
+    }
+    // An uncertain range may contain more URLs: count those separately instead of skipping the range.
+    done = Math.max(done, mark + 3, end + 1);
+    if (done > mark + 3) mark = done - 3;
+  }
+  return urls;
+}
+// Only names, members and plain calls earn an exemption, including GitHub's `${{ … }}`.
+// Quotes, object arguments, defaults and syntax we cannot understand remain values.
+const PLACEHOLDER = /\$\{(?:\s*[\w$.()[\]]+\s*|\{\s*[\w$.()[\]]+\s*\})\}/g;
+/** PURE: does the captured password hold nothing but placeholders? */
+function passwordIsPlaceholder(password) {
+  return password !== null && /^\0+$/.test(password.replace(PLACEHOLDER, '\0'));
+}
+
+/**
+ * Credential-shaped values in `current` that `baseline` did not already hold (counted, so a copy is new too).
+ * Returns `{pattern, line}` only, never the matched text. A URL counts as code only when its whole password is made of
+ * placeholders; a literal beside one, or a default written inside one, is a value. Pure.
+ */
+export function introducedCredentials(current, baseline = '') {
+  const found = (text) => {
+    const urls = sourceCredentialUrls(text);
+    const urlStarts = new Set(urls.map(match => match.start));
+    const other = (findPublishMatches(text) ?? []).filter(({ pattern }) => CREDENTIAL_SHAPES.has(pattern))
+      .map(({ pattern, start, end }) => ({ pattern, start, value: text.slice(start, end) }))
+      .filter(({ pattern, start, value }) => {
+        if (pattern !== 'url-inline-cred') return true;
+        // Prefer the complete source login, but retain legacy hits for malformed/non-template URL text.
+        if (urlStarts.has(start)) return false;
+        const login = value.slice(value.indexOf('://') + 3, -1);
+        return !passwordIsPlaceholder(login.slice(login.indexOf(':') + 1));
+      });
+    return [...other, ...urls.filter(match => !passwordIsPlaceholder(match.password))
+      .map(({ start, value }) => ({ pattern: 'url-inline-cred', start, value }))]
+      .sort((a, b) => a.start - b.start);
+  };
+  const known = new Map();
+  for (const { pattern, value } of found(baseline)) known.set(`${pattern}\0${value}`, (known.get(`${pattern}\0${value}`) ?? 0) + 1);
+  return found(current).filter(({ pattern, value }) => {
+    const left = known.get(`${pattern}\0${value}`) ?? 0;
+    if (left) known.set(`${pattern}\0${value}`, left - 1);
+    return !left;
+  }).map(({ pattern, start }) => ({ pattern, line: current.slice(0, start).split('\n').length }));
+}
 
 /**
  * Every publish-pattern span, ordered by start, longest first, then category; UTF-16 half-open offsets.

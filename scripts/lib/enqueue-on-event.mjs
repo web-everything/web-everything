@@ -336,6 +336,8 @@ export const MISS_BACKOFF_HOLD_ELIGIBILITY = Object.freeze({
   'branch-preparation': false,
   'card-group-hold': false,
   'card-grouped': false,
+  // The label of an owed review could not be written; the next pass writes it with no new head or label.
+  'review-owed-label': false,
   'enqueue-backoff': false,
   // Also covers unreadable timeline evidence, which can recover without changing the head or labels.
   // Keep the source-contract classification false: affirmative same-head failure evidence uses

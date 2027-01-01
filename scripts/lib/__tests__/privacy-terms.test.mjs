@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync, deflateSync, deflateRawSync } from 'node:zlib';
 import { partitionLocal, partitionFindings } from '../../readiness/claimScope.mjs';
 import { scanUnrealpathedCliGuards } from '../../check-standards-rules.mjs';
+import { introducedCredentials } from '../secret-scrub.mjs';
 import { PATTERNS, scanText, loadAllowlist, selectChangedFiles, introducedFindings, decodePrivacyContent } from '../privacy-terms.mjs';
 
 const digest = text => createHash('sha256').update(text).digest('hex');
@@ -662,7 +663,7 @@ function gate({ changes = { changedFiles: ['changed.md'], deletedFiles: [] }, lo
     introducedPrivacyFindings: introducedFindings, SCOPE_TO_FILES: local && localFiles !== null,
     LOCAL_FILES_LIST: localFiles, privacyChangedFiles: selectChangedFiles, loadPrivacyAllowlist: loadAllowlist,
     scanPrivacyText: scanText, readFileSync: read, lstatSync: file => ({ isSymbolicLink: () => file in symlinks }),
-    readlinkSync: readlink, scanUnrealpathedCliGuards, err });
+    readlinkSync: readlink, scanUnrealpathedCliGuards, introducedCredentials, err });
   return { err, read, readlink };
 }
 describe('R971 standards producer', () => {
@@ -675,6 +676,55 @@ describe('R971 standards producer', () => {
     expect(err).toHaveBeenCalledWith(expect.stringContaining(`${file}:1 compares a module URL`),
       { kind: 'cli-realpath', file });
     expect(err).toHaveBeenCalledWith(expect.stringContaining('home-path'), { kind: 'privacy-terms', file });
+  });
+  it('refuses a credential-shaped value that the change adds, and not one that was there', () => {
+    const line = `key = ${['gh', 'p_', 'a1B2'.repeat(9)].join('')}`;
+    const added = gate({ contents: { 'changed.md': `neutral\n${line}` } });
+    expect(added.err).toHaveBeenCalledTimes(1);
+    expect(added.err).toHaveBeenCalledWith(expect.stringContaining('changed.md:2 adds a credential-shaped value'),
+      { kind: 'privacy-terms', file: 'changed.md' });
+    expect(added.err.mock.calls[0][0]).not.toContain('a1B2');
+    expect(gate({ contents: { 'changed.md': `neutral\n${line}` }, baseline: line }).err).not.toHaveBeenCalled();
+  });
+  it.each(['||', '??', '? token :'])('refuses a URL password default using spaced %s through the standards producer', operator => {
+    const file = 'scripts/example.mjs';
+    const word = ['hunter', '2hunter2'].join('');
+    const line = ['postgres://app', `\${token ${operator} '${word}/part'}@db.example/x`].join(':');
+    const options = { changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: `// example\n${line}` } };
+    const { err } = gate(options);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining(`${file}:2 adds a credential-shaped value (url-inline-cred)`),
+      { kind: 'privacy-terms', file });
+    expect(JSON.stringify(err.mock.calls)).not.toContain(word);
+    expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
+    expect(gate({ ...options, contents: { [file]: 'postgres://app:${ token }@db.example/x' } }).err).not.toHaveBeenCalled();
+  });
+  it('refuses a workflow URL literal beside a nested placeholder through the standards producer', () => {
+    const file = '.github/workflows/example.yml';
+    const word = ['hunter', '2hunter2'].join('');
+    const line = ['postgres://${{ secrets.DB_USER }}', `${word}@db.example/x`].join(':');
+    const options = { changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: `env:\n  URL: ${line}` } };
+    const { err } = gate(options);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining(`${file}:2 adds a credential-shaped value (url-inline-cred)`),
+      { kind: 'privacy-terms', file });
+    expect(JSON.stringify(err.mock.calls)).not.toContain(word);
+    expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
+  });
+  it.each(['multiline', 'early-at'])('refuses an unreadable URL expression through the standards producer: %s', shape => {
+    const file = 'scripts/example.mjs';
+    const word = ['hunter', '2hunter2'].join('');
+    const password = shape === 'multiline'
+      ? `\${\n// don't log the password\npw || '${word}'\n}`
+      : `\${pw.replace(/'/g, '').split('@')[0] || '${word}'}`;
+    const line = ['postgres://app', `${password}@db.example/x`].join(':');
+    const options = { changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: `// example\n${line}` } };
+    const expected = [expect.stringContaining(`${file}:2 adds a credential-shaped value (url-inline-cred)`),
+      { kind: 'privacy-terms', file }];
+    const { err } = gate(options);
+    expect(err).toHaveBeenCalledWith(...expected);
+    expect(JSON.stringify(err.mock.calls)).not.toContain(word);
+    expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
+    expect(gate({ ...options, baseline: line.replace(word, 'previous-example-value') }).err)
+      .toHaveBeenCalledWith(...expected);
   });
   it('excludes only the literally ignored root dependency symlink, preserving tracked and explicit link scanning', () => {
     const options = { changes: { changedFiles: ['node_modules'], deletedFiles: [], untrackedFiles: ['node_modules'] },

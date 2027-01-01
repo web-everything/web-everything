@@ -51,4 +51,6 @@ export const REVIEW_EFFECTS = Object.freeze({
   SCOPED_REREVIEW_SHADOW: 'review.scoped-rereview-shadow',
   // Held item 177: an ACCEPT on a stacked top, recorded as a `reviewed-stack` marker instead of `review:accepted`.
   STACK_HOLD: 'review.stack-hold',
+  // The security seat said yes to "could this let somebody in?": the request is labelled so, which only tightens.
+  LET_IN_LABEL: 'review.let-in-label',
 });
