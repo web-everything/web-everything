@@ -345,14 +345,16 @@ jobs:
             fi
             readable=false
             # The same look as for our own file: ordinary files and folders, all under package/. Far above our size, and
-            # looked at first: at most 20 MB unpacked, and at most 2000 entries.
+            # looked at first: at most 20 MB unpacked, and at most 2000 entries. An entry may say that it is larger than
+            # what it holds, so no file is written beyond that size either.
+            # Bash counts ulimit -f in 1024-byte blocks: 19531 blocks are 19,999,744 bytes, below 20 MB.
             if [ "$code" = 200 ] && [ "$(gzip -dc "$published.tgz" 2>/dev/null | head -c 20000001 | wc -c)" -le 20000000 ] \
               && kinds="$(tar -tvzf "$published.tgz" 2>/dev/null)" && names="$(tar -tzf "$published.tgz" 2>/dev/null)" \
               && ! printf '%s\n' "$kinds" | grep -q -v '^[-d]' \
               && ! printf '%s\n' "$names" | grep -q -v -E '^package(/|$)' \
               && ! printf '%s\n' "$names" | grep -q -E '(^|/)\.\.(/|$)' \
               && [ "$(printf '%s\n' "$names" | grep -c '')" -le 2000 ] \
-              && mkdir "$published" && tar -xzf "$published.tgz" -C "$published" package 2>/dev/null; then
+              && mkdir "$published" && { (ulimit -f 19531 && tar -xzf "$published.tgz" -C "$published" package); } 2>/dev/null; then
               readable=true
             fi
             if [ "$readable" != true ]; then

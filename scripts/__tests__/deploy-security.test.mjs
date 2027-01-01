@@ -2831,7 +2831,7 @@ exit 64
   const manifestOf = change => JSON.stringify(
     { name: '@webeverything/contracts', version: '1.2.3', publishConfig: SETTINGS, ...change });
   const MANIFEST = 'package/package.json';
-  const KINDS = { file: '0', hardLink: '1', symbolicLink: '2', pipe: '6' };
+  const KINDS = { extended: 'x', file: '0', hardLink: '1', symbolicLink: '2', pipe: '6' };
 
   /** A packed file written entry by entry, so that it can hold what `tar` here would not put in one. */
   function packedOf(entries) {
@@ -3020,9 +3020,13 @@ exit 64
         },
         stubs: { curl: REGISTRY }, tools: ['jq', 'cp', 'tar', 'gzip', 'grep', 'mkdir', 'diff', 'head', 'wc'], file,
       });
+      const unpacked = existsSync(join(temp, 'published'));
+      const extractedSizes = unpacked ? readdirSync(join(temp, 'published'), { recursive: true })
+        .map(name => statSync(join(temp, 'published', name)))
+        .filter(stat => stat.isFile()).map(stat => stat.size) : [];
       const filled = list => ['curl', ...list.map(arg => arg.replace('$RUNNER_TEMP', () => temp))];
       const wrong = (...lists) => callsDiff(run.calls(), lists.map(filled));
-      return { ...run, wrongCalls: wrong(NEWEST_ASKED), wrongWithFile: wrong(NEWEST_ASKED, FILE_ASKED) };
+      return { ...run, unpacked, extractedSizes, wrongCalls: wrong(NEWEST_ASKED), wrongWithFile: wrong(NEWEST_ASKED, FILE_ASKED) };
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -3089,7 +3093,7 @@ exit 64
       ['a newer one is out', latest('1.3.0', '1.2.3', '1.3.0')],
     ])('compares the published file, uploads nothing and ends green when %s', (_label, answer) => {
       const run = newest(file, { answer });
-      expect(run).toMatchObject({ exit: 0, left: 'upload=false', wrongWithFile: [] });
+      expect(run).toMatchObject({ exit: 0, left: 'upload=false', unpacked: true, wrongWithFile: [] });
       expect(saidAs(run.printed(), 'with the same files; nothing to upload')).toBe('that line and more');
     });
 
@@ -3132,7 +3136,24 @@ exit 64
       ['it holds more entries than the limit', () => [...CHECKED, ...Array.from({ length: 2000 }, (_, n) => [`package/${n}.ts`])]],
     ])('is red before it is unpacked, and uploads nothing, when %s', (_label, published) => {
       const run = newest(file, { answer: HELD, published: published() });
-      expect(run).toMatchObject({ exit: 1, left: 'empty', wrongWithFile: [] });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', unpacked: false, wrongWithFile: [] });
+      expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
+    });
+
+    it.each([20_000_001, 30_000_000])('rejects a declared file size of %i bytes without writing beyond 20000000 bytes', size => {
+      // The form of GNU tar for a file with holes: a map of what is there, here nothing, and the size it has unpacked.
+      const record = (key, value) => {
+        const rest = ` ${key}=${value}\n`;
+        const length = [2, 3].map(digits => rest.length + digits).find((all, i) => String(all).length === i + 2);
+        return `${length}${rest}`;
+      };
+      const says = record('GNU.sparse.major', 1) + record('GNU.sparse.minor', 0)
+        + record('GNU.sparse.name', 'package/big.ts') + record('GNU.sparse.realsize', size);
+      const map = `1\n${size}\n0\n`.padEnd(512, '\0');
+      const run = newest(file, { answer: HELD, published: [...CHECKED, ['package/x', says, KINDS.extended], ['package/big.ts', map]] });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', unpacked: true, wrongWithFile: [] });
+      expect(run.extractedSizes.length).toBeGreaterThan(0);
+      expect(Math.max(...run.extractedSizes)).toBeLessThanOrEqual(20_000_000);
       expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
     });
 
