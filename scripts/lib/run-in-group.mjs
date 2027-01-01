@@ -6,8 +6,8 @@
  * and keeps the same limit, so the group ends too when the runner is killed outright and can do nothing itself. Once the
  * command has ended, the leader hands its exit code to the runner over a pipe of their own and ends the group, itself
  * included, in every case: there is no moment at which only the runner could still do it.
- * Nothing of the group is left once this has ended. Exit 124: the limit, or the runner or the leader was ended before
- * the command's answer was in, so the call may have arrived.
+ * Nothing of the group is left once this has ended. Exit 124: the limit, or the runner, the leader or the command was
+ * ended before its answer was in, so the call may have arrived.
  */
 import { spawn } from 'node:child_process';
 import { writeSync } from 'node:fs';
@@ -47,7 +47,8 @@ child.on('error', (error) => {
   done();
   process.exitCode = 127;
 });
-if (lead) child.on('exit', (code) => answerAndEnd(code ?? 1));
+// Ended by a signal: no exit code, and the call may have arrived.
+if (lead) child.on('exit', (code) => answerAndEnd(code ?? 124));
 // `close` comes after the leader has ended and its answer was read to the end.
 else child.on('close', () => {
   done();

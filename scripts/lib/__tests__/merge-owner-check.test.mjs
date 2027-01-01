@@ -675,6 +675,16 @@ describe('run-in-group lifecycle guards', () => {
       },
     },
     {
+      // The command may have sent its call before the signal: no plain failure.
+      name: 'a leader hands over 124 when a signal ended the command',
+      from: 'answerAndEnd(code ?? 124)', to: 'answerAndEnd(code ?? 1)',
+      check: source => {
+        const { child, order } = groupLifecycle(source);
+        child.emit('exit', null, 'SIGTERM');
+        expect(order[0]).toBe('answer 3 124');
+      },
+    },
+    {
       name: 'a runner answers with the code the leader handed over, not with how the leader ended',
       from: 'Number(answer) : 124', to: '124 : 124',
       check: source => {

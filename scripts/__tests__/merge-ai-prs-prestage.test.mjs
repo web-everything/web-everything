@@ -241,6 +241,20 @@ describe('real drain pre-stage path', () => {
       expect([...new Set(where)]).toEqual([slug]);
     } finally { delete prestagePorts.node; }
   }));
+  it.each(['github-merge-queue', 'drain-direct'])('without GH_REPO too, also when the tool has another default repository (%s)', strategy => world(async ({pr,run,dir,slug}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    prestagePorts.node = () => ({ status: 0, stdout: '', stderr: '' });
+    vi.stubEnv('PRESTAGE_GH_DEFAULT', 'frontier-ui/frontierui');
+    try {
+      const next = await run();
+      expect(next.report.failed ?? [], next.stderr).toEqual([]);
+      const where = readFileSync(join(dir, 'calls.jsonl.where'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(where.length).toBeGreaterThan(0);
+      expect([...new Set(where)]).toEqual([slug]);
+    } finally { delete prestagePorts.node; vi.unstubAllEnvs(); }
+  }));
   // The settings are only in the env handed to `main`: the question at the call must read that one.
   it.each(['github-merge-queue', 'drain-direct'])('the merge owner setting given to main alone is asked at the call too (%s)', strategy => world(async ({pr,run,dir}) => {
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));

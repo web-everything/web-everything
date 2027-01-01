@@ -15,8 +15,9 @@ In `report` mode each line names the repository and request number. A merge call
 (direct merge 30 s, merge queue 60 s), and the limit, or a stop or kill of the service or of the process that keeps
 the limit, ends everything the call started. After either, a queue call is not counted as failed: the next pass reads
 the request's state from GitHub first. That note is kept by the service itself: when the service is killed outright
-between GitHub's yes and its note, the request still merges, and the steps after its merge are left to the later
-sweeps. The call names the repository that was asked about. The
+between GitHub's yes and its note, nothing records that the request was put in. It then merges, and the steps after its
+merge wait for the later sweeps, or its group's tests fail and GitHub takes it out, and the next pass reads that from
+GitHub before it judges the request again. The call names the repository that was asked about. The
 operator's local git fallback is not held, and prints the answer.
 
 Right before every merge or enqueue call, the command is run without a shell (5 s, 1 KB of output; only `PATH`,

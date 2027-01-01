@@ -24,7 +24,7 @@ import { readRedTeamThreadFact, redTeamResultAccount } from '../../merge-gate-ch
 import { OUR_ACCOUNTS } from '../github-app-identity.mjs';
 import { RED_TEAM_UNREAD, RED_TEAM_WAITING } from '../merge-gate-verdict.mjs';
 import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
-import { liveResultGateState, redTeamGateMarker, redTeamMarker } from '../red-team-gate.mjs';
+import { liveResultGateState, readConfirmedBreaks, redTeamGateMarker, redTeamMarker } from '../red-team-gate.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { buildVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../review-escalation.mjs';
@@ -158,6 +158,15 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     expect(readable, readable.reason).toMatchObject({ ok: true });
     expect(broken).toMatchObject({ ok: false, reason: expect.stringContaining('could not be read') });
     expect(broken.reason.startsWith(RED_TEAM_UNREAD)).toBe(true);
+  });
+
+  it('the setting is read once: a later reading that fails does not change what counts as a break', () => {
+    // Stricter than the default: a light finding sends the request back. The defaults would only card it.
+    const strict = { ...readConfirmedBreaks({ env: {}, strict: true }).value, degraded: 'send-back' };
+    const light = result([{ ...broken, impact: 'degraded' }]);
+    const readPolicy = vi.fn(() => { if (readPolicy.mock.calls.length > 1) throw Error('unreadable'); return strict; });
+    expect(threadFact([light], { readPolicy })).toEqual({ ok: false, reason: 'post-accept red team confirmed a break requiring send-back' });
+    expect(readPolicy).toHaveBeenCalledTimes(1);
   });
 
   it.each([['a clean result', [result()]], ['"not required"', [notRequired]], ['a valid carry', [oldResult, carry]],

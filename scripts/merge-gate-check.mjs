@@ -50,7 +50,7 @@ import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
 import { standingRulingScope, readStandingRuling, readOperatorIssues, headIsCardOnly, headBelongsToPr, readUneditedCommentIds } from './conveyor/standing-ruling-io.mjs';
 import { readHumanSurfaceNetFiles } from './lib/human-surface-net-diff.mjs';
 import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX } from './lib/drain-red-team-evidence.mjs';
-import { readRedTeamDisposition, redTeamHeadRecords, parseRedTeamComment } from './lib/red-team-gate.mjs';
+import { readConfirmedBreaks, readRedTeamDisposition, redTeamHeadRecords, parseRedTeamComment } from './lib/red-team-gate.mjs';
 import { deferCandidacyHoldsOnPrEvent, loadMergeGateHoldSetting } from './lib/merge-gate-hold-class.mjs';
 import { readDrainAcceptance, computeNetDiffSignals, computeNetDiffText } from './merge-ai-prs.mjs';
 import { extractManifestFromBody } from './readiness/lane-manifest.mjs';
@@ -202,16 +202,15 @@ function brokenResult(c, num, head) {
  * An edited comment that names no result says nothing by itself: our own services edit their park and review notes, so
  * holding on it would stop many sound requests for good. The record outside the thread closes both (card x4f59fp).
  */
-function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedited }) {
+function queueThreadHold({ comments, num, head, judge, policy, redTeamAccount, readUnedited }) {
   const rows = comments.map((c) => {
     const results = redTeamHeadRecords([c], num, head).filter((r) => r.what === 'a red-team result');
-    const read = results.map((r) => parseRedTeamComment(r.body)).filter(Boolean).map((p) => ({ p, rule: redTeamResultBreak(p) }));
+    const read = results.map((r) => parseRedTeamComment(r.body)).filter(Boolean).map((p) => ({ p, rule: redTeamResultBreak(p, { policy }) }));
     // `broke` picks what the rule is asked about again; only `sendsBack` lets another account of ours post it.
     return { c, result: results.length > 0, policyUnread: read.some(({ rule }) => rule.unread), broke: read.some(({ p, rule }) => rule.holds || p.findings.some((f) => f.confirmed)),
       sendsBack: read.some(({ rule }) => rule.sendsBack) };
   });
   if (!rows.some((r) => r.result)) return null;
-  // The service's rule reads the same policy with its defaults where it is broken, so it is not asked instead.
   if (rows.some((r) => r.policyUnread)) return { reason: 'the setting that says which results send a request back could not be read' };
   // The id stays, so a ruling that names the comment it had seen still finds it.
   const blanked = (list, drop) => list.map((r, i) => (drop(r, i) ? { ...r.c, body: '' } : r.c));
@@ -244,6 +243,7 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
   readHold = () => readRedTeamPublicationHoldFact({ repo, pr: num, headSha: head,
     gh: (args, options) => (exec === execFileSync ? runGhSync(args, options) : exec('gh', args, options)) }),
   redTeamAccount = redTeamResultAccount(),
+  readPolicy = () => readConfirmedBreaks({ env: {}, strict: true }).value,
   readUnedited = () => readUneditedCommentIds({ repo, number: num }, exec === execFileSync ? {} : { gh: (args) => exec('gh', args, { encoding: 'utf8' }) }) }) {
   const waiting = (why) => ({ ok: false, reason: `${RED_TEAM_WAITING}: ${why}` });
   const unread = (why) => ({ ok: false, reason: `${RED_TEAM_UNREAD}: ${why}` });
@@ -291,15 +291,18 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
         ...(gh ? { belongs: (identity) => headBelongsToPr(identity, via) } : {}) }),
       ...(gh ? { unedited: (target) => readUneditedCommentIds(target, via) } : {}),
     });
+    // Read once and strictly, and given to every judgment below: a later reading could fall back to the defaults.
+    let policy;
+    try { policy = readPolicy(); } catch { return unread('the setting that says which results send a request back could not be read'); }
     let unjudged = false;
-    const reason = enqueueHold({ comments, pr: num, head, repo, standingRuling, env: {}, onUnjudged: () => { unjudged = true; } });
+    const reason = enqueueHold({ comments, pr: num, head, repo, standingRuling, env: {}, confirmedBreaks: policy, onUnjudged: () => { unjudged = true; } });
     // A result that exists and is not published may say "break": unread, not waiting.
     if (reason?.startsWith(RED_TEAM_UNSEALED_HOLD_PREFIX)) return unread(reason);
     if (reason === redTeamClearHoldReason(head) || reason?.startsWith(RED_TEAM_NO_RESULT_HOLD_PREFIX)) {
       // The rule gives this answer for more than a missing result, and only a missing one earns a new queue entry:
       // the thread is judged again and must show nothing at all for this head.
       let found;
-      try { found = readDisposition({ comments, pr: num, head, repo, standingRuling, env: {} }); }
+      try { found = readDisposition({ comments, pr: num, head, repo, standingRuling, env: {}, setting: policy }); }
       catch { return unread('the thread could not be judged'); }
       if (unjudged) return unread('the thread could not be judged');
       if (found.result || found.sendBack.length || found.held.length
@@ -309,8 +312,8 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
       return { ok: false, reason: RED_TEAM_NO_RESULT };
     }
     if (reason) return reason === RED_TEAM_BREAK_HOLD ? { ok: false, reason } : waiting(reason);
-    const queueHold = queueThreadHold({ comments, num, head, redTeamAccount, readUnedited,
-      judge: (thread) => enqueueHold({ comments: thread, pr: num, head, repo, standingRuling, env: {} }) });
+    const queueHold = queueThreadHold({ comments, num, head, policy, redTeamAccount, readUnedited,
+      judge: (thread) => enqueueHold({ comments: thread, pr: num, head, repo, standingRuling, env: {}, confirmedBreaks: policy }) });
     if (queueHold) return queueHold.broke ? { ok: false, reason: queueHold.reason } : unread(queueHold.reason);
     return { ok: true, reason: `settled for this head${queueLabels(labels).includes('red-team:pending') ? ' (label red-team:pending is set)' : ''}` };
   } catch { return unread('it could not be read'); }
