@@ -26,6 +26,14 @@ const lines = section('## Faulty samples', '## Not graded')
     return { words: words as Sample, name: quoted(where)[0] ?? '', keys: quoted(keys) };
   });
 
+/** What each faulty sample gives in every case, worked out once: two tests ask for it. */
+const results = new Map<Sample, Record<string, unknown>[]>();
+function resultsOf(sample: Sample) {
+  const found = results.get(sample) ?? cases.map((v) => runVector(v, sample));
+  results.set(sample, found);
+  return found;
+}
+
 describe('record plan on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordPlanSuite)).not.toThrow();
@@ -54,8 +62,8 @@ describe('record plan on the model', () => {
 
   it.each([...samples])('%s fails exactly the cases and keys of its lines', (sample) => {
     const due = lines.filter((line) => line.words === sample).map((line) => `${line.name} ${line.keys.join(' ')}`);
-    const got = cases.flatMap((v) => {
-      const keys = broken(v, runVector(v, sample));
+    const got = cases.flatMap((v, at) => {
+      const keys = broken(v, resultsOf(sample)[at]!);
       return keys.length ? [`${short(v.id)} ${keys.join(' ')}`] : [];
     });
     expect(got).toEqual(due);
@@ -68,8 +76,8 @@ describe('record plan on the model', () => {
   });
 
   it('no two faulty samples give the same result everywhere', () => {
-    const results = samples.map((sample) => JSON.stringify(cases.map((v) => runVector(v, sample))));
-    expect(new Set(results).size).toBe(samples.length);
+    const written = samples.map((sample) => JSON.stringify(resultsOf(sample)));
+    expect(new Set(written).size).toBe(samples.length);
   });
 
   it('every case stands under a rule, and the table names only cases that exist', () => {
