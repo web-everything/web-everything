@@ -57,7 +57,7 @@ export const samples = [
   'says the value away from its link', 'gives each record the address of the next', 'repeats the last address for the records past the list',
   'writes the addresses past the records into the chart', 'drops the link of a refused address without a word',
   'links a refused address', 'links a script address', 'links an address with a user name',
-  'takes an absent link for a refused one', 'leaves out where the link of a record leads',
+  'takes an absent link for a refused one', 'leaves out where the link of a record leads', "writes this page's origin as well beside a link to another site",
   'does not warn that the link of a record names another address', 'drops the link of a missing value',
   'drops the link of an unreadable value', 'keeps the link of a hidden value', 'writes the address of a record with no link into the chart',
   'keeps the link of a hidden name', 'keeps the link of a record with no name',
@@ -307,12 +307,12 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample, kind?: RightKind
       ].map((r) => r.i))],
       otherLinked: tooLong && is('links the part drawn as the rest'),
       rowRefused: records.filter((r) => r.refusedSaid).map((r) => r.i),
-      // A driver leaves out the page's own origin beside a link that is no address object: RV-7 permits it there.
+      // A driver leaves out the page's own origin beside a link to this very origin that is no address object: RV-7 permits it there.
       rowOrigins: byRecord(openable
         .filter((r) => (r.facts?.away || kind === 'the origin beside every link')
           && !is('leaves out where the link of a record leads'))
         .filter((r) => r.object || r.facts!.origin !== page.origin),
-        (r) => r.facts!.origin),
+        (r) => (is("writes this page's origin as well beside a link to another site") && r.facts!.origin !== page.origin ? `${page.origin} ` : '') + r.facts!.origin),
       rowWarnings: openable.filter((r) => r.flag && !is('does not warn that the link of a record names another address'))
         .map((r) => r.i),
       marksDrawn: anyMark,

@@ -88,7 +88,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `unlinked` | the records that the list or the table names without a link there |
 | `otherLinked` | whether the part drawn as the rest has a link, as an item of the list or as a press on its mark |
 | `rowRefused` | the records whose item or row says that its link is not allowed, smallest number first |
-| `rowOrigins` | by record, the origin (scheme, host and port) written beside its link; the page's own origin beside a link that isn't a link object of kind `address` is left out of the answer, since RV-7 permits it there |
+| `rowOrigins` | by record, the origin (scheme, host and port) written beside its link; where several stand there, all of them, in order, with a space between. Only beside a link that leads to the page's own origin and isn't a link object of kind `address` is that origin left out of the answer, since RV-7 permits it there |
 | `rowWarnings` | the records whose item or row says that the link's text names another address |
 | `marksDrawn` | how many marks the chart draws for records, or for their parts where they are split |
 | `markPressSafe` | whether a press on the middle of each mark, one after another in the order of the records, follows the link of that same record as it is in the text, or nothing |
@@ -442,6 +442,10 @@ records that open for which it has no line here.
 | leaves out where the link of a record leads | `link/refused-absent-and-another-origin-columns` | `rowOrigins` |
 | leaves out where the link of a record leads | `link/a-flagged-link-says-so-bars` | `rowOrigins` |
 | leaves out where the link of a record leads | `link/a-flagged-link-says-so-columns` | `rowOrigins` |
+| writes this page's origin as well beside a link to another site | `link/refused-absent-and-another-origin-bars` | `rowOrigins` |
+| writes this page's origin as well beside a link to another site | `link/refused-absent-and-another-origin-columns` | `rowOrigins` |
+| writes this page's origin as well beside a link to another site | `link/a-flagged-link-says-so-bars` | `rowOrigins` |
+| writes this page's origin as well beside a link to another site | `link/a-flagged-link-says-so-columns` | `rowOrigins` |
 | does not warn that the link of a record names another address | `link/a-flagged-link-says-so-bars` | `rowWarnings` |
 | does not warn that the link of a record names another address | `link/a-flagged-link-says-so-columns` | `rowWarnings` |
 | drops the link of a missing value | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `linkNames` `linkTargets` |
