@@ -134,7 +134,7 @@ export const picturePairSuite: ConformanceVectorSuite = {
       controls: 2, open: true, choices: ['Before', 'After'],
     }),
     one('loading/change-waits-while-open', [before], [press(0), { do: 'add', picture: after, difference }], {
-      places: 2, open: true, choices: [],
+      places: 2, open: true, choices: [], controls: 1, signs: [true, false],
     }),
     one('loading/change-shows-on-close', [before], [press(0), { do: 'add', picture: after, difference }, { do: 'close' }], {
       open: false, places: 2, controls: 2, signs: [true, true], focus: 'picture:0',
@@ -153,12 +153,13 @@ export const picturePairSuite: ConformanceVectorSuite = {
       views: 1, largePictures: 1, largeHeard: 1, descriptionFollows: true,
     }),
     one('press/one-picture-has-no-switch', [now], [{ ...press(0), on: 'picture' }], {
-      open: true, shown: 0, choices: [], largeText: ['Now'], viewName: 'Now',
+      open: true, shown: 0, choices: [], largeText: ['Now', newForm], viewName: 'Now', largeHeard: 1,
     }),
     one('close/escape-back-to-the-pressed', pair, [press(1), choose(0), { do: 'key', key: 'Escape' }], {
       open: false, focus: 'picture:1',
     }),
     one('close/control', pair, [press(0), { do: 'close' }], { open: false, focus: 'picture:0' }),
+    one('close/control-after-a-switch', pair, [press(1), choose(0), { do: 'close' }], { open: false, focus: 'picture:1' }),
     one('close/after-the-file-fails', pair, [press(1), { do: 'break', picture: 1 }, { do: 'close' }], {
       open: false, failed: [false, true], focus: 'picture:0',
     }),
@@ -189,9 +190,12 @@ export const picturePairSuite: ConformanceVectorSuite = {
     one('fail/loads-after-all', [{ ...before, load: 'later' }, after], [{ do: 'arrive', picture: 0 }], {
       failed: [false, false], drawn: [true, true], controls: 2, signs: [true, true],
     }),
+    one('fail/opens-once-it-has-loaded', [{ ...before, load: 'later' }, after], [{ do: 'arrive', picture: 0 }, press(0)], {
+      open: true, shown: 0, file: 'a.png', largeFailed: false,
+    }),
     one('fail/the-other-still-opens', [{ ...before, load: 'later' }, after], [press(1)], { open: true, shown: 1 }),
     one('fail/switch-to-the-failed-one', [{ ...before, load: 'later' }, after], [press(1), choose(0)], {
-      open: true, largeFailed: true, largeText: ['Before', oldForm, difference],
+      open: true, largeFailed: true, largeText: ['Before', oldForm, difference], enlargeControl: false,
     }),
     one('held/held-back', [{ word: 'Before', heldBack: held }, after], [], {
       words: ['Before', 'After'], drawn: [false, true], text: [held], controls: 1,
@@ -206,9 +210,10 @@ export const picturePairSuite: ConformanceVectorSuite = {
       unseenAfterHold: unseen,
     }),
     one('held/close-goes-to-the-other', [after, { ...secret, word: 'Before' }],
-      [press(1), { do: 'hold', picture: 1, heldBack: held }, { do: 'close' }], { open: false, focus: 'picture:0' }),
+      [press(1), { do: 'hold', picture: 1, heldBack: held }, { do: 'close' }], { open: false, focus: 'picture:0', unseen, unseenAfterHold: unseen }),
     one('held/close-goes-to-the-part', [{ ...secret, word: 'Now' }],
-      [press(0), { do: 'hold', picture: 0, heldBack: held }, { do: 'close' }], { open: false, focus: 'part', focusRole: 'group', focusName: 'Now', controls: 0 }),
+      [press(0), { do: 'hold', picture: 0, heldBack: held }, { do: 'close' }], { open: false, focus: 'part', focusRole: 'group', focusName: 'Now', controls: 0,
+        unseen, unseenAfterHold: unseen }),
     one('theme/dark-file', [{ ...before, darkSrc: 'a-dark.png' }, after], [press(0)], {
       file: 'a-dark.png', filtered: false,
     }, { colorScheme: 'dark' }),
