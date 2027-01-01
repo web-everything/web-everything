@@ -116,6 +116,9 @@ function state(w, repo, num) {
   return w.gh.pr(repo, num)?.state;
 }
 
+// These pretend requests hold no red-team record; the wait for one has its own tests (direct-merge-red-team.test.mjs).
+const NO_RED_TEAM_WAIT = { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off' };
+
 async function runDefaultPolicy({ log }) {
   let outcome = null;
   const report = await runSoak({
@@ -125,6 +128,7 @@ async function runDefaultPolicy({ log }) {
     mainEvery: 0,
     fleet: false,
     scorecards: false,
+    env: NO_RED_TEAM_WAIT,
     setup(w) {
       // Exercise the code default even if the invoking shell has an operator override.
       delete w.env.WE_DRAIN_OVERLAP_YIELD_REQUIRES_LANDABLE;
@@ -150,7 +154,7 @@ async function runWithinWindow({ log }) {
     mainEvery: 0,
     fleet: false,
     scorecards: false,
-    env: { WE_DRAIN_OVERLAP_YIELD_REQUIRES_LANDABLE: '0' },
+    env: { WE_DRAIN_OVERLAP_YIELD_REQUIRES_LANDABLE: '0', ...NO_RED_TEAM_WAIT },
     setup: seedPair,
     perRound(w, round, ctx) {
       // Round 2's perRound runs BEFORE that round's drain tick — well inside the 45-minute default window
@@ -180,7 +184,7 @@ async function runBudgetExpires({ log }) {
     mainEvery: 0,
     fleet: false,
     scorecards: false,
-    env: { WE_DRAIN_OVERLAP_YIELD_REQUIRES_LANDABLE: '0' },
+    env: { WE_DRAIN_OVERLAP_YIELD_REQUIRES_LANDABLE: '0', ...NO_RED_TEAM_WAIT },
     setup: seedPair,
     perRound(w, round, ctx) {
       // L NEVER clears review this whole run — the budget-expiry path is the only way S can ever land.

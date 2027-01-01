@@ -356,7 +356,7 @@ function withCli(test) {
       const r = spawnSync(process.execPath, ['--import', preload, join(dirname(fileURLToPath(import.meta.url)), '..', 'merge-ai-prs.mjs'),
         '--this-repo', '--label=ready-to-merge', '--no-reconcile-labels', '--no-drain-lease', '--no-red-main-freeze', ...(json ? ['--json'] : []), ...flags], {
         cwd: dir, encoding: 'utf8', timeout: 90_000,
-        env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, UNKNOWN_HOME: dir, UNKNOWN_FIXTURE: fixture,
+        env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off', UNKNOWN_HOME: dir, UNKNOWN_FIXTURE: fixture,
           WE_COORDINATION_ROOT: coord, WE_DRAIN_UNKNOWN_MERGEABLE_RETRIES: '0', WE_DRAIN_MERGEABLE_UNKNOWN_REPOLL_SEC: '0',
           WE_DRAIN_ORDER: 'card-number', WE_DRAIN_PRIORITY_MODE: 'off',
           WE_MERGE_DELIVERY_SETTINGS_FILE: deliverySettings, WE_PLATFORM_PREFERENCES_FILE: preferences,

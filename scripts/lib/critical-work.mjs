@@ -99,6 +99,7 @@ const CRITICAL_PATH_PREFIXES = Object.freeze({
     'scripts/lib/verdict-totality.mjs', 'scripts/lib/trust-chain-tier.mjs', 'scripts/conveyor/hiccup-approve.mjs',
     // Which kind a change is, so whether it owes a review before it merges: the rule, its list and their tests.
     'scripts/lib/change-kind.mjs', 'scripts/lib/__tests__/change-kind.test.mjs',
+    'scripts/lib/direct-merge-red-team.mjs', 'scripts/lib/__tests__/direct-merge-red-team.test.mjs',
     'scripts/lib/could-let-somebody-in.mjs', 'scripts/lib/__tests__/could-let-somebody-in.test.mjs',
     'scripts/conveyor/reviews-owed.mjs', 'scripts/conveyor/__tests__/reviews-owed.test.mjs', 'scripts/__tests__/merge-ai-prs-owed-review.test.mjs',
     // Enforcement dependencies and their sibling regression tests are part of the same trust boundary.
