@@ -43,7 +43,7 @@ import { redTeamEnqueueHold, redTeamClearHoldReason, queueLabels, RED_TEAM_BREAK
 import { RED_TEAM_WAITING, RED_TEAM_UNREAD, RED_TEAM_NO_RESULT } from './lib/merge-gate-verdict.mjs';
 import { carriesAccount, isTrustedMarkerAuthor } from './lib/marker-authorship.mjs';
 import { accountFacts, ourAccount } from './lib/our-account.mjs';
-import { redTeamResultAccount, uncountedRedTeamResult } from './lib/red-team-result-counts.mjs';
+import { redTeamResultAccount, redTeamResultBreak, uncountedRedTeamResult } from './lib/red-team-result-counts.mjs';
 export { redTeamResultAccount };
 import { OUR_ACCOUNTS } from './lib/github-app-identity.mjs';
 import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
@@ -205,7 +205,10 @@ function brokenResult(c, num, head) {
 function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedited }) {
   const rows = comments.map((c) => {
     const results = redTeamHeadRecords([c], num, head).filter((r) => r.what === 'a red-team result');
-    return { c, result: results.length > 0, broke: results.some((r) => parseRedTeamComment(r.body)?.findings.some((f) => f.confirmed)) };
+    const read = results.map((r) => parseRedTeamComment(r.body)).filter(Boolean).map((p) => ({ p, rule: redTeamResultBreak(p) }));
+    // `broke` picks what the rule is asked about again; only `sendsBack` lets another account of ours post it.
+    return { c, result: results.length > 0, broke: read.some(({ p, rule }) => rule.holds || p.findings.some((f) => f.confirmed)),
+      sendsBack: read.some(({ rule }) => rule.sendsBack) };
   });
   if (!rows.some((r) => r.result)) return null;
   // The id stays, so a ruling that names the comment it had seen still finds it.
@@ -220,7 +223,7 @@ function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedi
   const standing = recordedBreak(rows);
   if (standing) return { reason: standing, broke: standing === RED_TEAM_BREAK_HOLD };
   const unedited = new Set(readUnedited());
-  const uncounted = (r) => (r.result ? uncountedRedTeamResult(r.c, { broke: r.broke, unedited, redTeamAccount }) : null);
+  const uncounted = (r) => (r.result ? uncountedRedTeamResult(r.c, { broke: r.sendsBack, unedited, redTeamAccount }) : null);
   if (rows.some((r) => uncounted(r) === 'edited')) return { reason: 'a result comment for this head was edited, so it cannot be counted' };
   const kept = blanked(rows, (r) => !unedited.has(r.c.id)).map((c, i) => ({ ...rows[i], c }));
   if (judge(kept.map((r) => r.c)) || recordedBreak(kept)) return { reason: 'a comment that releases a break on this head was edited, so it releases nothing' };

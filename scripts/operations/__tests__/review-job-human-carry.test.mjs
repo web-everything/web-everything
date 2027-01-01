@@ -249,7 +249,8 @@ describe('review job human-clearance carry across mechanical head moves', () => 
     expect(io.carryHumanClearance).toHaveBeenCalledWith(job);
     expect(io.carryHumanClearance.mock.invocationCallOrder[0])
       .toBeLessThan(io.carryAcrossRebaseSetting.mock.invocationCallOrder[0]);
-    expect(io.readCarryEvidence).toHaveBeenCalledTimes(1);
+    // Once to plan, then again before the restamp, the owed marker and the comment.
+    expect(io.readCarryEvidence).toHaveBeenCalledTimes(4);
     expect(io.readCarryEvidence).toHaveBeenCalledWith(job);
     expect(io.restampVerdict).toHaveBeenCalledTimes(1);
     expect(io.runLoop).not.toHaveBeenCalled();

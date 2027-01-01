@@ -68,6 +68,8 @@ export function collectQueueAttempts({ repo, merged, gh, now = Date.now() }) {
     const day = new Date(start).toISOString().slice(0, 10);
     let listed = 0;
     let expectedTotal;
+    // The day's total only proves completeness if every row counted toward it is a different run.
+    const ofDay = new Set();
     for (let page = 1; expectedTotal === undefined || listed < expectedTotal; page++) {
       let runs;
       let problem;
@@ -81,7 +83,9 @@ export function collectQueueAttempts({ repo, merged, gh, now = Date.now() }) {
           if (total >= 1000) {
             return { seen, unread, complete: false, incompleteReason: `queue runs created on ${day} number 1000 or more` };
           }
-          if (response.total_count !== total || rows.length !== Math.min(100, total - listed)) problem = 'incomplete';
+          const ids = rows.map((row) => row?.id);
+          if (response.total_count !== total || rows.length !== Math.min(100, total - listed)
+            || new Set(ids).size !== ids.length || ids.some((id) => !Number.isSafeInteger(id) || ofDay.has(id))) problem = 'incomplete';
           else {
             expectedTotal = total;
             runs = rows;
@@ -92,6 +96,7 @@ export function collectQueueAttempts({ repo, merged, gh, now = Date.now() }) {
       }
       if (!runs) return { seen, unread, complete: false, incompleteReason: `queue run list ${problem} on ${day}, page ${page}` };
       listed += runs.length;
+      for (const run of runs) ofDay.add(run.id);
       for (const run of runs) {
         const num = Number(/\/pr-([1-9][0-9]*)-/.exec(run.head_branch ?? '')?.[1]);
         // A rerun moves `updated_at`: a run not touched since then holds no attempt that would be counted.

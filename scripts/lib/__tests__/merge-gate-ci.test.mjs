@@ -181,6 +181,13 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     expect(threadFact([result([], HEAD, later, author)], over)).toMatchObject({ ok: false, reason: expect.stringMatching(/^red-team evidence unread: .*red team app/) });
   });
 
+  it('a result with only light findings counts as clean only from the red team app', () => {
+    const light = { ...broken, impactIfUnfixed: 'degraded' };
+    expect(threadFact([result([light], HEAD, later)])).toMatchObject({ ok: true });
+    expect(threadFact([result([light], HEAD, later, account.operator)]))
+      .toMatchObject({ ok: false, reason: expect.stringMatching(/^red-team evidence unread: .*red team app/) });
+  });
+
   it('the red team app is the reviewer role’s, and today’s app while that role is unset', () => {
     const numberOf = (login) => OUR_ACCOUNTS.find((a) => a.login === login).id;
     expect(redTeamResultAccount({ roles: { reviewer: { appId: String(1) } } })).toBe(numberOf('plateau-reviewer'));
@@ -300,8 +307,8 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     const counted = evaluate(fact, { value: 'count' });
     expect(counted.row).toEqual(today.results.find((g) => g.id === 'red-team'));
     expect(counted.ok).toBe(true);
-    expect(counted.printed).toMatch(/^red-team \(count, v2\): would hold: waiting for the red team: .* \(#7 at aaaaaaaaa\)\n$/);
-    expect(evaluate(threadFact([result()]), { value: 'count' }).printed).toMatch(/^red-team \(count, v2\): would pass: /);
+    expect(counted.printed).toMatch(/^red-team \(count, v3\): would hold: waiting for the red team: .* \(#7 at aaaaaaaaa\)\n$/);
+    expect(evaluate(threadFact([result()]), { value: 'count' }).printed).toMatch(/^red-team \(count, v3\): would pass: /);
   });
 
   it.each([
@@ -508,10 +515,10 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
   });
 
   it('counting: every queue attempt, merged or not, and every would-hold', () => {
-    const log = '2026-12-30T10:00:00.1Z red-team (count, v2): would hold: waiting for the red team: x (#3 at abcdef012)\nnoise\n'
-      + '2026-12-30T10:00:00.2Z red-team (count, v2): would pass: settled for this head (#4 at abcdef012)';
+    const log = '2026-12-30T10:00:00.1Z red-team (count, v3): would hold: waiting for the red team: x (#3 at abcdef012)\nnoise\n'
+      + '2026-12-30T10:00:00.2Z red-team (count, v3): would pass: settled for this head (#4 at abcdef012)';
     // A line an older rule printed says nothing about this one.
-    for (const old of ['(count)', '(hold)', '(count, v1)']) {
+    for (const old of ['(count)', '(hold)', '(count, v1)', '(count, v2)']) {
       expect(attemptsOf(`2026-12-30T10:00:00.1Z red-team ${old}: would pass: settled for this head (#4 at abcdef012)`, 4)).toEqual([{ num: 4, pass: null }]);
     }
     expect(redTeamLines(log)).toEqual([{ num: 3, pass: false, reason: 'waiting for the red team: x' }, { num: 4, pass: true, reason: 'settled for this head' }]);
@@ -521,7 +528,7 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     expect(tally([{ number: 4 }, { number: 5 }], seen)).toEqual({ attempts: 4, inARow: 2, endedAt: { num: 9, why: 'would hold' },
       holds: [{ num: 9, at: at(11), reason: 'r', merged: false }] });
     const table = (n) => `2026-12-31T00:00:00Z #${n}: PASS\n`;
-    expect(attemptsOf(`${table(3)}${table(4)}2026-12-31T00:00:01Z red-team (count, v2): would pass: settled for this head (#3 at abc123)\n`, 5))
+    expect(attemptsOf(`${table(3)}${table(4)}2026-12-31T00:00:01Z red-team (count, v3): would pass: settled for this head (#3 at abc123)\n`, 5))
       .toEqual([{ num: 3, pass: true, reason: 'settled for this head' }, { num: 5, pass: null }, { num: 4, pass: null }]);
     expect(tally([], [{ num: 2, pass: null, at: at(10) }])).toMatchObject({ inARow: 0, endedAt: { num: 2, why: 'no count line' }, holds: [] });
   });
@@ -532,7 +539,7 @@ describe('red-team queue attempt collector', () => {
   const run = (id, num) => ({ id, name: 'Merge gate', head_branch: `gh-readonly-queue/main/pr-${num}-abcdef`,
     created_at: at(10), updated_at: at(15) });
   const job = (id, hour, conclusion = 'success') => ({ id, name: 'merge-gate', status: 'completed', conclusion, completed_at: at(hour) });
-  const line = (num, pass) => `red-team (count, v2): would ${pass ? 'pass' : 'hold'}: reason (#${num} at abc123)\n`;
+  const line = (num, pass) => `red-team (count, v3): would ${pass ? 'pass' : 'hold'}: reason (#${num} at abc123)\n`;
   const merged = [{ number: 7, mergedAt: at(16) }];
   const now = Date.parse(at(20));
   // 33 days before the merge, through today.
@@ -598,6 +605,13 @@ describe('red-team queue attempt collector', () => {
     const out = collectQueueAttempts({ repo: 'o/r', merged: [{ number: 7, mergedAt: '2026-12-30T00:05:00Z' }], gh, now });
     expect(out).toMatchObject({ complete: true, seen: [{ num: 7, pass: false }] });
   });
+
+  it.each([['a page repeats a run', (i) => (i === 100 ? 1 : i + 1)], ['a run has no id', (i) => (i === 100 ? undefined : i + 1)]])(
+    'is incomplete when %s', (_name, id) => {
+      const runs = Array.from({ length: 101 }, (_, i) => ({ ...run(id(i), 7), name: 'Other workflow' }));
+      const out = collect(runs, {}, {});
+      expect(out).toMatchObject({ complete: false, incompleteReason: 'queue run list incomplete on 2026-12-30, page 2' });
+    });
 
   it('asks one query per UTC day, from 33 days before the oldest merge up to and including today', () => {
     const out = collect([run(1, 7)], { 1: [job(1, 14)] }, { 1: line(7, true) });
@@ -2079,7 +2093,7 @@ process.stderr.write('fake gh: unexpected ' + a + '\\n'); process.exit(1);
     const redTeam = out.prs[0].results.find((row) => row.id === 'red-team');
     const waiting = 'red-team evidence unread: comment thread unreadable or incomplete after 3 tries';
     expect(r.stderr).toContain(`mergeGate.redTeamInQueue=${mode}`);
-    expect(r.stderr).toContain(`red-team (${mode}, v2): would hold: ${waiting} (#7 at ${g.prHead.slice(0, 9)})`);
+    expect(r.stderr).toContain(`red-team (${mode}, v3): would hold: ${waiting} (#7 at ${g.prHead.slice(0, 9)})`);
     if (mode === 'hold') {
       expect(redTeam).toMatchObject({ status: 'hold', reason: waiting });
       expect(out.prs[0].blocking).toContainEqual(redTeam);

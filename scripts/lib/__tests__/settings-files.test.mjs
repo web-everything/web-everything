@@ -9,7 +9,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import {
-  mergeSettingsLayers, readDeclaredSettings, readSettings, readSettingsChecked, settingsLeaves,
+  mergeSettingsLayers, readDeclaredSettings, readDeclaredSettingsStrict, readSettings,readSettingsChecked, settingsLeaves,
   SETTING_KEY_CLASSES, SETTING_CLASSES, settingKeyClass,
   LEGACY_SETTINGS_LEAVES, LEGACY_SETTINGS_PATH, SETTINGS_DIR, FEATURE_FILE_RE, LEGACY_ONLY_READERS, LEGACY_FILE_GUARD_HINT,
 } from '../settings-files.mjs';
@@ -85,6 +85,16 @@ describe('mergeSettingsLayers — pure', () => {
 });
 
 describe('readDeclaredSettings — IO', () => {
+  it('a listed file that is gone is an error for the strict reader only', () => {
+    const d = mkdtempSync(join(tmpdir(), 'settings-files-'));
+    try {
+      symlinkSync(join(d, 'gone'), join(d, 'a-feature.json'));
+      expect(readDeclaredSettings({ dir: d, legacyPath: join(d, 'absent.json') }).errors).toEqual([]);
+      expect(readDeclaredSettingsStrict({ dir: d, legacyPath: join(d, 'absent.json') }).errors)
+        .toEqual([{ source: 'settings/a-feature.json', error: 'vanished' }]);
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  });
+
   it('reads the legacy file first, then every feature file sorted; a broken file is named, not fatal', () => {
     const d = mkdtempSync(join(tmpdir(), 'settings-files-'));
     try {

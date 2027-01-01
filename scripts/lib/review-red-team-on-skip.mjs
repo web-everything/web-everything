@@ -1376,7 +1376,7 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
   } }),
   mergeOnlyCarry, carryAcrossRebase,
   readUnedited = isUnderTest() || isUnderTest(env)
-    ? ({ number }) => (rawPrs?.find(raw => Number(raw.number) === Number(number))?.comments ?? []).filter(c => c?.lastEditedAt === null).map(c => c.id)
+    ? ({ number }) => (listedPrs?.find(raw => Number(raw.number) === Number(number))?.comments ?? []).filter(c => c?.lastEditedAt === null).map(c => c.id)
     : key => readUneditedCommentIds(key, { gh: args => runGhSync(args, { env, encoding: 'utf8', timeout: 60_000 }) }),
   readWitness =readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
     ? key => readRecoveryWitness({ ...key, env }) : null,
@@ -1519,7 +1519,7 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
         holdUnfinishedReview(row);
         return null;
       }
-      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head) {
+      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head || fresh.from !== row.from) {
         throw Error('evidence changed before settlement');
       }
       return rawPr;
@@ -1631,6 +1631,8 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
             }
             if (!carriedClearCounts({ comments: readComments({ repo, pr: row.prNumber }), repo, pr: row.prNumber,
               from: row.from, readUnedited })) throw Error('source result no longer counts');
+            // Read everything again and plan again: the head, every result, the source and the acceptance.
+            if (!freshSettlement(row)) continue;
             publishPolicyClearCheck(row.prNumber, row.head);
             runGhSync(['pr', 'comment', String(row.prNumber), `--repo=${repo}`, '--body-file', '-'],
               { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
