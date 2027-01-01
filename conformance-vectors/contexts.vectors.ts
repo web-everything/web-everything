@@ -356,6 +356,28 @@ export const contextsSuite: ConformanceVectorSuite = {
       render(page(words('words'), tag('tag')), [note()]), read('seen'), assign(give('n', { text: '<b>Bold</b>' })),
     ], {
       readings: [{ seen: { words: 'Old' } }], seen: { words: '<b>Bold</b>' }, attributes: { tag: '<b>Bold</b>' }, there: ['page', 'words', 'tag'] }),
+    one('cx-8', 'markup-is-text-on-first-drawing', [
+      render(page(words('words'), tag('tag'), box('rows', {
+        list: { path: 'note.rows', row: [words('title', 'item.title'), tag('tip', 'item.title')] },
+      })), [note({ text: '<b>Bold</b>', rows: [{ title: '<i>Row</i>' }] })]),
+    ], {
+      seen: { words: '<b>Bold</b>', 'title@1': '<i>Row</i>' },
+      attributes: { tag: '<b>Bold</b>', 'tip@1': '<i>Row</i>' },
+      there: ['page', 'words', 'tag', 'rows', 'title@1', 'tip@1'],
+    }),
+    one('cx-8', 'a-script-address-is-refused-on-first-drawing', [address('javascript:alert(1)')], {
+      attributes: { go: null },
+    }),
+    one('cx-8', 'a-script-address-in-a-row-is-refused', [
+      render(page(box('rows', {
+        list: { path: 'note.rows', key: 'id', row: [box('go', { attribute: { name: 'href', path: 'item.link' } })] },
+      })), [note({ rows: [{ id: 'a', link: 'javascript:alert(1)' }] })]),
+      read('attributes'), assign(give('n', { rows: [{ id: 'a', link: link1 }] })), read('attributes'),
+      assign(give('n', { rows: [{ id: 'a', link: 'javascript:alert(1)' }] })),
+    ], {
+      readings: [{ attributes: { 'go@1': null } }, { attributes: { 'go@1': link1 } }],
+      attributes: { 'go@1': null },
+    }),
     one('cx-8', 'a-script-address-is-refused', [address(link1), read('attributes'), assign(give('n', { link: 'javascript:alert(1)' }))], {
       readings: [{ attributes: { go: link1 } }],
       attributes: { go: null },
@@ -364,6 +386,17 @@ export const contextsSuite: ConformanceVectorSuite = {
       address(link1), read('attributes'), assign(give('n', { link: ' JavaScript:alert(1)' })),
     ], {
       readings: [{ attributes: { go: link1 } }], attributes: { go: null } }),
+    ...([
+      ['tab', 'java\tscript:alert(1)'],
+      ['newline', 'java\nscript:alert(1)'],
+      ['carriage-return', 'java\rscript:alert(1)'],
+      ['leading-control-character', '\u001fjavascript:alert(1)'],
+    ] as const).map(([spelling, value]) => one('cx-8', `a-script-address-with-${spelling}-is-refused`, [
+      address(value), read('attributes'), assign(give('n', { link: link1 })), read('attributes'),
+      assign(give('n', { link: value })),
+    ], {
+      readings: [{ attributes: { go: null } }, { attributes: { go: link1 } }], attributes: { go: null },
+    })),
     one('cx-8', 'a-good-address-passes', [address(link1), read('attributes'), assign(give('n', { link: link2 }))], {
       readings: [{ attributes: { go: link1 } }], attributes: { go: link2 } }),
 

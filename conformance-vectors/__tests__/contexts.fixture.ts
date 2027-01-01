@@ -35,6 +35,8 @@ export const samples = [
   'tells about a missing member at each drawing', 'tells with the data in it', 'tells about a deeper member too',
   // CX-8: a value is text
   'reads a text as markup', 'lets any address pass', 'knows a script address only as written in small letters',
+  'reads the first text as markup', 'only trims a script address', 'checks addresses only after the first drawing',
+  'checks no address in a row',
   'refuses every address', 'keeps the old address when it refuses one',
   // CX-9: letting go
   'still tells the script of a row that went', 'still tells the script of a condition that went',
@@ -188,7 +190,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (got.none && is('keeps the last text with none left')) return;
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     const words = shown(got, path) ?? '';
-    setText(at, is('reads a text as markup') ? plain(words) : words);
+    setText(at, is('reads a text as markup') || (!at.drawn && is('reads the first text as markup')) ? plain(words) : words);
   };
   const drawAttribute = (at: Drawn) => {
     const { name, path } = at.spec.attribute!;
@@ -198,9 +200,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (got.none && is('keeps the last attribute with none left')) return;
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     let value = shown(got, path);
-    if (value !== null && name === 'href' && !is('lets any address pass')) {
+    const unchecked = is('lets any address pass') || (!at.drawn && is('checks addresses only after the first drawing'))
+      || (path.startsWith('item.') && is('checks no address in a row'));
+    if (value !== null && name === 'href' && !unchecked) {
       const small = is('knows a script address only as written in small letters');
-      const seen = small ? value : value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+      const seen = small ? value : is('only trims a script address') ? value.trim().toLowerCase()
+        : value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
       if (is('refuses every address')) value = null;
       else if (seen.startsWith('javascript:')) {
         if (is('keeps the old address when it refuses one')) return;

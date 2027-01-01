@@ -35,11 +35,18 @@ describe('contexts on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(contextsSuite)).not.toThrow();
     expect(conformanceSuites).toContain(contextsSuite);
-    expect(cases).toHaveLength(64);
+    expect(cases).toHaveLength(71);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right build passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it.each([
+    'reads the first text as markup', 'only trims a script address',
+    'checks addresses only after the first drawing', 'checks no address in a row',
+  ] as const)('CX-8 distinguishes %s from a right build', (fault) => {
+    expect(cases.filter((v) => broken(v, runVector(v, fault)).length > 0).map((v) => short(v.id))).not.toEqual([]);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
