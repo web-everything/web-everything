@@ -34,7 +34,7 @@ import { createSimClock } from './clock.mjs';
 import { nodeRuntimeEnv } from './node-runtime-env.mjs';
 import { seedLaneDependencies } from './dependencies.mjs';
 import { writeFixtureNpm } from './npm-shim.mjs';
-import { isolatedProcessEnv, seedHealthyHostSnapshot, toolPathDirs, SIM_SNAPSHOT_MAX_FRESH_MS } from './environment.mjs';
+import { accountEnv, isolatedProcessEnv, seedHealthyHostSnapshot, toolPathDirs, SIM_SNAPSHOT_MAX_FRESH_MS } from './environment.mjs';
 import { createHash } from 'node:crypto';
 import * as act from './agent-actions.mjs';
 import { CONSTELLATION_REPOS } from '../../../lib/constellation-repos.mjs';
@@ -303,7 +303,7 @@ export function createWorld({ repos = ['we'], lanes = 3, clockStartOffsetMs = 0 
     // sharing module state or skipping any real tick.
     ...nodeRuntimeEnv(root),
     PATH: [ghBinDir, claudeBinDir, toolsDir].join(':'),
-    NODE_OPTIONS: clock.env.NODE_OPTIONS,
+    ...accountEnv(home, clock.env.NODE_OPTIONS),
     HOME: home,
     SIM_CLOCK_FILE: clock.env.SIM_CLOCK_FILE,
     FAKE_GH_STORE: rawGh.env.FAKE_GH_STORE,
