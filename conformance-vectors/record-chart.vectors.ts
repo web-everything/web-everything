@@ -70,8 +70,8 @@ const plainRows = [['Mon', 8], ['Tue', 4], ['Wed', 6]];
 const hostTotal = [null, ['4', '777', '781'], null];
 
 type Form = 'bars' | 'columns' | 'line' | 'parts';
-// A line's hidden-value scale is not graded; the other forms compare with hidden numbers removed.
-const hiddenSpace = (form: Form) => form === 'line' ? {} : form === 'parts' ? { wholeKept: true } : { scaleKept: true };
+// Each form is compared with a build without the hidden numbers.
+const hiddenSpace = (form: Form) => form === 'parts' ? { wholeKept: true } : { scaleKept: true };
 type Step = { do: 'focus'; record: number } | { do: 'set'; properties: Record<string, unknown> };
 
 const linkDays = ['/days/mon', '/days/tue', '/days/wed'];

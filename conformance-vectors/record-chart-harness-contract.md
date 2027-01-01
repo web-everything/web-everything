@@ -49,7 +49,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `partOrder` | the part names in the order of the headings of the values table, or of each list item when all items agree |
 | `marks` | per record, the `data-series` of its marks, from the baseline outward |
 | `lengths` | per record, the length of its stack, or of its mark where the chart is not split, divided by that of the longest, rounded to two decimals; `0` where it has none; a length within 0.015 of the expected one, or less than one CSS pixel from it (the difference of the two shares times the length of the plot), is returned as that one |
-| `scaleKept` | whether the longest stack (or single mark on unsplit bars or columns) is as long, to within one CSS pixel, as in a fresh build from the final inputs where each value that an entry hides is `null`; keep the same plot dimensions, attributes and other inputs. Measure actual lengths before dividing by the longest mark. After a `set`, compare the updated drawing with that fresh build, so an old scale is checked too. Where the page gives no layout, so that the plot itself has no size, the driver cannot tell: it reports the case as not run, never as passed, and a case that fails a key that needs no layout has failed; in a plot that has a size, a longest stack of nothing in either build, where there is a number to draw, gives `false` |
+| `scaleKept` | whether the longest stack (or single mark on unsplit bars or columns) is as long, to within one CSS pixel, as in a fresh build from the final inputs where each value that an entry hides is `null`; keep the same plot dimensions, attributes and other inputs. On a line, compare in place of it the vertical distance between its highest and its lowest point; where the line has no two points at different heights no case asks it. Measure actual lengths before dividing by the longest mark. After a `set`, compare the updated drawing with that fresh build, so an old scale is checked too. Where the page gives no layout, so that the plot itself has no size, the driver cannot tell: it reports the case as not run, never as passed, and a case that fails a key that needs no layout has failed; in a plot that has a size, a longest stack of nothing in either build, where there is a number to draw, gives `false` |
 | `wholeKept` | on `parts`, whether the sum of the lengths occupied by visible parts is the same, to within one CSS pixel, as in a fresh build from the final inputs where each hidden value is `null`. Keep the same dimensions, attributes and other inputs, including after a `set`. On a round drawing measure angles as arc lengths at the same radius in both builds. Measure before normalizing by the visible parts: ordinary gaps may remain, but a gap reserved for a hidden number must change this observation. If positive visible values occupy no length in either build, return `false`. A driver unable to measure either drawing reports the case as incomplete, naming this key; no layout means not run, never passed |
 | `signsMatch` | whether every mark shows the pattern, shape or number that the key shows for its part, or is named beside the drawing as RC-16 asks (with its record and part, or once for a part too small in more than three records), and no two parts have the same sign; a sign counts as shown only when it is whole, inside its mark and inside the box at its present width, and not shrunk with the drawing. Of a pattern, one whole repeat is enough. A sign that the reader reaches by scrolling a region of the chart's own is inside the box. A sign is shrunk when it is too small to be told from the other signs |
 | `coloursMatch` | whether every mark has the colour that the key shows for its part |
@@ -1289,9 +1289,9 @@ records that open for which it has no line here.
 | draws a hidden number | `a-hidden-number-keeps-its-partial-count-back-columns` | `recordMarks` `lengths` |
 | draws a hidden number | `a-hidden-item-keeps-the-partial-count-back-columns` | `recordMarks` |
 | draws a hidden number | `a-value-hidden-later-takes-its-partial-count-along-columns` | `recordMarks` |
-| draws a hidden number | `a-hidden-number-keeps-its-partial-count-back-line` | `recordMarks` |
-| draws a hidden number | `a-hidden-item-keeps-the-partial-count-back-line` | `recordMarks` |
-| draws a hidden number | `a-value-hidden-later-takes-its-partial-count-along-line` | `recordMarks` |
+| draws a hidden number | `a-hidden-number-keeps-its-partial-count-back-line` | `recordMarks` `scaleKept` |
+| draws a hidden number | `a-hidden-item-keeps-the-partial-count-back-line` | `recordMarks` `scaleKept` |
+| draws a hidden number | `a-value-hidden-later-takes-its-partial-count-along-line` | `recordMarks` `scaleKept` |
 | reads a list of absences for the value and not for its partial count | `a-hidden-item-keeps-the-partial-count-back-bars` | `covered` `nowhere` |
 | reads a list of absences for the value and not for its partial count | `a-hidden-item-keeps-the-partial-count-back-parts` | `covered` `nowhere` |
 | reads a list of absences for the value and not for its partial count | `a-hidden-item-keeps-the-partial-count-back-columns` | `covered` `nowhere` |
@@ -1338,13 +1338,21 @@ records that open for which it has no line here.
 | starts the scale at the lowest value | `a-hidden-number-keeps-its-partial-count-back-bars` | `lengths` |
 | starts the scale at the lowest value | `a-hidden-number-keeps-its-partial-count-back-parts` | `shares` |
 | starts the scale at the lowest value | `a-hidden-number-keeps-its-partial-count-back-columns` | `lengths` |
+| draws a hidden number | `a-hidden-item-hides-a-readable-value-on-a-line` | `scaleKept` |
+| draws a hidden number | `link/a-hidden-value-has-no-link-line` | `scaleKept` |
+| keeps room on the scale for a hidden number | `a-hidden-item-hides-a-readable-value-on-a-line` | `scaleKept` |
+| keeps room on the scale for a hidden number | `link/a-hidden-value-has-no-link-line` | `scaleKept` |
+| keeps room on the scale for a hidden number | `a-hidden-number-keeps-its-partial-count-back-line` | `scaleKept` |
+| keeps room on the scale for a hidden number | `a-hidden-item-keeps-the-partial-count-back-line` | `scaleKept` |
+| keeps room on the scale for a hidden number | `a-value-hidden-later-takes-its-partial-count-along-line` | `scaleKept` |
+| keeps room on the scale for a hidden number | `a-hidden-caption-still-names-the-chart-line` | `scaleKept` |
 
 A case name that starts with `link/` is short for `record-chart/<name>`; every other one is short for
 `record-chart/split/<name>`. The sample "says nothing of opening, whatever words it adds for records with links" may,
 say, count the records at a control with links, so a driver that only compares words passes it wrongly. The sample "adds length for the smallest mark" adds, for each
 small mark, 2% of the longest stack. The sample "keeps the wide drawing after a resize" leaves signs cut off or shrunk at
 the new width. The sample "keeps room on the scale for a hidden number" draws every split stack a fifth
-shorter where a hidden number is given. On unsplit bars and columns it scales to the largest hidden number,
+shorter where a hidden number is given. On unsplit bars and columns and on a line it scales to the largest hidden number,
 reserving at least a fifth of the plot even when that number is small. On parts it reserves an empty sector
 proportional to the hidden numbers' sum. Normalized lengths and shares still look right. `scaleKept` and `wholeKept`
 compare the actual drawing with a fresh one whose hidden numbers are null, including after a value is hidden by a `set`.
@@ -1384,8 +1392,7 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-4 | a missing part or record of a split chart has no mark, and the text tells it from zero | `columns-missing-part-is-not-zero` `bars-missing-part-is-not-zero` `whole-record-missing` |
 | RC-4 | where the chart is not split, a missing value is said to be missing | `link/a-missing-or-unreadable-value-keeps-the-link-bars` `a-list-without-a-hidden-item-gives-no-reason` |
 | RC-4 | where the chart is not split, a missing value has no mark | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` |
-| RC-4 | where the chart is not split, a hidden number has no mark; on bars, columns and parts it takes no part in the scale or the whole (RV-1), checked against a fresh build with hidden numbers replaced by null | `a-hidden-number-keeps-its-partial-count-back-bars` `a-hidden-number-keeps-its-partial-count-back-parts` `a-hidden-number-keeps-its-partial-count-back-columns` `a-hidden-number-keeps-its-partial-count-back-line` |
-| RC-3 | a hidden number takes no part in the scale of a line | Not graded: a line lower in its plot has the same proportions, and the rule does not say how high the highest point stands |
+| RC-4 | where the chart is not split, a hidden number has no mark and takes no part in the scale or the whole (RV-1), checked against a fresh build with hidden numbers replaced by null | `a-hidden-number-keeps-its-partial-count-back-bars` `a-hidden-number-keeps-its-partial-count-back-parts` `a-hidden-number-keeps-its-partial-count-back-columns` `a-hidden-number-keeps-its-partial-count-back-line` |
 | RC-4 | a line breaks at a gap, and a value between two gaps is still marked | `a-line-breaks-at-a-gap` |
 | RC-5 | a part below zero keeps its number and is named as not drawn | `below-zero-part-keeps-its-number` |
 | RC-5 | the same where the chart is not split; a hidden name is not said there | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-value-below-zero` `a-hidden-name-is-not-said-among-those-not-drawn` |

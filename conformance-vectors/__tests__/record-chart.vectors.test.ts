@@ -20,7 +20,7 @@ const contract = readFileSync(contractPath, 'utf8');
 describe('hidden numbers do not reserve drawing space', () => {
   const prefixes = ['a-hidden-number-keeps-its-partial-count-back', 'a-hidden-item-keeps-the-partial-count-back',
     'a-value-hidden-later-takes-its-partial-count-along'];
-  it.each(['bars', 'columns', 'parts'])('%s checks the scale or whole for every hidden-count entry shape', (form) => {
+  it.each(['bars', 'columns', 'parts', 'line'])('%s checks the scale or whole for every hidden-count entry shape', (form) => {
     for (const prefix of prefixes) {
       const v = cases.find((one) => short(one.id) === `${prefix}-${form}`)!;
       const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
@@ -29,7 +29,7 @@ describe('hidden numbers do not reserve drawing space', () => {
     }
   });
 
-  it('every case giving a hidden number checks its scale or whole, except the explicitly ungraded line', () => {
+  it('every case giving a hidden number checks its scale or whole', () => {
     type Absence = { reason?: string; hidden?: boolean } | null;
     type Props = { values?: unknown[]; absences?: (Absence | Absence[])[]; partLabels?: string[] };
     const hidden = (one: Absence | undefined) => one?.hidden === true || one?.reason === 'hidden';
@@ -46,17 +46,17 @@ describe('hidden numbers do not reserve drawing space', () => {
         return number(value) && (Array.isArray(entry) ? entry.some(hidden) : hidden(entry));
       });
       if (!hasNumber) continue;
-      if (form === 'line') {
-        expect(contract).toContain('| RC-3 | a hidden number takes no part in the scale of a line | Not graded:');
-        continue;
-      }
+      // A line with fewer than two points at different heights tells nothing of its scale.
+      const seen = p.values!.filter((value, i) => number(value) && !(Array.isArray(p.absences?.[i])
+        ? (p.absences[i] as Absence[]).some(hidden) : hidden(p.absences?.[i] as Absence)));
+      if (form === 'line' && new Set(seen).size < 2) continue;
       const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
       if (!v.observeVia.includes(key) || (v.expect as Record<string, unknown>)[key] !== true) missed.push(short(v.id));
     }
     expect(missed).toEqual([]);
   });
 
-  it.each(['bars', 'columns', 'parts'])('%s rejects reserved space even when normalized ratios and text pass', (form) => {
+  it.each(['bars', 'columns', 'parts', 'line'])('%s rejects reserved space even when normalized ratios and text pass', (form) => {
     for (const prefix of prefixes) {
       const v = cases.find((one) => short(one.id) === `${prefix}-${form}`)!;
       const key = form === 'parts' ? 'wholeKept' : 'scaleKept';

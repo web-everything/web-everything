@@ -679,8 +679,16 @@ function runUnsplit(
     const length = share > 0 ? Math.max(smallest, share * plot) : 0;
     return kind === 'marks on whole pixels' ? Math.round(length) : length;
   };
-  const longestDrawn = top > 0 ? pixels(top / scaleTop) : 0;
-  const longestWithout = top > 0 ? pixels(1) : 0;
+  // A line has no length from zero in sight: its highest and its lowest point tell the scale. One that differs in
+  // neither build tells nothing, and is not taken for kept.
+  const between = (heights: number[], scale: number) => {
+    const far = heights.length ? ((Math.max(...heights) - Math.min(...heights)) / scale) * plot : 0;
+    return kind === 'marks on whole pixels' ? Math.round(far) : far;
+  };
+  const seen = height.filter((_, i) => drawn[i]);
+  const seenWithout = height.filter((_, i) => drawn[i] && !hiddenAt(i));
+  const longestDrawn = top <= 0 ? 0 : form === 'line' ? between(seen, scaleTop) : pixels(top / scaleTop);
+  const longestWithout = top <= 0 ? 0 : form === 'line' ? between(seenWithout, Math.max(...seenWithout)) : pixels(1);
   const scaleKept = !plot ? null : top > 0 && (!longestDrawn || !longestWithout) ? false
     : limits.asLong(longestDrawn - (drawing.shorter ?? 0), longestWithout);
   const low = is('starts the scale at the lowest value') ? Math.min(...height.filter((_, i) => drawn[i])) : 0;
