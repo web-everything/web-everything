@@ -27,6 +27,9 @@ const newForm = 'The same form, with a line of help under its button';
 const before: Picture = { word: 'Before', alt: oldForm, src: 'a.png', size: [390, 320] };
 const after: Picture = { word: 'After', alt: newForm, src: 'b.png', size: [390, 320] };
 const pair = [before, after];
+const heldFirst: Picture = { word: 'Before', heldBack: 'Held back for privacy' };
+const third: Picture = { word: 'Now', alt: 'The form after it was sent', src: 'c.png', size: [390, 320] };
+const { size: _, ...noSize } = before;
 const now: Picture = { word: 'Now', alt: newForm, src: 'b.png', size: [390, 320] };
 /** One phone screen each: enlarged, they can move across and down. */
 const screens = pair.map((p) => ({ ...p, size: [390, 844] as const }));
@@ -105,40 +108,66 @@ export const picturePairSuite: ConformanceVectorSuite = {
   vectors: [
     one('look/two-side-by-side', pair, [], {
       arranged: 'row', words: ['Before', 'After'], files: ['a.png', 'b.png'], drawn: [true, true], controls: 2,
-      places: 2, signs: [true, true], text: [difference], differenceFirst: true, sideways: false,
+      places: 2, signs: [true, true], text: [difference], differenceFirst: true, sideways: false, wordsWith: [true, true],
     }),
     one('look/narrow-screen', pair, [], { arranged: 'row', sideways: false }, { width: 320 }),
     one('look/large-text', pair, [], { words: ['Before', 'After'], cut: false, sideways: false }, { width: 320, textScale: 2 }),
     one('look/different-sizes', [{ ...before, size: [1200, 600] }, { ...after, size: [390, 1300] }], [], {
-      arranged: 'row', shapes: [2, 0.3],
+      arranged: 'row', shapes: [2, 0.3], wordsWith: [true, true],
     }),
     one('look/one-picture', [now], [], { places: 1, words: ['Now'], controls: 1 }),
     one('look/words-and-order-as-written', [{ ...after, word: 'Nouveau' }, { ...before, word: 'Ancien' }], [], {
       words: ['Nouveau', 'Ancien'], files: ['b.png', 'a.png'],
     }),
+    one('look/three-figures', [before, after, third], [], {
+      words: ['Before', 'After', 'Now'], files: ['a.png', 'b.png', 'c.png'], drawn: [true, true, true], controls: 0,
+      places: 3, signs: [false, false, false], text: [difference], differenceFirst: true,
+    }),
     one('zoom/size-not-readable', pair.map((p) => ({ ...p, size: ['wide', 0] as const })), [press(0), enlarge], {
+      drawn: [true, true], shapes: [1.2, 1.2], controls: 2, enlarged: true,
+    }),
+    one('zoom/size-missing-or-below-zero', [noSize, { ...after, size: [-390, 320] }], [press(0), enlarge], {
       drawn: [true, true], shapes: [1.2, 1.2], controls: 2, enlarged: true,
     }),
     one('loading/room-is-kept', pair.map((p) => ({ ...p, load: 'pending' as const })), [], { shapes: [1.2, 1.2] }),
     one('loading/second-picture-comes-later', [before], [{ do: 'add', picture: after, difference }, press(1)], {
       controls: 2, open: true, choices: ['Before', 'After'],
     }),
-    one('press/names', pair, [], { names: [['Before', oldForm], ['After', newForm]] }),
+    one('loading/change-waits-while-open', [before], [press(0), { do: 'add', picture: after, difference }], {
+      places: 2, open: true, choices: [],
+    }),
+    one('loading/change-shows-on-close', [before], [press(0), { do: 'add', picture: after, difference }, { do: 'close' }], {
+      open: false, places: 2, controls: 2, signs: [true, true], focus: 'picture:0',
+    }),
+    one('loading/press-before-it-arrives', [{ ...before, load: 'pending' }, after], [press(0)], {
+      failed: [false, false], controls: 2, open: true, chosen: 'Before',
+    }),
+    one('press/names', pair, [], { names: [['Before', oldForm], ['After', newForm]], heard: [1, 1] }),
     one('press/opens-the-one-pressed', pair, [press(1)], {
       open: true, modal: true, shown: 1, whole: true, largeText: ['After', newForm, difference],
       largeLacks: [oldForm], views: 1, largePictures: 1, filtered: false, choices: ['Before', 'After'], chosen: 'After',
+      viewName: difference, largeHeard: 1,
     }),
     one('press/switch', pair, [press(1), choose(0)], {
       open: true, shown: 0, chosen: 'Before', largeText: ['Before', oldForm, difference], largeLacks: [newForm],
-      views: 1, largePictures: 1,
+      views: 1, largePictures: 1, largeHeard: 1, descriptionFollows: true,
     }),
     one('press/one-picture-has-no-switch', [now], [{ ...press(0), on: 'picture' }], {
-      open: true, shown: 0, choices: [], largeText: ['Now'],
+      open: true, shown: 0, choices: [], largeText: ['Now'], viewName: 'Now',
     }),
     one('close/escape-back-to-the-pressed', pair, [press(1), choose(0), { do: 'key', key: 'Escape' }], {
       open: false, focus: 'picture:1',
     }),
     one('close/control', pair, [press(0), { do: 'close' }], { open: false, focus: 'picture:0' }),
+    one('close/after-the-file-fails', pair, [press(1), { do: 'break', picture: 1 }, { do: 'close' }], {
+      open: false, failed: [false, true], focus: 'picture:0',
+    }),
+    one('close/after-the-picture-is-taken-away', pair, [press(1), { do: 'remove', picture: 1 }, { do: 'close' }], {
+      open: false, places: 1, focus: 'picture:0',
+    }),
+    one('close/to-the-part-of-a-pair', [heldFirst, after], [press(1), { do: 'break', picture: 1 }, { do: 'close' }], {
+      open: false, failed: [false, true], focus: 'part', focusRole: 'group', focusName: difference, controls: 0,
+    }),
     one('zoom/enlarge', screens, [press(0), enlarge], {
       enlargeControl: true, enlargeTurns: true, enlarged: true, movable: true, sideways: false, pinch: true,
     }, { width: 320 }),
@@ -152,10 +181,13 @@ export const picturePairSuite: ConformanceVectorSuite = {
     }, { width: 320 }),
     one('press/small-picture-stays-small', [{ ...now, size: [40, 40] }], [press(0)], { open: true, drawnLarger: false }),
     one('fail/one-cannot-load', [{ ...before, load: 'later' }, after], [], {
-      failed: [true, false], words: ['Before', 'After'], controls: 1, signs: [false, true],
+      failed: [true, false], words: ['Before', 'After'], controls: 1, signs: [false, true], heard: [1, 1],
     }),
     one('fail/failed-before-the-part-started', [before, { ...after, load: 'early' }], [], {
       failed: [false, true], controls: 1,
+    }),
+    one('fail/loads-after-all', [{ ...before, load: 'later' }, after], [{ do: 'arrive', picture: 0 }], {
+      failed: [false, false], drawn: [true, true], controls: 2, signs: [true, true],
     }),
     one('fail/the-other-still-opens', [{ ...before, load: 'later' }, after], [press(1)], { open: true, shown: 1 }),
     one('fail/switch-to-the-failed-one', [{ ...before, load: 'later' }, after], [press(1), choose(0)], {
@@ -181,8 +213,9 @@ export const picturePairSuite: ConformanceVectorSuite = {
       file: 'a-dark.png', filtered: false,
     }, { colorScheme: 'dark' }),
     one('motion/reduced', screens, [press(0), enlarge, choose(1)], { open: true, enlarged: true, moves: false }, { motion: 'reduce' }),
+    one('motion/closing-reduced', screens, [press(0), enlarge, { do: 'close' }], { open: false, moves: false }, { motion: 'reduce' }),
     one('plain/without-script', pair, [], {
-      arranged: 'row', words: ['Before', 'After'], drawn: [true, true], text: [difference],
+      arranged: 'row', words: ['Before', 'After'], drawn: [true, true], text: [difference], wordsWith: [true, true],
     }, { script: false }),
   ],
 };
