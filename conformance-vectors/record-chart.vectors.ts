@@ -321,12 +321,16 @@ const unsplit = (
   properties: Record<string, unknown>,
   expect: Record<string, unknown>,
   attributes: Record<string, string> = {},
+  later?: { properties?: Record<string, unknown>; attributes?: Record<string, string | null> },
 ) => {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
   return {
     id: `record-chart/split/${id}`,
     contract,
-    steps: [{ do: 'render', attributes: { label: 'Reviews', form, ...attributes }, properties: structuredClone(properties) }],
+    steps: [
+      { do: 'render', attributes: { label: 'Reviews', form, ...attributes }, properties: structuredClone(properties) },
+      ...(later ? [{ do: 'set', ...structuredClone(later) }] : []),
+    ],
     expect: { ...structuredClone(expect), matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };
@@ -415,6 +419,50 @@ const unsplitVectors = [
   ...(['bars', 'line'] as Form[]).map((form) => unsplit(`no-record-says-the-name-and-the-empty-text-${form}`, form,
     { labels: [], values: [] }, { chartName: 'Reviews', text: ['Nothing reviewed yet'] },
     { empty: 'Nothing reviewed yet' })),
+
+  // A hidden caption is out of sight and still names the chart (RC-1).
+  ...every.map((form) => unsplit(`a-hidden-caption-still-names-the-chart-${form}`, form,
+    { labels: fourDays, values: [8, null, 6, 4], absences: [null, null, { reason: 'hidden' }, null] },
+    { chartName: 'Reviews', captionSeen: false }, { 'caption-hidden': '' })),
+  unsplit('a-caption-hidden-later-still-names-the-chart', 'columns', { labels: days, values: [8, null, 6] },
+    { captionSeenBefore: true, captionSeen: false, chartName: 'Reviews' }, {}, { attributes: { 'caption-hidden': '' } }),
+  unsplit('a-caption-shown-again-is-seen', 'line', { labels: days, values: [8, null, 6] },
+    { captionSeenBefore: false, captionSeen: true, chartName: 'Reviews' }, { 'caption-hidden': '' },
+    { attributes: { 'caption-hidden': null } }),
+  unsplit('a-hidden-caption-still-names-a-chart-with-no-record', 'parts', { labels: [], values: [] },
+    { chartName: 'Reviews', captionSeen: false, text: ['Nothing reviewed yet'] },
+    { 'caption-hidden': '', empty: 'Nothing reviewed yet' }),
+
+  // Parts say which records have missing values, and draw nothing for a missing value (RC-6).
+  unsplit('parts-say-which-record-has-no-value', 'parts', { labels: days, values: [8, null, 6] },
+    { saidMissing: ['Tue'], recordMarks: [1, 0, 1], rows: [['Mon', 8], ['Tue', null], ['Wed', 6]] }),
+  unsplit('parts-say-which-records-have-missing-values', 'parts',
+    { labels: fourDays, values: [null, 4, 6, null], coverage: [null, partly, complete, null] }, {
+      saidMissing: ['Mon', 'Tue', 'Thu'], recordMarks: [0, 1, 1, 0], covered: [null, [9, 12], null, null],
+    }),
+  unsplit('parts-with-no-value-at-all-say-every-record', 'parts', { labels: days, values: [null, null, null] },
+    { saidMissing: ['Mon', 'Tue', 'Wed'], recordMarks: [0, 0, 0], rows: [['Mon', null], ['Tue', null], ['Wed', null]] }),
+  unsplit('parts-name-a-record-of-the-rest-that-has-no-value', 'parts',
+    { labels: teams, values: [9, 8, 7, 6, 5, 4, 3, 2, null] }, { saidMissing: ['I'] }),
+
+  // Each part and its list item carry one place and a sign (RC-9).
+  unsplit('parts-carry-one-place-and-a-sign', 'parts', { labels: days, values: [8, 4, 6], tones: ['error', 'error', null] },
+    { marks: [[0], [1], [2]], itemSeries: [0, 1, 2], partSigns: true }),
+  unsplit('parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own', 'parts', {
+    labels: eight, values: [6, 5, 6, 5, 6, 5, 6, 5], tones: [null, 'warning', null, null, null, null, 'success', null],
+  }, { marks: all8.map((part) => [part]), itemSeries: [...all8], partSigns: true }),
+
+  // The table of a line is behind a control for the keyboard (RC-2).
+  unsplit('a-line-keeps-its-table-behind-a-keyboard-control', 'line', { labels: days, values: [8, null, 6] },
+    { foldKeyboard: true, foldCloses: true, rows: [['Mon', 8], ['Tue', null], ['Wed', 6]] }),
+
+  // A line is drawn from zero, and parts show shares of the whole (RC-3). The value set to zero marks where zero is.
+  unsplit('a-line-is-drawn-from-zero', 'line', { labels: fourDays, values: [100, null, 110, 105] }, {
+    heightsBefore: [0.91, null, 1, 0.95], recordMarks: [1, 0, 1, 1],
+    rows: [['Mon', 0], ['Tue', null], ['Wed', 110], ['Thu', 105]],
+  }, {}, { properties: { values: [0, null, 110, 105] } }),
+  unsplit('parts-show-shares-of-the-whole', 'parts', { labels: fourDays, values: [6, null, 3, 1] },
+    { shares: [0.6, 0, 0.3, 0.1], recordMarks: [1, 0, 1, 1] }),
 ];
 
 export const recordChartSuite: ConformanceVectorSuite = {
