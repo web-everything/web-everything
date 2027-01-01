@@ -7,7 +7,7 @@ import type { ConformanceVectorSuite } from './schema.js';
 const contract = '@webeverything/record-treemap';
 
 type Lists = Record<string, unknown>;
-type Fit = Record<number, 'all' | 'name-and-share' | 'name' | 'none'>;
+type Fit = Record<number, 'all' | 'name-and-share' | 'name' | 'none' | 'nothing'>;
 type Extra = {
   lang?: string; width?: number; window?: number; fit?: Fit; size?: Record<number, [number, number]>; textSize?: number; direction?: 'rtl'; motion?: 'reduce';
   attributes?: Record<string, string>;
@@ -118,6 +118,33 @@ const treeKeys = ['zq-a', 'zq-b', 'zq-c', 'zq-d', 'zq-e', 'zq-f', 'zq-g', 'zq-h'
 const wholeRows = {
   rowNames: ['Search', 'Billing'], amounts: { 0: 5, 1: 3 }, shares: { 0: 63, 1: 38 }, notes: { 0: 'two teams' },
 };
+
+/*
+ * An amount that a case expects to be written: the number and its form. The words are never in a case: a driver makes
+ * them with the platform's own number forms in the language of the page (see the contract).
+ */
+const full = (n: number) => [n, 'full'];
+const short = (n: number) => [n, 'short'];
+const cut = (n: number) => [n, 'short, cut down'];
+
+const compact = { number: 'compact' };
+const sumOff = { 'sum-hidden': '' };
+/** Two large amounts; their sum is 281856789. */
+const large = () => flat([158400000, 123456789]);
+/** Room in both boxes for all their words, made by the driver. */
+const roomy = { fit: { 0: 'all', 1: 'all' } } as const;
+const bothFull = { 0: full(158400000), 1: full(123456789) };
+const bothShort = { 0: short(158400000), 1: short(123456789) };
+/** One amount and a record beside it whose amount is not known, so the sum says "at least". */
+const justUnder = () => flat([999999, null], { absences: at(1, { reason: 'unknown' }) });
+/** The tree with an amount that is not known, far inside: the whole adds up to 17, Index to 1, Billing to 7. */
+const holed = () => tree({ values: [2, 2, null, 3, 4, null, 1, 5], absences: at(5, { reason: 'unknown' }) });
+/** The tree with a number on the top records only, and on Index where `index` is given. */
+const coloured = (index: unknown = null) => tree({ series: [4, 5, index, null, 2] });
+/** The tree with Search in colour 3 and a thing that is no number on Index, inside it. */
+const noNumber = (entry: unknown) => tree({ series: [3, 5, entry, null, 2] });
+const ofSearch = { boxes: [2, 3, 0], boxColours: { 0: 3, 2: 3, 3: 3 }, boxSeries: { 0: 2, 2: 2, 3: 2 }, warnings: 1 };
+const inSearch = { attributes: { level: 'zq-a' } };
 
 export const recordTreemapSuite: ConformanceVectorSuite = {
   standard: 'record-treemap',
@@ -579,5 +606,158 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     }),
     map('text/numbers-in-the-language-of-the-page', flat([1234.5, 1]), { text: ['1.234,5'], nowhere: ['1,234.5'] }, { lang: 'de' }),
     map('text/a-small-number-is-not-zero', flat([0.0004]), { boxes: [0], readsZero: [] }),
+
+    // Short numbers.
+    map('short/without-number-everything-is-full', large(), {
+      boxAmounts: bothFull, sumSeen: full(281856789), sumUnit: true, warnings: 0,
+    }, { ...roomy, attributes: hours }),
+    map('short/boxes-and-sum-are-short', large(), {
+      boxAmounts: bothShort, sumSeen: short(281856789), sumTold: full(281856789), sumInTable: full(281856789),
+      sumUnit: true, warnings: 0,
+    }, { ...roomy, attributes: { ...hours, ...compact } }),
+    map('short/a-german-page', large(), { boxAmounts: bothShort, sumSeen: short(281856789) },
+      { ...roomy, attributes: compact, lang: 'de' }),
+    map('short/a-japanese-page', large(), { boxAmounts: bothShort, sumSeen: short(281856789) },
+      { ...roomy, attributes: compact, lang: 'ja' }),
+    map('short/what-german-writes-in-full-stays', flat([999999, 654321]), {
+      boxAmounts: { 0: full(999999), 1: full(654321) }, sumSeen: short(1654320),
+    }, { ...roomy, attributes: compact, lang: 'de' }),
+    map('short/what-japanese-writes-in-full-stays', flat([9999, 4321]), {
+      boxAmounts: { 0: full(9999), 1: full(4321) }, sumSeen: short(14320),
+    }, { ...roomy, attributes: compact, lang: 'ja' }),
+    map('short/a-fraction-below-a-thousand-stays', flat([999.7, 812.5]), {
+      boxAmounts: { 0: full(999.7), 1: full(812.5) }, sumSeen: short(1812.2),
+    }, { ...roomy, attributes: compact }),
+    map('short/zero-and-a-small-fraction', flat([0, 0.0004]), {
+      boxes: [1], boxAmounts: { 1: short(0.0004) }, sumSeen: short(0.0004), readsZero: [0],
+    }, { ...roomy, attributes: compact }),
+    map('short/an-unknown-word-writes-in-full', large(), {
+      boxAmounts: bothFull, sumSeen: full(281856789), warned: true, warnings: 1,
+    }, { ...roomy, attributes: { number: 'short' } }),
+    map('short/beside-at-least-it-is-cut-down', justUnder(), {
+      boxAmounts: { 0: short(999999) }, sumSeen: cut(999999), sumSeenSays: ['at-least'], sumTold: full(999999),
+      sumToldSays: ['at-least'], sumInTable: full(999999),
+    }, { ...roomy, attributes: compact }),
+    map('short/what-is-left-out-is-full', flat([158400000, 123456789, 2500000], { parents: [null, null, 'zq-z'] }), {
+      boxAmounts: bothShort, leftOutAmounts: { 2: full(2500000) }, warned: true,
+    }, { ...roomy, attributes: compact }),
+    map('short/the-name-of-a-box-and-the-rows-are-full', large(), {
+      boxAmounts: bothShort, boxSays: { 0: everyPart, 1: everyPart }, boxNameAmounts: bothFull,
+      amounts: { 0: 158400000, 1: 123456789 },
+    }, { ...roomy, attributes: compact }),
+    map('short/the-name-of-a-link-is-full', flat([158400000, 123456789], { links: ['/search', '/billing'] }), {
+      boxAmounts: bothShort, boxNameAmounts: bothFull,
+    }, { ...roomy, attributes: compact }),
+    vector('short/the-text-on-hover-is-full', [render(large(), { ...roomy, attributes: compact }), hover('box', 0)], {
+      boxAmounts: bothShort, tipBefore: {}, tip: { 0: everyPart }, tipAmounts: { 0: full(158400000) },
+    }),
+    vector('short/the-text-on-focus-is-full', [render(flat([158400000, 123456789], { links: ['/search'] }), { ...roomy, attributes: compact }), focus('box', 0)], {
+      boxAmounts: bothShort, tipBefore: {}, tip: { 0: everyPart }, tipAmounts: { 0: full(158400000) },
+    }),
+    map('short/room-for-the-name-alone', large(), {
+      boxWords: { 0: ['name'], 1: everyPart }, boxPartWords: [], boxAmounts: { 1: short(123456789) },
+      boxNameAmounts: bothFull,
+    }, { attributes: compact, fit: { 0: 'name', 1: 'all' } }),
+    map('short/no-room-even-for-the-short-form', large(), {
+      boxWords: { 0: [], 1: everyPart }, boxPartWords: [], boxAmounts: { 1: short(123456789) },
+      boxSays: { 0: everyPart, 1: everyPart }, boxNameAmounts: bothFull,
+    }, { attributes: compact, fit: { 0: 'nothing', 1: 'all' } }),
+    map('short/with-the-table-left-out', large(), {
+      rowOrder: [], boxAmounts: bothShort, sumSeen: short(281856789), sumTold: full(281856789),
+    }, { ...roomy, attributes: { ...compact, 'table-hidden': '' } }),
+    vector('short/set-later', [render(large(), roomy), set({ attributes: compact })], {
+      boxAmountsBefore: bothFull, boxAmounts: bothShort, sumSeenBefore: full(281856789), sumSeen: short(281856789),
+      events: [],
+    }),
+    vector('short/taken-away-later', [render(large(), { ...roomy, attributes: compact }), set({ attributes: { number: null } })], {
+      boxAmountsBefore: bothShort, boxAmounts: bothFull, sumSeenBefore: short(281856789), sumSeen: full(281856789),
+      events: [],
+    }),
+
+    // A colour that stays.
+    map('colour/one-number-each', flat([9, 7, 5], { series: [3, 5, 2] }), {
+      boxColours: { 0: 3, 1: 5, 2: 2 }, boxSeries: { 0: 2, 1: 4, 2: 1 }, rowSeries: { 0: 2, 1: 4, 2: 1 },
+      looksAsWithoutSeries: false, warnings: 0,
+    }),
+    vector('colour/stays-when-the-order-changes', [
+      render(flat([9, 7, 5], { series: [3, 5, 2] })), set({ properties: { values: [1, 7, 9] } }),
+    ], {
+      boxesBefore: [0, 1, 2], boxes: [2, 1, 0], boxColoursBefore: { 0: 3, 1: 5, 2: 2 }, boxColours: { 0: 3, 1: 5, 2: 2 },
+      boxSeries: { 0: 2, 1: 4, 2: 1 },
+    }),
+    map('colour/from-the-record-above-two-levels', coloured(), {
+      boxes: [5, 6], boxColours: { 5: 4, 6: 4 }, boxSeries: { 5: 3, 6: 3 }, rowSeries: { 5: 3, 6: 3 },
+    }, { attributes: { level: 'zq-c' } }),
+    map('colour/from-the-nearest-record-above', coloured(6), {
+      boxes: [5, 6], boxColours: { 5: 6, 6: 6 }, boxSeries: { 5: 5, 6: 5 },
+    }, { attributes: { level: 'zq-c' } }),
+    vector('colour/stays-when-a-level-opens', [render(coloured()), press('box', 0)], {
+      ...intoSearch, boxColoursBefore: { 0: 4, 1: 5, 4: 2 }, boxColours: { 0: 4, 2: 4, 3: 4 },
+      boxSeries: { 0: 3, 2: 3, 3: 3 },
+    }),
+    map('colour/above-six-begins-again', flat([9, 7], { series: [7, 1] }), {
+      boxColours: { 0: 1, 1: 1 }, boxSeries: { 0: 6, 1: 0 }, edgesSeen: true, warnings: 0,
+    }),
+    map('colour/neighbours-of-one-colour-have-an-edge', flat([5, 5, 5, 5], { series: [2, 2, 2, 2] }), {
+      boxColours: { 0: 2, 1: 2, 2: 2, 3: 2 }, edgesSeen: true,
+    }),
+    map('colour/zero-is-no-number', noNumber(0), ofSearch, inSearch),
+    map('colour/a-fraction-is-no-number', noNumber(2.5), ofSearch, inSearch),
+    map('colour/a-text-is-no-number', noNumber('4'), ofSearch, inSearch),
+    map('colour/below-zero-is-no-number', noNumber(-4), ofSearch, inSearch),
+    map('colour/other-and-the-unassigned-stay-neutral', flat([3, 9, 2, 1], {
+      labels: ['Search', 'no team', 'Billing', 'Reports'], unassigned: at(1, true), series: [2, 5, 3, 4],
+    }), {
+      boxes: [0, 'other', 1], boxColours: { 0: 2, other: 'neutral', 1: 'neutral' }, boxSeries: { 0: 1 },
+    }, { attributes: { 'max-boxes': '3' } }),
+    map('colour/no-number-anywhere', flat([9, 7, 5], { series: [null, null, null] }), {
+      boxes: [0, 1, 2], looksAsWithoutSeries: true, warnings: 0,
+    }),
+    vector('colour/set-later', [render(flat([9, 7, 5])), set({ properties: { series: [3, 5, 2] } })], {
+      boxColours: { 0: 3, 1: 5, 2: 2 }, boxSeries: { 0: 2, 1: 4, 2: 1 }, events: [],
+    }),
+    vector('colour/taken-away-later', [
+      render(flat([9, 7, 5], { series: [3, 5, 2] })), set({ properties: { series: [] } }),
+    ], { boxColoursBefore: { 0: 3, 1: 5, 2: 2 }, looksAsWithoutSeries: true, events: [] }),
+
+    // The sum.
+    map('sum/stands-above-the-map', tree(), {
+      sumSeen: full(20), sumSeenSays: [], sumTold: full(20), sumToldSays: [], sumUnit: true,
+    }, { attributes: hours }),
+    map('sum/of-an-opened-level', tree(), { sumSeen: full(10), sumTold: full(10) }, inSearch),
+    map('sum/counts-what-is-in-other', five(), { boxes: [1, 2, 'other'], sumSeen: full(25) },
+      { attributes: { level: 'zq-p', 'max-boxes': '3' } }),
+    vector('sum/set-out-of-sight', [render(tree()), set({ attributes: sumOff })], {
+      sumSeenBefore: full(20), sumSeen: null, sumTold: full(20), trail: ['All work'], events: [],
+    }),
+    vector('sum/taken-away-comes-back-into-sight', [
+      render(tree(), { attributes: sumOff }), set({ attributes: { 'sum-hidden': null } }),
+    ], { sumSeenBefore: null, sumSeen: full(20), events: [] }),
+    vector('sum/out-of-sight-on-an-opened-level-too', [render(tree(), { attributes: sumOff }), press('box', 0)], {
+      ...intoSearch, sumSeenBefore: null, sumSeen: null, sumTold: full(10),
+    }),
+    vector('sum/and-still-out-of-sight-back-at-the-whole', [
+      render(tree(), { attributes: sumOff }), press('box', 0), press('trail', 'All work'),
+    ], { events: [[null, 'zq-a'], ['zq-a', null]], sumSeenBefore: null, sumSeen: null, sumTold: full(20) }),
+    map('sum/something-missing-keeps-it-in-sight', holed(), {
+      sumSeen: full(17), sumSeenSays: ['at-least'], sumTold: full(17), sumToldSays: ['at-least'],
+    }, { attributes: sumOff }),
+    map('sum/coverage-keeps-it-in-sight', tree({
+      coverage: [null, null, null, null, null, null, null, { used: 1, of: 2, missing: 1 }],
+    }), { sumSeen: full(20), sumSeenSays: ['at-least'] }, { attributes: sumOff }),
+    map('sum/something-hidden-keeps-it-in-sight', withHidden(), {
+      sumSeen: full(17), sumSeenSays: ['hidden'], sumTold: full(17), sumToldSays: ['hidden'], nowhere: hiddenNumbers,
+      sameWhateverHidden: true,
+    }, { attributes: sumOff }),
+    map('sum/missing-on-an-opened-level-keeps-it-in-sight', holed(), { sumSeen: full(1), sumSeenSays: ['at-least'] },
+      { attributes: { ...sumOff, level: 'zq-c' } }),
+    map('sum/a-whole-level-beside-a-missing-amount', holed(), { sumSeen: null, sumTold: full(7), sumToldSays: [] },
+      { attributes: { ...sumOff, level: 'zq-b' } }),
+    map('sum/short-and-out-of-sight', large(), {
+      boxAmounts: bothShort, sumSeen: null, sumTold: full(281856789), sumInTable: full(281856789),
+    }, { ...roomy, attributes: { ...compact, ...sumOff } }),
+    map('sum/short-and-incomplete-stays-in-sight', justUnder(), {
+      sumSeen: cut(999999), sumSeenSays: ['at-least'], sumTold: full(999999),
+    }, { attributes: { ...compact, ...sumOff } }),
   ],
 };

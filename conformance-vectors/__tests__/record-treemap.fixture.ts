@@ -121,6 +121,70 @@ export const samples = [
   'keeps the total of the level when other is opened',
   'does not lead back from other',
   'sends an event on the way back from other',
+  // Short numbers.
+  'ignores number',
+  'writes short numbers unasked',
+  'ignores a number that the page sets later',
+  'keeps the short form once it was',
+  'takes an unknown number word for compact',
+  'says nothing of an unknown number word',
+  'writes the boxes in full and only the sum short',
+  'writes the sum in full and only the boxes short',
+  'rounds to two figures',
+  'writes the short forms of English on every page',
+  'shortens a number that the language writes in full',
+  'rounds a number that it writes in full',
+  'rounds up beside at least',
+  'cuts every short number down',
+  'leaves the unit off a short number',
+  'shows the short amount however narrow the box is',
+  'writes the short form in the name of a box',
+  'writes the short form in the text on hover and focus',
+  'writes the short form in the rows',
+  'writes the short form beside the map',
+  'gives assistive technology the short sum',
+  'gives assistive technology the short sum beside the full one',
+  'puts no full sum in its table',
+  'writes the short sum in its table',
+  // A colour that stays.
+  'ignores series',
+  'gives what is below a numbered record no number',
+  'takes the number of the top record rather than the nearest',
+  'counts data-series from one',
+  'begins data-series again above six',
+  'has no colour above six',
+  'takes zero for the first colour',
+  'takes a fraction for a number',
+  'takes a text for a number',
+  'takes a number below zero by its size',
+  'says nothing of a series entry that is no number',
+  'warns for every record without a number',
+  'colours by place though a record has a number',
+  'colours the box for others by a number in it',
+  'colours the unassigned by its number',
+  'keeps a colour with its place when the order changes',
+  'leaves data-series off the rows',
+  'gives a record without a number the first colour',
+  'draws no edge between two boxes of one colour',
+  'ignores series that the page sets later',
+  'keeps the colours of a series that is gone',
+  // The sum.
+  'writes no sum above the map',
+  'adds up only the boxes that have a place of their own',
+  'keeps the sum of the whole on an opened level',
+  'ignores sum-hidden',
+  'ignores a sum-hidden that the page sets later',
+  'keeps the sum out of sight once it was',
+  'hides the sum from assistive technology too',
+  'hides the sum that lacks something too',
+  'keeps the sum in sight only where something is missing',
+  'keeps the sum in sight only where something is hidden',
+  'keeps the words of an incomplete sum without its number',
+  'keeps the number of an incomplete sum without its words',
+  'shows the sum again on an opened level',
+  'hides an incomplete sum on an opened level',
+  'keeps the sum in sight where anything in the tree is missing',
+  'hides the trail with the sum',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -128,8 +192,23 @@ type Entry = { reason?: string; hidden?: boolean } | null | undefined;
 type Lists = {
   keys?: unknown[]; parents?: unknown[]; labels?: (string | null)[]; values?: unknown[]; notes?: (string | null)[];
   links?: unknown[]; absences?: (Entry | Entry[])[]; coverage?: ({ used: number; of: number; missing: number } | null)[];
-  unassigned?: (boolean | null)[];
+  unassigned?: (boolean | null)[]; series?: unknown[];
 };
+/** An amount that a case expects to be written: the number and its form. */
+type Amount = [number, 'full' | 'short' | 'short, cut down'];
+
+/** The texts of an amount that a driver makes with the platform's own number forms. */
+export function amountText([n, form]: Amount, lang: string): string {
+  const whole = new Intl.NumberFormat(lang, { maximumFractionDigits: 20 }).format(n);
+  if (form === 'full') return whole;
+  const options = (roundingMode: string) => (
+    { notation: 'compact', maximumSignificantDigits: 3, roundingMode } as Intl.NumberFormatOptions);
+  // Whether the language has a short form for the number at all; cut down, it never moves up into one.
+  const has = new Intl.NumberFormat(lang, options('trunc')).formatToParts(n).some((part) => part.type === 'compact');
+  if (!has) return whole;
+  return new Intl.NumberFormat(lang, options(form === 'short' ? 'halfExpand' : 'trunc')).format(n);
+}
+const plainBlanks = (text: string) => text.replace(/\s+/g, ' ').trim();
 type LinkObject = {
   kind?: string; state?: string; href?: string; origin?: string; standard?: string; id?: string; reason?: string; flag?: string;
 };
@@ -143,7 +222,7 @@ export function runVector(
   vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
 ): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
-  const first = steps[0];
+  const first = steps[0] as Step;
   const is = (sample: Sample) => fault === sample;
   const attributes = { ...first.attributes } as Record<string, string>;
   const p: Lists = { ...first.properties };
@@ -151,8 +230,10 @@ export function runVector(
   const windowWidth = first.window ?? width;
   /** How much of the words of a record's box there is room for. */
   const fitOf = (r: number) => first.fit?.[r] ?? 'all';
-  let warned = false;
-  const warn = () => { if (!is('does not warn the developer')) warned = true; };
+  /** Whether a box has no room for the name; `nothing` has none for the short form of the amount either. */
+  const noName = (r: number) => fitOf(r) === 'none' || fitOf(r) === 'nothing';
+  const warnings = new Set<string>();
+  const warn = (what = 'other') => { if (!is('does not warn the developer')) warnings.add(what); };
 
   const number = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
 
@@ -362,7 +443,7 @@ export function runVector(
     otherOpen = false;
     const came = trail.keys[at + 1] as string;
     const left = level;
-    level = trail.keys[at];
+    level = trail.keys[at] ?? null;
     send(left);
     const boxes = view().alone;
     const box = is('focuses the first box after going back')
@@ -374,7 +455,7 @@ export function runVector(
     if (how === 'press' && on[0] !== 'trail' && is('does not open by a press')) return;
     if (how === 'Enter' && is('does not open by Enter')) return;
     if (how === ' ' && is('does not open by a blank')) return;
-    if (on[0] === 'box' && fitOf(on[1] as number) === 'none' && is('does not open a box without words')) return;
+    if (on[0] === 'box' && noName(on[1] as number) && is('does not open a box without words')) return;
     if (on[0] === 'box') {
       const now = view();
       const item = now.alone.find((one) => one.r === on[1]);
@@ -433,7 +514,7 @@ export function runVector(
 
   /** The link that the box of an item is. */
   const boxLink = (tree: ReturnType<typeof read>, item: { r: number; opens: boolean }) => (
-    is('makes no link of a box') || (fitOf(item.r) === 'none' && is('takes the link from a box without words'))
+    is('makes no link of a box') || (noName(item.r) && is('takes the link from a box without words'))
     || (item.opens && !is('makes a box that opens a link instead'))
       ? null : linkOf(tree, item.r));
 
@@ -462,7 +543,8 @@ export function runVector(
   const wordsIn = (r: number) => {
     const room = fitOf(r);
     if (room === 'all') return is('leaves the amount out though everything fits') ? ['name', 'share'] : ['name', 'amount', 'share'];
-    if (room === 'none') {
+    if (room === 'nothing' && is('shows the short amount however narrow the box is')) return ['amount'];
+    if (room === 'none' || room === 'nothing') {
       if (is('keeps the amount where the name does not fit')) return ['amount'];
       return is('keeps the share where the name does not fit') ? ['share'] : [];
     }
@@ -476,6 +558,102 @@ export function runVector(
   };
   const wordsNow = () => Object.fromEntries(view().alone.map((item) => [item.r, wordsIn(item.r)]));
   const fullText = (r: number) => ['name', 'amount', 'share', ...(p.notes?.[r] ? ['note'] : [])];
+
+  const lang = first.lang ?? 'en';
+  // Numbers, short or full.
+  let wasCompact = false;
+  const compactNow = () => {
+    const word = attributes.number;
+    if (word !== undefined && word !== 'compact') {
+      if (!is('says nothing of an unknown number word')) warn('number');
+      return is('takes an unknown number word for compact');
+    }
+    if (is('writes short numbers unasked')) return true;
+    if (is('ignores number')) return false;
+    return word === 'compact' || (wasCompact && is('keeps the short form once it was'));
+  };
+  /** The text of an amount that is drawn; `partial` where "at least" stands beside it. */
+  const drawn = (n: number, partial: boolean, compactOn: boolean): string => {
+    if (is('rounds a small amount to zero') && n > 0 && n < 0.001) return '0';
+    const own = is('writes numbers in the form of another language') ? 'en' : lang;
+    if (!compactOn) return amountText([n, 'full'], own);
+    const form = (partial && !is('rounds up beside at least')) || is('cuts every short number down') ? 'short, cut down' : 'short';
+    const used = is('writes the short forms of English on every page') ? 'en' : own;
+    const text = amountText([n, form], used);
+    const isFull = text === amountText([n, 'full'], used);
+    if (is('rounds to two figures') && !isFull) {
+      return new Intl.NumberFormat(used, { notation: 'compact', maximumSignificantDigits: 2 }).format(n);
+    }
+    if (is('shortens a number that the language writes in full') && isFull) {
+      return new Intl.NumberFormat(used, { notation: 'compact', maximumSignificantDigits: 3 }).format(n);
+    }
+    if (is('rounds a number that it writes in full') && isFull) {
+      return new Intl.NumberFormat(used, { maximumSignificantDigits: 3 }).format(n);
+    }
+    return text;
+  };
+  /** The amount where it keeps the full number, under the fault that shortens it there. */
+  const kept = (n: number, shortened: Sample) => (is(shortened) && compactNow()
+    ? amountText([n, 'short'], lang) : amountText([n, 'full'], lang));
+
+  // Colours.
+  const isSeries = (raw: unknown): raw is number => typeof raw === 'number' && Number.isInteger(raw) && raw >= 1;
+  /** The number that a record has itself, or null; an entry that is no number is told to the developer. */
+  const ownSeries = (series: unknown[] | undefined, r: number): number | null => {
+    const raw = series?.[r];
+    if (raw === null || raw === undefined) {
+      if (is('warns for every record without a number')) warn(`series ${r}`);
+      return null;
+    }
+    if (isSeries(raw)) return raw;
+    if (raw === 0 && is('takes zero for the first colour')) return 1;
+    if (typeof raw === 'number' && raw > 0 && !Number.isInteger(raw) && is('takes a fraction for a number')) return Math.ceil(raw);
+    if (typeof raw === 'string' && is('takes a text for a number') && isSeries(Number(raw))) return Number(raw);
+    if (typeof raw === 'number' && raw < 0 && is('takes a number below zero by its size') && isSeries(-raw)) return -raw;
+    if (!is('says nothing of a series entry that is no number')) warn(`series ${r}`);
+    return null;
+  };
+  let seriesBefore: unknown[] | undefined;
+  /** The number whose colour a record takes: its own, else that of the nearest record above it. */
+  const seriesOf = (tree: ReturnType<typeof read>, r: number, series: unknown[] | undefined): number | null => {
+    if (is('ignores series')) return null;
+    const path = [r];
+    for (let at = tree.parentOf(r); at !== null && tree.indexOf(at) >= 0 && !path.includes(tree.indexOf(at)); at = tree.parentOf(tree.indexOf(at))) {
+      path.push(tree.indexOf(at));
+    }
+    const found = path.map((one) => ownSeries(series, one));
+    if (is('gives what is below a numbered record no number')) return found[0] ?? null;
+    const numbered = found.filter((one): one is number => one !== null);
+    if (is('takes the number of the top record rather than the nearest')) return numbered[numbered.length - 1] ?? null;
+    return numbered[0] ?? null;
+  };
+  type Paint = { colour: number | 'neutral'; series: number | null };
+  /** The colour and the `data-series` of each box, by its record or `other`. */
+  const paint = (series: unknown[] | undefined): Map<number | string, Paint> => {
+    const now = view();
+    const painted = new Map<number | string, Paint>();
+    now.alone.forEach((item, place) => {
+      const own = seriesOf(now.tree, item.r, series);
+      if (item.unassigned && !is('colours the unassigned by its number')) {
+        painted.set(item.r, { colour: 'neutral', series: null });
+        return;
+      }
+      const byPlace = is('gives a record without a number the first colour') && series !== undefined && own === null
+        ? 1 : (place % 6) + 1;
+      const colour = own === null || is('colours by place though a record has a number')
+        ? byPlace : own > 6 && is('has no colour above six') ? 'neutral' as const : ((own - 1) % 6) + 1;
+      let said = own === null ? place : own - 1;
+      if (own !== null && is('counts data-series from one')) said = own;
+      if (own !== null && is('begins data-series again above six')) said = (own - 1) % 6;
+      painted.set(item.r, { colour, series: said });
+    });
+    if (now.rest.length) {
+      const inside = now.rest.map((item) => seriesOf(now.tree, item.r, series)).find((one) => one !== null);
+      painted.set('other', is('colours the box for others by a number in it') && inside
+        ? { colour: ((inside - 1) % 6) + 1, series: inside - 1 } : { colour: 'neutral', series: null });
+    }
+    return painted;
+  };
 
   type Way = 'hover' | 'focus' | null;
   const tagsIn = (text: unknown) => [...String(text ?? '').matchAll(/<([a-z]+)>/g)].map((found) => found[1]);
@@ -522,7 +700,85 @@ export function runVector(
     return size !== undefined && (size[0] - less < 24 || size[1] - less < 24);
   }).map((item) => item.r).sort((a, b) => a - b);
 
+  const expected = vector.expect as Record<string, unknown>;
+  /** A driver makes the text of the expected amount and compares it with what is written; else it gives what is written. */
+  const seenAs = (written: string, wanted: unknown): unknown => (
+    Array.isArray(wanted) && plainBlanks(written) === plainBlanks(amountText(wanted as Amount, lang)) ? wanted : written);
+  const byExpected = (key: string, written: [number | string, string][]) => {
+    const wanted = (expected[key] ?? {}) as Record<string, unknown>;
+    return Object.fromEntries(written.map(([r, text]) => [r, seenAs(text, wanted[r])]));
+  };
+
+  /** The amounts written in the boxes that show one whole. */
+  const boxAmountsNow = (key: string) => {
+    const short = compactNow() && !is('writes the boxes in full and only the sum short');
+    return byExpected(key, view().alone.filter((item) => item.n !== null && wordsIn(item.r).includes('amount'))
+      .map((item) => [item.r, drawn(item.n!, item.partial, short)]));
+  };
+
+  const sumOffNow = () => attributes['sum-hidden'] !== undefined && !is('ignores sum-hidden');
+  let sumOff = sumOffNow();
+  /** The sum of the level that is shown, what is seen of it and what assistive technology is told. */
+  const sumNow = () => {
+    const now = view();
+    const tree = now.tree;
+    const whole = tree.childrenOf(null);
+    const records = otherOpen ? now.alone.map((item) => item.r)
+      : level === null || is('keeps the sum of the whole on an opened level') ? whole : [tree.indexOf(level)];
+    const sums = records.map((r) => tree.sum(r));
+    let n = sums.reduce((t, one) => t + (one.n ?? 0), 0);
+    if (is('adds up only the boxes that have a place of their own')) n = now.alone.reduce((t, item) => t + (item.n ?? 0), 0);
+    if (!(n > 0)) return null;
+    const partial = sums.some((one) => one.partial);
+    const hidden = sums.some((one) => one.hidden);
+    let keep = partial || hidden;
+    if (is('hides the sum that lacks something too')) keep = false;
+    if (is('keeps the sum in sight only where something is missing')) keep = partial;
+    if (is('keeps the sum in sight only where something is hidden')) keep = hidden;
+    if (is('hides an incomplete sum on an opened level')) keep = keep && level === null;
+    if (is('keeps the sum in sight where anything in the tree is missing')) {
+      keep = whole.map((r) => tree.sum(r)).some((one) => one.partial || one.hidden);
+    }
+    const inSight = !is('writes no sum above the map')
+      && (!sumOff || keep || (level !== null && is('shows the sum again on an opened level')));
+    const words = [
+      ...(partial && !is('says no sum is partial') ? ['at-least'] : []),
+      ...(hidden && !is('says nothing above of what is hidden') ? ['hidden'] : []),
+    ];
+    const short = compactNow() && !is('writes the sum in full and only the boxes short');
+    const numberSeen = inSight && !(sumOff && is('keeps the words of an incomplete sum without its number'));
+    const seen = numberSeen ? drawn(n, partial, short) : null;
+    const told = is('writes no sum above the map') || (sumOff && is('hides the sum from assistive technology too')) ? null
+      : is('gives assistive technology the short sum beside the full one') && compactNow()
+        ? `${drawn(n, partial, true)} ${amountText([n, 'full'], lang)}` : kept(n, 'gives assistive technology the short sum');
+    const inTable = compactNow() && !tableOff && !is('puts no full sum in its table')
+      && !is('writes no sum above the map') ? kept(n, 'writes the short sum in its table') : null;
+    return {
+      seen, told, inTable, unit: seen !== null,
+      seenWords: inSight && !(sumOff && is('keeps the number of an incomplete sum without its words')) ? words : [],
+      toldWords: told === null ? [] : words,
+    };
+  };
+  const sumSeenNow = (key: string) => {
+    const written = sumNow()?.seen ?? null;
+    return written === null ? null : seenAs(written, expected[key]);
+  };
+
   setLevel(attributes.level);
+  wasCompact = attributes.number === 'compact';
+  const firstPaint = [...paint(p.series).values()];
+  /** The paint of the boxes that are shown, as the part draws it after the steps so far. */
+  const paintNow = () => {
+    const painted = paint(p.series);
+    if (is('keeps a colour with its place when the order changes') && steps.some((step) => step.do === 'set')) {
+      [...painted.keys()].forEach((key, i) => { if (firstPaint[i]) painted.set(key, firstPaint[i]); });
+    }
+    return painted;
+  };
+  const coloursNow = () => Object.fromEntries([...paintNow()].map(([box, one]) => [box, one.colour]));
+  let boxAmountsBefore: Record<string, unknown> = {};
+  let sumSeenBefore: unknown = null;
+  let boxColoursBefore: Record<string, number | 'neutral'> = {};
   let smallBoxesBefore: number[] = [];
   let redraws = 0;
   let wasColumn = column();
@@ -539,6 +795,9 @@ export function runVector(
     boxesBefore = boxesNow();
     boxWordsBefore = wordsNow();
     smallBoxesBefore = smallNow();
+    boxAmountsBefore = boxAmountsNow('boxAmountsBefore');
+    sumSeenBefore = sumSeenNow('sumSeenBefore');
+    boxColoursBefore = coloursNow();
     if (step.do === 'hover') pointerOn = step.on![1] as number;
     else if (step.do === 'press') act(step.on!, 'press');
     else if (step.do === 'focus') {
@@ -549,7 +808,7 @@ export function runVector(
       if (stop) focusOn = step.on![0] === 'row' ? 'rows' : step.on;
     }
     else if (step.do === 'key') {
-      const where = steps[steps.indexOf(step) - 1].on!;
+      const where = (steps[steps.indexOf(step) - 1] as Step).on!;
       act(where, step.key!);
     } else if (step.do === 'set') {
       const path = trailOf().keys;
@@ -560,12 +819,27 @@ export function runVector(
         if (is('sends an event when the room changes')) send(level);
       }
       rowsBefore = draw().shown.map((item) => item.r);
+      const numberBefore = attributes.number;
+      seriesBefore = p.series;
       Object.assign(attributes, step.attributes);
       for (const [name, value] of Object.entries(step.attributes ?? {})) if (value === null) delete attributes[name];
+      if (is('ignores a number that the page sets later')) {
+        if (numberBefore === undefined) delete attributes.number;
+        else attributes.number = numberBefore;
+      }
       if (!is('ignores a table-hidden that the page sets later')) {
         tableOff = hasTableOff() || (tableOff && is('keeps the table left out once it was'));
       }
+      if (!is('ignores a sum-hidden that the page sets later')) {
+        sumOff = sumOffNow() || (sumOff && is('keeps the sum out of sight once it was'));
+      }
       Object.assign(p, step.properties);
+      if (step.properties?.series !== undefined) {
+        const gone = !step.properties.series.some(isSeries);
+        if (is('ignores series that the page sets later') || (gone && is('keeps the colours of a series that is gone'))) {
+          p.series = seriesBefore;
+        }
+      }
       redraws = is('draws after each change') ? Object.keys({ ...step.attributes, ...step.properties }).length : 1;
       if (step.attributes?.level !== undefined) {
         if (!is('ignores a level that the page sets later')) {
@@ -576,7 +850,7 @@ export function runVector(
         const tree = read();
         const there = path.filter((key) => key === null || tree.placed.includes(tree.indexOf(key)));
         if (level !== null && !there.includes(level)) {
-          level = is('shows the whole when the open box is gone') ? null : there[there.length - 1];
+          level = is('shows the whole when the open box is gone') ? null : there[there.length - 1] ?? null;
         }
         if (is('shows the whole again after new amounts')) level = null;
         if (is('loses the focus on new amounts')) focusOn = 'other';
@@ -585,7 +859,14 @@ export function runVector(
   }
 
   const { tree, items, alone, rest, total, rows: all, shown } = draw();
-  const expected = vector.expect as Record<string, unknown>;
+  const painted = paintNow();
+  // The second build is another page: what it tells the developer isn't counted here.
+  const told = [...warnings];
+  const without = paint(undefined);
+  warnings.clear();
+  for (const what of told) warnings.add(what);
+  const sum = sumNow();
+  const compactOn = compactNow();
   const list = (name: string) => (expected[name] as string[] | undefined) ?? [];
   const markup = is('reads a label as markup');
   const nothing = !tree.length;
@@ -648,6 +929,23 @@ export function runVector(
   }
   const perBox = <T>(pick: (item: (typeof items)[number]) => T) => Object.fromEntries(alone.map((item) => [item.r, pick(item)]));
 
+  /** The parts of the full text that the name of a box holds. */
+  const boxSays = (item: (typeof items)[number]) => {
+    if (is('gives a box only the words it shows as its name')) return wordsIn(item.r);
+    if (is('gives a linked box no name') && boxLink(tree, item)) return [];
+    const link = boxLink(tree, item);
+    if (link && is('gives a link only the name of its record')) return ['name'];
+    const origin = link?.saysOrigin && !is('does not say where a box leads')
+      && !(noName(item.r) && is('does not say where a box without words leads'))
+      && !is('gives the origin of a linked box only on hover and focus');
+    const warning = link?.otherText && !is('says nothing of a text that names another address')
+      && !is('gives the warning of a linked box only on hover and focus');
+    return [
+      ...fullText(item.r).filter((part) => !(part === 'note' && is('leaves the note out of the name of a box'))),
+      ...(origin ? ['origin'] : []), ...(warning ? ['warning'] : []),
+    ];
+  };
+
   const missing = wordsGone ? [] : all.filter((item) => item.why !== null && !(item.itself && is('does not say what the open box lacks')));
   const unplaced = !wordsGone && level === null && !is('drops a box whose parent is not there')
     ? tree.unplaced.map((i) => [i, p.values?.[i]]) : [];
@@ -691,7 +989,24 @@ export function runVector(
     });
   }
   const addresses = [...shown.map((item) => linked(item) ?? ''), ...Object.values(boxLinks), ...Object.values(boxKeyLinks)];
-  const everything = [seen, caption, ...addresses, ...extras].join(' ');
+  const everything = [seen, caption, sum?.seen ?? '', sum?.told ?? '', ...addresses, ...extras].join(' ');
+  const amountOf = (r: number) => alone.find((item) => item.r === r)?.n;
+  /** The amounts in the names of the boxes, and in the texts on hover and focus, that hold one. */
+  const amountsIn = (key: string, says: [string, string[]][], shortened: Sample) => byExpected(key, says.flatMap(([r, parts]) => {
+    const n = amountOf(Number(r));
+    return parts.includes('amount') && typeof n === 'number' ? [[Number(r), kept(n, shortened)] as [number, string]] : [];
+  }));
+  const saysNow = Object.fromEntries(alone.map((item) => [item.r, boxSays(item)]));
+  const rowSeries = Object.fromEntries(shown.flatMap((item) => {
+    if (item.unassigned || is('leaves data-series off the rows')) return [];
+    const own = seriesOf(tree, item.r, p.series);
+    if (own === null) return [];
+    const said = is('counts data-series from one') ? own : is('begins data-series again above six') ? (own - 1) % 6 : own - 1;
+    return [[item.r, said]];
+  }));
+  const colours = Object.entries(coloursNow());
+  const sameColourTwice = colours.some(([box, colour]) => colour !== 'neutral'
+    && colours.some(([other, one]) => other !== box && one === colour));
 
   const pieces = [
     ...(caption ? ['caption'] : []), ...(boxes.length ? ['mark'] : []), ...(shown.length ? ['row', 'name', 'value'] : []),
@@ -714,25 +1029,31 @@ export function runVector(
     boxNames: alone.map(name),
     boxWords: perBox((item) => wordsIn(item.r)),
     boxWordsBefore,
-    boxPartWords: alone.filter((item) => (fitOf(item.r) === 'none' && is('ends a name with dots in its box'))
-      || ((fitOf(item.r) === 'name' || fitOf(item.r) === 'name-and-share') && is('cuts off the amount that does not fit'))
-      || (fitOf(item.r) === 'none' &&name(item).includes(' ') && is('shows only the first words of a long name')))
+    boxPartWords: alone.filter((item) => (noName(item.r) && is('ends a name with dots in its box'))
+      || ((fitOf(item.r) === 'name' || fitOf(item.r) === 'name-and-share' || fitOf(item.r) === 'nothing')
+        && is('cuts off the amount that does not fit'))
+      || (noName(item.r) && name(item).includes(' ') && is('shows only the first words of a long name')))
       .map((item) => item.r),
-    boxSays: perBox((item) => {
-      if (is('gives a box only the words it shows as its name')) return wordsIn(item.r);
-      if (is('gives a linked box no name') && boxLink(tree, item)) return [];
-      const link = boxLink(tree, item);
-      if (link && is('gives a link only the name of its record')) return ['name'];
-      const origin = link?.saysOrigin && !is('does not say where a box leads')
-        && !(fitOf(item.r) === 'none' && is('does not say where a box without words leads'))
-        && !is('gives the origin of a linked box only on hover and focus');
-      const warning = link?.otherText && !is('says nothing of a text that names another address')
-        && !is('gives the warning of a linked box only on hover and focus');
-      return [
-        ...fullText(item.r).filter((part) => !(part === 'note' && is('leaves the note out of the name of a box'))),
-        ...(origin ? ['origin'] : []), ...(warning ? ['warning'] : []),
-      ];
-    }),
+    boxSays: saysNow,
+    boxAmounts: boxAmountsNow('boxAmounts'),
+    boxAmountsBefore,
+    boxNameAmounts: amountsIn('boxNameAmounts', Object.entries(saysNow), 'writes the short form in the name of a box'),
+    tipAmounts: amountsIn('tipAmounts', Object.entries(tipNow()), 'writes the short form in the text on hover and focus'),
+    sumSeen: sumSeenNow('sumSeen'),
+    sumSeenBefore,
+    sumSeenSays: sum?.seenWords ?? [],
+    sumTold: sum?.told ? seenAs(sum.told, expected.sumTold) : null,
+    sumToldSays: sum?.toldWords ?? [],
+    sumInTable: sum?.inTable ? seenAs(sum.inTable, expected.sumInTable) : null,
+    leftOutAmounts: byExpected('leftOutAmounts', unplaced.flatMap(([i, value]) => (
+      typeof value === 'number' ? [[i as number, kept(value, 'writes the short form beside the map')] as [number, string]] : []))),
+    sumUnit: unit !== '' && !(compactOn && is('leaves the unit off a short number')),
+    boxColours: Object.fromEntries([...painted].map(([box, one]) => [box, one.colour])),
+    boxColoursBefore,
+    boxSeries: Object.fromEntries([...painted].flatMap(([box, one]) => (box === 'other' || one.series === null ? [] : [[box, one.series]]))),
+    rowSeries,
+    looksAsWithoutSeries: JSON.stringify([...painted]) === JSON.stringify([...without]),
+    warnings: warnings.size,
     tip: tipNow(),
     tipBefore,
     opens: alone.filter((item) => item.opens && !boxLink(tree, item)).map((item) => item.r),
@@ -748,11 +1069,11 @@ export function runVector(
       // The name and the description together stay the same, so only the name itself tells.
       const room = fitOf(one.item.r);
       const whole = (is('gives a link the whole text as its name where not all words fit') && room !== 'all')
-        || (is('gives a link the whole text as its name where only some words fit') && room !== 'all' && room !== 'none');
+        || (is('gives a link the whole text as its name where only some words fit') && room !== 'all' && !noName(one.item.r));
       return whole ? [name(one.item), ...fullText(one.item.r).slice(1), one.link.origin].join(', ') : name(one.item);
     }),
     boxOrigins: is('does not say where a box leads') ? {} : Object.fromEntries(links
-      .filter((one) => one.link.saysOrigin && !(fitOf(one.item.r) === 'none' && is('does not say where a box without words leads')))
+      .filter((one) => one.link.saysOrigin && !(noName(one.item.r) && is('does not say where a box without words leads')))
       .map((one) => [one.item.r, one.link.origin])),
     boxWarnings: is('says nothing of a text that names another address') ? []
       : links.filter((one) => one.link.otherText).map((one) => one.item.r).sort((a, b) => a - b),
@@ -765,7 +1086,8 @@ export function runVector(
       if (!fitsInRow(item, 'name')) return '';
       return is('cuts the name in the row too') && name(item).length > 20 ? `${name(item).slice(0, 20)}…` : name(item);
     }),
-    amounts: byRecord((item) => (fitsInRow(item, 'amount') ? item.n : undefined)),
+    amounts: byRecord((item) => (!fitsInRow(item, 'amount') ? undefined
+      : item.n !== null && compactOn && is('writes the short form in the rows') ? amountText([item.n, 'short'], lang) : item.n)),
     unitWritten: unit !== '',
     shares: byRecord((item) => (item.n === null || !total || !fitsInRow(item, 'share')
       ? undefined : Math.round((item.n / shareBase) * 100))),
@@ -798,13 +1120,13 @@ export function runVector(
     otherSays: rest.length ? [rest.length, is('says how many are in other and not how much') ? null : inOther] : null,
     unassignedBeside: beside,
     neutralApart: !is('colours the unassigned like any box'),
-    trail,
+    trail: is('hides the trail with the sum') && sumOff ? [] : trail,
     events,
     eventsAfterChange,
     level: otherOpen && is('forgets the level when other is opened') ? null : attributes.level ?? null,
     focusOn: focusNow,
     focusName: focusNow === 'drawing' && !is('gives the drawing no name') ? levelName(tree) : '',
-    warned,
+    warned: warnings.size > 0,
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
     sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || givenAway.length > 0 || is('counts the hidden amount in the sums')
       || is('shares the level as if the hidden amount counted')
@@ -813,17 +1135,18 @@ export function runVector(
       && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),
     saysSomething: emptyWords !== '' || zeroWords !== '',
-    spills: is('lets a long name run out of its box') && alone.some((item) => fitOf(item.r) === 'none'),
+    spills: is('lets a long name run out of its box') && alone.some((item) => noName(item.r)),
     edgesSeen: !(is('tells boxes apart by colour alone') && boxes.length > 1)
-      && !(is('takes the edge from a box without words') && alone.some((item) => fitOf(item.r) === 'none')),
+      && !(is('draws no edge between two boxes of one colour') && sameColourTwice)
+      && !(is('takes the edge from a box without words') && alone.some((item) => noName(item.r))),
     cutOff: (is('cuts boxes off in a narrow place') && narrow) || (is('cuts large text off') && (first.textSize ?? 100) > 100),
     stacked: stackedNow,
     stackedBefore,
     wholeWidth: stackedNow && !is('makes a box of a column only as wide as its words'),
     topDown: is('puts the boxes of a column smallest first') && stackedNow ? [...boxes].reverse() : boxes,
-    lowBoxes: stackedNow ? cells.filter((_, i) => heights[i] < 44).map((one) => one.box) : [],
-    heightsInOrder: !stackedNow || cells.every((a, i) => cells.every((b, j) => !(b.n < a.n && heights[i] < heights[j]))),
-    higherForMore: !stackedNow || heights[sizes.indexOf(Math.max(...sizes))] > heights[sizes.indexOf(least)],
+    lowBoxes: stackedNow ? cells.filter((_, i) => heights[i]! < 44).map((one) => one.box) : [],
+    heightsInOrder: !stackedNow || cells.every((a, i) => cells.every((b, j) => !(b.n < a.n && heights[i]! < heights[j]!))),
+    higherForMore: !stackedNow || heights[sizes.indexOf(Math.max(...sizes))]! > heights[sizes.indexOf(least)]!,
     trailStart: first.direction === 'rtl' && !is('starts the trail at the left in a right-to-left page') ? 'right' : 'left',
     moves: is('slides whatever the reader asks') && events.length > 0,
     partName: hideName && is('hides the name from assistive technology too') ? '' : caption,
