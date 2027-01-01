@@ -3021,9 +3021,12 @@ exit 64
         stubs: { curl: REGISTRY }, tools: ['jq', 'cp', 'tar', 'gzip', 'grep', 'mkdir', 'diff', 'head', 'wc'], file,
       });
       const unpacked = existsSync(join(temp, 'published'));
+      const extractedSizes = unpacked ? readdirSync(join(temp, 'published'), { recursive: true })
+        .map(name => statSync(join(temp, 'published', name)))
+        .filter(stat => stat.isFile()).map(stat => stat.size) : [];
       const filled = list => ['curl', ...list.map(arg => arg.replace('$RUNNER_TEMP', () => temp))];
       const wrong = (...lists) => callsDiff(run.calls(), lists.map(filled));
-      return { ...run, unpacked, wrongCalls: wrong(NEWEST_ASKED), wrongWithFile: wrong(NEWEST_ASKED, FILE_ASKED) };
+      return { ...run, unpacked, extractedSizes, wrongCalls: wrong(NEWEST_ASKED), wrongWithFile: wrong(NEWEST_ASKED, FILE_ASKED) };
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -3137,9 +3140,8 @@ exit 64
       expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
     });
 
-    it('is red when an entry of a few bytes says that it is a file beyond the limit', () => {
+    it.each([20_000_001, 30_000_000])('rejects a declared file size of %i bytes without writing beyond 20000000 bytes', size => {
       // The form of GNU tar for a file with holes: a map of what is there, here nothing, and the size it has unpacked.
-      const size = 30_000_000;
       const record = (key, value) => {
         const rest = ` ${key}=${value}\n`;
         const length = [2, 3].map(digits => rest.length + digits).find((all, i) => String(all).length === i + 2);
@@ -3149,7 +3151,9 @@ exit 64
         + record('GNU.sparse.name', 'package/big.ts') + record('GNU.sparse.realsize', size);
       const map = `1\n${size}\n0\n`.padEnd(512, '\0');
       const run = newest(file, { answer: HELD, published: [...CHECKED, ['package/x', says, KINDS.extended], ['package/big.ts', map]] });
-      expect(run).toMatchObject({ exit: 1, left: 'empty', wrongWithFile: [] });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', unpacked: true, wrongWithFile: [] });
+      expect(run.extractedSizes.length).toBeGreaterThan(0);
+      expect(Math.max(...run.extractedSizes)).toBeLessThanOrEqual(20_000_000);
       expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
     });
 
