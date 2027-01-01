@@ -66,8 +66,9 @@
  * renaming later is read whole in its old text, as if the check had run a moment earlier. A program that swaps a folder for a link
  * and back in a simple loop during the check gets a file outside read at times; nothing of it is repeated. A byte-order mark at
  * the start of a package.json or of code is skipped, as in Node; the readers of the two configuration files do not skip it, so
- * there it fails the check, as does any file in UTF-16 with a byte-order mark. Without a mark it is read as UTF-8, so a JS or TS
- * file in UTF-16 then counts as one with an error for the parser. Messages never repeat what a malformed file holds.
+ * there it fails the check, as does any file in UTF-16 with a byte-order mark. Without a mark it is read as UTF-8: a JS or TS
+ * file in UTF-16 then mostly counts as one with an error for the parser, but its bytes can also be other code that the parser
+ * takes, and nothing tells that. Messages never repeat what a malformed file holds.
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -482,7 +483,7 @@ function* pathsByPattern(text, from) {
 }
 
 /**
- * The files that `paths`, read in `from`, name, each with the line of its first path and the package.json that chose it.
+ * The files that `paths`, read in `from`, name, each with the line of its first path and the package.json files asked on the way to it.
  * `asked` gets each package.json that a `require` asks.
  */
 function importsOf(from, paths, fileSet, resolveRequire, asked) {
@@ -501,8 +502,10 @@ function importsOf(from, paths, fileSet, resolveRequire, asked) {
     const file = address.split(/[?#]/)[0].replace(/[\t\r\n]/g, '');
     const [one, other] = call === 'require' ? [path, file] : [file, path];
     const first = look(one);
-    const { files, manifest } = first.files.length ? first : look(other);
-    for (const to of files) if (to !== from && !found.has(to)) found.set(to, { line, manifest });
+    const second = first.files.length ? undefined : look(other);
+    // The first look counts also when it finds nothing: a change in its package.json can be why the second one is taken.
+    const manifests = [first.manifest, second?.manifest].filter(Boolean);
+    for (const to of (second ?? first).files) if (to !== from && !found.has(to)) found.set(to, { line, manifests });
   }
   return found;
 }
@@ -546,10 +549,10 @@ function testCodeInUse(imports, homes) {
   const ways = new Map();
   const queue = [...targets.keys()].filter((path) => homes.has(path) && !isTestCode(path));
   for (const path of queue) {
-    for (const { to, manifest } of targets.get(path) ?? []) {
+    for (const { to, manifests: asked } of targets.get(path) ?? []) {
       if (!isTestCode(to) || ways.has(to)) continue;
       const { way, manifests } = ways.get(path) ?? DIRECT;
-      ways.set(to, { way: [...way, path], manifests: [...manifests, manifest].filter(Boolean) });
+      ways.set(to, { way: [...way, path], manifests: [...manifests, ...asked] });
       queue.push(to);
     }
   }
@@ -566,7 +569,7 @@ function testCodeInUse(imports, homes) {
  *   place that runs a text as code, and each file that cannot be parsed. `asked`: a map that gets, for each file, the package.json files that its `require`s ask, there or not
  * @returns {{from: string, to: string, pair: string, test: boolean, way: string[], line: number, manifests: string[]}[]}
  *   `way`: for test code that other code imports, the files that lead to it. `manifests`: the package.json files
- *   that chose `to` and the files on the way
+ *   asked on the way to `to` and to the files that lead to it
  */
 export function collectEdges({ tracked, untracked = [], readText, map, roots = ['/'], computed = [], asked = new Map() }) {
   const fileSet = new Set([...tracked, ...untracked]);
@@ -586,7 +589,7 @@ export function collectEdges({ tracked, untracked = [], readText, map, roots = [
       for (const one of pathsIn(text, from)) (one.path === null ? places : paths).push(one);
       paths.sort((a, b) => a.place - b.place);
       for (const [to, where] of importsOf(from, paths, fileSet, resolveRequire, manifests)) imports.push({ from, to, ...where });
-      for (const [to, { manifest }] of importsOf(from, pathsByPattern(text, from), fileSet, resolveRequire, new Set())) alike.push({ from, to, manifest });
+      for (const [to, { manifests: chose }] of importsOf(from, pathsByPattern(text, from), fileSet, resolveRequire, new Set())) alike.push({ from, to, manifests: chose });
     });
     if (manifests.size) asked.set(from, manifests);
     for (const { line, unreadable, code } of places.sort((a, b) => a.place - b.place)) unfollowed.push({ from, line, unreadable, code });
@@ -607,11 +610,11 @@ export function collectEdges({ tracked, untracked = [], readText, map, roots = [
   }
   return imports
     .filter(({ from, to }) => homes.has(from) && homes.has(to) && homes.get(from) !== homes.get(to))
-    .map(({ from, to, line, manifest }) => {
+    .map(({ from, to, line, manifests: asked }) => {
       const { way, manifests } = ways.get(from) ?? DIRECT;
       return {
         from, to, pair: homes.get(from) + SEPARATOR + homes.get(to), test: isTestCode(from) && !ways.has(from), way, line,
-        manifests: [...manifests, manifest].filter(Boolean),
+        manifests: [...manifests, ...asked],
       };
     })
     .sort((a, b) => byText(a.from, b.from) || byText(a.to, b.to));
