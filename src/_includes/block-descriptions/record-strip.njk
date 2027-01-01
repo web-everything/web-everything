@@ -17,7 +17,12 @@ strip.texts  = ['passed', 'failed', 'passed'];
 strip.tones  = ['success', 'error', 'success'];</code></pre>
 <p>With the same words in sight beside the strip, they are read once:</p>
 <pre><code>&lt;p id="week"&gt;Nightly check: Monday passed, Tuesday failed, Wednesday passed&lt;/p&gt;
-&lt;we-record-strip label="Nightly check" said-beside="week"&gt;&lt;/we-record-strip&gt;</code></pre>
+&lt;we-record-strip label="Nightly check" said-beside="week"&gt;&lt;/we-record-strip&gt;
+
+const beside = document.querySelector('[said-beside="week"]');
+beside.labels = ['Mon', 'Tue', 'Wed'];
+beside.texts  = ['passed', 'failed', 'passed'];
+beside.tones  = ['success', 'error', 'success'];</code></pre>
 <p>Shares, a made-up order:</p>
 <pre><code>&lt;we-record-strip shape="share" label="Where the time went" whole="20"&gt;&lt;/we-record-strip&gt;
 

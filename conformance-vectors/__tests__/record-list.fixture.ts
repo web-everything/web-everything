@@ -73,6 +73,7 @@ export const samples = [
   'keeps the keyboard off a field', 'loses the focus when the row draws again',
   'drops the word of an address it will not link', 'links an address with a user name',
   'links an address with a password alone',
+  'keeps a refused address in a tooltip',
   'shows no origin for an address object on the same site',
   // A tile that opens, and the page's element in its note (RL-15, RL-16).
   'makes no link in a tile', 'names the link of a tile by its value alone', 'names the link of a tile by its label alone',
@@ -716,7 +717,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
 
 type RowGiven = {
   attributes: Record<string, string>;
-  properties?: { absence?: Absence };
+  properties?: { absence?: Absence; actionLink?: unknown };
   elements?: Element[];
 };
 type RowChange = { row: number; attributes: Record<string, string | null>; properties: { absence?: Absence } };
@@ -976,6 +977,7 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
   const lifted = onTop && is('lifts the open row above what the page lays over it');
   const otherWarnings = warned || all.some((one) => one.warned);
   const tones = rows.map((one) => rowTone(one, fault));
+  const addressesGiven = JSON.stringify(rows.map((one) => [one.attributes['action-href'], one.properties?.actionLink]));
   // A hidden title is written nowhere, also where a part leaves its place blank.
   const titleWritten = (one: RowGiven) => !hides(one.properties?.absence, is('hides a title only where the reason is the word hidden'))
     || is('shows a hidden title');
@@ -989,7 +991,8 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
     toneSaid: tones.map((one) => one.said),
     looksToned: tones.map((one) => one.looks),
     nowhere: (((vector.expect as Record<string, unknown>).nowhere as string[] | undefined) ?? [])
-      .filter((text) => !toneWritten.includes(text)),
+      .filter((text) => !toneWritten.includes(text))
+      .filter((text) => !(is('keeps a refused address in a tooltip') && addressesGiven.includes(text))),
     // Of the row that a `set-rows` refuses or hides.
     noText: withheld('noText'),
     notTold: withheld('notTold'),
@@ -1215,6 +1218,9 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     noText: list('noText').filter((part) => !text.includes(part)),
     notTold: list('notTold').filter((part) => ![text, ...tabStops].some((one) => one.includes(part))),
     noElement: list('noElement').filter(() => !is('reads a note line as markup')),
+    // Besides the words and names, a part could keep the address it was given in a tooltip.
+    nowhere: list('nowhere').filter((part) => ![text, ...tabStops].some((one) => one.includes(part))
+      && !(is('keeps a refused address in a tooltip') && JSON.stringify([a['action-href'], given]).includes(part))),
     tabStops,
     actionWords: wordShown ? shown : '',
     actionPieces: is('names the action piece as a link too') ? ['action', 'link'] : ['action'],

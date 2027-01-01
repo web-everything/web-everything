@@ -34,7 +34,10 @@
     let status = '';
     try {
       const results = await search(words); // the page's own function
-      suggestions = results.map((r) => ({ id: r.url, label: r.title, note: r.summary })); // a wrong answer throws here
+      suggestions = results.map(({ url, title, summary }) => { // a wrong answer throws here
+        if (![url, title].every((t) => typeof t === 'string' && t)) throw new Error('A result without address or title');
+        return { id: url, label: title, note: typeof summary === 'string' ? summary : undefined };
+      });
       if (!suggestions.length) status = 'Nothing found';
     } catch {
       status = 'The search failed. Try again.';

@@ -156,6 +156,16 @@ export const samples = [
   // DS-2: the word in the short form, the exact time beside now and after the age is gone; DS-1: a count of 0 alone
   'says nothing for unknown in the short form', 'drops the exact time when the age is now',
   'keeps the exact time when the age becomes unknown', 'takes a count of 0 alone for no count',
+  // DS-1: several changes in one turn, one count set to no value, and a total of 0
+  'judges what it tells before the turn has ended', 'takes both counts away when one is set to no value',
+  'leaves the attribute of a count that is set to no value', 'takes a total of 0 for none',
+  // DS-2: a limit of 0, and a limit that is written empty
+  'takes a limit of 0 for none', 'takes a very-late-after of 0 for none',
+  'does not tell of a limit that is an empty text', 'does not tell of a limit of blanks',
+  // DS-7, DS-8 and the property full
+  'sends no data-late for a line that is reading or withheld',
+  'keeps telling the word of the tone when the line warns by itself',
+  'shows full set by a property without writing the attribute',
 ] as const;
 export type Sample = (typeof samples)[number];
 /** Things that a right part may also do. Each passes every case. */
@@ -199,6 +209,9 @@ type Line = {
   firstTold?: Piece[];
   /** The `as-of` for which an event was last sent, for a faulty part that sends once for each. */
   sentFor?: string;
+  /** For faulty parts: the counts whose attributes stayed, and `full` that was never written. */
+  stale?: Attributes;
+  fullUnwritten?: boolean;
   changed: number;
   lastPieces?: string;
   /** The texts that were once too far ahead, for a faulty part that keeps them so. */
@@ -352,8 +365,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
     const given = value(l, name);
     if (given === undefined) return undefined;
     const n = numberOf(l, name);
-    if (Number.isFinite(n) && n >= 0) return n;
-    if (!is('does not tell of a limit that is no number')) warn();
+    if (n === 0 && name === 'very-late-after' && is('takes a very-late-after of 0 for none')) return undefined;
+    if (Number.isFinite(n) && n >= 0 && !(n === 0 && is('takes a limit of 0 for none'))) return n;
+    const silent = is('does not tell of a limit that is no number')
+      || (given === '' && is('does not tell of a limit that is an empty text'))
+      || (given !== '' && given.trim() === '' && is('does not tell of a limit of blanks'));
+    if (!silent) warn();
     return is('takes a limit that is no number for 0') ? 0 : undefined;
   };
 
@@ -577,8 +594,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
       const used = numberOf(l, 'used');
       const of = numberOf(l, 'of');
       const whole = (n: number) => Number.isInteger(n) && n >= 0;
-      const usable = is('takes any total') ? set(l, 'of') && whole(used) && !(used > of)
-        : whole(used) && whole(of) && used <= of;
+      const usable = (is('takes any total') ? set(l, 'of') && whole(used) && !(used > of)
+        : whole(used) && whole(of) && used <= of) && !(of === 0 && is('takes a total of 0 for none'));
       if (!usable && state === 'part' && !is('does not tell of counts that it cannot use') && !explained(l)) warn();
       if (is('never says how many') || (is('takes a count of 0 for none') && used === 0)) return undefined;
       const anyGiven = is('shows any counts it is given') && set(l, 'used') && set(l, 'of');
@@ -792,6 +809,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
       return withWord(given);
     }
     if (l.toldTone !== undefined) {
+      if (strong && !stronger && bare && is('keeps telling the word of the tone when the line warns by itself')) {
+        return withWord(l.toldTone);
+      }
       if (value(l, 'tone') === undefined && is('keeps the word of a tone that is gone')) return withWord(l.toldTone);
       if (stronger && !bare && is('keeps telling the word of the tone beside a why that comes later')) {
         return withWord(l.toldTone);
@@ -932,7 +952,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
       if ((counts && !l.wasLate) || (counts && again)) {
         const stop = is('sends no data-late') || (is('sends data-late once in its life') && l.sentEver)
           || (is('does not send again after a sign of life') && l.sentEver && l.sentFor === value(l, 'as-of'))
-          || (many && is('sends one data-late for many lines'));
+          || (many && is('sends one data-late for many lines'))
+          || (['reading', 'withheld'].includes(stateOf(l)) && is('sends no data-late for a line that is reading or withheld'));
         const bubbles = !is('sends an event that does not bubble');
         if (!stop) {
           pending.push({ line: l.id, detail: is('puts the words into the event') ? full(l).map(code) : null, bubbles });
@@ -1050,6 +1071,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
         const name = PROPERTIES.find(([property]) => property === s.property)![1];
         if (name === 'full' && s.to === false && is('keeps full at a property set to false')) return;
         l.attributes[name] = s.to === true ? true : s.to === false ? null : String(s.to);
+        if (name === 'full' && s.to === true && is('shows full set by a property without writing the attribute')) {
+          l.fullUnwritten = true;
+        }
         settle(l, false);
         link(l, true);
         return;
@@ -1063,10 +1087,21 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
       } else if (s.value === 'null') {
         if (is('takes a count set to null for 0')) written = '0';
       } else if (is('writes NaN for a count set to undefined')) written = 'NaN';
+      if (s.property !== 'state' && is('leaves the attribute of a count that is set to no value')) {
+        const old = l.attributes[s.property!];
+        if (old !== undefined && old !== null) (l.stale ??= {})[s.property!] = old;
+      }
       l.attributes[s.property!] = written;
+      if (s.property !== 'state' && is('takes both counts away when one is set to no value')) {
+        l.attributes.used = null;
+        l.attributes.of = null;
+      }
       settle(l, false);
     } else if (s.do === 'together') {
-      for (const inner of s.steps!) apply(inner);
+      for (const inner of s.steps!) {
+        apply(inner);
+        if (is('judges what it tells before the turn has ended')) turn();
+      }
     } else if (s.do === 'pass') {
       for (let done = 0; done < s.ms!; done += 500) {
         now += 500;
@@ -1185,11 +1220,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
         && ((value(l, 'why') ?? '').includes(`<${tag}>`) || (l.keptWhy ?? '').includes(`<${tag}>`)))
         || (is('reads what as markup') && (value(l, 'what') ?? '').includes(`<${tag}>`)))),
     properties: () => lines.map((l) => (is('has no properties for its attributes') ? {} : Object.fromEntries(
-      PROPERTIES.filter(([, name]) => set(l, name)
+      PROPERTIES.filter(([, name]) => (set(l, name) || l.stale?.[name] !== undefined)
         && !(['what', 'tone'].includes(name) && is('leaves what and tone out of the properties'))
-        && !(name === 'full' && is('leaves full out of the properties'))).map(([property, name, kind]) => [
-        property, kind === 'number' ? numberOf(l, name) : l.attributes[name],
-      ]),
+        && !(name === 'full' && (l.fullUnwritten === true || is('leaves full out of the properties'))))
+        .map(([property, name, kind]) => [
+          property, l.stale?.[name] !== undefined ? Number(l.stale[name])
+            : kind === 'number' ? numberOf(l, name) : l.attributes[name],
+        ]),
     ))),
     sideways: () => longWords() && is('lets a long word push the page sideways'),
     inPlace: () => !(longWords() && is('lets a long word leave its place')),

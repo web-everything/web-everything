@@ -182,9 +182,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws no head at all | `a-link-without-an-address` | `shown` `reached` |
 | draws no head at all | `a-press-opens-a-section` | `expanded` `shown` `told` `events` `openAtEvent` `aroundEvents` `cancelTook` |
 | draws no head at all | `a-press-closes-a-section` | `readings` `toldClosed` `shown` `told` `reached` `events` `openAtEvent` |
-| draws no head at all | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
+| draws no head at all | `enter-opens-a-section` | `expanded` `events` `openAtEvent` `shown` `told` `reached` |
 | draws no head at all | `enter-closes-a-section` | `readings` `toldClosed` `shown` `told` `reached` `events` |
-| draws no head at all | `space-opens-a-section` | `expanded` `events` |
+| draws no head at all | `space-opens-a-section` | `expanded` `events` `shown` `told` `reached` |
 | draws no head at all | `space-closes-a-section` | `readings` `toldClosed` `shown` `told` `reached` `events` |
 | draws no head at all | `two-presses-two-events` | `events` `openAtEvent` |
 | draws no head at all | `opening-one-leaves-the-others` | `expanded` `shown` `events` |
@@ -265,8 +265,8 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | starts a section without open as open | `two-navigations-with-the-same-ids` | `expanded` `second` |
 | starts a section without open as open | `opening-in-the-second-navigation` | `expanded` `second` |
 | starts a section without open as open | `a-press-opens-a-section` | `expanded` `shown` `told` `events` `openAtEvent` `aroundEvents` |
-| starts a section without open as open | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
-| starts a section without open as open | `space-opens-a-section` | `expanded` `events` |
+| starts a section without open as open | `enter-opens-a-section` | `expanded` `events` `openAtEvent` `shown` `told` `reached` |
+| starts a section without open as open | `space-opens-a-section` | `expanded` `events` `shown` `told` `reached` |
 | starts a section without open as open | `two-presses-two-events` | `expanded` `events` `openAtEvent` |
 | starts a section without open as open | `opening-one-leaves-the-others` | `expanded` `toldClosed` `shown` `events` |
 | starts a section without open as open | `links-of-a-closed-section` | `shown` `told` `reached` |
@@ -397,6 +397,8 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | refuses a relative address | `the-section-of-the-focused-link-goes` | `focused` |
 | refuses a relative address | `an-address-refused-when-set-anew` | `linked` |
 | refuses a relative address | `escape-in-a-section-without-a-head` | `focused` |
+| refuses a relative address | `enter-opens-a-section` | `reached` |
+| refuses a relative address | `space-opens-a-section` | `reached` |
 | drops the words of a refused link | `an-address-with-a-script-scheme` | `shown` |
 | drops the words of a refused link | `an-address-with-another-scheme` | `shown` |
 | drops the words of a refused link | `an-address-with-a-user-name` | `shown` |
@@ -426,8 +428,8 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | cannot open a section | `two-navigations-with-the-same-ids` | `expanded` |
 | cannot open a section | `opening-in-the-second-navigation` | `second` |
 | cannot open a section | `a-press-opens-a-section` | `expanded` `shown` `told` `events` `openAtEvent` `aroundEvents` `cancelTook` |
-| cannot open a section | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
-| cannot open a section | `space-opens-a-section` | `expanded` `events` |
+| cannot open a section | `enter-opens-a-section` | `expanded` `events` `openAtEvent` `shown` `told` `reached` |
+| cannot open a section | `space-opens-a-section` | `expanded` `events` `shown` `told` `reached` |
 | cannot open a section | `two-presses-two-events` | `events` `openAtEvent` |
 | cannot open a section | `opening-one-leaves-the-others` | `expanded` `toldClosed` `shown` `events` |
 | cannot open a section | `the-present-page-moves-within-a-closed-section` | `currentTold` `headSays` `events` |
@@ -450,11 +452,11 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | takes only one press of a head | `two-presses-two-events` | `expanded` `events` `openAtEvent` |
 | takes only one press of a head | `the-present-page-moves-within-a-closed-section` | `currentTold` `headSays` `events` |
 | takes only one press of a head | `opening-again-ends-the-word` | `headSays` `expanded` |
-| ignores Enter on a head | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
+| ignores Enter on a head | `enter-opens-a-section` | `expanded` `events` `openAtEvent` `shown` `told` `reached` |
 | ignores Enter on a head | `enter-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
-| ignores Space on a head | `space-opens-a-section` | `expanded` `events` |
+| ignores Space on a head | `space-opens-a-section` | `expanded` `events` `shown` `told` `reached` |
 | ignores Space on a head | `space-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
-| turns over twice at Space | `space-opens-a-section` | `expanded` `events` |
+| turns over twice at Space | `space-opens-a-section` | `expanded` `events` `shown` `told` `reached` |
 | turns over twice at Space | `space-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` |
 | sends no event | `an-id-with-a-blank` | `events` |
 | sends no event | `a-press-opens-a-section` | `events` `openAtEvent` `aroundEvents` `cancelTook` |
@@ -802,6 +804,8 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | keeps the links of a section that a key closed | `space-closes-a-section` | `shown` `told` `reached` |
 | skips the heads with Tab | `enter-closes-a-section` | `reached` |
 | skips the heads with Tab | `space-closes-a-section` | `reached` |
+| skips the heads with Tab | `enter-opens-a-section` | `reached` |
+| skips the heads with Tab | `space-opens-a-section` | `reached` |
 | holds the focus when Tab is pressed | `a-section-without-a-head` | `reached` |
 | holds the focus when Tab is pressed | `an-address-with-a-script-scheme` | `reached` |
 | holds the focus when Tab is pressed | `a-link-without-an-address` | `reached` |
@@ -809,7 +813,11 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | holds the focus when Tab is pressed | `enter-closes-a-section` | `reached` |
 | holds the focus when Tab is pressed | `space-closes-a-section` | `reached` |
 | holds the focus when Tab is pressed | `links-of-a-closed-section` | `reached` |
+| holds the focus when Tab is pressed | `enter-opens-a-section` | `reached` |
+| holds the focus when Tab is pressed | `space-opens-a-section` | `reached` |
 | writes the decoded password into the warning | `an-address-with-a-password` | `inWarnings` |
+| leaves the links hidden when a key opens a section | `enter-opens-a-section` | `shown` `told` `reached` |
+| leaves the links hidden when a key opens a section | `space-opens-a-section` | `shown` `told` `reached` |
 
 ## Running them against an implementation
 

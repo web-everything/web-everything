@@ -63,6 +63,7 @@ export const samples = [
   'leaves a closed section shut when the present page comes from nowhere', 'takes open only at the first drawing',
   'knows a head by its words', 'keeps the first name when the label changes', 'cuts a long note off',
   'holds the focus when Tab is pressed', 'writes the decoded password into the warning',
+  'leaves the links hidden when a key opens a section',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -293,15 +294,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /* The sections that a key closed, for the sample that keeps their links. */
   const keyClosed = new Set<Block['key']>();
   const keptByKey = (block: Block) => keyClosed.has(block.key) && is('keeps the links of a section that a key closed');
+  /* The sections that a key opened, for the sample that leaves their links hidden. */
+  const hiddenByKey = new Set<Block['key']>();
   const linksSeen = (block: Block) => {
+    if (hiddenByKey.has(block.key)) return false;
     if (!block.headed) return !is('hides the links of a section without a head that is not open') || isOpen(block);
     return isOpen(block) || keptByKey(block) || is('keeps the links of a closed section in sight');
   };
   const linksTold = (block: Block) => {
+    if (hiddenByKey.has(block.key)) return false;
     if (!block.headed) return !is('hides the links of a section without a head that is not open') || isOpen(block);
     return isOpen(block) || keptByKey(block) || is('keeps the links of a closed section told');
   };
   const linksStop = (block: Block) => {
+    if (hiddenByKey.has(block.key)) return false;
     if (!block.headed) return !is('hides the links of a section without a head that is not open') || isOpen(block);
     return isOpen(block) || keptByKey(block) || is('keeps the links of a closed section in the Tab order');
   };
@@ -445,6 +451,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (name === 'Space' && is('turns over twice at Space')) toggle(part, block);
     if (!isOpen(block) && is('stops telling the state of a head that a key closed')) closedByKey.add(block.key);
     if (!isOpen(block)) keyClosed.add(block.key);
+    if (isOpen(block) && is('leaves the links hidden when a key opens a section')) hiddenByKey.add(block.key);
   };
 
   const names = (items: Item[]) => items.map((i) => i.name);

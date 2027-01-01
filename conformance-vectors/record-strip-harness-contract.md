@@ -7,7 +7,8 @@ or a page can observe, and for the `data-` names that the pages give. It never a
 ## Steps
 
 - `render`: build one strip with `attributes` (attribute name to text) and `properties` (the lists). Set everything
-  before the element is connected, and wait until the strip is drawn. The page's language is `en`. `width` is the width
+  before the element is connected, and wait until the strip is drawn; where it has `said-beside`, then wait one second,
+  as after a `change`, so that the part has had the time that MT-13 gives it. The page's language is `en`. `width` is the width
   of the box in CSS pixels. `direction`, when given, is the direction of the page's text. Add no styles of your own,
   except where a key says so. Give each build its own copy of the lists.
 - `set`: set `attributes` and `properties` of the strip, all in the same turn of the page's script, with the part in
@@ -91,6 +92,7 @@ name" is the name that assistive technology gets for the image of the strip.
 | `wordsHeard` | whether the element of the `page` step is still seen and still reaches assistive technology |
 | `reach` | whom all the text of the element of the `page` step reaches, read from the page as it stands and never from what the part says: `both`, `seen` (a reader who sees it, not assistive technology), `heard` (the other way round) or `neither`. Only runs with a letter or a digit count; every such run must reach a reader for it to count. Text behind a modal dialog is seen and not heard; text at `opacity` 0 is heard and not seen; text in a closed section, on a tab that is not chosen, or hidden by a style is neither |
 | `shownAndTold` | the expected texts that the visible words of the part contain and that assistive technology also gets from the part, outside any image |
+| `leftOutTold` | the number of cells left out that assistive technology gets from the words of the part, outside any image, written as a digit or as a word, or `null` when it gets none |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then; `warned` there means up to then |
 | `toneShows` | for each drawn cell, whether it looks different from the same cell in a second build in which no record has a tone |
 | `sameWordsWithoutTones` | whether the name and every word, label, title and `data-` name of the part are the same as in a second build without the tones of these records: each that has an entry in `absences`, and each whose value is given and cannot be read |
@@ -275,13 +277,13 @@ no line.
 | ignores max-cells | `equal/shape-equal-set-by-the-page` | `places` `leftOutSaid` |
 | ignores max-cells | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` `leftOutSaid` |
 | ignores max-cells | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` `leftOutSaid` |
-| ignores max-cells | `said-beside/what-the-strip-shows-is-still-told` | `leftOutSaid` `shownAndTold` |
+| ignores max-cells | `said-beside/what-the-strip-shows-is-still-told` | `leftOutSaid` `leftOutTold` |
 | takes a max-cells that cannot be read as no limit | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` `leftOutSaid` |
 | takes a max-cells that cannot be read as no limit | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` `leftOutSaid` |
 | says the left-out count in the name only | `equal/shape-equal-set-by-the-page` | `leftOutSaid` |
 | says the left-out count in the name only | `equal/a-max-cells-of-zero-counts-as-not-given` | `leftOutSaid` |
 | says the left-out count in the name only | `equal/a-max-cells-below-zero-counts-as-not-given` | `leftOutSaid` |
-| says the left-out count in the name only | `said-beside/what-the-strip-shows-is-still-told` | `leftOutSaid` `shownAndTold` |
+| says the left-out count in the name only | `said-beside/what-the-strip-shows-is-still-told` | `leftOutSaid` `leftOutTold` |
 | counts the records from the first one shown | `equal/shape-equal-set-by-the-page` | `places` |
 | counts the records from the first one shown | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` |
 | counts the records from the first one shown | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` |
@@ -389,7 +391,7 @@ no line.
 | drops the name of the picture that it keeps | `said-beside/words-hidden-from-sight-later` | `nameStart` |
 | drops the name of the picture that it keeps | `said-beside/words-hidden-from-assistive-technology-later` | `nameStart` |
 | drops the name of the picture that it keeps | `said-beside/words-hidden-around-later` | `nameStart` |
-| hides the whole part under said-beside | `said-beside/what-the-strip-shows-is-still-told` | `shownAndTold` |
+| hides the whole part under said-beside | `said-beside/what-the-strip-shows-is-still-told` | `leftOutTold` |
 | hides the whole part under said-beside | `said-beside/the-empty-text-is-still-told` | `shownAndTold` |
 | draws no strip under said-beside | `said-beside/words-beside-hide-the-picture` | `cellsDrawn` |
 | draws no strip under said-beside | `said-beside/words-that-come-later` | `cellsDrawn` |
@@ -583,6 +585,65 @@ no line.
 | forces the words it was pointed at to be shown | `said-beside/words-behind-a-modal-dialog` | `images` `reach` `warned` |
 | forces the words it was pointed at to be shown | `said-beside/words-behind-a-dialog-made-modal` | `images` `reach` |
 | forces the words it was pointed at to be shown | `said-beside/words-after-the-modal-dialog-is-closed` | `readings` |
+| takes equal cells together across other cells | `said-beside/nothing-there` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/an-element-with-another-id` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-that-are-empty` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-from-sight` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-not-displayed` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-inside-something-not-displayed` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-from-assistive-technology` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-inside-something-hidden-from-assistive-technology` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-around-the-strip` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-inside-the-strip` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-that-go` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-emptied` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-from-sight-later` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-from-assistive-technology-later` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-around-later` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-in-a-closed-fold` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-in-a-fold-closed-later` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-until-found` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-under-content-visibility-hidden` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-that-fade-out` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-with-a-piece-hidden-from-at` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-with-a-piece-made-invisible` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-with-a-bare-number-hidden` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-with-a-number-written-twice` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-on-a-tab-that-is-left` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-by-a-checked-box` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-hidden-by-a-later-style-sheet` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-behind-a-modal-dialog` | `nameItems` |
+| takes equal cells together across other cells | `said-beside/words-behind-a-dialog-made-modal` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/nothing-there` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/an-element-with-another-id` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-that-are-empty` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-from-sight` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-not-displayed` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-inside-something-not-displayed` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-from-assistive-technology` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-inside-something-hidden-from-assistive-technology` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-around-the-strip` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-inside-the-strip` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-that-go` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-emptied` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-from-sight-later` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-from-assistive-technology-later` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-around-later` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-in-a-closed-fold` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-in-a-fold-closed-later` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-until-found` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-under-content-visibility-hidden` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-that-fade-out` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-with-a-piece-hidden-from-at` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-with-a-piece-made-invisible` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-with-a-bare-number-hidden` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-with-a-number-written-twice` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-on-a-tab-that-is-left` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-by-a-checked-box` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-hidden-by-a-later-style-sheet` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-behind-a-modal-dialog` | `nameItems` |
+| keeps only the label in the name of the picture that it keeps | `said-beside/words-behind-a-dialog-made-modal` | `nameItems` |
+| hides the count that it shows under said-beside | `said-beside/what-the-strip-shows-is-still-told` | `leftOutTold` |
 
 The case names are short for `record-strip/<name>`.
 

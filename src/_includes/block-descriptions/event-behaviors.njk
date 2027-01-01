@@ -1,37 +1,43 @@
 <h2>Protocol: Event Behaviors</h2>
-<p>Defines a standard for declaratively binding DOM events to abstract actions using namespaced attributes (e.g.,
+<p>Defines a standard for binding DOM events declaratively, with attributes named after the event (e.g.,
   <code>on:click</code>,
-  <code>on:input</code>). This pattern enables zero-build, framework-agnostic event handling and supports argument passing via
-  <code>arg-*</code>
-  attributes.</p>
+  <code>on:change</code>). The attribute value is an expression, and its arguments are written inline.</p>
 <h3>HTML Attributes</h3>
 <ul>
   <li>
-    <code>on:click="save"</code>: Binds the
-    <code>click</code>
-    event to the
+    <code>on:click="save($event)"</code>: at a
+    <code>click</code>, calls the handler
     <code>save</code>
-    action.</li>
+    with the event.</li>
   <li>
-    <code>on:input="update" arg-id="123"</code>: Binds the
-    <code>input</code>
-    event to the
-    <code>update</code>
-    action, passing
-    <code>id=123</code>
-    as an argument.</li>
+    <code>on:click="delete($event, @item.id)"</code>: passes the event and
+    <code>id</code>
+    of the context named
+    <code>item</code>.</li>
+  <li>
+    <code>on:change="update(value, @form.field)"</code>: passes a value of the state and one of the context named
+    <code>form</code>.</li>
 </ul>
-<h3>Protocol</h3>
+<h3>Context resolution</h3>
+<p>Each name in the expression is looked up through the injectors above the element when the event happens. The factory
+  takes no settings.</p>
 <ul>
-  <li>Event attributes are parsed and attached as listeners at runtime.</li>
-  <li>The attribute value is treated as an
-    <strong>Action ID</strong>
-    (not a function reference).</li>
-  <li>Arguments are passed via
-    <code>arg-*</code>
-    attributes and included in the event payload.</li>
-  <li>Actions are resolved by the nearest handler registry or injector context, supporting both bubbling and DI-forwarding
-    for portals.</li>
+  <li>Handlers:
+    <code>customContexts:handlers</code>.</li>
+  <li>A bare path and
+    <code>@state</code>:
+    <code>customContexts:state</code>.</li>
+  <li><code>@&lt;name&gt;</code>:
+    <code>customContexts:&lt;name&gt;</code>.</li>
+  <li>Filters:
+    <code>customContexts:filters</code>.</li>
 </ul>
+<h3>Parser resolution</h3>
+<p>The expression is parsed by the
+  <code>CustomExpressionParserRegistry</code>
+  found through the injectors above the element, provided as
+  <code>customExpressionParsers</code>. It is required: if no registry is found, a
+  <code>MissingParsersError</code>
+  is thrown. So different parts of a page can use different parsers and contexts.</p>
 <h3>Usage Example</h3>
-<we-code-view><pre><code class="language-html">&lt;button on:click="submit" arg-id="42"&gt;Submit&lt;/button&gt;</code></pre></we-code-view>
+<we-code-view><pre><code class="language-html">&lt;button on:click="delete($event, @item.id)"&gt;Delete&lt;/button&gt;</code></pre></we-code-view>

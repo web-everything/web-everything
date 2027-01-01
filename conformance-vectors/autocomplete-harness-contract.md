@@ -16,7 +16,7 @@ required.
 ## Steps
 
 After every step, and after `render`, the driver waits until the field is drawn and the page's turn has ended. The page
-of a case sets `suggestions` only at `render` and at `offer`: it never answers an `input` by itself.
+of a case sets `suggestions` only at `render`, at `offer` and at `offerAgain`: it never answers an `input` by itself.
 
 - `render`: build one field and wait until it is drawn. `part` is `autocomplete`. `attributes` are its settings; a
   setting with no value of its own is `true`. `suggestions` is the property `suggestions` (none when left out). Set

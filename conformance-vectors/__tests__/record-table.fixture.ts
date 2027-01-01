@@ -48,7 +48,7 @@ export const samples = [
   'gives the focus to the record now at that place when its key is gone', 'gives the part that takes the focus no name',
   'finds a record by its name alone', 'asks for the same name beside an address that is the only one',
   'takes a record by an address that two had before', 'takes the first record that has the address now',
-  'takes the first of two records that are alike', 'loses the focus whenever there are no keys',
+  'takes the first of two records that are alike', 'takes the first record that has the key','loses the focus whenever there are no keys',
   'draws after each change', 'writes the key on the row',
   // The page's own elements (RV-18, RT-11).
   'takes an element without visible words for no value', 'drops the note beside an element',
@@ -632,6 +632,7 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     if (keys && !is('finds records by name and link although keys are given')) {
       const key = step.properties.keys![was];
       found = keys.flatMap((other, i) => (other === key ? [i] : []));
+      if (is('takes the first record that has the key')) found = found.slice(0, 1);
       if (!found.length && is('gives the focus to the record now at that place when its key is gone')) found = [was];
     } else if (!is('loses the focus whenever there are no keys') || keys) {
       found = after.values.flatMap((_, i) => (identity(after, i) === identity(before, was) ? [i] : []));

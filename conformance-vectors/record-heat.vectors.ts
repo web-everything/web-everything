@@ -149,8 +149,9 @@ export const recordHeatSuite: ConformanceVectorSuite = {
       render(tooWide, { width: 320 }),
       { do: 'focus', on: 'region' },
       { do: 'scroll' },
-      { do: 'set', properties: { values: tooWide.map((_, i) => i + 2) } },
-    ], { focusOn: 'region', scrollKept: true, cells: [tooWide.map((_, i) => String(i + 2))] }),
+      // As wide as the values before, so that the place can stay exactly where it was.
+      { do: 'set', properties: { values: tooWide.map((_, i) => i + 201) } },
+    ], { focusOn: 'region', scrollKept: true, cells: [tooWide.map((_, i) => String(i + 201))] }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([['Ada', 'Mon', 1]]),
       { do: 'set', properties: lists([['Ben', 'Tue', 2]]) },

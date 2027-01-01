@@ -402,6 +402,7 @@ export const recordStorySuite: ConformanceVectorSuite = {
     }),
 
     // The row's tone goes with a hidden title, as in a Record List (RL-4), unless a state word says the state.
+    // e4 has a state word, so its own tone need not be said and may be (RV-5): `toneSaid` leaves it out either way.
     story('only-a-hidden-title-takes-the-tone', [
       row('e1', { at: at('09:00'), tone: 'error' }, { absence: hidden }),
       row('e2', { at: at('10:00'), title: '', tone: 'warning' }, { absence: { reason: 'unknown' } }),
