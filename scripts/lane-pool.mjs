@@ -1690,9 +1690,7 @@ function liveRemoteShasProbe(repo, { tags = false } = {}) {
     const out = tryGit(['ls-remote', tags ? '--tags' : '--heads', '--', remote], probeDir, { timeout: 20_000, env });
     if (out === null) return { ok: false, shas: new Set() };
     const listed = out.split('\n').filter(Boolean).map((l) => l.split(/\s+/)).filter(([sha]) => sha);
-    // The names travel with the shas: a removal asks whether origin still has a tracking ref's branch.
     const shas = new Set(listed.map(([sha]) => sha));
-    shas.byName = new Map(listed.map(([sha, ref]) => [ref, sha]));
     return { ok: true, shas };
   } catch {
     return { ok: false, shas: new Set() };
@@ -5548,6 +5546,7 @@ function cmdRemove(repo) {
     if (!dryRun) process.exitCode = 1;
   };
   const why = whyBorrowed(repo, present);
+  const remoteShasBox = flags.discard ? null : { value: null };
   const free = present.filter((n) => {
     if (unreadableLeases.has(n)) { keep(n, unreadableLeases.get(n)); return false; }
     // Asked first, so that no git call runs in such a lane to find out what it holds.
@@ -5563,8 +5562,10 @@ function cmdRemove(repo) {
     }
     if (nested) { keep(n, nested); return false; }
     const borrowed = why(n);
-    if (borrowed) keep(n, borrowed.reason);
-    return !borrowed;
+    if (borrowed) { keep(n, borrowed.reason); return false; }
+    const work = remoteShasBox && newWorkIn(repo, n, remoteShasBox);
+    if (work || remoteShasBox?.failed) { keep(n, work?.reason || ORIGIN_UNASKED); return false; }
+    return true;
   });
   if (dryRun) {
     for (const n of free) log(`would remove lane-${n} (${laneDir(repo, n)})`);
@@ -5575,7 +5576,7 @@ function cmdRemove(repo) {
   const { trashed, kept } = moveUnborrowedToTrash(repo, free.map((lane) => {
     const lease = leases.get(lane);
     return isLeaseStale(lease, Date.now(), ttlMsFromFlags()) ? { lane, expired: lease } : { lane, lease };
-  }));
+  }), remoteShasBox);
   for (const [n, { reason }] of kept) keep(n, reason);
   // A torn-down lane must stop receiving proxied page requests (#2139); a kept lane still serves.
   unmapLanes(repo, removable.filter((n) => trashed.has(n) || !present.includes(n)));
@@ -5986,7 +5987,7 @@ function unseenContent(dir) {
 const ORIGIN_UNASKED = 'origin could not be asked for its branches; nothing is removed';
 
 /** Work that appeared in a lane since it was judged, or null. */
-function newWorkIn(repo, n, remoteShasBox) {
+export function newWorkIn(repo, n, remoteShasBox) {
   const dir = laneDir(repo, n);
   const getRemoteShas = () => {
     if (remoteShasBox.value === null) {
@@ -5998,7 +5999,7 @@ function newWorkIn(repo, n, remoteShasBox) {
   };
   const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas);
   return laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas)
-    ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
+    ? { kind: 'work', reason: 'work is not proven saved elsewhere (uncommitted or unpushed), kept' } : null;
 }
 
 const OTHER_WORK = 'a stash, another branch or another ref holds commits that are not on origin';
@@ -6022,8 +6023,6 @@ function stoppedOperation(dir) {
 const WORKTREE_WORK = 'a linked worktree holds changes of its own';
 
 const TAG_TEXT = 'an annotated tag is not on origin';
-
-const TRACKING = 'refs/remotes/origin/';
 
 /** Is `folder` a worktree of the lane at `root` as it was registered: its `.git` a file that leads to a record of the
  *  lane, and that record back to it? Anything else there is a repository of its own. */
@@ -6111,12 +6110,8 @@ function holdsOtherWork(repo, n, getRemoteShas) {
   }) !== '';
   if (!leftOver(unsaved, [])) return null;
   const live = getRemoteShas();
-  // A branch origin still has, moved on past what this lane has fetched, is not the lane's own work.
-  const movedOn = (ref) => {
-    const now = ref.startsWith(TRACKING) && live.byName?.get(`refs/heads/${ref.slice(TRACKING.length)}`);
-    return !!now && !commitsPresent(dir, [now]).length;
-  };
-  if (!leftOver(unsaved.filter((entry) => !movedOn(entry.ref)), live)) return null;
+  // An unfamiliar live tip cannot prove ancestry: keep every ref until its history can be compared.
+  if (!leftOver(unsaved, live)) return null;
   return overLimit ? UNCHECKED_SAVES : OTHER_WORK;
 }
 
@@ -6157,7 +6152,7 @@ function takeMarkerIf(dir, isMine, n) {
  * removeClaimedLane} then re-confirms the marker is still trim's own after the directory is out of reach, since
  * `tryClaimLane`'s stale-reclaim and own-lease rewrite paths can replace a marker without O_EXCL.
  * A trim killed after claiming leaves only an ordinary TTL lease, which expires like any other.
- * `remove` passes no `remoteShasBox`: it takes the lane whatever work is in it.
+ * Only `remove --discard` passes no `remoteShasBox`, explicitly giving up unsaved work.
  * @returns {{session:string} | {keep:{kind:'leased'|'work', reason:string}}}
  */
 function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {

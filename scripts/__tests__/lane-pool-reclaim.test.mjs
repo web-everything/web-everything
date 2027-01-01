@@ -434,14 +434,14 @@ describe('reclaim --salvage and the lane’s own settings', () => {
       git(['add', 'more.txt'], other);
       git([...own, 'commit', '--quiet', '-m', 'more'], other);
       git(['push', '--quiet', 'origin', 'side'], other);
-    }],
-    ['is where the lane last saw it', () => {}],
-  ])('trim still removes a lane whose tracking ref names a branch that %s', (_name, later) => {
+    }, true],
+    ['is where the lane last saw it', () => {}, false],
+  ])('trim checks preservation when a tracking ref names a branch that %s', (_name, later, kept) => {
     const dir = lanePath(3);
     onlyHere(dir, () => git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], dir));
     later();
     expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
-    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(dir)).toBe(kept);
   });
 
   it('trim leaves a lane whose own symbolic ref names a tracking ref that origin has rewritten since', () => {

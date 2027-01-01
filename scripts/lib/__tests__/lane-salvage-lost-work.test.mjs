@@ -639,6 +639,21 @@ describe('what a repository\'s own files may do to a save', () => {
 });
 
 describe('a copied nested repository with a linked store', () => {
+  it('refuses a copied repository with an individual loose object linked outside the copy', () => {
+    const nested = join(lane, 'nested');
+    execFileSync('git', ['init', '-q', '-b', 'main', nested]);
+    writeFileSync(join(nested, 'n.txt'), 'nested only\n');
+    git(nested, 'add', '.');
+    git(nested, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'nested');
+    const sha = git(nested, 'rev-parse', 'HEAD');
+    const object = join(nested, '.git', 'objects', sha.slice(0, 2), sha.slice(2));
+    const held = join(lane, '.git', 'held-object');
+    renameSync(object, held);
+    symlinkSync(held, object);
+    expect(save).toThrow(/"nested"/);
+    expect(rows()).toEqual([]);
+  });
+
   it.each(['objects', join('objects', 'pack')])(
     'refuses a copied nested repository whose objects are linked to a place outside the copy (%s)', (part) => {
       const nested = join(lane, 'nested');

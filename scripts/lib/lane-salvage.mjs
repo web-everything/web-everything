@@ -526,15 +526,17 @@ function dataInCopies(folder, copied) {
   return copied.some((base) => isIn(target, base));
 }
 
-/** A link is copied as a link. Is the object store `objects`, or a part of it (its pack folder included), a link to a
- *  place outside every copy? A store that cannot be read throws. */
+/** A link is copied as a link. Check the store, its folders, and their entries (loose objects and packs) for links
+ *  outside every copy. Git's store has only these two levels; a store that cannot be read throws. */
 function storeLinkedOut(objects, copied) {
   const outside = (path) => Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
     && !(existsSync(path) && copied.some((base) => isIn(realpathSync(path), base)));
   if (outside(objects)) return true;
   if (!existsSync(objects)) return false;
   const entries = (folder) => (existsSync(folder) ? readdirSync(folder).map((name) => join(folder, name)) : []);
-  return [...entries(objects), ...entries(join(objects, 'pack'))].some(outside);
+  const children = entries(objects);
+  if (children.some(outside)) return true;
+  return children.some((path) => statSync(path).isDirectory() && entries(path).some(outside));
 }
 
 /** `storeLinkedOut` for the repository in `folder`. */

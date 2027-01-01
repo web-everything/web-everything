@@ -432,10 +432,10 @@ describe('remove', () => {
     bothThere();
   });
 
-  it('removes a lane with uncommitted work, and one with a lease, as before', () => {
+  it('removes a lane with uncommitted work, and one with a lease, when explicitly discarded', () => {
     writeFileSync(join(lane(1), 'work.txt'), 'x');
     expect(run(['acquire', '--lane=2', '--session=holder', '--no-reset']).status).toBe(0);
-    const r = run(['remove', '--all']);
+    const r = run(['remove', '--all', '--discard']);
     expect(r.status, r.stderr).toBe(0);
     expect(existsSync(lane(1)) || existsSync(lane(2))).toBe(false);
     nothingLeft();
