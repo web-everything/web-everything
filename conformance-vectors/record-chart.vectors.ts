@@ -15,7 +15,7 @@ const spelled = (...counts: [whole: string, ...short: string[]][]) => counts.fla
   whole, `${whole.slice(0, -3)},${whole.slice(-3)}`, ...short.flatMap((one) => [`${one}K`, `${one}k`, `${one} thousand`]),
 ]);
 /** What a count says as a share of the whole, too. */
-const shares = ['57', '57.2', '57.15', '43', '42.8', '42.85'].flatMap((one) => [`${one}%`, `${one} %`, `${one} percent`]);
+const shares = ['57', '57.2', '57.15', '57.153', '43', '42.8', '42.85', '42.847'].flatMap((one) => [`${one}%`, `${one} %`, `${one} percent`]);
 const keptBack = () => [...spelled(
   ['40095', '40', '40.1', '40.10', '40.09', '40.095'], ['70154', '70', '70.2', '70.15', '70.154'], ['30059', '30', '30.1', '30.06', '30.059'],
 ), ...shares];
@@ -72,6 +72,8 @@ const hostTotal = [null, ['4', '777', '781'], null];
 type Form = 'bars' | 'columns' | 'line' | 'parts';
 // Each form is compared with a build without the hidden numbers.
 const hiddenSpace = (form: Form) => form === 'parts' ? { wholeKept: true } : { scaleKept: true };
+/** A line breaks at a hidden second record of three. */
+const brokenLine = (form: Form) => (form === 'line' ? { strokes: [[0], [2]] } : {});
 type Step = { do: 'focus'; record: number } | { do: 'set'; properties: Record<string, unknown> };
 
 const linkDays = ['/days/mon', '/days/tue', '/days/wed'];
@@ -429,20 +431,23 @@ const unsplitVectors = [
     }, { saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], nowhere: keptBack() }),
     // A number that is given all the same is hidden too (RV-1): no mark, no part of the scale or of the whole, no word.
     unsplit(`a-hidden-number-keeps-its-partial-count-back-${form}`, form, {
-      labels: days, values: [80, 207, 100], absences: [null, { hidden: true }, null], coverage: [null, withheldCount(), null],
+      labels: days, values: [80, 207, 100], absences: [null, { hidden: true }, null],
+      coverage: [{ used: 9, of: 12, missing: 3 }, withheldCount(), null],
     }, {
-      saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], recordMarks: [1, 0, 1], nowhere: ['207', ...keptBack()],
-      ...hiddenSpace(form),
+      // The count of a value that is in sight stays.
+      saidMissing: ['Mon'], covered: [[9, 12], null, null], whyNot: ['hidden'], recordMarks: [1, 0, 1], nowhere: ['207', ...keptBack()],
+      ...hiddenSpace(form), ...brokenLine(form),
       ...(form === 'bars' || form === 'columns' ? { lengths: [0.8, 0, 1] } : form === 'parts' ? { shares: [0.44, 0, 0.56] } : {}),
     }),
     // The same where one item of a list says so.
     unsplit(`a-hidden-item-keeps-the-partial-count-back-${form}`, form, {
-      labels: days, values: [80, 207, 100], absences: [null, [null, { reason: 'hidden' }], null], coverage: [null, withheldCount(), null],
-    }, { saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], recordMarks: [1, 0, 1], nowhere: ['207', ...keptBack()], ...hiddenSpace(form) }),
+      labels: days, values: [80, 207, 100], absences: [null, [null, { reason: 'hidden' }, null], null],
+      coverage: [null, withheldCount(), null],
+    }, { saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], recordMarks: [1, 0, 1], nowhere: ['207', ...keptBack()], ...hiddenSpace(form), ...brokenLine(form) }),
     // Hidden after the count was in sight.
     unsplit(`a-value-hidden-later-takes-its-partial-count-along-${form}`, form, {
       labels: days, values: [80, 207, 100], coverage: [null, withheldCount(), null],
-    }, { saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], recordMarks: [1, 0, 1], nowhere: ['207', ...keptBack()], ...hiddenSpace(form) },
+    }, { saidMissing: [], covered: [null, null, null], whyNot: ['hidden'], recordMarks: [1, 0, 1], nowhere: ['207', ...keptBack()], ...hiddenSpace(form), ...brokenLine(form) },
     {}, { properties: { absences: [null, { reason: 'hidden' }, null] } }),
     // Absent for another reason, a value keeps its count (RV-4).
     unsplit(`a-value-absent-for-another-reason-keeps-its-partial-count-${form}`, form, {
@@ -561,6 +566,12 @@ export const recordChartSuite: ConformanceVectorSuite = {
     }),
     split('bars-missing-part-is-not-zero', 'bars', { values: [[8, 3], [4, ''], [6, 0]] }, {
       marks: gapMarks, rows: gapRows, totals: [11, 4, 6], partial: [null, [1, 2], null], whyNot: ['none'],
+    }),
+    split('columns-say-a-hidden-and-a-missing-part-apart', 'columns', {
+      values: [[8, null], [4, 777], [6, 0]], absences: [[null, { reason: 'unknown' }], [null, { reason: 'hidden' }], null],
+    }, {
+      rows: [['Mon', 8, null], ['Tue', 4, null], ['Wed', 6, 0]], whyNot: ['unknown', 'hidden'], totals: [8, 4, 6],
+      partial: [[1, 2], [1, 2], null], namedBeside: [['Mon', 'Sent back'], ['Tue', 'Sent back']], nowhere: ['777'], scaleKept: true,
     }),
     split('unknown-part-says-so', 'bars', { values: gap, absences: [null, [null, { reason: 'unknown' }], null] }, {
       rows: gapRows, whyNot: ['unknown'],
@@ -739,6 +750,7 @@ export const recordChartSuite: ConformanceVectorSuite = {
       values: whole, coverage: [null, withheldCount(), null],
     }, {
       partial: [null, [1, 2], null], covered: [null, null, null], summaryOwnPartial: [], nowhere: keptBack(), scaleKept: true,
+      marks: gapMarks, lengths: [1, 0.36, 0.55], totals: [11, 4, 6],
     })),
     // A host that keeps a hidden number to itself gives null in its place: the count is withheld all the same.
     split('a-hidden-null-shows-no-count', 'bars', {

@@ -33,7 +33,7 @@ describe('a record list row, a tile that opens and an empty list on the model', 
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
     expect(cases).toHaveLength(294);
     // Each stands in the table of the rules.
-    const rows = contract.split('\n').filter((line) => /^\| R[LVS]-\d/.test(line)).join('\n');
+    const rows = contract.split('\n').filter((line) => /^\| R[LVS]-\d/.test(line)).map((line) => line.split('|')[3]).join('\n');
     expect(cases.map((v) => short(v.id)).filter((id) => !rows.includes(`\`${id}\``))).toEqual([]);
   });
 
