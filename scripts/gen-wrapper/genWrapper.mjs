@@ -629,6 +629,15 @@ const vueListener = (decl, event) => {
   return heard === event.name ? `'${key}'` : quoted(`on:${event.name}`);
 };
 
+/** The two statements by which a Vue wrapper hears of the definition of its element; nothing else of this kind may stand in the file. */
+const vueWaits = (tag) => [
+  'const $waits = new Set<() => void>(); // what the elements do that are shown and not yet defined',
+  `if (!globalThis.customElements?.get(${quoted(tag)})) globalThis.customElements?.whenDefined(${quoted(tag)}).then(() => {
+  for (const $told of $waits) $told();
+  $waits.clear();
+}, () => {});`,
+];
+
 // ── Vue emitter ──────────────────────────────────────────────────────────────────────────
 function vueWrapper(decl) {
   const tag = decl.tagName;
@@ -658,13 +667,17 @@ function vueWrapper(decl) {
     ...(props.length ? [
       `        onVnodeBeforeMount: $setProperties,`,
       `        onVnodeUpdated: $setProperties,`,
+      `        onVnodeUnmounted: $gone,`,
     ] : []),
     ...evs.map((e) => `        ${vueListener(decl, e)}: (event: Event) => emit(${quoted(e.name)}, event),`),
   ].join('\n');
 
   return `import { defineComponent, h } from 'vue';
-${looseText(decl, attrs)}
-/**
+${looseText(decl, attrs)}${props.length ? `
+// A definition can change what each given property reads. This module asks to be told as soon as it is loaded, and so hears of
+// it before a page that asks later, and can tell the page's own changes from those of the definition.
+${vueWaits(tag).join('\n')}
+` : ''}/**
  * Consume-mode Vue wrapper for <${asNote(tag)}> — GENERATED from its CEM by #821 (do not edit).
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
  * Server rendering with this wrapper needs Vue 3.5.27 or later.
@@ -677,12 +690,15 @@ ${propDefs}
   emits: [${emits}],
   setup(props, { slots, emit }) {
 ${props.length ? `    let $last: unknown;
+    let $told = () => {}; // notes what the definition has changed
+    const $gone = () => { $waits.delete($told); };
     const $previous = new Map<string, unknown>();
     const $first = new Map<string, unknown>();
     const $none = new Set<string>(); // what the element did not have when it was looked at
     const $owed = new Map<string, unknown>(); // left out, and held back from its first value by what is given: what it reads now
     const $late = new Set<string>(); // looked at again once the element had it: others could have been given by then
     const $waiting = new Set<string>(); // given, and only kept by an element that isn't defined yet
+    const $lost = new Set<string>(); // given, and replaced by a definition since: written again at the next draw
     let $kind: unknown; // the element's prototype at that draw: a definition gives it another one
     const $settled = new Map<string, unknown>(); // what each given one read when the last draw that wrote anything was over
     let $looked = false;
@@ -698,14 +714,20 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         const $keeps = (name: string) => 'value' in (Object.getOwnPropertyDescriptor($element, name) ?? {});
         const $defined = () => Object.getPrototypeOf($element) !== $kind || [...$waiting].some((name) => !$keeps(name));
         if ($node.el !== $last) {
-          $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $looked = false; $last = $node.el;
-          // A definition can change what each one reads. That is noted at once: what differs later is somebody else's change.
-          if (!globalThis.customElements?.get(${quoted(tag)})) globalThis.customElements?.whenDefined(${quoted(tag)}).then(() => {
-            if ($element !== $last || !$defined()) return;
+          $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $lost.clear(); $looked = false; $last = $node.el;
+          $gone();
+          // What a definition changes is noted at once: what differs later is somebody else's change.
+          $told = () => {
+            if (!$defined()) return;
             $kind = Object.getPrototypeOf($element);
             for (const name of [...$waiting]) if (!$keeps(name)) $waiting.delete(name);
-            for (const name of [...$settled.keys()]) try { $settled.set(name, $element[name]); } catch { $settled.delete(name); }
-          }, () => {});
+            for (const [name, value] of [...$settled]) try {
+              const now = $element[name];
+              if (!Object.is(now, value)) $lost.add(name);
+              $settled.set(name, now);
+            } catch { $settled.delete(name); }
+          };
+          if (globalThis.customElements && !globalThis.customElements.get(${quoted(tag)})) $waits.add($told);
         }
         const $look = (name: string) => {
           $none.delete(name);
@@ -732,10 +754,12 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         // One that was looked at late goes back before the others: what it read at first may come from one of them.
         $back.sort((one, other) => Number($late.has(other)) - Number($late.has(one)));
         // One that no longer reads as the last draw left it was changed by somebody else, such as a person: that stays.
-        const $writes = $back.length > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
         // When a definition has come that was not noted, it can have changed them all: then nobody is known to have.
+        const $missed = $defined();
+        if ($missed) for (const [name, value] of $given) if (value !== undefined && $previous.has(name)) $lost.add(name);
+        const $writes = $back.length > 0 || $lost.size > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
         const $theirs = new Map<string, unknown>();
-        if ($writes && $defined()) $settled.clear();
+        if ($writes && $missed) $settled.clear();
         if ($writes) for (const [name, value] of $settled) try {
           const now = $element[name];
           if (!Object.is(now, value)) $theirs.set(name, now);
@@ -744,9 +768,18 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         const $write = (name: string) => {
           try { $element[name] = $first.get(name); } catch (error) { if (!$failed.has(name)) $failed.set(name, error); } // told below
         };
-        for (const again of [false, true]) for (const name of $back) {
-          if (again) try { if (Object.is($element[name], $first.get(name))) continue; } catch { continue; } // it can't be read
-          $write(name);
+        const $reads = (name: string) => { try { return $element[name]; } catch { return undefined; } };
+        const $lates = $back.filter((name) => $late.has(name));
+        let $over: string[] = []; // those looked at late that another one has moved on its own way back
+        for (const again of [false, true]) {
+          const $restore = (name: string) => {
+            if (again) try { if (Object.is($element[name], $first.get(name))) return; } catch { return; } // it can't be read
+            $write(name);
+          };
+          $lates.forEach($restore);
+          const $stood = $lates.map($reads);
+          $back.slice($lates.length).forEach($restore);
+          $over = $lates.filter((name, at) => !Object.is($reads(name), $stood[at]));
         }
         for (const name of $back) {
           if (!$failed.has(name)) $previous.delete(name);
@@ -757,10 +790,11 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           $look(name);
           if (!$none.has(name)) $late.add(name);
         }
-        // Restoring another property, also by a setter that throws, can change one even when its prop is unchanged. So all
+        // Restoring another property, also by a setter that throws, can change one even when its prop is unchanged, and so
+        // can a definition. So all
         // that is given is written again; what somebody else has changed only if it has been moved since, when its turn comes.
         const $changed = (name: string) => {
-          if (!$back.length) return false;
+          if (!$back.length && !$lost.size) return false;
           try { return !$theirs.has(name) || !Object.is($element[name], $theirs.get(name)); } catch { return true; } // it can't be read
         };
         const $refused: unknown[] = [];
@@ -776,9 +810,12 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             $refused.push(error);
           }
         }
+        $lost.clear();
         // What does not read as at first waits, also when a value given here, such as a new limit, has moved it.
         for (const name of new Set([...$owed.keys(), ...$back])) {
           if ($given.get(name) !== undefined || !$first.has(name) || $none.has(name) || $failed.has(name)) continue;
+          // What one looked at late read came from those given by then. Where one of them went back and moved it, that is over.
+          if ($over.includes(name)) { $owed.delete(name); continue; }
           try {
             const now = $element[name];
             const mine = $back.includes(name) || Object.is(now, $owed.get(name)) || [...$given.values()].some((value) => Object.is(value, now));
@@ -834,11 +871,13 @@ export function generateWrapper(declaration, target) {
   const emit = EMITTERS[target];
   if (!emit) throw new Error(`genWrapper: unknown target "${target}" (supported: ${TARGETS.join(', ')})`);
   // A small letter first, as in `$mount`, would hide a function or a variable of the wrapper or of the browser.
-  if (/^\p{Ll}/u.test(pascal(declaration.name)) || HIDDEN[target].includes(pascal(declaration.name))) throw new Error(`genWrapper: the name of the declaration of <${declaration.tagName}> would hide what its ${target} wrapper itself needs; choose another name`);
+  const component = pascal(declaration.name);
+  if (!component || /^[a-z]/.test(component) || HIDDEN[target].includes(component)) throw new Error(`genWrapper: the name of the declaration of <${declaration.tagName}> is no name for a component, or would hide what its ${target} wrapper itself needs; choose another name`);
   const source = emit(declaration);
   // Whatever a manifest holds, the file is the one that is meant: it can be read, and nothing stands in it beside the wrapper.
   const file = readFile(source, wrapperExtension(target));
-  const parts = file.statements.filter((statement) => !isText(statement));
+  const waits = target === 'vue' ? vueWaits(declaration.tagName).map((text) => text.replace(/; \/\/.*$/, ';')) : [];
+  const parts = file.statements.filter((statement) => !isText(statement) && !(waits[0] === statement.getText() && waits.shift()));
   if (file.parseDiagnostics.length || parts.length !== PARTS[target].length || !parts.every((statement, at) => PARTS[target][at](statement))) {
     throw new Error(`genWrapper: the ${target} wrapper of <${declaration.tagName}> would not be the file that is meant; a name or a type in its manifest does not fit`);
   }
