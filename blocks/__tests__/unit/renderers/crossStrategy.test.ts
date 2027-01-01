@@ -1174,6 +1174,10 @@ describe('sources that were converted wrongly without a word (card 8780)', () =>
     expect(lower(`{users.map(user => ${body})}`).code).toBe(loop(lowered));
   });
 
+  it.each(["<li>{f(/'/)}</li>", `<li>"{f(/'/)}"</li>`, '<li>`{f(/["`]/)}`</li>'])('a quote in a regular expression in braces begins no string: %s', (body) => {
+    expect(lower(`{users.map(user => ${body})}`).code.startsWith('<template is="for-each"')).toBe(true);
+  });
+
   it("a loop in a loop keeps an apostrophe in the inner text", () => {
     const { code } = lower("{users.map(user => <ul>{user.pets.map(pet => <li>{pet.name}'s</li>)}</ul>)}");
     expect(code).toBe(loop(`<ul><template is="for-each" items="user.pets" item="pet"><li>{{ pet.name }}'s</li></template></ul>`));

@@ -796,6 +796,10 @@ function endsIn(src: string, jsx = false) {
       else if (sign === '/' && /[*/]/.test(src[at + 1] ?? '') && /[\s{(,;]/.test(src[at - 1])) {
         const past = after(src[at + 1] === '*' ? '*/' : '\n', at + 2);
         at = past < 0 ? at + 1 : past;
+      } else if (jsx && sign === '/' && src[at - 1] !== '<' && BEFORE_PATTERN.test(src.slice(Math.max(0, at - 60), at))) {
+        // Nor is one in a regular expression. One with a brace in it is not stepped over, as the later steps don't read it.
+        const past = afterPattern(at);
+        at = past > 0 && past - at < 200 && !/[{}]/.test(src.slice(at, past)) ? past : at + 1;
       } else at = /["'`]/.test(sign) ? afterText(at) : at + 1;
     }
   };
