@@ -61,11 +61,13 @@
  * file, or one of the two configuration files, that is something else, a file with an import path of more than MAX_PATH characters,
  * also in a comment or text, which is not followed, a file that is nested too deeply for the parser, and a file that is written in
  * place while it is read. That is seen by its size and its time of writing, so not if the size stays and the clock has not moved
- * on, or if the time is set back. A file that is replaced by renaming once it is open is read whole in its old text, as if the
- * check had run a moment earlier. A program that swaps a folder for a link and back in a simple loop during the check gets a file
- * outside read at times; nothing of it is repeated. A byte-order mark at the start of a package.json or of code is skipped, as in
- * Node; the readers of the two configuration files do not skip it, so there it fails the check, as does any file in UTF-16.
- * Messages never repeat what a malformed file holds.
+ * on, or if the time is set back. So does a file of which fewer or more bytes are read than its size says. A file that is replaced
+ * or deleted after it is opened, before its path is looked at again, fails the check too: run it again. One that is replaced by
+ * renaming later is read whole in its old text, as if the check had run a moment earlier. A program that swaps a folder for a link
+ * and back in a simple loop during the check gets a file outside read at times; nothing of it is repeated. A byte-order mark at
+ * the start of a package.json or of code is skipped, as in Node; the readers of the two configuration files do not skip it, so
+ * there it fails the check, as does any file in UTF-16 with a byte-order mark. Without a mark it is read as UTF-8, so a JS or TS
+ * file in UTF-16 then counts as one with an error for the parser. Messages never repeat what a malformed file holds.
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -489,11 +491,13 @@ function importsOf(from, paths, fileSet, resolveRequire, asked) {
     const look = (spec) => {
       const known = call === 'require' ? resolveRequire(from, spec) : { files: [] };
       if (known.manifest) asked.add(known.manifest);
-      return known.files.length ? known : { files: [resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet)].filter(Boolean) };
+      // A package.json that gave no file still counts: a change in it can be why the file is now found another way.
+      return known.files.length ? known : { files: [resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet)].filter(Boolean), manifest: known.manifest };
     };
     // For `require` a "?" or "#" is first a part of the name; for every other form a query or fragment comes first.
     // An import drops tabs and line breaks, and at the end every sign up to the blank.
-    const address = call === 'require' ? followed(path) : followed(path).replace(/[\0- ]+$/, '');
+    // Only the start of a run is tried, so that blanks in the middle of a path do not take time for each blank after them.
+    const address = call === 'require' ? followed(path) : followed(path).replace(/(?<![\0- ])[\0- ]+$/, '');
     const file = address.split(/[?#]/)[0].replace(/[\t\r\n]/g, '');
     const [one, other] = call === 'require' ? [path, file] : [file, path];
     const first = look(one);
@@ -750,6 +754,8 @@ function readRegular(root, path, files) {
     const after = files.fstatSync(file);
     if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error(CHANGED);
     if (size > MAX_BYTES) throw new Error(`has more than ${MAX_BYTES} bytes`);
+    // An end that comes too early would leave out the imports after it.
+    if (size !== stat.size) throw new Error(CHANGED);
     // As UTF-8 such a text would hold no import at all.
     if (size > 1 && ['fffe', 'feff'].includes(BYTES.toString('hex', 0, 2))) throw new Error('is written in UTF-16; only UTF-8 is read');
     return BYTES.toString('utf8', 0, size);
@@ -813,6 +819,6 @@ export function scanConstellationBoundary(root, options = {}) {
   } catch (error) {
     const file = error.failedAt;
     const message = `Imports between planned homes could not be checked (#5482)${file ? `, at ${file}` : ''}: ${error.message}`;
-    return { errors: [{ message, descriptor: { kind: 'constellation-boundary-failed', ...(file ? { file } : {}) } }], counts: {}, testCounts: {}, message };
+    return { errors: [{ message, descriptor: { kind: 'constellation-boundary-failed', ...(file ? { file } : {}) } }], counts: {}, testCounts: {}, computed: [], message };
   }
 }

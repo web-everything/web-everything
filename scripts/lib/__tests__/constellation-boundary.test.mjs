@@ -741,6 +741,19 @@ describe('collectEdges', () => {
     expect(best(text, allowed) / best(ordinary)).toBeLessThan(30);
   });
 
+  it('reads many paths with blanks in the middle about as fast as paths with blanks at the end', () => {
+    const blanks = ' '.repeat(4000);
+    const time = (line) => {
+      const text = line.repeat(200);
+      const start = performance.now();
+      collect({ 'contracts/x.ts': text, 'contracts/y.ts': '' });
+      return performance.now() - start;
+    };
+    const best = (line) => Math.min(...[1, 2, 3].map(() => time(line)));
+    // Trying every blank as the start of the end takes hundreds of times as long.
+    expect(best(`import './y${blanks}x';\n`) / best(`import './yx${blanks}';\n`)).toBeLessThan(30);
+  });
+
   it('reads the package.json of a folder once, however often and in whatever way require names it', () => {
     const files = { 'scripts/main/package.json': '{"main":"start.js"}', 'scripts/main/start.js': '' };
     const paths = ['main', 'main', 'main/', 'main/.', './main', 'main?a', 'main?b', 'main#c'];
@@ -861,6 +874,14 @@ describe('checkEdges', () => {
     const way = { ...x, ...p('../__tests__/helper.cjs') };
     expect(run({ ...way, [helper]: "require('../../scripts/a');\n" }, [])).toEqual([['constellation-boundary-new'], 1, 0]);
     expect(run({ ...way, [helper]: "require('./more');\n", 'contracts/__tests__/more.js': 'import(name);\n' }, [])).toEqual([['constellation-boundary-computed'], 1, 0]);
+  });
+
+  it('fails a run that is limited to a package.json whose main gives no file, so that another file is found', () => {
+    const manifest = 'scripts/p/package.json';
+    const files = { 'contracts/x.cjs': "require('../scripts/p');\n", [manifest]: '{"main":"gone.js"}', 'scripts/p/index.ts': '' };
+    const [{ message, ...descriptor }] = checkEdges({ edges: collect(files), pairs: { [PAIR]: [] }, mainPairs: null });
+    expect(descriptor.files).toContain(manifest);
+    expect(partitionLocal([{ message, descriptor }], { local: true, fileSet: new Set([manifest]) }).blocking).toHaveLength(1);
   });
 
   it('accepts an import that is listed here and on main', () => {
@@ -1230,6 +1251,29 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     // The two configuration files, contracts/x.ts and scripts/a.mjs. Each takes a part more to find its end, contracts/x.ts two.
     expect([opened, parts]).toEqual([4, 8]);
     expect([...open]).toEqual([]);
+  });
+
+  it('fails for a file that ends before the size that it has', () => {
+    const file = join(root, 'contracts/x.ts');
+    const text = `${' '.repeat(1000)}\nimport '../scripts/a.mjs';\n`;
+    writeFileSync(file, text);
+    let mine;
+    let parts = 0;
+    // One part, then no more, while the size and the time of the file stay as they are.
+    expect(failure({
+      openSync: (path, ...more) => { const opened = openSync(path, ...more); if (path === file) mine = opened; return opened; },
+      readSync: (opened, bytes, start, length, place) => {
+        if (opened !== mine) return readSync(opened, bytes, start, length, place);
+        parts += 1;
+        return parts === 1 ? readSync(opened, bytes, start, Math.min(length, 700), place) : 0;
+      },
+      closeSync: (opened) => { if (opened === mine) mine = undefined; closeSync(opened); },
+    })).toEqual(['contracts/x.ts', 'changed while it was read; run the check again']);
+  });
+
+  it('gives an empty list of what is not followed when it could not look', () => {
+    write(OWNERSHIP_PATH, 'no JSON');
+    expect(scan(base).computed).toEqual([]);
   });
 
   it('reads the file that it opened, whatever takes its place in between', () => {
