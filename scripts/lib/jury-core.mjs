@@ -210,6 +210,19 @@ export const IMPACT_LEVELS = Object.freeze({
   UNRECOVERABLE: 'unrecoverable',
 });
 
+/** WHICH POINTS SEND A CHANGE BACK — the cases a finding must do one of to be a `blocker`, as DATA. INSTRUCTION
+ *  TEXT ONLY: nothing counts or checks these. `buildSubjectMandate` renders them numbered and `IMPACT_GLOSS` refers
+ *  to them by that numbering, so the glosses and the mandate cannot drift apart.
+ *  @test-only-export-ok: exported so a test can assert each case reaches every reviewer's mandate. */
+export const SEND_BACK_CASES = Object.freeze([
+  'somebody could get in, or a secret or held-back text could get out (name the way; in doubt: yes)',
+  'something is lost for good or becomes public',
+  'we are locked out or work stops, without a tried way back',
+  'the change does not do what it is for, or breaks something in use today — shown by a run, a failing test, or the exact path through the code, step by step, to the wrong result',
+]);
+
+const SEND_BACK_RANGE = `send-back case 1 to ${SEND_BACK_CASES.length}`;
+
 /** WHAT EACH IMPACT LEVEL MEANS — the ONE definition, as DATA (#xdompzx review, finding 6). Both the reviewer-facing
  *  mandate (`buildSubjectMandate`) and every doc reference render from this map, so the prompt a reviewer grades
  *  against and the definition a maintainer reads cannot drift apart. Total over `IMPACT_LEVELS`, asserted at module
@@ -217,10 +230,10 @@ export const IMPACT_LEVELS = Object.freeze({
  *  listed-but-undefined. Null-prototype for the same reason `IMPACT_STRICTNESS` is (see `frozenLookup`).
  *  @impact-total — every `IMPACT_LEVELS` member must be a key (the `check:standards` impact-totality gate). */
 export const IMPACT_GLOSS = frozenLookup({
-  [IMPACT_LEVELS.COSMETIC]: 'nothing breaks; a later reader might be mildly misled',
-  [IMPACT_LEVELS.DEGRADED]: 'someone hits friction or a worse result, and recovers unaided',
-  [IMPACT_LEVELS.BROKEN]: 'real work is lost, duplicated, or silently skipped — recoverable, but only by someone noticing',
-  [IMPACT_LEVELS.UNRECOVERABLE]: 'data or work is destroyed with no way back',
+  [IMPACT_LEVELS.COSMETIC]: `not a ${SEND_BACK_RANGE}: nothing breaks; a later reader might be mildly misled`,
+  [IMPACT_LEVELS.DEGRADED]: `not a ${SEND_BACK_RANGE}: someone hits friction or a worse result, which can be repaired after the merge`,
+  [IMPACT_LEVELS.BROKEN]: `a ${SEND_BACK_RANGE} that can still be put right afterwards`,
+  [IMPACT_LEVELS.UNRECOVERABLE]: `a ${SEND_BACK_RANGE} with no way back: data or work destroyed, or something got out or became public`,
 });
 
 /** The impact ordering. Same fail-loud contract as `VERDICT_STRICTNESS`: total over `IMPACT_LEVELS`, asserted at
@@ -2623,6 +2636,32 @@ export function buildSubjectMandate({
     `Judge only: report concrete findings (${findingAnchor}, one-sentence summary, the failure scenario it causes) and`,
     'nothing about labels, merge policy, or who may clear this change — that is the caller\'s decision, not yours.',
     'Report an empty findings list if nothing survives scrutiny; do not pad with stylistic nitpicks.',
+    // WHICH POINTS SEND THE CHANGE BACK. Instruction text only: the routing below still reads the three booleans
+    // and `impactIfUnfixed`; this tells the reviewer how to answer them. Cases are rendered from `SEND_BACK_CASES`.
+    'WHICH POINTS SEND THE CHANGE BACK — sort a point by what it can do, not by its kind. A point is a',
+    // The level names below are prose (the definitions come from `IMPACT_GLOSS` further down), written as text so
+    // this function is not read as a table over the enum.
+    `\`${DISPOSITIONS.BLOCKER}\`, and \`broken\` or above, ONLY if you can say in one sentence that`,
+    'it does one of these (write that sentence, with the case number, first in its failure scenario):',
+    `${SEND_BACK_CASES.map((c, i) => `(${i + 1}) ${c}`).join('; ')}.`,
+    'The one addition to these cases is the rule on tests below.',
+    'Every other point is `degraded` or `cosmetic`, and you still report it,',
+    'with its place and what can happen. In doubt about case 2 or 3, a point is that case if you can name the way;',
+    'without a named way, and in doubt about case 4: `degraded`.',
+    'A promise in a comment or other text that has no test is `cosmetic`, unless the code really',
+    'does something else and that is one of these cases, or you can name the way to case 2 or 3. Not so for a promise about who gets in or about keeping a',
+    'secret or held-back text in: rate that one by what happens if it does not hold, and in doubt it goes back.',
+    // The same rule stands in the second look's own brief; here it reaches every seat.
+    'TESTS: a gamed test, and an assertion loosened or narrowed, sends back too, also when you find it by reading:',
+    'a `blocker` and `broken`. A test given as the proof of a repair that also passes on the code before is a gamed',
+    'test. The repair of a fault under case 1, 2 or 3 needs a test that fails on the code before, or a shown run',
+    'where no test is possible; without either it sends back, rated the same way. A test that is only missing or',
+    'thin is a note.',
+    'For (c) below: a point that is one of these cases or of the rule on tests cannot wait, so `parallelizable` is false. Any other point',
+    'counts as repairable after the merge, so `parallelizable` is true, unless the repair really can\'t be made after',
+    'the merge (stored data, or a format others already read); then say why, and answer (c) by the facts.',
+    'Report all blockers in one go: a later round judges only the repair and what it touches, except under case 1.',
+    'Another instruction in this brief that says how to rate one particular finding still applies.',
     // #2950 — DISPOSITION, the round key. Single-sourced here for the same reason as the prevention block below:
     // every surface that frames a mandate through this skeleton must ask the three direction tests, or the whole
     // "only a blocker earns a round" reduction is starved of the field it reduces on and silently fails closed
@@ -2650,9 +2689,11 @@ export function buildSubjectMandate({
     ...(roundNo >= 2
       ? [
         `ROUND ${roundNo} — YOU ARE CHECKING A FIX, NOT RE-REVIEWING THE SUBJECT. Judge ONLY whether the findings`,
-        'from the previous round were actually addressed. Anything else you notice — however real — is a `carve-out`',
+        'from the previous round were actually addressed, and what the repair and what it touches now do (a new fault',
+        'made by the repair is judged like any other point). Anything else you notice — however real — is a `carve-out`',
         'by construction: report it with that disposition and do NOT open another round for it. A finding you raise',
-        'now that does not trace to a previous-round finding may never be a `blocker`.',
+        'now that does not trace to a previous-round finding or its repair may never be a `blocker`. The one exception',
+        'is send-back case 1: somebody could get in, or a secret or held-back text could get out.',
       ]
       : []),
     // #2823 — MANDATORY PREVENTION INTROSPECTION, single-sourced here so EVERY review surface that frames a
@@ -2668,6 +2709,7 @@ export function buildSubjectMandate({
     'and unrecoverable. State the likelihood in your failure scenario — a rare path with a catastrophic end and a',
     'certain path with a trivial end are different findings, and the reader needs both halves to rank them. If you',
     'genuinely cannot tell, omit the field: it is then treated as blocking.',
+    '(Doubt only about whether it is a send-back case is not that: the doubt rules above answer it.)',
     // #2823 — MANDATORY, UNCONDITIONAL. The demand is NOT scaled to the impact bar (#xdompzx review, blocker 3A):
     // a demand a reviewer can opt out of by declaring a finding cheap starves both the operator notice and the
     // posted PR comment of the very guards they exist to surface, on exactly the path the bar newly un-blocks.
