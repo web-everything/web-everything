@@ -354,8 +354,13 @@ function readBody(req, { maxBytes = 8 * 1024 * 1024 } = {}) {
   });
 }
 
+/** This machine only: everything that sends is a session on this host, and nobody else may write into its usage
+ *  numbers. Both forms, because `localhost` in the exporter's endpoint resolves to either one. */
+const LOOPBACK_V4 = '127.0.0.1';
+const LOOPBACK_V6 = '::1';
+
 /**
- * Start the collector's `node:http` server. `POST /v1/metrics` parses an OTLP/HTTP-JSON metrics export and
+ * Start the collector's `node:http` server, reachable from this machine only. `POST /v1/metrics` parses an OTLP/HTTP-JSON metrics export and
  * appends every `claude_code.*` sample to `store`. `POST /v1/logs` keeps ONLY the allowlisted API request and
  * error events ({@link parseOtlpApiEvents}) in `apiStore`: log events can carry prompt or tool content, so every
  * other event and every non-allowlisted attribute is dropped at ingest (#3383 capacity audit 2026-09-23). Every
@@ -365,12 +370,12 @@ function readBody(req, { maxBytes = 8 * 1024 * 1024 } = {}) {
  * failure is swallowed — a self-tracking receiver must never be the thing that makes a real Claude Code
  * session slower or noisier.
  * @param {{port?: number, store?: object, apiStore?: object, now?: () => Date, log?: (msg: string) => void}} [o]
- * @returns {Promise<{server: import('node:http').Server, port: number, close: () => Promise<void>}>}
+ * @returns {Promise<{servers: import('node:http').Server[], port: number, close: () => Promise<void>}>}
  */
-export function startOtelCollectorServer({
+export async function startOtelCollectorServer({
   port = 4318, store = createFileOtelStore(), apiStore = createFileOtelStore({ dir: claudeOtelApiDir() }), now = () => new Date(), log = (m) => process.stdout.write(`${m}\n`),
 } = {}) {
-  const server = createServer((req, res) => {
+  const handle = (req, res) => {
     if (req.method === 'POST' && req.url && req.url.startsWith('/v1/metrics')) {
       readBody(req).then((text) => {
         let count = 0;
@@ -402,18 +407,23 @@ export function startOtelCollectorServer({
     }
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('not found');
+  };
+  const listenOn = (host, onPort) => new Promise((resolvePromise, reject) => {
+    const server = createServer(handle);
+    server.once('error', reject);
+    server.listen({ port: onPort, host }, () => resolvePromise(server));
   });
-  return new Promise((resolvePromise, reject) => {
-    server.on('error', reject);
-    server.listen(port, () => {
-      const actualPort = server.address().port;
-      resolvePromise({
-        server,
-        port: actualPort,
-        close: () => new Promise((r) => server.close(() => r())),
-      });
-    });
-  });
+  const closeAll = (servers) => Promise.all(servers.map((server) => new Promise((r) => server.close(() => r()))));
+  const servers = [await listenOn(LOOPBACK_V4, port)];
+  const actualPort = servers[0].address().port;
+  try {
+    servers.push(await listenOn(LOOPBACK_V6, actualPort));
+  } catch (e) {
+    // A machine without IPv6 has no such address, and nothing there can send to it. Any other error is one.
+    if (!['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(e?.code)) { await closeAll(servers); throw e; }
+    log('claude-otel-collector: no IPv6 loopback on this machine, listening on IPv4 only');
+  }
+  return { servers, port: actualPort, close: async () => { await closeAll(servers); } };
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────────────────
