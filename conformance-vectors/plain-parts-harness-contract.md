@@ -17,7 +17,7 @@ the effect and the limit (MT-7). Also, for a meter's limit:
   the part's (no case can name it by id);
 - how soon within the one second a part is right;
 - marks on the bar that are not the piece `limit`, such as a tick;
-- a right-to-left page, and the warning to the developer.
+- in a right-to-left page anything but where the line and the fill stand, and the warning to the developer.
 
 ## Steps
 
@@ -61,8 +61,8 @@ the effect and the limit (MT-7). Also, for a meter's limit:
 - `read`: note now, for `readings`, the keys named in `of`.
 
   A case whose setup a driver cannot make is reported as incomplete, naming the step, never as passed.
-- For a disclosure, a child MAY have `slot` (on the web the attribute `slot`), `id` (only how a case and a driver name
-  it), `name` (a picture with no text in it, with this name for assistive technology) and `decoration` (the page marks it
+- A child MAY have `id` (only how a case and a driver name it).
+- For a disclosure, a child MAY also have `slot` (on the web the attribute `slot`), `name` (a picture with no text in it, with this name for assistive technology) and `decoration` (the page marks it
   as decoration, on the web with `aria-hidden="true"` on that element).
 - `set`: the page sets `attributes` (`null` takes one away) or `properties` on the tag of the last part built, or of the
   part `at`, counted from 0 in the order of building; with `piece`, on that piece of the part instead of on the tag.
@@ -70,6 +70,9 @@ the effect and the limit (MT-7). Also, for a meter's limit:
   document. `give`: it adds the element described in `element` to the tag as its last child.
   After each of these steps wait until the part has drawn again.
 - `activate`: act on the control of the last part built. `with` is `click`, `Enter` or `Space`.
+- `key`: the reader presses the key `key` once, wherever the focus is; then wait until the part has drawn again.
+  `Tab` moves the focus on to the next thing that takes it. Before the first such step nothing has the focus, and
+  reading starts at the start of the page.
 
 ## What a driver returns
 
@@ -101,6 +104,7 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `notSaid` | assistive technology gets it nowhere from the part: not as text, and not in a name, value text or description |
 | `elementsKept` | the page's element with this `id` is seen in the part and is the very one that the driver built, not a copy or a rebuilt one, and unchanged by the part (the entry is the `id`) |
 | `piecesInOrder` | the part has that piece, and it comes in reading order after the entry before (stop at the first that does not) |
+| `noPieces` | the part has no piece of this `data-piece` name |
 
 Words that are hidden from sight only are not visible text. They can still be part of the accessible name.
 
@@ -129,6 +133,7 @@ value is not readable, the driver returns them too.
 | `noHeading` | whether the part has no heading |
 | `noTooltip` | whether neither the part's own tag nor any element in it has a `title` attribute |
 | `expanded` | whether the content is open |
+| `expandedState` | what assistive technology gets as expanded, for the control of a disclosure or the native element of a button: `true` or `false`; `null`: nothing |
 | `openSaid` | two values: whether the tag has the attribute `open`, and what its property `open` gives |
 | `warned` | whether the developer was given a warning about this part |
 | `focused` | `control` when the focus is on the control, else `null` |
@@ -175,7 +180,7 @@ for `limitAt`, `limitPast`, `limitPastSides`, `limitContrast` and `sameFill`, wh
 The keys below are read from the web's tags, attributes, roles and `data-` names. **Only the web can grade them:**
 `role`, `noRole`, `anyRole`, `noElement`, `noNativeValue`, `noTooltip`, `pieces`, `pieceWords`, `hiddenFromAt`,
 `tone`, `missing`, `missingWords`, `exposedToAt`, `openSaid`, `elementsKept`, `noNativeZones`, `meters`, `metersHeard`, `limitSilent` and
-`piecesInOrder`, `limitLines`, `noRoles`.
+`piecesInOrder`, `noPieces`, `limitLines`, `noRoles`.
 
 A driver on another platform grades the other keys from what its reader gets and maps `attributes` to the inputs
 of its own part. Where a key speaks of "the element with the role", it means the element that a screen reader
@@ -185,13 +190,14 @@ Some things a platform may not have:
 
 - A key that it does not report is not graded either, for example `valueNow` where a value is only text, or
   `heading` where a heading has no level.
-- A vector with an `Enter` or `Space` step needs a keyboard, and `focused` needs a focus. Without them such a
+- A vector with an `Enter`, `Space` or `key` step needs a keyboard, and `focused` needs a focus. Without them such a
   vector MAY be reported as not run.
 
 The runner takes the keys that are not graded out of `observeVia` and `expect` before it judges, and reports them.
 A result with keys not graded does not say that the part passes the vector. A vector with no key left is not graded.
-On another platform these are at least `card/heading/no-tooltip`, `disclosure/count/unreadable` and
-`disclosure/empty/says-so`; a person checks what the last two ask. The rules on the block pages still hold for
+On another platform these are at least `card/heading/no-tooltip`, `disclosure/count/unreadable`,
+`disclosure/count/negative`, `disclosure/count/fraction`, `disclosure/count/with-a-unit`, `disclosure/empty/says-so` and
+`disclosure/empty/spaces-say-so`; a person checks what the disclosure ones ask. The rules on the block pages still hold for
 what is not graded.
 
 ## Faulty samples for a disclosure's summary and later changes
@@ -345,6 +351,8 @@ Each sample MUST fail the keys of each of its lines, and no others, in the case 
 | leaves the track in the colour of the fill on a dark page | `progress/fill/empty-on-a-dark-page` | `filled` `emptyUnlikeFull` |
 | draws the track of a dark page almost as light as the fill | `meter/fill/empty-on-a-dark-page` | `emptyUnlikeFull` |
 | draws the track of a dark page almost as light as the fill | `progress/fill/empty-on-a-dark-page` | `emptyUnlikeFull` |
+| starts the fill at the left in a right-to-left page | `meter/limit/from-the-right` | `fillSide` |
+| draws no fill at all | `meter/limit/from-the-right` | `fillSide` |
 
 ## Rules and cases
 
@@ -360,48 +368,48 @@ case does.
 | PP-4 | | the size of a button or of a disclosure's control: no case yet |
 | PP-5 | `meter/fill/empty-on-a-dark-page`, `progress/fill/empty-on-a-dark-page` | that a part takes its colours from the named values, and the contrast of text and tones on a light or a dark page: no case yet; a second set of colours given by a theme: the page's duty |
 | PP-6 | `badge/icon/mark-before-the-words`, `card/heading/level-and-article`, `disclosure/count/shown-of`, `meter/range/above-max-keeps-the-words` | another platform: only the keys it can report (see "On another platform"); number forms in another language: no case yet |
-| BG-1 | `badge/label/words-and-tone`, `badge/tone/unknown-word-is-neutral`, `badge/icon/mark-before-the-words` | the tone `neutral` when none is given, and the tones `info`, `success` and `warning`: no case yet; the tag's name: the driver's choice |
+| BG-1 | `badge/label/words-and-tone`, `badge/tone/*`, `badge/icon/mark-before-the-words` | the tag's name: the driver's choice |
 | BG-2 | `badge/icon/mark-before-the-words` | whether the words say what the tone says: a person judges it |
 | BG-3 | `badge/icon/written-as-text` | |
-| BG-4 | `badge/label/empty-draws-nothing` | a label of spaces only, and no text at all: no case yet; that the host says a value is missing: the page's duty |
+| BG-4 | `badge/label/empty-draws-nothing`, `badge/label/spaces-draw-nothing` | no text at all: no case yet; that the host says a value is missing: the page's duty |
 | BG-5 | `badge/label/words-and-tone` | a name of its own, and a label kept from assistive technology: no case yet; announcing a change: another intent's |
 | BG-6 | | what the words say: the page's duty |
 | BT-1 | `button/kind/*` | the tag's name: the driver's choice |
-| BT-2 | `button/name/*`, `button/icon/variant-shows-the-icon-alone` | an `aria-label` that holds the visible words but does not start with them; `label` before the tag's content where both are given; `aria-label` before `label` on an icon that stands alone: no case yet |
+| BT-2 | `button/name/*`, `button/icon/variant-shows-the-icon-alone` | `label` before the tag's content where both are given; `aria-label` before `label` on an icon that stands alone: no case yet |
 | BT-3 | `button/empty/*` | an `aria-label` of spaces only; words that come later as content and not as `label`: no case yet |
-| BT-4 | `button/icon/*` | an icon or a drawing with no words and no name, which must draw nothing: no case yet |
-| BT-5 | `button/switch/*`, `button/state/pressed-set-by-the-page` | a switch that is on from the start (`pressed="true"`), read before any press or change: no case yet |
-| BT-6 | `button/controls/*`, `button/state/open-as-a-property` | closed or open as said before any press, from the start: no case yet |
+| BT-4 | `button/icon/*`, `button/empty/icon-alone-draws-nothing`, `button/empty/drawing-alone-draws-nothing` | |
+| BT-5 | `button/switch/*`, `button/state/pressed-set-by-the-page` | |
+| BT-6 | `button/controls/*`, `button/state/open-*`, `button/state/closed-from-the-start` | |
 | BT-7 | `button/switch/press-turns-it-over`, `button/switch/second-press-turns-it-off`, `button/controls/*`, `button/state/*`, `button/press/enter-counts-once` | |
 | BT-8 | `button/address/*`, `button/kind/address-makes-a-link` | an `http` address: no case yet; what the words of the refusal say: a person judges it; an address from a record: the page's duty |
-| BT-9 | `button/press/*`, `button/switch/press-turns-it-over` | a click counted once on a plain button or a link: no case yet; a key held down: the platform's own |
+| BT-9 | `button/press/*`, `button/switch/press-turns-it-over` | a click counted once on a link: no case yet; a key held down: the platform's own |
 | BT-10 | `button/native/*`, `button/kind/own-type-is-kept` | that a form is sent; an attribute such as `disabled` that the page sets after the part is drawn: no case yet |
-| CD-1 | `card/heading/level-and-article`, `card/heading/broken-level-is-3`, `card/section/named-is-a-region` | several children in their order, and the page's own elements kept and not rebuilt; level 3 when none is given; 1 and 7 as levels; a name from `aria-labelledby`: no case yet |
-| CD-2 | `card/heading/level-and-article`, `card/heading/broken-level-is-3`, `card/heading/empty-title-gives-none` | a card with no `title` at all; an empty header left where there is no title: no case yet |
+| CD-1 | `card/heading/level-and-article`, `card/heading/broken-level-is-3`, `card/body/children-in-order-and-kept`, `card/section/named-is-a-region`, `card/section/named-by-another-element` | level 3 when none is given; 1 and 7 as levels: no case yet |
+| CD-2 | `card/heading/level-and-article`, `card/heading/broken-level-is-3`, `card/heading/empty-title-gives-none`, `card/heading/no-title-gives-none` | an empty box without a `data-piece` name: no driver can name it |
 | CD-3 | `card/heading/no-tooltip` | |
-| CD-4 | `card/heading/level-and-article` | that the heading names the article (a SHOULD); an article with no title: no case yet |
-| CD-5 | `card/section/*` | a name from `aria-labelledby`: no case yet |
-| DC-1 | `disclosure/state/*`, `disclosure/group/*`, `disclosure/later/open-follows-the-group`, `disclosure/later/joins-a-group` | sections of another `name`, or in another shadow root, stay as they are: no case yet; `open` on at most one of a group: the page's duty |
+| CD-4 | `card/heading/level-and-article`, `card/heading/no-title-gives-none` | that the heading names the article (a SHOULD): no case yet |
+| CD-5 | `card/section/*` | |
+| DC-1 | `disclosure/state/*`, `disclosure/group/*`, `disclosure/later/open-follows-the-group`, `disclosure/later/joins-a-group` | sections in another shadow root stay as they are: no case yet; `open` on at most one of a group: the page's duty |
 | DC-2 | `disclosure/state/starts-closed`, `disclosure/name/no-summary-still-named`, `disclosure/summary/element-instead-of-the-text`, `disclosure/summary/nothing-to-say` | which words the part uses of its own: a person judges it |
-| DC-3 | `disclosure/count/*`, `disclosure/later/count-turns-unreadable`, `disclosure/later/name-and-count-while-open` | a count of 0; a `shown` equal to the count; an unreadable `shown`, which is left out with a warning; spaces around a number, or spaces only; a number that is negative, has a fraction or has a unit (only a word is tried): no case yet |
-| DC-4 | `disclosure/empty/*`, `disclosure/summary/is-no-content` | content of spaces only: no case yet |
-| DC-5 | `disclosure/activate/*`, `disclosure/later/name-and-count-while-open` | reaching the control with the Tab key; that the control says whether it is open; closed content takes no focus; the part does not move the focus when it is drawn; the focus after a click; a visible focus mark: no case yet |
+| DC-3 | `disclosure/count/*`, `disclosure/later/count-turns-unreadable`, `disclosure/later/name-and-count-while-open` | the warning for an unreadable `shown` (a SHOULD); spaces around a number, or spaces only: no case yet |
+| DC-4 | `disclosure/empty/*`, `disclosure/summary/is-no-content` | |
+| DC-5 | `disclosure/activate/*`, `disclosure/later/name-and-count-while-open`, `disclosure/keyboard/*`, `disclosure/state/starts-closed`, `disclosure/state/open-attribute` | content that takes no focus after the section is closed again; the part does not move the focus when it is drawn; the focus after a click; a visible focus mark: no case yet |
 | DC-6 | `disclosure/state/*`, `disclosure/later/open-*`, `disclosure/later/opened-again-after-the-reader` | |
 | DC-7 | | no event of the part's own, and a `toggle` that does not bubble: no case yet |
 | DC-8 | `disclosure/summary/*`, `disclosure/later/element-given` | what the page puts in the summary: the page's duty; a warning for something other than a button that takes the focus, such as a link: no case yet |
 | DC-9 | `disclosure/later/*` | a `name` taken away; a `shown` given later; focus that is elsewhere stays there; the content's elements kept and not rebuilt: no case yet |
 | PG-7 | `meter/fill/*`, `progress/fill/*` | the browser's own look, where the part draws or styles nothing; a ring or a gauge, which no case draws; a bar narrower than 2 CSS pixels; whether the filled and the empty colour are far enough apart on a light page or on a page that sets colours of its own (only the dark-page cases ask the 3:1) |
 | MT-1 | `meter/value/named-with-words`, `meter/name/hidden-from-sight`, `meter/limit/max-is-one-by-default` | the tag's name: the driver's choice |
-| MT-2 | `meter/value/named-with-words`, `meter/name/hidden-from-sight`, `meter/missing/name-hidden-from-sight`, `meter/unreadable/name-hidden-from-sight` | a part given no `label`, which still draws the meter, warns and makes up no name; other widths and zooms: no case yet; when a page may set `label-hidden`: the page's duty |
-| MT-3 | `meter/value/named-with-words`, `meter/range/above-max-keeps-the-words`, `meter/limit/said-beside-keeps-out-of-range`, `meter/fill/*` | a value below 0: no case yet (only progress has one); what the drawn words say where `valuetext` is given: no case yet; the words beside the part: the page's duty; for PG-7, see its row |
+| MT-2 | `meter/value/named-with-words`, `meter/name/hidden-from-sight`, `meter/name/none-is-still-drawn`, `meter/missing/name-hidden-from-sight`, `meter/unreadable/name-hidden-from-sight` | other widths and zooms: no case yet; when a page may set `label-hidden`: the page's duty |
+| MT-3 | `meter/value/named-with-words`, `meter/range/above-max-keeps-the-words`, `meter/range/below-zero-keeps-the-words`, `meter/limit/said-beside-keeps-out-of-range`, `meter/fill/*` | what the drawn words say where `valuetext` is given: no case yet; the words beside the part: the page's duty; for PG-7, see its row |
 | MT-4 | `meter/missing/*`, `meter/limit/no-value-keeps-the-words`, `meter/limit/said-beside-keeps-no-value` | what the words say: a person judges it |
-| MT-5 | `meter/unreadable/*`, `meter/limit/unreadable-max-has-no-line` | a `value` with a unit, such as `3 GiB`, or an infinite one; a `max` of 0: no case yet |
+| MT-5 | `meter/unreadable/*`, `meter/limit/unreadable-max-has-no-line`, `meter/limit/unreadable-value-keeps-the-words` | |
 | MT-6 | | that a colour is also said in words: the page's duty; a part that colours a high or low reading by itself: no case yet |
 | MT-7 | `meter/limit/floor-is-drawn-and-said`, `meter/limit/ceiling-is-drawn`, `meter/limit/words-written-as-text`, `meter/limit/no-words-no-line`, `meter/limit/blank-words-no-line`, `meter/limit/no-limit-no-line`, `meter/limit/empty-is-no-limit`, `meter/limit/blank-is-no-limit` | the warning for a `limit` with no words: no case yet; whether the sentence names the effect and the limit: a person judges it |
 | MT-8 | `meter/limit/above-max-is-not-drawn`, `meter/limit/below-zero-is-not-drawn`, `meter/limit/zero-is-drawn`, `meter/limit/max-is-drawn`, `meter/limit/unreadable-is-said`, `meter/limit/infinite-is-unreadable`, `meter/limit/number-with-unit-is-unreadable`, `meter/limit/unreadable-is-said-with-no-value`, `meter/limit/unreadable-max-has-no-line`, `meter/limit/no-value-keeps-the-words` | what the words for an unreadable limit say: a person judges it |
-| MT-9 | `meter/limit/floor-is-drawn-and-said`, `meter/limit/ceiling-is-drawn`, `meter/limit/seen-*`, `meter/limit/zero-is-drawn`, `meter/limit/max-is-drawn` | the line in a right-to-left page; dark colours: no case yet; the width of the line: the part's choice |
+| MT-9 | `meter/limit/floor-is-drawn-and-said`, `meter/limit/ceiling-is-drawn`, `meter/limit/seen-*`, `meter/limit/zero-is-drawn`, `meter/limit/max-is-drawn`, `meter/limit/from-the-right` | dark colours: no case yet; the width of the line: the part's choice |
 | MT-10 | `meter/limit/no-colour-below-it`, `meter/limit/no-colour-above-it`, `meter/limit/no-limit-no-line`, `meter/limit/floor-is-drawn-and-said` | a second bar that is no meter; another colour of the empty part, where the value equals the limit, or on a dark page: no case yet |
-| MT-11 | `meter/limit/floor-is-drawn-and-said`, `meter/limit/no-value-keeps-the-words`, `meter/limit/unreadable-is-said`, `meter/limit/said-beside-keeps-the-sentence` | the sentence after the words for an unreadable value or `max`, where there is no bar: no case yet |
+| MT-11 | `meter/limit/floor-is-drawn-and-said`, `meter/limit/no-value-keeps-the-words`, `meter/limit/unreadable-is-said`, `meter/limit/said-beside-keeps-the-sentence`, `meter/limit/unreadable-value-keeps-the-words`, `meter/limit/unreadable-max-has-no-line` | |
 | MT-12 | `meter/limit/said-beside-hides-the-bar`, `meter/limit/said-beside-words-around-the-part` | what the words say, which is the page's duty |
 | MT-13 | `meter/limit/said-beside-*` | a change of width or zoom; an element in another document or shadow root; ways to hide that no case uses; the warning to the developer: no case yet; how soon within the one second |
 
@@ -435,8 +443,8 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | gives the pieces other names | `unreadable-is-said-with-no-value` | `pieceWords` |
 | gives the pieces other names | `said-beside-keeps-the-sentence` `said-beside-keeps-the-note` | `exposedToAt` |
 | writes no sentence | `floor-is-drawn-and-said` | `text` `pieces` `saidOnce` `nextAfterMeter` `exposedToAt` |
-| writes no sentence | `ceiling-is-drawn` `above-max-is-not-drawn` `below-zero-is-not-drawn` `empty-is-no-limit` `unreadable-is-said-with-no-value` `unreadable-max-has-no-line` `words-written-as-text` | `text` |
-| writes no sentence | `unreadable-is-said` `no-value-keeps-the-words` | `text` `piecesInOrder` |
+| writes no sentence | `ceiling-is-drawn` `above-max-is-not-drawn` `below-zero-is-not-drawn` `empty-is-no-limit` `unreadable-is-said-with-no-value` `words-written-as-text` | `text` |
+| writes no sentence | `unreadable-is-said` `no-value-keeps-the-words` `unreadable-max-has-no-line` | `text` `piecesInOrder` |
 | writes no sentence | `no-words-no-line` `blank-words-no-line` `said-beside-nothing-there` `said-beside-another-id` `said-beside-line-goes-with-the-words` | `limitAt` |
 | writes no sentence | `said-beside-keeps-the-sentence` | `exposedToAt` `text` `saidOnce` |
 | draws the line 2 pixels off, outwards at 0 and at max | `floor-is-drawn-and-said` `ceiling-is-drawn` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` `zero-is-drawn` `max-is-drawn` `max-is-one-by-default` `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `limitAt` |
@@ -543,6 +551,16 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | forces the words it was pointed at to be shown | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `metersHeard` |
 | forces the words it was pointed at to be shown | `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `metersHeard` `reach` |
 | forces the words it was pointed at to be shown | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
+| draws a second meter for the limit | `unreadable-value-keeps-the-words` | `noRole` |
+| gives the pieces other names | `unreadable-max-has-no-line` | `piecesInOrder` |
+| gives the pieces other names | `unreadable-value-keeps-the-words` | `piecesInOrder` |
+| writes no sentence | `unreadable-value-keeps-the-words` | `text` `piecesInOrder` |
+| draws the line 2 pixels off, outwards at 0 and at max | `from-the-right` | `limitAt` |
+| puts the sentence before the words about the value | `unreadable-max-has-no-line` | `piecesInOrder` |
+| puts the sentence before the words about the value | `unreadable-value-keeps-the-words` | `piecesInOrder` |
+| takes an unreadable value as zero | `unreadable-value-keeps-the-words` | `noRole` `limitAt` `missing` `piecesInOrder` |
+| measures the line from the left in a right-to-left page | `from-the-right` | `limitAt` |
+| draws the bar left to right under a line placed from the right | `from-the-right` | `fillSide` `limitAt` |
 
 ## Running them against an implementation
 
@@ -575,7 +593,6 @@ element, `click` presses those words. In `children`, an entry with the element `
 | `followed` | the addresses that the presses of the case tried to open, in order, equal ones too, each resolved against the page's base; it counts whether the link or a script tried it; `[]`: none |
 | `noRoles` | the roles of the expected list that no element of the part has, given or implicit, in the expected order |
 | `pressedState` | what assistive technology gets as pressed: `true` or `false`; `null`: the part is no switch |
-| `expandedState` | what assistive technology gets as expanded: `true` or `false`; `null`: nothing |
 | `pressedProperty` | the `pressed` property of the tag, read after the last step |
 | `controlsId` | the id that the native element names with `aria-controls`; `null`: none |
 | `told` | the `detail` of each `button-change` that reached a listener on the document, in order; `cancelable: true` is added to one that can be cancelled |
@@ -704,3 +721,15 @@ pass every case for which it has no line. The names of the cases are those under
 | gives a refused address the role option | `address/vbscript-is-refused` | `noRoles` |
 | gives a refused address the role option | `address/unknown-scheme-is-refused` | `noRoles` |
 | gives a refused address the role option | `address/set-later-is-checked-too` | `noRoles` |
+| takes any aria-label | `name/aria-label-that-only-holds-the-words-is-not-used` | `name` |
+| renames a switch when it is pressed | `switch/on-from-the-start` | `name` |
+| adds aria-pressed to a control that shows and hides | `state/open-from-the-start` | `pressedState` |
+| names no element with aria-controls | `state/open-from-the-start` | `controlsId` |
+| takes an aria-label that only holds the words | `name/aria-label-that-only-holds-the-words-is-not-used` | `name` |
+| draws a button for an icon with no name | `empty/icon-alone-draws-nothing` | `drawn` `anyRole` |
+| draws a button for a drawing with no name | `empty/drawing-alone-draws-nothing` | `drawn` `anyRole` |
+| starts every switch off | `switch/on-from-the-start` | `pressedState` `pressedProperty` |
+| starts every control closed | `state/open-from-the-start` | `expandedState` |
+| says nothing of a closed control until it is pressed | `state/closed-from-the-start` | `expandedState` |
+| says nothing of a closed control until it is pressed | `state/open-false-as-a-property` | `expandedState` |
+| counts a click twice on a plain button | `press/click-counts-once` | `clicks` |
