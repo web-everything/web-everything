@@ -27,7 +27,7 @@
 // `createRequire`), `Worker`, `fetch` and files read by a built path; `@import` in a style sheet; that a .json file
 // is JSON; types written in a script; a script that imports a .ts file (Node does not load that from an installed
 // package) or a style sheet (bundlers take it, Node does not); a declaration as the file to run in `exports` or
-// `imports` (right for a package of types only); any other file Node does not run, as `.css`, or `.ts` in an installed
+// `imports`, unless source runs an import of it by the package's own name (right for a package of types only); any other file Node does not run, as `.css`, or `.ts` in an installed
 // package, which the contracts package is made of, so it is never refused; an `.mjs` file behind `require`, which Node
 // 22.1 does not load; conditions that shut each other out, as `{"import": {"require": …}}`, which nobody loads; which
 // names a `*` of `imports` is asked with (one packed file has to fit); which condition of `exports` or `imports` a caller
@@ -133,17 +133,23 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const keys = isObject(manifest.exports) ? Object.keys(manifest.exports) : [];
 const bySubpath = keys.some(key => key.startsWith('.'));
 /** The entries of `exports` by subpath, or of `imports`. Node finds no usual name by a key ending `/` or with two `*`. */
-const goodMap = (map, named, other) => Object.entries(map).every(([key, value]) => named(key)
-  && !key.endsWith('/') && key.split('*').length <= 2 && goodValue(value, other) && knownAt(value));
+const goodEntry = ([key, value], named, other) => named(key)
+  && !key.endsWith('/') && key.split('*').length <= 2 && goodValue(value, other) && knownAt(value);
+/** The place of the first entry that is not good, counted from 1; 0 when all are. A place holds no text of the file. */
+const badAt = (map, named, other) => Object.entries(map).findIndex(entry => !goodEntry(entry, named, other)) + 1;
 const starred = value => (typeof value === 'string' ? value.includes('*') : Object.values(value ?? {}).some(starred));
+const badExport = bySubpath
+  ? badAt(manifest.exports, key => key === '.' || key.startsWith('./'), none)
+  : 0;
+const starredAt = bySubpath ? Object.values(manifest.exports).findIndex(starred) + 1 : 0;
 const goodExports = !starred(manifest.exports) && (bySubpath
-  ? goodMap(manifest.exports, key => key === '.' || key.startsWith('./'), none)
+  ? badExport === 0
   : goodValue(manifest.exports, none) && knownAt(manifest.exports));
 // A target of `imports` may also be another package: not a URL, a built-in module, nothing or a scope alone, and, like
 // a path, without a part that steps away or a character of an address.
 const packageName = target => target !== '' && !/^[./]|^@[^/]*$/.test(target) && !odd.test(target) && !steps(target)
   && !URL.canParse(target) && !isBuiltin(target);
-const goodImports = goodMap(manifest.imports ?? {}, key => key.startsWith('#') && key !== '#' && !key.startsWith('#/'), packageName);
+const badImport = badAt(manifest.imports ?? {}, key => key.startsWith('#') && key !== '#' && !key.startsWith('#/'), packageName);
 
 // Each entry is one target, how it must be there and, from `imports`, its key. `types` is a condition in `exports` and `imports` only.
 const named = [];
@@ -157,7 +163,13 @@ const add = (value, kind, conditions = false, key = undefined) => {
 };
 add(manifest.exports, 'file', true);
 if (!named.length) stop('it names no `exports`.');
-if (!goodExports || !goodImports) stop('its `exports` or `imports` is not in a form Node takes.');
+if (!goodExports || badImport) {
+  const field = goodExports ? 'imports' : 'exports';
+  // Of two faults in one map, the earlier entry is told.
+  const place = goodExports ? badImport : Math.min(...[badExport, starredAt].filter(Boolean));
+  const told = Number.isFinite(place) ? `\`${field}\`, entry ${place}` : `\`${field}\``;
+  stop(`its \`exports\` or \`imports\` is not in a form Node takes (${told}).`);
+}
 const own = named.length;
 for (const [key, value] of Object.entries(manifest.imports ?? {})) add(value, 'file', true, key);
 // A target of `imports` that does not start with a dot is another package.
@@ -195,7 +207,7 @@ const gone = named.filter(entry => !there(entry)).length;
 const selfName = typeof manifest.name === 'string' ? manifest.name : undefined;
 const isSelf = to => selfName !== undefined && (to === selfName || to.startsWith(`${selfName}/`));
 const runs = value => {
-  if (typeof value === 'string') return true;
+  if (typeof value === 'string') return !DECLARATION.test(value);
   if (!value || typeof value !== 'object') return false;
   return Object.entries(value).some(([key, entry]) => !/^types(@|$)/.test(key) && runs(entry));
 };

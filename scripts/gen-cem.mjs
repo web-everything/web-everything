@@ -92,9 +92,14 @@ const cemAttributes = (b) =>
     ...byUse(a),
   }));
 
+/** A `readonly` that is a text such as "false" would read as true. The value is not printed. */
+const notBoolean = (p) => {
+  throw new Error(`${p.name}: readonly must be true or false`);
+};
+
 /** Authored public properties → CEM members (privacy: public): fields, and methods where the entry says `kind: 'method'`. */
 const cemMembers = (b) =>
-  asEntries(b.properties).map((p) => (p.kind === 'method' ? {
+  asEntries(b.properties).map((p) => (p.readonly !== undefined && typeof p.readonly !== 'boolean' ? notBoolean(p) : p.kind === 'method' ? {
     kind: 'method',
     name: p.name,
     privacy: 'public',
@@ -107,7 +112,7 @@ const cemMembers = (b) =>
     ...(p.description ? { description: p.description } : {}),
     ...(p.default !== undefined ? { default: String(p.default) } : {}),
     ...(p.reflects ? { reflects: true } : {}),
-    ...(p.readonly ? { readonly: true } : {}),
+    ...(p.readonly === true ? { readonly: true } : {}),
     ...(p.attribute ? { attribute: p.attribute } : {}),
     ...byUse(p),
   }));
