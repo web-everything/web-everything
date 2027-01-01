@@ -618,7 +618,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
 
     // Short numbers.
     map('short/a-hidden-amount-stays-out', withHidden(), {
-      boxAmounts: { 0: short(6), 1: short(7), 4: short(4) }, sumSeen: short(17), sumTold: full(17), sumInTableIfAny: full(17),
+      boxAmounts: { 0: short(6), 1: short(7), 4: short(4) }, sumSeen: short(17), sumTold: full(17), sumInTable: full(17),
       nowhere: hiddenNumbers, sameWhateverHidden: true,
     }, { fit: threeFit, attributes: compact }),
     vector('short/the-text-on-hover-gives-no-hidden-number', [
@@ -628,7 +628,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       render(withHidden(), { fit: threeFit, attributes: compact }), focus('box', 0),
     ], { tipBefore: {}, tip: { 0: everyPart }, tipAmounts: { 0: full(6) }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
     map('short/a-sub-1e-20-value-stays-nonzero', flat([1e-21]), {
-      boxAmounts: { 0: full(1e-21) }, sumSeen: full(1e-21), sumTold: full(1e-21), sumInTableIfAny: full(1e-21),
+      boxAmounts: { 0: full(1e-21) }, sumSeen: full(1e-21), sumTold: full(1e-21), sumInTable: full(1e-21),
     }, { fit: { 0: 'all' }, attributes: compact }),
     vector('short/an-unknown-word-warns-once-across-redraws', [
       render(large(), { attributes: { number: 'short' } }),
@@ -813,7 +813,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('sum/a-whole-level-beside-a-missing-amount', holed(), { sumSeen: null, sumTold: full(7), sumToldSays: [] },
       { attributes: { ...sumOff, level: 'zq-b' } }),
     map('sum/short-and-out-of-sight', large(), {
-      boxAmounts: bothShort, sumSeen: null, sumTold: full(281856789), sumInTableIfAny: full(281856789),
+      boxAmounts: bothShort, sumSeen: null, sumTold: full(281856789), sumInTable: full(281856789),
     }, { ...roomy, attributes: { ...compact, ...sumOff } }),
     map('sum/short-and-incomplete-stays-in-sight', justUnder(), {
       sumSeen: cut(999999), sumSeenSays: ['at-least'], sumTold: full(999999), sumInTable: full(999999),

@@ -44,6 +44,32 @@ describe('record treemap on the model', () => {
     expect(cases).toHaveLength(176);
   });
 
+  it.each([
+    'short/a-hidden-amount-stays-out',
+    'short/a-sub-1e-20-value-stays-nonzero',
+    'sum/short-and-out-of-sight',
+  ])('%s rejects a missing table sum', (id) => {
+    const v = cases.find((one) => short(one.id) === id)!;
+    expect(v.observeVia).toContain('sumInTable');
+    expect(broken(v, { ...runVector(v), sumInTable: null })).toContain('sumInTable');
+    const missing = runVector(v, 'puts no full sum in its table');
+    expect(missing.sumInTable).toBeNull();
+    expect(broken(v, missing)).toContain('sumInTable');
+  });
+
+  it.each([
+    ['absent', undefined, { 0: 1 }],
+    ['its own number counted from zero', 'puts its own number on something unassigned', { 0: 1, 1: 4 }],
+    ['its own number counted from one', 'counts the number of something unassigned from one', { 0: 1, 1: 5 }],
+    ['its place', 'numbers something unassigned by its place', { 0: 1, 1: 1 }],
+    ['its own number with its colour', 'colours the unassigned by its number', { 0: 1, 1: 4 }],
+  ] as const)('retains unassigned box series observations: %s', (_, sample, expected) => {
+    const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
+    const got = runVector(v, sample);
+    expect(got.boxSeries).toEqual(expected);
+    expect(broken(v, got).includes('boxSeries')).toBe(sample !== undefined);
+  });
+
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
     const before = JSON.stringify(v);
     const first = runVector(v);
