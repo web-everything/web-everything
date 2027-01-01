@@ -10069,6 +10069,20 @@
                 "text": "string"
               },
               "description": "What to say when there is nothing to show. Without it the part uses its own words."
+            },
+            {
+              "name": "number",
+              "type": {
+                "text": "string"
+              },
+              "description": "The word compact draws the amounts in the boxes and in the sum in the short form of the page's language."
+            },
+            {
+              "name": "sum-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the sum above the map from sight only, except where something below it is missing or hidden."
             }
           ],
           "members": [
@@ -10152,6 +10166,15 @@
                 "text": "readonly (boolean | null)[]"
               },
               "description": "True for the record that holds what belongs to nothing at its level."
+            },
+            {
+              "kind": "field",
+              "name": "series",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "The number, from 1, of the colour that a record and what is below it keep."
             }
           ],
           "events": [

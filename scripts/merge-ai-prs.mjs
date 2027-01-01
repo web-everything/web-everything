@@ -278,6 +278,7 @@ import { resolveRedMainHoldSetting, resolveRedMainMode, decideRedMainHold, RED_M
 import { resolveAcceptCarryForward, latestAcceptRecord, decideAcceptCarryForward, laterReviewHold } from './lib/accept-carry-forward.mjs'; // card xu7kxtt (#5472) — an identical net diff keeps the accept
 import { decideQuarantineHold, resolveFixFiles, listedPrFiles } from './lib/red-main-quarantine.mjs'; // mode `quarantine` (OFF by default until its red-team review)
 import { readPinnedChangedFiles, workflowEditHold } from './lib/merge-queue-enqueue.mjs';
+import { judgeChange, loadReviewAfterMerge, markReviewOwed, readRequestFacts, REVIEW_OWED_AFTER_MERGE, REVIEW_OWED_LABEL } from './lib/change-kind.mjs';
 import { decideDrainWorkflowEditHold, decideWorkflowHoldRepark, resolveDrainWorkflowEditHuman } from './lib/drain-workflow-edit-hold.mjs';
 import { readQuarantine } from './lib/red-main-quarantine-io.mjs'; // the "contain" third of the red-main safety net: while main is red only the main-fix PR(s) land
 export { remoteManifestApiArgs };
@@ -3810,11 +3811,11 @@ export const MERGE_TRACE_KIND = 'merge-trace';
  * @param {{headSha?:(string|null), caller?:string, sessionId?:(string|null)}} o
  * @returns {string}
  */
-export function buildMergeTraceReason({ headSha = null, caller = 'drain', sessionId = null } = {}) {
+export function buildMergeTraceReason({ headSha = null, caller = 'drain', sessionId = null, reviewOwed = false } = {}) {
   const sha = typeof headSha === 'string' && headSha ? headSha : 'unknown';
   const who = typeof caller === 'string' && caller ? caller : 'unknown';
   const session = typeof sessionId === 'string' && sessionId ? sessionId : 'unknown';
-  return `landed head \`${sha}\` — merged by ${who} (session ${session})`;
+  return `landed head \`${sha}\` — merged by ${who} (session ${session})${reviewOwed ? ` — ${REVIEW_OWED_AFTER_MERGE}` : ''}`;
 }
 
 /**
@@ -6804,6 +6805,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     let baselineState = emptyBaselineState();
     try { baselineState = parseBaselineState(readFileSync(REVIEW_BASELINE_STATE_PATH, 'utf8')); } catch { /* no file yet — fresh baselines */ }
     let baselineStateChanged = false;
+    const reviewAfterMerge = loadReviewAfterMerge({ env });
     for (const v of verdicts) {
       // #2820-review-fix — a `reviewHeld` PR is `decision:'skip'` (classifyPr refuses it regardless of
       // ready-to-merge, closing the #956 hold-integrity hole), but it MUST still flow through this pass so
@@ -6905,6 +6907,21 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       // stacked-base-origin check a few lines below (`describeStackedTestGamingOrigin`) is the one consumer.
       v.changedFiles = Array.isArray(changedFiles) ? changedFiles : [];
       if (v.prestagePendingCi) v.prestageHumanBasisFiles = humanBasisFiles;
+      // Which kind of change is this (we:scripts/lib/change-kind.mjs)? After every hold above, so none is dropped.
+      const judged = judgeChange({
+        mode: reviewAfterMerge.value, score, num: v.num,
+        readFacts: () => {
+          const slug = v.repo || localSlug;
+          // Pinned and `--no-renames`, so both names of a rename are in it. No clone, no list.
+          const list = netScored ? readPinnedChangedFiles({ headSha: v.listedHeadSha, base: v.baseRefName || 'main', cwd: escCwd ?? process.cwd() }) : { error: 'no clone' };
+          return { repo: slug, paths: list.files, complete: Array.isArray(list.files),
+            ...readRequestFacts({ slug, num: v.num, gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }) };
+        },
+      });
+      Object.assign(score, judged.score);
+      if (judged.line) process.stderr.write(`${repoTag(v.repo)}${judged.line}\n`);
+      // A request that was accepted had its review before the merge.
+      v.reviewOwedAfterMerge = judged.reviewOwed && !hasReviewLabel(v.prLabels, REVIEW_LABELS.accepted);
       // #2447 — the graduatedTo RESOLUTION BASIS, off the same file set + diff text the score just read (no extra
       // `gh` call). Backlog-only is judged on the CUMULATIVE basis (`humanBasisFiles`) so a de-inflated stacked
       // base can never make a code-carrying PR claim "no code change". Presentation only: it feeds the park/skip
@@ -7957,11 +7974,16 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         // dedupe) — not a no-op stub, which silently dropped the trace for a PR found already merged before
         // the land path below rebinds it (the out-of-band branch right after revalidation).
         const makeMergeTrace = (headSha, prereadComments) => () => {
-          const reason = buildMergeTraceReason({ headSha, caller: 'drain', sessionId: env.CLAUDE_CODE_SESSION_ID || null });
+          const reason = buildMergeTraceReason({ headSha, caller: 'drain', sessionId: env.CLAUDE_CODE_SESSION_ID || null, reviewOwed: c.reviewOwedAfterMerge === true });
+          if (c.reviewOwedAfterMerge) process.stderr.write(`  ◷ ${repoTag(c.repo)}${c.num} ${REVIEW_OWED_AFTER_MERGE} (head ${headSha || 'unknown'})\n`);
           const posted = postDrainReasonComment(c.repo, c.num, MERGE_TRACE_KIND, reason, null, prereadComments);
           if (!AS_JSON) process.stderr.write(`  💬 ${repoTag(c.repo)}${c.num} merge trace stamped (head ${headSha || 'unknown'})${posted ? '' : ' (already stamped / post failed)'}\n`);
         };
         let postMergeTrace = makeMergeTrace(c.listedHeadSha || c.headSha || null, null);
+        const postMergeQueuedReviewNote = (cand, headSha) => {
+          const posted = postDrainReasonComment(cand.repo, cand.num, MERGE_TRACE_KIND, `queued head \`${headSha || 'unknown'}\` — ${REVIEW_OWED_AFTER_MERGE}`, null, null);
+          process.stderr.write(`  ◷ ${repoTag(cand.repo)}${cand.num} ${REVIEW_OWED_AFTER_MERGE} (queued, head ${headSha || 'unknown'})${posted ? '' : ' (already noted / post failed)'}\n`);
+        };
         // xvzc4v4 advisory fix — the ONE "confirmed merged, run its follow-up" bookkeeping, shared by every path
         // that finds the PR already MERGED (the in-lock pre-check, the post-throw re-probe, and a failed
         // revalidation). Recorded into `merged` so its numbering / resolve-on-land / derived regen runs this pass —
@@ -8052,6 +8074,19 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           // Ask before the pre-landing comments and retargets too, so a request that is not this service's to merge is
           // left untouched. The call itself (`mergePr` / `enqueuePr`) asks again.
           if (!askMergeOwner({ env, repo: c.repo ?? localSlug, num: c.num }).allowed) { mergeOwnerRefused.add(ownerKey(c)); noteSplit('not this service\'s turn to merge'); continue; }
+          // A request that owes its review after the merge carries that on itself before it is merged or queued, or it
+          // waits for the next pass. A WE carrier is written with its impl half, so a couple is held whole.
+          const carrierToo = isImplHalf(c) ? coupleStep.ordered.find((x) => candKey(x) === `${c.coupleCarrier.repo || 'cwd'}::${c.coupleCarrier.num}` && !merged.some((m) => candKey(m) === candKey(x))) : null;
+          const unwritten = [c, carrierToo].find((x) => x?.reviewOwedAfterMerge === true && !markReviewOwed({ slug: x.repo || localSlug, num: x.num }));
+          if (unwritten) {
+            const why = `the label ${REVIEW_OWED_LABEL} could not be set and read back on ${repoTag(unwritten.repo)}${unwritten.num}`;
+            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: 'review-owed-label', reason: why });
+            process.stderr.write(`  ⏸ ${repoTag(c.repo)}${c.num} held: ${why} — retried next pass\n`);
+            const cc = remaining.find((x) => sameCand(x, c)); if (cc) { cc.decision = 'skip'; cc.reason = why; }
+            noteSplit(why);
+            if (carrierToo) holdCouple(carrierToo, 'carrier', `its impl half ${repoTag(c.repo)}${c.num} was held with it (${why})`);
+            continue;
+          }
           const preread = fetchPrComments(c.repo, c.num);
           if (c.hasManifest) {
             const posted = postDrainReasonComment(c.repo, c.num, 'land', LAND_REASON, auditLineFor(c), preread.comments);
@@ -8147,6 +8182,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           if (landLock.result?.enqueued === true) {
             recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'enqueued', already: !!landLock.result.already });
             await recordLandedLedgerFacts(c, traceHeadSha); // PR #5195 — only a confirmed enqueue writes the clearing facts
+            // The queue merges later and this pass may not see it: write the owed review down now.
+            if (c.reviewOwedAfterMerge) postMergeQueuedReviewNote(c, traceHeadSha);
             try { asyncShadow?.recordActual({ repo: c.repo || localSlug, num: c.num, headSha: traceHeadSha }); } catch { /* timing only */ }
           }
           // Refused at the call itself: no record, no failure, no skip mark.

@@ -56,6 +56,15 @@
       <li>One element stands in one place. Given for two places of one part at once, the second one is unreadable.</li>
     </ul>
   </li>
+  <li id="rv-19"><strong>RV-19 Short numbers.</strong> Where a part offers it (the <a href="/blocks/record-treemap/#rm-13">Record Treemap</a> does, for its boxes and the sum above the map), <code>number="compact"</code> makes the part write the amounts that it <em>draws</em> in the short form of the page&rsquo;s language (<a href="#rv-11">RV-11</a>), such as <em>158M</em>. The unit stands after a sum, in the rows and in the text on hover and on focus; a mark of the drawing need not repeat it, since it takes the room of the number.
+    <ul>
+      <li>The short form is the one that the language has, with at most three significant figures. CLDR holds these forms, and on the web ECMA-402 gives them (<code>Intl.NumberFormat</code> with <code>notation: 'compact'</code>). A number that the language writes in full stays as it is, not rounded.</li>
+      <li>A short number is rounded to the nearest, except beside &ldquo;at least&rdquo;: there it is cut down, so that 999,999 isn&rsquo;t <em>at least 1M</em>. A number that is not zero never reads as zero.</li>
+      <li>Everything else keeps the full number: the accessible name, the text on hover and on focus, the rows, and words beside the drawing.</li>
+      <li>Where a sum is drawn short, assistive technology gets the full sum in place of the short one. The full sum also stands in sight in the part&rsquo;s table, in its name or in a last row, so that it can be reached without hover. Where the part leaves out its table, the page owes it.</li>
+      <li>For a <code>number</code> word that it doesn&rsquo;t know, the part writes the full number and warns the developer once.</li>
+    </ul>
+  </li>
 </ul>
 
 <h3 id="record-parts-styling">Names for styling</h3>

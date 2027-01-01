@@ -38,6 +38,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadReviewAfterMerge } from './lib/change-kind.mjs';
 import { evaluatePrGates, evaluateGroup, groupMembership, prNumberOfSubject, formatPrResult, loadRedTeamInQueue } from './lib/merge-gate-ci.mjs';
 import { redTeamEnqueueHold, redTeamClearHoldReason, queueLabels, RED_TEAM_BREAK_HOLD } from './lib/drain-queue-safety.mjs';
 import { RED_TEAM_WAITING, RED_TEAM_UNREAD, RED_TEAM_NO_RESULT } from './lib/merge-gate-verdict.mjs';
@@ -691,8 +692,10 @@ async function main() {
   const setting = loadMergeGateHoldSetting({ key: 'prEventCandidacyHoldsPass' });
   const redTeamInQueue = loadRedTeamInQueue();
   process.stderr.write(`merge-gate · mergeGate.redTeamInQueue=${redTeamInQueue.value} (source: ${redTeamInQueue.source})\n`);
+  const reviewAfterMerge = loadReviewAfterMerge();
+  process.stderr.write(`merge-gate · mergeGate.reviewAfterMerge=${reviewAfterMerge.value} (source: ${reviewAfterMerge.source})\n`);
   const prs = factsOf.map((facts) => deferCandidacyHoldsOnPrEvent(
-    evaluatePrGates(facts, { policy, blockOnCodeQL, mergeEvent, redTeamInQueue }), { mergeEvent, setting }));
+    evaluatePrGates(facts, { policy, blockOnCodeQL, mergeEvent, redTeamInQueue, reviewAfterMerge }), { mergeEvent, setting }));
   const wfCheck = verifyRunningWorkflow({ cwd, defaultBranch: defaultBranch || 'main' });
   process.stderr.write(`merge-gate: workflow self-check — ${wfCheck.ok ? 'ok' : 'FAIL'}: ${wfCheck.reason}\n`);
   const base = f['merge-group'] ? evaluateGroup(prs, membership) : { ok: prs.every((p) => p.ok), reason: prs.every((p) => p.ok) ? 'all pass' : 'held', prs };

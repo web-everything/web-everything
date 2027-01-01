@@ -21,7 +21,9 @@
     { "name": "root-label", "type": "string", "description": "The name of the whole in the trail." },
     { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only." },
     { "name": "table-hidden", "type": "boolean", "description": "Leaves out the own table of the part, for a page that shows the records of the level as a table itself." },
-    { "name": "empty", "type": "string", "description": "What to say when there is nothing to show. Without it the part uses its own words." }
+    { "name": "empty", "type": "string", "description": "What to say when there is nothing to show. Without it the part uses its own words." },
+    { "name": "number", "type": "string", "description": "The word compact draws the amounts in the boxes and in the sum in the short form of the page's language." },
+    { "name": "sum-hidden", "type": "boolean", "description": "Hides the sum above the map from sight only, except where something below it is missing or hidden." }
   ],
   "properties": [
     { "name": "keys", "type": "readonly string[]", "description": "The host's key of each record, by which parents and the level name it. Never shown." },
@@ -32,7 +34,8 @@
     { "name": "links", "type": "readonly unknown[]", "description": "A link per record." },
     { "name": "absences", "type": "readonly unknown[]", "description": "Why an amount is missing." },
     { "name": "coverage", "type": "readonly unknown[]", "description": "The used, of and missing counts of an amount." },
-    { "name": "unassigned", "type": "readonly (boolean | null)[]", "description": "True for the record that holds what belongs to nothing at its level." }
+    { "name": "unassigned", "type": "readonly (boolean | null)[]", "description": "True for the record that holds what belongs to nothing at its level." },
+    { "name": "series", "type": "readonly (number | null)[]", "description": "The number, from 1, of the colour that a record and what is below it keep." }
   ],
   "events": [
     { "name": "level-change", "detail": "{ from: string | null, to: string | null }", "description": "Sent once after the reader opens a box or goes back, with the key of the level left and of the level shown; null is the whole." }

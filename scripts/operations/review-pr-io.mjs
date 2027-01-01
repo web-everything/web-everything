@@ -67,6 +67,7 @@ import { createReferralGhProvider } from '../lib/review-comment-edit.mjs';
 // The `advisory:accepted` / `advisory:changes` label the `advise` step's SECOND effect applies — the pure plan
 // (`planAdvisoryLabels`) lives in the leaf, the writes go through the same provider port as the note above.
 import { ADVISORY_LABELS, ADVISORY_OUTCOMES, ADVISORY_LABEL_META, advisoryCoversHead, labelNames, planAdvisoryLabels } from '../lib/advisory-labels.mjs';
+import { COULD_LET_IN_LABEL } from '../lib/change-kind.mjs';
 // #3007 — the real verdict ledger, behind the reserved `verdict-ledger.append` seam. See the LEDGER sink.
 import { EVENT_TYPES, appendVerdict, appendVerdictBatch, buildLedgerEvent, buildVerdictRecord, foldRepo, parseLedgerEvents, verdictForLabelTarget, verdictLedgerPath } from '../lib/verdict-ledger.mjs';
 import { ledgerFindingKey, REFERRAL_RETIRED_CHANNEL } from '../lib/pr-state/referrals.mjs';
@@ -2151,6 +2152,19 @@ export function createReviewPrSinks({
       return { reported: true };
     },
 
+    // The security seat's yes, on the request itself. Only ever added, and read back: the merge services learn of the
+    // yes from this label alone. Without it the step stays open and is tried again, and no verdict is written before
+    // it. Neither the log line nor the error holds the command's own text, which may quote its output.
+    [REVIEW_EFFECTS.LET_IN_LABEL]: async (payload) => {
+      try {
+        labelProvider.ensureLabel(payload.repo, COULD_LET_IN_LABEL, { color: 'B60205', description: 'A review says a fault here could let somebody in' });
+        labelProvider.setLabels(payload.repo, payload.pr, { add: COULD_LET_IN_LABEL, remove: [] });
+        if (hasReviewLabel(labelProvider.readLabels(payload.repo, payload.pr), COULD_LET_IN_LABEL)) return { applied: true };
+      } catch { /* said below, without the error's text */ }
+      const why = `${payload.repo}#${payload.pr} could not set the label ${COULD_LET_IN_LABEL}`;
+      out(`review-pr: ${why}; it is tried again`);
+      throw notApplied(why, {});
+    },
     // ── `advise`'s ADVISORY_NOTE — a BARE comment, no label touched (#xlw02hw). ─────────────────────────────
     // Deliberately NOT `we:scripts/review-set-label.mjs`: that single home always couples a comment with a
     // label swap (#2644), and this step declares no label-swap effect, ever — reaching for it here would mean

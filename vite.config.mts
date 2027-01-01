@@ -1,11 +1,11 @@
-import { defineConfig, loadConfigFromFile, Plugin, PluginOption } from 'vite';
+import { defineConfig, Plugin, PluginOption } from 'vite';
 import { fileURLToPath } from 'node:url';
-import { dirname, join, resolve } from 'node:path';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 // #2139: pure half of the lane page-proxy (registry parse + URL→lane resolution), unit-tested there.
 import { LANE_PORTS_REGISTRY, parseRegistry, resolveLaneTarget } from './scripts/dev/lane-page-proxy.mjs';
+import { loadDevPanel } from './scripts/dev/dev-panel-plugins.mjs';
 
 // #449 (per #606): plugs is FUI's impl; WE consumes it as a no-leakage client via the
 // `@frontierui/plugs` package, dev-time-resolved to the sibling Frontier UI source (mirrors FUI's
@@ -28,19 +28,7 @@ const panelFolder = resolve(__dirname, '../plateau-app/tools/dev-panel');
 const PANEL = process.env.WE_DEV_PANEL === '1';
 
 async function devPanelPlugins(env: { command: 'build' | 'serve'; mode: string }): Promise<PluginOption[]> {
-  if (!PANEL || env.command !== 'serve') return [];
-  if (!existsSync(panelFolder)) throw new Error('WE_DEV_PANEL=1 asks for the dev panel, but ../plateau-app/tools/dev-panel is not there.');
-  // The plugin is TypeScript in another checkout, so Vite's own loader reads it, through a small config file.
-  const folder = mkdtempSync(join(tmpdir(), 'we-dev-panel-'));
-  try {
-    const file = join(folder, 'vite.config.mts');
-    writeFileSync(file, `import { devPanel } from ${JSON.stringify(join(panelFolder, 'vite-plugin'))};\nexport default { plugins: [devPanel()] };\n`);
-    const loaded = await loadConfigFromFile(env, file);
-    if (!loaded?.config.plugins?.length) throw new Error('The dev panel of ../plateau-app could not be loaded.');
-    return loaded.config.plugins;
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
+  return PANEL && env.command === 'serve' ? loadDevPanel(panelFolder, env) : [];
 }
 
 /** The folders the dev server serves files from: this checkout, Frontier UI's, and plateau-app's with the panel on. */
@@ -230,7 +218,7 @@ export default defineConfig(async (env) => ({
       strict: true,
       allow: served,
       deny: ['.env', '.env.*', '*.{crt,pem,key}', '.npmrc', '**/.git/**',
-        '.*', '*.env', '*.{p12,pfx}', 'id_{rsa,dsa,ecdsa,ed25519}', 'settings.local.json', '**/.conveyor/**'],
+        '.*', '*.env', '*.{p12,pfx}', 'id_{rsa,dsa,ecdsa,ed25519}', 'settings.local.json', '**/.conveyor/**', '**/.operations/**'],
     },
     proxy: {
       // Proxy Eleventy's live reload script

@@ -1,7 +1,9 @@
 /**
- * The security seat's own answer to "could a fault here let somebody in?". It is only collected, to be compared with
- * what the red team found. NOTHING decides on it: not the verdict, the red team, labels, holds or carried accepts.
- * `way` may describe an open weakness, so it stays in the run record and never goes into a public text. PURE.
+ * The security seat's own answer to "could a fault here let somebody in?". It is collected to be compared with what
+ * the red team found. One thing follows from it: a yes or a named way puts the label `could-let-somebody-in` on the
+ * request, which only makes the change stricter (`change-kind.mjs`). The verdict, the red team, holds and carried
+ * accepts do not depend on it. `way` may describe an open weakness, so it stays in the run record and never goes into
+ * a public text. PURE.
  */
 import { createHash } from 'node:crypto';
 

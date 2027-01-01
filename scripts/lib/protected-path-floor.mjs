@@ -23,6 +23,10 @@ export const REVIEW_AUTH_FLOOR = Object.freeze([
   // Each operation with its -io and -cli halves: the I/O half performs the write the pure half decides.
   'scripts/operations/record-verdict*', 'scripts/operations/record-referral-ruling*', 'scripts/operations/land-human-only*', 'scripts/operations/mq-requeue-timed-out*',
   'scripts/conveyor/hiccup-approve.mjs', 'scripts/settings/delivery-identity.json', 'scripts/lib/review-escalation.mjs',
+  // Which kind a change is, so whether it owes a review before it merges, with its tests.
+  'scripts/lib/change-kind.mjs', 'scripts/lib/__tests__/change-kind.test.mjs',
+  // The list of reviews still owed after a merge.
+  'scripts/conveyor/reviews-owed.mjs', 'scripts/conveyor/__tests__/reviews-owed.test.mjs', 'scripts/__tests__/merge-ai-prs-owed-review.test.mjs',
   'scripts/lib/identical-net-patch.mjs', 'scripts/lib/carry-equivalence.mjs', 'scripts/lib/numbering-carry.mjs',
   // Landed on main since: the mixed numbering+merge chain prover (imported by numbering-carry) and the carried-acceptance
   // provenance note (imported by rebase-verdict-carry) — direct imports of the review authorization family.
