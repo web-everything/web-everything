@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { rmSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { connect, Server } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import {
@@ -183,6 +183,24 @@ describe('startOtelCollectorServer — real HTTP round trip on an ephemeral port
   });
   const addresses = Object.values(networkInterfaces()).flat();
   const hasV6 = addresses.some((a) => a.address === '::1');
+
+  it.each([['origin', 'https://example.com'], ['origin', 'null'], ['sec-fetch-site', 'same-site']])('takes nothing from a page in a browser (%s: %s)', async (header, value) => {
+    const store = createMemoryOtelStore();
+    const { port, close } = await startOtelCollectorServer({ port: 0, store, log: () => {} });
+    const send = (path, body, headers) => new Promise((done, fail) => {
+      const req = request({ host: '127.0.0.1', port, path, method: 'POST', headers }, (res) => { res.resume(); res.on('end', () => done(res.statusCode)); });
+      req.on('error', fail);
+      req.end(JSON.stringify(body));
+    });
+    const metrics = { resourceMetrics: [{ resource: { attributes: [] }, scopeMetrics: [{ metrics: [{ name: 'claude_code.token.usage', unit: 'tokens', sum: { dataPoints: [{ attributes: [], asInt: '7' }] } }] }] }] };
+    try {
+      expect(await send('/v1/metrics', metrics, { [header]: value })).toBe(403);
+      expect(await send('/v1/logs', {}, { [header]: value })).toBe(403);
+      expect(store.readAll()).toHaveLength(0);
+      expect(await send('/v1/metrics', metrics, {})).toBe(200);
+      expect(store.readAll()).toHaveLength(1);
+    } finally { await close(); }
+  });
 
   it('listens on the loopback addresses and on no other', async () => {
     const { servers, port, close } = await startOtelCollectorServer({ port: 0, store: createMemoryOtelStore(), log: () => {} });
