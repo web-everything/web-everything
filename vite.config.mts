@@ -1,15 +1,11 @@
-import { defineConfig, Plugin } from 'vite';
+import { defineConfig, loadConfigFromFile, Plugin, PluginOption } from 'vite';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 // #2139: pure half of the lane page-proxy (registry parse + URL→lane resolution), unit-tested there.
 import { LANE_PORTS_REGISTRY, parseRegistry, resolveLaneTarget } from './scripts/dev/lane-page-proxy.mjs';
-// #1579 (per #1565 devtools-placement): the dev-panel / spec-explorer plugin is a Plateau-owned
-// developer tool — the single canonical copy lives in plateau-app. WE consumes it dev-time from the
-// sibling checkout (a build-time plugin can't go through `resolve.alias`, so this is a direct sibling
-// import — same `../<sibling>` assumption the `@frontierui/*` aliases below already rely on).
-import { devPanel } from '../plateau-app/tools/dev-panel/vite-plugin';
 
 // #449 (per #606): plugs is FUI's impl; WE consumes it as a no-leakage client via the
 // `@frontierui/plugs` package, dev-time-resolved to the sibling Frontier UI source (mirrors FUI's
@@ -22,6 +18,36 @@ const fuiPlugsRoot = resolve(__dirname, '../frontierui/plugs');
 // only *value* import of a graduated family is `SimpleStore` from `/blocks/stores/simple`; alias it
 // to the FUI sibling so the demos resolve the graduated impl (mirrors the `/plugs` repoint above).
 const fuiBlocksRoot = resolve(__dirname, '../frontierui/blocks');
+
+/**
+ * #1579 (per #1565 devtools-placement): the dev-panel / spec-explorer plugin is a Plateau-owned developer tool;
+ * its one copy lives in the sibling checkout plateau-app. It is off unless asked for: `WE_DEV_PANEL=1 npm run dev`.
+ * Only then is that checkout read, and only then does the dev server serve files of it.
+ */
+const panelFolder = resolve(__dirname, '../plateau-app/tools/dev-panel');
+const PANEL = process.env.WE_DEV_PANEL === '1';
+
+async function devPanelPlugins(env: { command: 'build' | 'serve'; mode: string }): Promise<PluginOption[]> {
+  if (!PANEL || env.command !== 'serve') return [];
+  if (!existsSync(panelFolder)) {
+    console.log('[webeverything] Dev panel skipped: plateau-app/tools/dev-panel is absent.');
+    return [];
+  }
+  // The plugin is TypeScript in another checkout, so Vite's own loader reads it, through a small config file.
+  const folder = mkdtempSync(join(tmpdir(), 'we-dev-panel-'));
+  try {
+    const file = join(folder, 'vite.config.mts');
+    writeFileSync(file, `import { devPanel } from ${JSON.stringify(join(panelFolder, 'vite-plugin'))};\nexport default { plugins: [devPanel()] };\n`);
+    return (await loadConfigFromFile(env, file))?.config.plugins ?? [];
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/** The folders the dev server serves files from: this checkout, Frontier UI's, and plateau-app's with the panel on. */
+const served = ['.', '../frontierui', ...(PANEL ? ['../plateau-app'] : [])]
+  .map((name) => resolve(__dirname, name))
+  .flatMap((folder) => (existsSync(folder) ? [...new Set([folder, realpathSync(folder)])] : [folder]));
 
 /**
  * Vite plugin that automatically injects Web Everything patches into demo HTML files.
@@ -183,9 +209,9 @@ function proxyToEleventy(): import('vite').ProxyOptions {
   };
 }
 
-export default defineConfig({
+export default defineConfig(async (env) => ({
   plugins: [
-    devPanel(),
+    ...(await devPanelPlugins(env)),
     lanePageProxy(),
     routerDemoFallback(),
     webEverythingPatches(),
@@ -199,8 +225,11 @@ export default defineConfig({
   server: {
     port: WE_VITE_PORT,
     strictPort: true,
+    // Files come from the folders above and nowhere else; of those, no settings, keys or git data.
     fs: {
-      strict: false,
+      strict: true,
+      allow: served,
+      deny: ['.env', '.env.*', '*.{crt,pem,key}', '.npmrc', '**/.git/**'],
     },
     proxy: {
       // Proxy Eleventy's live reload script
@@ -306,4 +335,4 @@ export default defineConfig({
       '@webeverything/interaction-state': resolve(__dirname, 'interaction-state/index.ts'),
     },
   },
-});
+}));

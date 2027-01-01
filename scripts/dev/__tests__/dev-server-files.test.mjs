@@ -1,0 +1,104 @@
+// @vitest-environment node
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Duplex } from 'node:stream';
+import { createServer, mergeConfig } from 'vite';
+import config from '../../../vite.config.mts';
+
+// The dev server's own request handling with the repository's settings, in this process: it opens no port.
+const ROOT = resolve(__dirname, '../../..');
+const KEPT = 'kept-outside-the-checkouts';
+let server;
+let outside;
+
+beforeAll(async () => {
+  outside = mkdtempSync(join(tmpdir(), 'we-dev-server-files-'));
+  for (const name of ['kept.txt', 'kept.js', 'kept.html', 'kept.json', 'kept.svg']) writeFileSync(join(outside, name), name.endsWith('.json') ? JSON.stringify(KEPT) : `/* ${KEPT} */`);
+  const ours = await config({ command: 'serve', mode: 'development' });
+  server = await createServer(mergeConfig(ours, {
+    configFile: false,
+    logLevel: 'silent',
+    appType: 'custom',
+    root: ROOT,
+    cacheDir: join(outside, 'cache'),
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+  }));
+});
+afterAll(() => server?.close());
+
+/** What the server answers to one address, asked as a page would. */
+function ask(url) {
+  return new Promise((done, fail) => {
+    const sent = [];
+    const socket = new Duplex({ read() {}, write(chunk, _encoding, next) { sent.push(chunk); next(); } });
+    const request = Object.assign(new IncomingMessage(socket), { method: 'GET', url, headers: { host: 'localhost:3000', accept: '*/*' } });
+    const response = new ServerResponse(request);
+    response.assignSocket(socket);
+    response.on('finish', () => done({ status: response.statusCode, text: Buffer.concat(sent).toString('utf8') }));
+    server.middlewares.handle(request, response, (error) => {
+      if (error) return fail(error);
+      response.statusCode = 404;
+      response.end();
+    });
+  });
+}
+
+describe('the files the dev server serves', () => {
+  it('serves a file of this checkout, by its own address and by its path on the computer', async () => {
+    for (const url of ['/package.json', `/@fs${ROOT}/package.json`]) {
+      const { status, text } = await ask(url);
+      expect(status, url).toBe(200);
+      expect(text, url).toContain('"devDependencies"');
+    }
+  });
+
+  it.each(['', '?raw', '?url', '?import&raw', '?raw??', '?inline', '?import&url&inline'])('refuses a file outside the checkouts, asked with "%s"', async (query) => {
+    for (const name of ['kept.txt', 'kept.js', 'kept.html', 'kept.json', 'kept.svg']) {
+      for (const start of ['/@fs', '/@fs/', `/@fs${ROOT}/..${'/..'.repeat(ROOT.split('/').length)}`]) {
+        const url = `${start}${outside}/${name}${query}`;
+        const { status, text } = await ask(url);
+        expect(status, url).toBeGreaterThanOrEqual(400);
+        expect(text, url).not.toContain(KEPT);
+      }
+    }
+  });
+
+  it('refuses the settings, keys and git data of a checkout', async () => {
+    for (const name of ['.env', '.env.local', '.npmrc', '.git/config', 'some.pem', 'some.key']) {
+      const { status } = await ask(`/@fs${ROOT}/${name}`);
+      expect(status, name).toBeGreaterThanOrEqual(400);
+    }
+    const { deny } = server.config.server.fs;
+    expect(deny).toEqual(expect.arrayContaining(['.env', '.env.*', '*.{crt,pem,key}', '.npmrc', '**/.git/**']));
+  });
+
+  it('serves this checkout and Frontier UI, and no dev panel unless it is asked for', () => {
+    const { strict, allow } = server.config.server.fs;
+    expect(strict).toBe(true);
+    const named = allow.filter((folder) => !folder.includes('node_modules'));
+    expect(named).toEqual(expect.arrayContaining([ROOT, resolve(ROOT, '../frontierui')]));
+    expect(named.every((folder) => [ROOT, resolve(ROOT, '../frontierui')].some((known) => folder === known || (existsSync(known) && folder === realpathSync(known))))).toBe(true);
+    expect(allow.some((folder) => folder.includes('plateau-app'))).toBe(false);
+    expect(server.config.plugins.map(({ name }) => name).filter((name) => /panel|explorer/i.test(name))).toEqual([]);
+  });
+
+  it('serves the checkout of the dev panel only when the panel is asked for', async () => {
+    const allowed = async (asked) => {
+      vi.resetModules();
+      vi.stubEnv('WE_DEV_PANEL', asked);
+      try {
+        const { default: fresh } = await import('../../../vite.config.mts');
+        return (await fresh({ command: 'build', mode: 'production' })).server.fs.allow;
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    };
+    const panel = resolve(ROOT, '../plateau-app');
+    expect(await allowed('1')).toContain(panel);
+    for (const asked of ['', '0', 'true']) expect(await allowed(asked), asked).not.toContain(panel);
+  });
+});
