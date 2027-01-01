@@ -978,6 +978,24 @@ describe('the carried-check publisher reads the source again', () => {
     expect(out).toEqual({ ok: true });
     expect(runs).toEqual([expect.objectContaining({ conclusion: 'success' })]);
   });
+  describe.each([
+    ['direct', lateBreak(c)],
+    ['enveloped', [`<!-- review-verdict-carried from=${a} to=${c} patch-id=${p} -->`,
+      'Review verdict carried across an identical contribution.', lateBreak(c)].join('\n')],
+  ])('a later %s result on another head supersedes a policy carry', (_, body) => {
+    it('refuses before publication without posting a check', () => {
+      const { out, runs } = attempt([note('n1', clearA), note('n3', body), policyCarry], injected(['n1', 'n2', 'n3']));
+      expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('a later result') });
+      expect(runs).toEqual([]);
+    });
+    it('withdraws the check when the later result arrives during publication', () => {
+      const { out, runs } = attempt([note('n1', clearA), policyCarry], injected(['n1', 'n2', 'n3']), comments => {
+        if (!comments.some(comment => comment.id === 'n3')) comments.push(note('n3', body));
+      });
+      expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('a later result') });
+      expect(runs.map(run => run.conclusion)).toEqual(['success', 'failure']);
+    });
+  });
   it('publishes an ordinary carry of a policy carry using the envelope immediate source', () => {
     const comments = [note('n1', clearA), policyCarry];
     expect(attempt(comments, injected(['n1', 'n2'])).out).toEqual({ ok: true });

@@ -1377,7 +1377,8 @@ function carrySourceHold({ comments, repo, pr, head, readUnedited }) {
   if (!from && policyFrom) {
     const source = results.filter(x => x.parsed.rev.startsWith(policyFrom)).at(-1);
     if (!source) return hold('source result missing');
-    if (results.some(x => x.at > source.at)) return hold('a later result');
+    // Match the planner's record split: enveloped results are as late as direct ones, excluding this carry itself.
+    if (latestRedTeamResultPosition(comments.slice(source.at + 1).filter(c => c !== posted), pr) >= 0) return hold('a later result');
     return carriedClearCounts({ comments, repo, pr, from: source.parsed.rev, readUnedited }) ? null : hold('source no longer counts');
   }
   if (!results.some(x => x.parsed.rev === from) && !comments.some(c => parseVerdictCarriedMarker(c?.body)?.toSha === from)) return hold('source result missing');
