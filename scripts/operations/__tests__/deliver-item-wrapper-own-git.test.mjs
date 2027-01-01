@@ -348,6 +348,10 @@ const PLANTED = [
     f.git('config', 'core.worktree', join(root, 'elsewhere'));
   }],
   ['pushes into inner repositories', (f) => { f.git('config', 'push.recurseSubmodules', 'on-demand'); }],
+  // Git takes a section with an empty name as well.
+  ['another address, in a section without a name', (f) => { f.git('config', 'url..insteadOf', 'https://github.com/'); }],
+  ['a program its diffs run, in a section without a name', (f, mark) => { f.git('config', 'diff..textconv', script('differ', `echo ran >> '${mark}'`)); }],
+  ['a merge program, in a section without a name', (f, mark) => { f.git('config', 'merge..driver', script('merger', `echo ran >> '${mark}'`)); }],
 ];
 
 describe.each(PLANTED)('a lane whose own settings name %s', (_label, plant) => {

@@ -22,7 +22,7 @@ import { MANIFEST_BODY_BEGIN, MANIFEST_BODY_END, extractManifestFromBody } from 
 import { loadRedTeamInQueue } from '../merge-gate-ci.mjs';
 import { readRedTeamThreadFact, redTeamResultAccount } from '../../merge-gate-check.mjs';
 import { OUR_ACCOUNTS } from '../github-app-identity.mjs';
-import { RED_TEAM_WAITING } from '../merge-gate-verdict.mjs';
+import { RED_TEAM_UNREAD, RED_TEAM_WAITING } from '../merge-gate-verdict.mjs';
 import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
 import { liveResultGateState, redTeamGateMarker, redTeamMarker } from '../red-team-gate.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
@@ -138,6 +138,26 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
       JSON.stringify([result(), posted('operator ruling', { login: 'configured-operator', type: 'User' })])],
     { encoding: 'utf8', env: { ...process.env, WE_OPERATOR_LOGINS: 'configured-operator' }, timeout: 10_000 });
     expect(JSON.parse(out)).toMatchObject({ ok: false, reason: expect.stringContaining('account number and type') });
+  });
+
+  it('a setting file that cannot be read holds by itself, and is not judged by the defaults', () => {
+    const script = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+      const real = fs.readFileSync;
+      const { RED_TEAM_SETTINGS_FILE } = await import(${JSON.stringify(new URL('../red-team-gate.mjs', import.meta.url).href)});
+      const { readRedTeamThreadFact } = await import(${JSON.stringify(new URL('../../merge-gate-check.mjs', import.meta.url).href)});
+      const comments = JSON.parse(process.argv[1]);
+      const ask = () => readRedTeamThreadFact({ repo: 'o/r', num: 7, head: '${HEAD}', labels: [], readComments: () => comments,
+        readHold: () => ({ ok: true }), readUnedited: () => comments.map((c) => c.id) });
+      const readable = ask();
+      fs.readFileSync = (path, ...rest) => (String(path) === String(RED_TEAM_SETTINGS_FILE) ? '{ broken' : real(path, ...rest));
+      syncBuiltinESMExports();
+      process.stdout.write(JSON.stringify([readable, ask()]));`;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(numbered([result()]))],
+      { encoding: 'utf8', timeout: 20_000 });
+    const [readable, broken] = JSON.parse(out);
+    expect(readable, readable.reason).toMatchObject({ ok: true });
+    expect(broken).toMatchObject({ ok: false, reason: expect.stringContaining('could not be read') });
+    expect(broken.reason.startsWith(RED_TEAM_UNREAD)).toBe(true);
   });
 
   it.each([['a clean result', [result()]], ['"not required"', [notRequired]], ['a valid carry', [oldResult, carry]],

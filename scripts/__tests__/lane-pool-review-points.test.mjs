@@ -128,7 +128,7 @@ describe('settings the clean-up does not know, and the ones it takes out', () =>
     'pager.log', 'difftool.x.cmd', 'mergetool.x.cmd', 'guitool.x.cmd', 'browser.x.cmd', 'man.x.cmd', 'sendemail.sendmailCmd', 'instaweb.httpd',
     'tar.zip.command', 'lfs.url', 'lfs.pushurl', 'lfs.customtransfer.x.path', 'lfs.extension.x.clean', 'diff.external', 'diff.submodule',
     'diff.x.command', 'diff.x.textconv', 'sequence.editor', 'interactive.diffFilter', 'uploadpack.packObjectsHook',
-    'receive.certNonceSlop', 'submodule.recurse', 'submodule.x.update', 'extensions.partialClone', 'fetch.bundleURI', 'transfer.bundleURI',
+    'submodule.recurse', 'submodule.x.update', 'extensions.partialClone', 'fetch.bundleURI', 'transfer.bundleURI',
     'fetch.recurseSubmodules', 'fetch.all', 'gc.repackFilter', 'gc.repackFilterTo', 'remote.pushDefault', 'remote.origin.push',
     'remote.origin.mirror', 'remote.origin.pushurl', 'remote.origin.proxy', 'checkout.defaultRemote', 'push.pushOption', 'branch.main.pushRemote',
     'fsck.skipList', 'receive.fsck.skipList', 'credential.helper', 'merge.x.driver', 'gpg.program',
@@ -138,6 +138,13 @@ describe('settings the clean-up does not know, and the ones it takes out', () =>
     git(['config', key, key === 'push.pushOption' ? 'ci.skip' : 'true'], dir);
     expect(scrubRiskyLaneConfig(dir, { strict: true }).kept).toEqual([]);
     expect(valuesOf(dir, key)).toBe('');
+  });
+  it('receive.certNonceSlop stays as it is, and the lane is not used while it is there', () => {
+    const dir = lane();
+    git(['config', 'receive.certNonceSlop', '0'], dir);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(valuesOf(dir, 'receive.certNonceSlop')).toBe('0');
+    expect(unknownLaneSettings(listing(dir))).toEqual(['receive.certnonceslop']);
   });
   // The second reading of bb44b8b9: a rewrite with an empty base, and proxy and TLS settings, also with an address in the key.
   it.each([['url..insteadOf', 'https://'], ['url..pushInsteadOf', 'https://'], ['url.https://example.invalid/.insteadOf', 'nothing:'],

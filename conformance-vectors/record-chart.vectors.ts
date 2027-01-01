@@ -314,6 +314,103 @@ const linkVectors = [
   }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['zed-5521'], markPressSafe: true })),
 ];
 
+/** A chart that is not split, with no list of part names. Its name stands in `standard` with the others. */
+const unsplit = (
+  id: string,
+  form: Form,
+  properties: Record<string, unknown>,
+  expect: Record<string, unknown>,
+  attributes: Record<string, string> = {},
+) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `record-chart/split/${id}`,
+    contract,
+    steps: [{ do: 'render', attributes: { label: 'Reviews', form, ...attributes }, properties: structuredClone(properties) }],
+    expect: { ...structuredClone(expect), matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+
+const fourDays = ['Mon', 'Tue', 'Wed', 'Thu'];
+const oneHidden = ['Mon', 'Zed clinic', 'Wed'];
+const week = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', 'Later'];
+const teams = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
+const partly = { used: 9, of: 12, missing: 3 };
+const complete = { used: 12, of: 12, missing: 0 };
+
+const unsplitVectors = [
+  // Bars and columns that are not split (RC-3 to RC-6).
+  unsplit('bars-not-split-say-what-is-not-drawn', 'bars',
+    { labels: fourDays, values: [100, null, -40, 50], coverage: [partly, null, null, complete] }, {
+      recordMarks: [1, 0, 0, 1], lengths: [1, 0, 0, 0.5], rows: [['Mon', 100], ['Tue', null], ['Wed', -40], ['Thu', 50]],
+      whyNot: ['none'], saidNotDrawn: ['Wed'], covered: [[9, 12], null, null, null],
+    }),
+  unsplit('columns-not-split-with-a-missing-value-and-a-partial-count', 'columns',
+    { labels: days, values: [80, null, 100], coverage: [partly, null, complete] }, {
+      recordMarks: [1, 0, 1], lengths: [0.8, 0, 1], rows: [['Mon', 80], ['Tue', null], ['Wed', 100]],
+      covered: [[9, 12], null, null], namedBeside: [['Mon'], ['Tue']],
+    }),
+  unsplit('columns-not-split-with-a-value-below-zero', 'columns', { labels: days, values: [8, -4, 6] }, {
+    recordMarks: [1, 0, 1], lengths: [1, 0, 0.75], rows: [['Mon', 8], ['Tue', -4], ['Wed', 6]], saidNotDrawn: ['Tue'],
+  }),
+
+  // A line (RC-2, RC-4, RC-6).
+  unsplit('a-line-breaks-at-a-gap', 'line', { labels: week, values: [8, 9, null, 5, -4, 7, 6, null] }, {
+    strokes: [[0, 1], [3], [5, 6]], latestValue: 6, latestName: 'Sun',
+  }),
+  unsplit('a-line-says-which-records-have-missing-values', 'line',
+    { labels: days, values: [8, null, 6], coverage: [partly, null, complete] }, {
+      covered: [[9, 12], null, null], namedBeside: [['Mon'], ['Tue']], latestValue: 6,
+    }),
+
+  // The name of the chart and of its records (RC-1).
+  unsplit('a-missing-name-is-said-with-its-reason', 'bars', {
+    labels: ['Mon', null, 'Zed clinic', null], values: [8, 4, 6, 2],
+    labelAbsences: [null, { reason: 'unknown' }, { reason: 'hidden' }, null],
+  }, {
+    chartName: 'Reviews', rows: [['Mon', 8], [null, 4], [null, 6], [null, 2]], nameWhy: ['unknown', 'hidden', 'none'],
+    nowhere: ['Zed clinic'],
+  }),
+  // A hidden name is in no sentence beside the drawing either (RC-2, RC-5, RC-6).
+  unsplit('a-hidden-name-is-not-said-among-those-not-drawn', 'columns',
+    { labels: oneHidden, values: [8, -4, 6], labelAbsences: [null, { reason: 'hidden' }, null] }, {
+      rows: [['Mon', 8], [null, -4], ['Wed', 6]], saidNotDrawn: [null], nowhere: ['Zed clinic'],
+    }),
+  unsplit('a-hidden-name-is-not-said-beside-the-latest-value', 'line',
+    { labels: oneHidden, values: [8, 4, null], labelAbsences: [null, { reason: 'hidden' }, null] }, {
+      rows: [['Mon', 8], [null, 4], ['Wed', null]], latestValue: 4, latestName: null, namedBeside: [['Wed']],
+      nowhere: ['Zed clinic'],
+    }),
+  unsplit('a-hidden-name-is-not-said-among-those-with-a-missing-value', 'columns',
+    { labels: oneHidden, values: [8, null, 6], labelAbsences: [null, { hidden: true }, null] }, {
+      rows: [['Mon', 8], [null, null], ['Wed', 6]], namedBeside: [[null]], nowhere: ['Zed clinic'],
+    }),
+
+  // A target (RC-8).
+  ...(['columns', 'line'] as Form[]).map((form) => unsplit(`a-target-is-drawn-and-written-${form}`, form,
+    { labels: days, values: [8, null, 12] }, { targetDrawn: true, targetWritten: ['Goal', 20] },
+    { mark: '20', 'mark-label': 'Goal' })),
+  unsplit('a-target-that-cannot-be-used-is-said', 'columns', { labels: days, values: [8, null, 12] },
+    { targetDrawn: false, targetRefused: true }, { mark: 'many', 'mark-label': 'Goal' }),
+
+  // The rest (RC-7): H is toned, I has no value.
+  unsplit('the-rest-takes-no-toned-record', 'parts', {
+    labels: teams, values: [9, 8, 7, 6, 5, 4, 3, 2, null],
+    tones: [null, null, null, null, null, null, null, 'warning', null],
+  }, { restTakesNoToned: true, restAfterSix: true, restNamed: true, restCounted: true }),
+
+  // A tone is told without colour (RC-9).
+  ...every.map((form) => unsplit(`a-tone-is-told-without-colour-${form}`, form,
+    { labels: fourDays, values: [8, null, 6, 4], tones: ['error', null, 'success', null] },
+    { toneWithoutColour: ['error', null, 'success', null] })),
+
+  // No record (RC-11).
+  ...(['bars', 'line'] as Form[]).map((form) => unsplit(`no-record-says-the-name-and-the-empty-text-${form}`, form,
+    { labels: [], values: [] }, { chartName: 'Reviews', text: ['Nothing reviewed yet'] },
+    { empty: 'Nothing reviewed yet' })),
+];
+
 export const recordChartSuite: ConformanceVectorSuite = {
   standard: 'record-chart',
   contract,
@@ -593,6 +690,7 @@ export const recordChartSuite: ConformanceVectorSuite = {
       rows: plainRows, nowhere: ['999', '998'],
     }),
     ...linkVectors,
+    ...unsplitVectors,
 
     // A record whose name is hidden counts as one without a tone (RV-2, RC-7).
     ...every.map((form) => split(`only-a-hidden-name-takes-the-record-tone-${form}`, form, {

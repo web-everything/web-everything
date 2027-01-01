@@ -64,12 +64,12 @@ function summaryText(text) {
     .replace(/[&<>"'`\\[\](){}*_$#!|~]/g, (character) => `&#${character.codePointAt(0)};`);
 }
 
-export function createGitReader(cwd, exec = execFileSync) {
+export function createGitReader(cwd, exec = execFileSync, env = process.env) {
   // A replacement character changes filename identity: an empty lookup for the
   // substituted path could otherwise be mistaken for proof that a blob is absent.
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   return (args, options = {}) => {
-    const output = exec('git', args, { cwd, encoding: null, maxBuffer: 64 * 1024 * 1024, ...options });
+    const output = exec('git', args, { cwd, env, encoding: null, maxBuffer: 64 * 1024 * 1024, ...options });
     return typeof output === 'string' ? output : decoder.decode(output);
   };
 }
@@ -274,7 +274,7 @@ function countBinaryDiffRows(text, { git, topLevel, base, sha }) {
 /** Local Git size evidence, separately constructible with a temp cwd or injected git/exec.
  * Tests can opt into the production reader without enabling credential resolution or the GitHub advisory.
  */
-export function createPrDiffStatReader({ cwd = process.cwd(), exec = execFileSync, git = createGitReader(cwd, exec) } = {}) {
+export function createPrDiffStatReader({ cwd = process.cwd(), env = process.env, exec = execFileSync, git = createGitReader(cwd, exec, env) } = {}) {
   return ({ base, sha }) => {
     if (typeof base !== 'string' || typeof sha !== 'string') throw new Error('invalid diff ref');
     const headRef = FULL_SHA.test(sha) || sha === 'HEAD' ? sha
@@ -371,12 +371,12 @@ async function filingRoot(cwd) {
   return checkedFilingRoot(realpathSync.native(cwd));
 }
 
-async function fileSplitItem(fields, cwd) {
+async function fileSplitItem(fields, cwd, env) {
   const lane = await filingRoot(cwd);
   const output = execFileSync(process.execPath, [FILE_ITEM_CLI, 'file-item', ...Object.entries(fields).map(([key, value]) => `--${key}=${value}`), '--json'], {
     cwd: lane, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     // The cards belong to the target lane, so a direct pr-land caller does not file beside itself.
-    env: { ...process.env, WE_FILE_ITEM_ROOT: lane },
+    env: { ...env, WE_FILE_ITEM_ROOT: lane },
   });
   const filed = JSON.parse(output);
   const card = filed?.verdict;
@@ -391,21 +391,21 @@ async function fileSplitItem(fields, cwd) {
   return filed;
 }
 
-async function publishLocalSplitCard(card, request, cwd) {
+async function publishLocalSplitCard(card, request, cwd, env) {
   if (typeof card?.rel !== 'string' || !CARD_PATH.test(card.rel)) {
     throw new Error('split card has no publishable backlog path');
   }
-  const git = createGitReader(cwd);
+  const git = createGitReader(cwd, execFileSync, env);
   // A card already in the canonical remote base needs no second publication.
   try {
     const entry = git(['ls-tree', '-z', '--full-tree', commitSha(request.baseSha), '--', card.rel], { timeout: 5000 });
     const blob = /^100644 blob [a-f0-9]{40,64}\t([^\0]+)\0$/.exec(entry);
     if (blob?.[1] === card.rel) return { batched: true };
   } catch { /* the batch coordinator still checks its own publication evidence */ }
-  const [{ fileIntoBatch }, { originSlugOf }] = await Promise.all([
+  const [{ fileIntoBatch, freshMainBase }, { originSlugOf }] = await Promise.all([
     import('../operations/card-batch-file.mjs'), import('../conveyor/infra-blocked.mjs'),
   ]);
-  const repo = request.repo || originSlugOf(cwd);
+  const repo = request.repo || originSlugOf(cwd, { env });
   if (!repo) throw new Error('split-card publication repository is unknown');
   // The shared coordinator commits and pushes before returning batched:true. It
   // owns concurrency, retry dedupe and the later card-only PR/seal, without
@@ -413,6 +413,15 @@ async function publishLocalSplitCard(card, request, cwd) {
   return fileIntoBatch({ laneDir: cwd, cardPath: card.rel, actor: 'mechanical',
     idemKey: `size-split:${request.key}`,
     source: { repo, pr: request.pr ?? null, head: request.sha, note: `Split oversized PR ${boundedText(request.ref)}` },
+  }, {
+    // The coordinator owns a separate repository. Only its source-lane base
+    // reader uses the caller's checked environment (including repository pins).
+    mainBase: (laneDir) => freshMainBase(laneDir, {
+      run: (dir, args) => createGitReader(dir, execFileSync, env)(
+        args[0] === 'fetch' ? ['fetch', '--no-recurse-submodules', ...args.slice(1)] : args,
+        { timeout: 120_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+      ).trim(),
+    }),
   });
 }
 
@@ -471,9 +480,9 @@ function splitCardId(value) {
   return typeof id === 'string' && /^[A-Za-z0-9]{1,64}(?![\s\S])/.test(id) ? id : null;
 }
 
-export function createSizeAdmissionRunner({ cwd = process.cwd(), env = process.env, loadSizeSettings = loadPrSizeSettingsFile, diffStat = createPrDiffStatReader({ cwd }),
-  fileItem = (fields) => fileSplitItem(fields, cwd), lookupSplitCard = (request) => lookupLocalSplitCard(request, cwd),
-  publishSplitCard = (card, request) => publishLocalSplitCard(card, request, cwd),
+export function createSizeAdmissionRunner({ cwd = process.cwd(), env = process.env, loadSizeSettings = loadPrSizeSettingsFile, diffStat = createPrDiffStatReader({ cwd, env }),
+  fileItem = (fields) => fileSplitItem(fields, cwd, env), lookupSplitCard = (request) => lookupLocalSplitCard(request, cwd),
+  publishSplitCard = (card, request) => publishLocalSplitCard(card, request, cwd, env),
 } = {}) {
   const run = async (input) => {
     const request = input && typeof input === 'object' ? input : {};
@@ -498,7 +507,7 @@ export function createSizeAdmissionRunner({ cwd = process.cwd(), env = process.e
 
     let repo = request.repo;
     if (!repo) {
-      try { repo = (await import('../conveyor/infra-blocked.mjs')).originSlugOf(cwd); } catch { /* no reusable identity */ }
+      try { repo = (await import('../conveyor/infra-blocked.mjs')).originSlugOf(cwd, { env }); } catch { /* no reusable identity */ }
     }
     const head = FULL_SHA.test(sha) ? sha : pinnedSha;
     // A missing identity must not reuse another request's card. Repository/head stays

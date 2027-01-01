@@ -435,6 +435,274 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
   it('refuses an event that would take the place of the hook before an update', () => {
     expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-updated' }])).toThrow('two names that become one, "onVnodeUpdated"');
   });
+
+  /** Mounts `element` with what is given; each call after that is an update with what is given then. */
+  const mounted = (names, element, first) => {
+    const props = { ...first };
+    const render = vueOf(names.map((name) => field(name, 'number'))).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    return (next) => {
+      for (const name of names) delete props[name];
+      Object.assign(props, next);
+      render().onVnodeUpdated({ el: element });
+    };
+  };
+
+  it.each([[['value', 'size']], [['size', 'value']]])('leaving out one property keeps what has changed in another on the element: %j', (names) => {
+    const element = { value: 0, size: 1 };
+    const update = mounted(names, element, { value: 5, size: 2 });
+    element.value = 9; // as a person does
+    update({ value: 5 });
+    expect(element).toEqual({ value: 9, size: 1 });
+    update({ value: 6 });
+    expect(element).toEqual({ value: 6, size: 1 });
+  });
+
+  it('a property whose setter refuses a value does not stop the others, and is thrown at the end of every draw', () => {
+    const errors = [];
+    vi.stubGlobal('reportError', (error) => errors.push(error.message));
+    try {
+      let size = 1;
+      const element = { other: 0, get size() { return size; }, set size(next) { if (next > 9) throw new RangeError(`at most 9: ${next}`); size = next; }, last: 0 };
+      const names = ['other', 'size', 'last'];
+      const update = mounted(names, element, { other: 1, size: 2, last: 3 });
+      expect(() => update({ other: 4, size: 10, last: 5 })).toThrow('at most 9: 10');
+      expect([element.other, element.size, element.last]).toEqual([4, 2, 5]);
+      expect(() => update({ other: 6, size: 10, last: 7 })).toThrow('at most 9: 10');
+      expect([element.other, element.last]).toEqual([6, 7]);
+      update({ other: 6, last: 7 }); // left out: back to what it had at first
+      expect([element.size, errors]).toEqual([1, []]); // thrown, so not reported as well
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('of several failures the first is thrown, a way back before a given value, and the others are reported', () => {
+    const errors = [];
+    vi.stubGlobal('reportError', (error) => errors.push(error.message));
+    try {
+      let closed = false;
+      const refusing = (name, kept = 0) => ({ get: () => kept, set: (next) => { if (closed) throw new Error(`${name} closed`); kept = next; } });
+      const element = Object.defineProperties({ last: 0 }, { a: refusing('a'), b: refusing('b'), c: refusing('c') });
+      const update = mounted(['a', 'b', 'c', 'last'], element, { a: 1, b: 1, c: 1, last: 1 });
+      closed = true;
+      expect(() => update({ a: 2, b: 2, last: 2 })).toThrow('c closed');
+      expect([element.last, errors]).toEqual([2, ['a closed', 'b closed']]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a property whose first write fails is taken back when it is left out', () => {
+    let size = 1;
+    const element = { get size() { return size; }, set size(next) { size = next; if (next > 9) throw new RangeError('too big'); } };
+    const props = { size: 10 };
+    const render = vueOf([field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    expect(() => render().onVnodeBeforeMount({ el: element })).toThrow('too big');
+    delete props.size;
+    render().onVnodeUpdated({ el: element });
+    expect(size).toBe(1);
+  });
+
+  it('a given property that another given one overwrites is written again when a third is left out', () => {
+    // Setting a also sets b, as one field of a date does with another.
+    const element = { kept: 0, b: 0, c: 0, get a() { return this.kept; }, set a(next) { this.kept = next; this.b = -1; } };
+    const update = mounted(['a', 'b', 'c'], element, { a: 1, b: 5, c: 3 });
+    expect(element.b).toBe(5);
+    update({ a: 2, b: 5 });
+    expect([element.a, element.b, element.c]).toEqual([2, 5, 0]);
+  });
+
+  describe('a way back that another given property holds back waits', () => {
+    const range = () => ({
+      at: { min: 0, max: 100, value: 50 },
+      put(key, next) { this.at[key] = next; this.at.value = Math.max(this.at.min, Math.min(this.at.max, this.at.value)); },
+      get min() { return this.at.min; }, set min(next) { this.put('min', next); },
+      get max() { return this.at.max; }, set max(next) { this.put('max', next); },
+      get value() { return this.at.value; }, set value(next) { this.put('value', next); },
+    });
+    const orders = [[['min', 'max', 'value']], [['value', 'max', 'min']]];
+
+    it.each(orders)('until that one is left out: %j', (names) => {
+      const element = range();
+      const update = mounted(names, element, { min: 60, value: 70 });
+      update({ min: 60 });
+      expect(element.value).toBe(60);
+      update({});
+      expect([element.min, element.value]).toEqual([0, 50]);
+    });
+
+    it.each(orders)('also when a new limit has moved it meanwhile: %j', (names) => {
+      const element = range();
+      const update = mounted(names, element, { max: 30, value: 20 });
+      update({ max: 30 });
+      update({ max: 10 });
+      expect(element.value).toBe(10);
+      update({});
+      expect([element.max, element.value]).toEqual([100, 50]);
+    });
+
+    it.each(orders)('unless somebody else has changed it since: %j', (names) => {
+      const element = range();
+      const update = mounted(names, element, { min: 60, value: 70 });
+      update({ min: 60 });
+      element.value = 90;
+      update({ min: 60 });
+      element.value = 60; // the same value again is still somebody else's
+      update({});
+      expect([element.min, element.value]).toEqual([0, 60]);
+    });
+
+    it.each(orders)('and is written as soon as it is given again: %j', (names) => {
+      const element = range();
+      const update = mounted(names, element, { min: 60, value: 70 });
+      update({ min: 60 });
+      update({ min: 60, value: 80 });
+      update({ min: 60, value: 80, max: 90 });
+      update({ value: 80 });
+      expect([element.min, element.value]).toEqual([0, 80]);
+    });
+  });
+
+  describe('a way back gives every other given property its value again', () => {
+    // The value is kept between the limits, and a setter given undefined takes its first value.
+    const range = () => {
+      const at = { min: 0, max: 100, value: 50 };
+      const put = (key, next) => { at[key] = next ?? { min: 0, max: 100, value: 50 }[key]; at.value = Math.max(at.min, Math.min(at.max, at.value)); };
+      return Object.defineProperties({}, Object.fromEntries(Object.keys(at).map((key) => [key, { configurable: true, get: () => at[key], set: (next) => put(key, next) }])));
+    };
+
+    it.each([[['min', 'value']], [['value', 'min']]])('also one that the limit had cut when it was given: %j', (names) => {
+      const element = range();
+      const update = mounted(names, element, { min: 60, value: 50 });
+      expect(element.value).toBe(60);
+      update({ value: 50 });
+      expect([element.min, element.value]).toEqual([0, 50]);
+    });
+
+    it.each([[['min', 'value', 'max']], [['max', 'value', 'min']]])('also when one of them is defined after the mount: %j', (names) => {
+      const whole = range();
+      const { min, ...others } = Object.getOwnPropertyDescriptors(whole);
+      const prototype = Object.defineProperties({}, others);
+      const element = Object.create(prototype);
+      const update = mounted(names, element, { min: 60, value: 20 });
+      expect(element.value).toBe(20);
+      const kept = element.min;
+      delete element.min;
+      Object.defineProperty(prototype, 'min', min);
+      element.min = kept;
+      expect(element.value).toBe(60);
+      update({ value: 20 });
+      expect([element.min, element.value]).toEqual([0, 20]);
+    });
+
+    it('but not one that a person has changed, also some updates ago', () => {
+      const element = { value: 0, size: 1, other: 0 };
+      const update = mounted(['value', 'size', 'other'], element, { value: 5, size: 2, other: 1 });
+      element.value = 9;
+      update({ value: 5, size: 2, other: 3 });
+      update({ value: 5, size: 2, other: 3 });
+      update({ value: 5, other: 3 });
+      expect(element).toEqual({ value: 9, size: 1, other: 3 });
+    });
+  });
+
+  it.each([[['late', 'value']], [['value', 'late']]])('what the clearing of a property defined late has changed goes back too: %j', (names) => {
+    const prototype = { value: 0 };
+    const element = Object.create(prototype);
+    const update = mounted(names, element, { late: 1, value: 5 });
+    delete element.late;
+    let late = 1;
+    Object.defineProperty(prototype, 'late', { get: () => late, set: (next) => { late = next; if (next === undefined) element.value = 99; } });
+    update({});
+    expect([element.late, element.value]).toEqual([undefined, 0]);
+  });
+
+  it.each([[['open', 'closed']], [['closed', 'open']]])('two opposites end as they began when the element is defined between them: %j', (names) => {
+    const prototype = {};
+    const element = Object.create(prototype);
+    const update = mounted(names, element, { open: true });
+    delete element.open;
+    let open = true;
+    Object.defineProperties(prototype, {
+      open: { get: () => open, set: (next) => { open = Boolean(next); } },
+      closed: { get: () => !open, set: (next) => { open = !next; } },
+    });
+    update({ open: true, closed: false });
+    update({});
+    expect([element.open, element.closed]).toEqual([false, true]);
+  });
+
+  it('a person’s change also stays beside a property that the element does not know', () => {
+    const element = { value: 0, size: 1 };
+    const update = mounted(['value', 'size', 'late'], element, { value: 5, size: 2, late: 1 });
+    element.value = 9;
+    update({ value: 5, late: 1 });
+    expect(element).toEqual({ value: 9, size: 1, late: 1 });
+  });
+
+  it.each([
+    ['an accessor of its own', (element) => { let value = 0; Object.defineProperty(element, 'value', { configurable: true, get: () => value, set: (next) => { value = next; } }); }],
+    ['a class field', (element) => { Object.setPrototypeOf(element, {}); element.value = 0; }],
+    ['an accessor of its class', (element) => { let value = 0; delete element.value; Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } }); }],
+  ])('a definition that puts %s in place of a given value gets that value again', (_, define) => {
+    const element = { size: 1 };
+    const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+    define(element);
+    expect(element.value).toBe(0);
+    update({ value: 5 });
+    expect([element.value, element.size]).toEqual([5, 1]);
+  });
+
+  it('a person’s change after the definition stays, once a draw has written something since', () => {
+    const element = { size: 1, other: 0 };
+    const update = mounted(['value', 'size', 'other'], element, { value: 5, size: 2, other: 1 });
+    let value = 5;
+    delete element.value;
+    Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } });
+    update({ value: 5, size: 2, other: 2 });
+    element.value = 9;
+    update({ value: 5, other: 2 });
+    expect([element.value, element.size]).toEqual([9, 1]);
+  });
+
+  it('a person’s change that the way back of another property has overwritten gives way to the given value', () => {
+    const element = { value: 0, kept: 1, get size() { return this.kept; }, set size(next) { this.kept = next; this.value = -1; } };
+    const update = mounted(['size', 'value'], element, { size: 2, value: 5 });
+    element.value = 9;
+    update({ value: 5 });
+    expect([element.size, element.value]).toEqual([1, 5]);
+  });
+
+  it('a value that waits stays as a person has changed it, also when the next draw leaves out its limit', () => {
+    const at = { min: 0, value: 50 };
+    const put = (key, next) => { at[key] = next; at.value = Math.max(at.min, at.value); };
+    const element = { get min() { return at.min; }, set min(next) { put('min', next); }, get value() { return at.value; }, set value(next) { put('value', next); } };
+    const update = mounted(['min', 'value'], element, { min: 60, value: 70 });
+    update({ min: 60 });
+    expect(element.value).toBe(60);
+    element.value = 80;
+    update({});
+    expect([element.min, element.value]).toEqual([0, 80]);
+  });
+
+  it('a way back that had to wait and then failed is tried again at the next update', () => {
+    let min = 0;
+    let value = 50;
+    let closed = false;
+    const element = {
+      get min() { return min; }, set min(next) { min = next; value = Math.max(min, value); },
+      get value() { return value; }, set value(next) { if (closed) throw new Error('closed'); value = Math.max(min, next); },
+    };
+    const update = mounted(['min', 'value'], element, { min: 60, value: 70 });
+    update({ min: 60 });
+    closed = true;
+    expect(() => update({})).toThrow('closed');
+    closed = false;
+    update({});
+    expect([element.min, element.value]).toEqual([0, 50]);
+  });
+
 });
 
 describe('flag, don\'t fake', () => {

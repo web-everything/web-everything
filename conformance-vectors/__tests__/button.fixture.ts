@@ -60,6 +60,13 @@ export const samples = [
   'gives a refused address the role checkbox',
   'gives a refused address the role radio',
   'gives a refused address the role option',
+  'takes an aria-label that only holds the words',
+  'draws a button for an icon with no name',
+  'draws a button for a drawing with no name',
+  'starts every switch off',
+  'starts every control closed',
+  'says nothing of a closed control until it is pressed',
+  'counts a click twice on a plain button',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -100,6 +107,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   let pressed: boolean | null = null;
   let open: boolean | null = null;
   let touched = false;
+  let everPressed = false;
   let firstAddress: string | undefined;
   let clicks = 0;
   const told: Record<string, unknown>[] = [];
@@ -115,7 +123,9 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     return own;
   };
   const longer = (): string => (attributes['aria-label'] ?? '').trim();
-  const drawn = (): boolean => !(beganEmpty && fault === 'never draws a button that began with no words') && !!(words() || longer());
+  const drawn = (): boolean => !(beganEmpty && fault === 'never draws a button that began with no words') && (!!(words() || longer())
+    || (fault === 'draws a button for an icon with no name' && !!attributes.icon)
+    || (fault === 'draws a button for a drawing with no name' && drawing));
 
   const kind = (): 'button' | 'link' | 'refused' => {
     if (attributes.href === undefined) return 'button';
@@ -157,8 +167,11 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       return;
     }
     if (how === 'Space' && kind() === 'link' && fault !== 'counts Space on a link') return;
-    clicks += how === 'Enter' && kind() === 'button' && fault === 'counts Enter twice on a button' ? 2 : 1;
+    const twice = (how === 'Enter' && kind() === 'button' && fault === 'counts Enter twice on a button')
+      || (how === 'click' && kind() === 'button' && pressed === null && open === null && fault === 'counts a click twice on a plain button');
+    clicks += twice ? 2 : 1;
     if (kind() === 'link') followed.push(new URL(attributes.href, BASE).href);
+    everPressed = true;
     if (open !== null) {
       if (open && fault === 'opens but never closes') return;
       open = !open;
@@ -178,6 +191,8 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   for (const step of steps) {
     if (step.do === 'render') {
       attributes = { ...step.attributes };
+      if (attributes.pressed !== undefined && fault === 'starts every switch off') attributes.pressed = 'false';
+      if (attributes.open !== undefined && fault === 'starts every control closed') attributes.open = 'false';
       content = (step.children ?? []).map((child) => (child.element ? '' : child.text ?? '')).join('');
       drawing = (step.children ?? []).some((child) => child.element === 'svg');
       built = true;
@@ -217,7 +232,8 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     const given = longer();
     const changed = fault === 'renames a switch when it is pressed' && pressed === true ? ' (on)' : '';
     if (!visible) return (given || words()) + changed;
-    const starts = given.startsWith(visible) || fault === 'takes any aria-label';
+    const starts = given.startsWith(visible) || fault === 'takes any aria-label'
+      || (given.includes(visible) && fault === 'takes an aria-label that only holds the words');
     return (given && starts && fault !== 'ignores aria-label where words show' ? given : visible) + changed;
   })();
   const markup = fault === 'reads the icon as markup' && (attributes.icon ?? '').includes('<');
@@ -266,7 +282,9 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       case 'followed': return followed;
       case 'pressedState': return element ? pressed : null;
       case 'pressedProperty': return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
-      case 'expandedState': return element ? open : null;
+      case 'expandedState':
+        return element && !(open === false && !everPressed && fault === 'says nothing of a closed control until it is pressed')
+          ? open : null;
       case 'controlsId': return open !== null && fault !== 'names no element with aria-controls' ? attributes.controls : null;
       case 'told': return told;
       case 'stateWhenTold': return stateWhenTold;

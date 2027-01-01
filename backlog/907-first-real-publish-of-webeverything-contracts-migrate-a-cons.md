@@ -2,7 +2,7 @@
 kind: epic
 parent: "872"
 status: open
-humanGate: { kind: setup, short: "DO NOT PUBLISH 0.1.0 (broken package, see the card). Run the one-time npm publish of @webeverything/contracts (npm login, then push a contracts-v* tag to fire the CI pipeline).", what: "A human runs the one-time npm publish ceremony for `@webeverything/contracts`: `npm version <x>` in `contracts/`, then push the `contracts-v*` tag so the #877 CI pipeline (we:.github/workflows/publish-contracts.yml) runs `npm publish --provenance` with `secrets.NPM_TOKEN`. Not agent-executable — `npm whoami` → E401 (no creds), `npm view @webeverything/contracts` → E404 (org unpublished), and an agent never pushes tags. Once the version is on the registry, the remaining half is agent-doable: swap FUI's vite-alias + tsconfig path-map (frontierui/vite.config.mts:222, fui:frontierui/tsconfig.json:51) for a pinned `@webeverything/contracts` dependencies entry." }
+humanGate: { kind: setup, short: "DO NOT PUBLISH 0.1.0 (broken package, see the card). A first publish needs a new version, and goes by the four steps at the top of we:.github/workflows/release-please.yml; pushing a tag or merging the release request starts nothing.", what: "A person publishes a new version of `@webeverything/contracts` by the four steps at the top of we:.github/workflows/release-please.yml: the release request is merged, an admin makes the release with its tag, the label is changed, and a person starts we:.github/workflows/publish-contracts.yml on that tag. Pushing a tag or merging the request publishes nothing. Not agent-executable: each of these steps is a person's. Once the version is on the registry, the remaining half is agent-doable: swap FUI's vite-alias + tsconfig path-map (frontierui/vite.config.mts:222, fui:frontierui/tsconfig.json:51) for a pinned `@webeverything/contracts` dependencies entry." }
 dateOpened: "2026-06-18"
 dateStarted: "2026-06-18"
 tags: []
@@ -32,17 +32,17 @@ consumer to a **pinned published** dependency. Verified the publish path is not 
 - **Registry/org absent** — `npm view @webeverything/contracts version` → `E404 Not Found`; the
   `@webeverything` org is not published. `npm whoami` → `E401 Unauthorized` (no publish credentials in
   this environment).
-- **Publish is a human/CI tag-push step** — the #877 pipeline (`we:.github/workflows/publish-contracts.yml`)
-  fires on a hand-created `contracts-v*` tag push and runs `npm publish --provenance` with
-  `secrets.NPM_TOKEN`. An agent never pushes (and has no token), so the publish cannot be triggered here.
+- **Publishing is a person's step** (changed 2027-01-01): a person starts
+  `we:.github/workflows/publish-contracts.yml` on the tag of a release. Pushing a tag or merging the release request
+  publishes nothing. The way is in the four steps at the top of `we:.github/workflows/release-please.yml`.
 - **The consumer migration cascades from the publish** — FUI consumes the contract via vite alias +
   tsconfig path-mapping to the source (`../webeverything/contracts/*.ts`,
   `frontierui/vite.config.mts:222`, `fui:frontierui/tsconfig.json:51`). Pinning it to
   `"@webeverything/contracts": "^0.x"` before the version exists on the registry would **break FUI's
   `npm install`**. So the migration can't land independently of the publish.
 
-**Gate clears when** a human runs the publish ceremony: `npm version <x>` in `contracts/` → push the
-`contracts-v*` tag → CI publishes → registry has the version. Then the consumer-pinning half is a small,
+**Gate clears when** a person has published a new version by the four steps at the top of
+`we:.github/workflows/release-please.yml` and the registry has it. Then the consumer-pinning half is a small,
 agent-doable follow-up (swap FUI's alias/path-map for a pinned `dependencies` entry). No agent-doable slice
 remains until then; bumping the version locally without a publish would only arm the workflow and mislead
 the tree (a `0.x` in-tree with nothing on the registry). Left at `0.0.0` deliberately.
@@ -62,11 +62,12 @@ naming). Dropping the long-lived token for full OIDC trusted publishing is optio
 
 The version bump + publish are no longer a manual `npm version` + tag-push ceremony — that's owned by the
 merge-PR release flow. **release-please** (`we:.github/workflows/release-please.yml`, #2156) maintains a
-Release PR off Conventional Commits; merging it bumps, tags `contracts-v*`, and publishes. Config locks the
+Release PR off Conventional Commits. Merging it only sets the version: the tag, the release and the publish are
+the further steps at the top of that file (changed 2027-01-01). Config locks the
 package to **0.x** (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`) so no change ever auto-crosses
 to 1.0 — the 1.0 graduation is a deliberate flip at go-public, never automatic (owner constraint). The
-`NPM_TOKEN` secret is already set. So this item's residual is just: cut the first release (merge the first
-Release PR — pin it to `0.1.0` via a `Release-As: 0.1.0` commit footer for a clean first version), then the
+`NPM_TOKEN` secret is already set. So this item's residual is just: the first publish of a new version by those
+steps (not 0.1.0, see the top of this card), then the
 agent-doable consumer-pinning half (deferred to go-public to avoid private read tokens — moot here since the
 package is public).
 

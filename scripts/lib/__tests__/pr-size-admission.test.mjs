@@ -14,7 +14,10 @@ import { resolvePrSizeSettings } from '../pr-size-settings.mjs';
 import { outcomePayload } from '../../operations/cli-adapter.mjs';
 import { fileIntoBatch } from '../../operations/card-batch-file.mjs';
 
-vi.mock('../../operations/card-batch-file.mjs', () => ({ fileIntoBatch: vi.fn() }));
+vi.mock('../../operations/card-batch-file.mjs', async (importOriginal) => {
+  const { freshMainBase } = await importOriginal();
+  return { fileIntoBatch: vi.fn(), freshMainBase };
+});
 vi.mock('../../conveyor/infra-blocked.mjs', () => ({ originSlugOf: () => 'web-everything/web-everything' }));
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -591,6 +594,29 @@ describe('shared admission effects', () => {
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
+  it.each(['over', 'unknown'])('passes the supplied environment through split-card publication (%s)', async (mode) => {
+    const env = { ...process.env, SIZE_ADMISSION_ENV: 'checked' };
+    const io = effects({ env });
+    delete io.publishSplitCard;
+    if (mode === 'unknown') io.diffStat = () => { throw new Error('unavailable'); };
+    vi.mocked(execFileSync).mockImplementation((_command, args) => args.includes('rev-parse') ? BASE_SHA : '');
+    const { freshMainBase } = await vi.importActual('../../operations/card-batch-file.mjs');
+    vi.mocked(fileIntoBatch).mockImplementation(async ({ laneDir }, options = {}) => {
+      // Exercise the production base reader; only process execution and publication are inert.
+      (options.mainBase || freshMainBase)(laneDir);
+      return { batched: true, batchRef: 'lane/card-batch-filing-1' };
+    });
+    const result = await sizeAdmission.createSizeAdmissionRunner(io)(request);
+    expect(result.status).toBe(mode);
+    expect(result.body).toContain('split card 9001 filed');
+    const fetches = vi.mocked(execFileSync).mock.calls.filter(([, args]) => args.includes('fetch'));
+    expect(fetches).toHaveLength(1);
+    expect(fetches[0][2].env === env).toBe(true);
+    expect(fetches[0][1]).toContain('--no-recurse-submodules');
+    const reads = vi.mocked(execFileSync).mock.calls.filter(([command]) => command === 'git');
+    expect(reads.every(([, , options]) => options.env === env)).toBe(true);
+  });
+
   it('default publisher reuses a card already in the canonical backlog without batching it again', async () => {
     const io = effects();
     delete io.publishSplitCard;
@@ -618,6 +644,7 @@ describe('shared admission effects', () => {
     ['hash-only', { num: null, id: 'xsplit1' }, 'xsplit1'],
   ])('default file-item adapter creates and returns a reusable split card through the CLI output contract (%s)', async (_name, verdict, id) => {
     const cwd = mkdtempSync(join(tmpdir(), 'size-split-adapter-'));
+    const env = { ...process.env, SIZE_ADMISSION_ENV: 'checked' };
     mkdirSync(join(cwd, 'backlog'));
     mkdirSync(join(cwd, '.git'));
     vi.mocked(fileIntoBatch).mockResolvedValue({ batched: true, batchRef: 'lane/card-batch-filing-1' });
@@ -630,6 +657,7 @@ describe('shared admission effects', () => {
       expect(command).toBe(process.execPath);
       expect(args[0]).toBe(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'operations', 'run.mjs'));
       expect(options.env.WE_FILE_ITEM_ROOT).toBe(realpathSync(cwd));
+      expect(options.env.SIZE_ADMISSION_ENV).toBe('checked');
       expect(options.env.OPERATION_CALLS_DIR).toBe(process.env.OPERATION_CALLS_DIR);
       expect(args[1]).toBe('file-item');
       expect(args.at(-1)).toBe('--json');
@@ -652,7 +680,7 @@ describe('shared admission effects', () => {
       }));
     });
     vi.mocked(execFileSync).mockImplementation(exec);
-    const run = (body = request.body) => sizeAdmission.createSizeAdmissionRunner({ cwd, diffStat: () => ({ text: evidence, sha: HEAD_SHA, baseSha: BASE_SHA }) })({ ...request, body });
+    const run = (body = request.body) => sizeAdmission.createSizeAdmissionRunner({ cwd, env, diffStat: () => ({ text: evidence, sha: HEAD_SHA, baseSha: BASE_SHA }) })({ ...request, body });
     try {
       const first = await run();
       expectSizeNote(first.body);
@@ -662,7 +690,7 @@ describe('shared admission effects', () => {
       expect(fileIntoBatch).toHaveBeenCalledWith({ laneDir: cwd, cardPath: `backlog/${id}-split.md`,
         actor: 'mechanical', idemKey: `size-split:${KEY}`,
         source: { repo: 'web-everything/web-everything', pr: request.pr, head: HEAD_SHA, note: `Split oversized PR ${request.ref}` },
-      });
+      }, { mainBase: expect.any(Function) });
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
@@ -1346,7 +1374,9 @@ describe('shared reader — real git evidence', () => {
       }
       writeFileSync(join(cwd, 'production.mjs'), `${kind === 'NUL bytes' ? '\0' : ''}${'code\n'.repeat(301)}`);
       commit('oversized');
-      expect(git(['diff', '--numstat', '-z', 'main...HEAD'])).toContain('-\t-\tproduction.mjs\0');
+      // Make this fixture's observation independent of inherited attributesFile pins.
+      const attributes = kind === 'global -diff' ? ['-c', `core.attributesFile=${join(cwd, 'global-attributes')}`] : [];
+      expect(git([...attributes, 'diff', '--numstat', '-z', 'main...HEAD'])).toContain('-\t-\tproduction.mjs\0');
       const read = sizeAdmission.createPrDiffStatReader({ cwd });
       expect(read).toBeTypeOf('function');
       const measured = sizeAdmission.measureNonTestLines(read({ base: 'main', sha: 'HEAD' }).text);

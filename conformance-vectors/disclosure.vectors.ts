@@ -27,20 +27,20 @@ export const disclosureSuite: ConformanceVectorSuite = {
     {
       id: 'disclosure/state/starts-closed', contract,
       steps: [render({ summary: 'Jobs', count: '12' })],
-      expect: { expanded: false, nameInOrder: ['Jobs', '12'], pieces: ['disclosure', 'control', 'count', 'body'], matchers: { nameInOrder: 'deep-equal', pieces: 'deep-equal' } },
-      observeVia: ['expanded', 'nameInOrder', 'pieces'],
+      expect: { expanded: false, expandedState: false, nameInOrder: ['Jobs', '12'], pieces: ['disclosure', 'control', 'count', 'body'], matchers: { nameInOrder: 'deep-equal', pieces: 'deep-equal' } },
+      observeVia: ['expanded', 'expandedState', 'nameInOrder', 'pieces'],
     },
     {
       id: 'disclosure/state/open-attribute', contract,
       steps: [render({ summary: 'Jobs', open: '' })],
-      expect: { expanded: true, text: ['Jobs', 'Inside'], matchers: { text: 'deep-equal' } },
-      observeVia: ['expanded', 'text'],
+      expect: { expanded: true, expandedState: true, text: ['Jobs', 'Inside'], matchers: { text: 'deep-equal' } },
+      observeVia: ['expanded', 'expandedState', 'text'],
     },
     {
       id: 'disclosure/activate/click-opens', contract,
       steps: [render({ summary: 'Jobs' }), { do: 'activate', with: 'click' }],
-      expect: { expanded: true },
-      observeVia: ['expanded'],
+      expect: { expanded: true, expandedState: true },
+      observeVia: ['expanded', 'expandedState'],
     },
     {
       id: 'disclosure/activate/enter-opens-and-keeps-focus', contract,
@@ -51,8 +51,8 @@ export const disclosureSuite: ConformanceVectorSuite = {
     {
       id: 'disclosure/activate/space-closes-and-keeps-focus', contract,
       steps: [render({ summary: 'Jobs', open: '' }), { do: 'activate', with: 'Space' }],
-      expect: { expanded: false, focused: 'control' },
-      observeVia: ['expanded', 'focused'],
+      expect: { expanded: false, expandedState: false, focused: 'control' },
+      observeVia: ['expanded', 'expandedState', 'focused'],
     },
     {
       id: 'disclosure/group/starts-as-set', contract,
@@ -121,6 +121,39 @@ export const disclosureSuite: ConformanceVectorSuite = {
       expect: { nameHas: ['<img src=x>'], noElement: ['img'], matchers: { nameHas: 'deep-equal', noElement: 'deep-equal' } },
       observeVia: ['nameHas', 'noElement'],
     },
+
+    // A count of 0, a `shown` that is left out, and counts that are no whole number of 0 or more (DC-3).
+    vector('count/zero', [render({ summary: 'Jobs', count: '0' })], { missing: null, nameInOrder: ['Jobs', '0'] }),
+    vector('count/shown-equal', [render({ summary: 'Jobs', count: '12', shown: '12' })], {
+      nameInOrder: ['Jobs', '12'], nameLacks: ['of 12', '12 12', '1212'],
+    }),
+    vector('count/shown-unreadable', [render({ summary: 'Jobs', count: '12', shown: 'few' })], {
+      missing: null, nameInOrder: ['Jobs', '12'], nameLacks: ['few', 'of 12'],
+    }),
+    vector('count/negative', [render({ summary: 'Jobs', count: '-3' })], {
+      missing: 'unreadable', missingWords: ['-3'],
+    }),
+    vector('count/fraction', [render({ summary: 'Jobs', count: '2.5' })], {
+      missing: 'unreadable', missingWords: ['2.5'],
+    }),
+    vector('count/with-a-unit', [render({ summary: 'Jobs', count: '3 GiB' })], {
+      missing: 'unreadable', missingWords: ['3 GiB'],
+    }),
+
+    // A section of another `name` is no part of the group (DC-1), and spaces are no content (DC-4).
+    vector('group/another-name-stays-open', [
+      render({ summary: 'Open jobs', name: 'jobs', open: '' }), render({ summary: 'Teams', name: 'teams' }),
+      { do: 'activate', with: 'click' },
+    ], { expandedEach: [true, true] }),
+    vector('empty/spaces-say-so', [render({ summary: 'Jobs', open: '' }, [{ text: '   ' }])], {
+      pieces: ['empty'], pieceWords: ['empty'],
+    }),
+
+    // Tab reaches each control and passes over what is closed (DC-5): the second stop is the second section's control.
+    vector('keyboard/tab-passes-closed-content', [
+      render({ summary: 'Jobs' }, [{ element: 'button', text: 'Copy' }]), render({ summary: 'Teams' }),
+      { do: 'key', key: 'Tab' }, { do: 'key', key: 'Tab' },
+    ], { focused: 'control' }),
 
     // The page's own element in the summary (DC-8).
     vector('summary/element-instead-of-the-text', [

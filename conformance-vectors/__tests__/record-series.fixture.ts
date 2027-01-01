@@ -40,6 +40,8 @@ export const samples = [
   'measures three times also under a domain-max', 'takes in zero above a domain-max below zero',
   'looks only at the first of several entries',
   'does not say that a domain-max below zero leaves zero out', 'draws a limit below the start under a domain-max',
+  'names a reading after the period as the latest', 'takes a time without an offset as UTC',
+  'carries a value from before the start into the period', 'says nothing unless the page gives the words',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -49,6 +51,8 @@ type Absence = { reason?: string; hidden?: boolean } | null;
 export const rightKinds = ['margins and whole pixels', 'names the lowest and highest value'] as const;
 export type RightKind = (typeof rightKinds)[number];
 
+/** A time is a date and time with an offset. */
+const offset = /(Z|[+-]\d\d:?\d\d)$/;
 const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
 const within = (read: number, due: number | undefined, by: number) =>
   due !== undefined && Math.abs(read - due) <= by ? due : read;
@@ -67,7 +71,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const later = is('never draws again') ? [] : vector.steps.slice(1) as unknown as (typeof step)[];
   const p = later.reduce((now, next) => ({ ...now, ...next.properties }), step.properties);
   const has = (name: string) => a[name] !== undefined;
-  const readTime = (text: string | undefined) => (text === undefined ? NaN : Date.parse(text));
+  const readTime = (text: string | undefined) => {
+    if (text === undefined) return NaN;
+    if (offset.test(text)) return Date.parse(text);
+    return is('takes a time without an offset as UTC') ? Date.parse(`${text}Z`) : NaN;
+  };
   const stepped = has('stepped');
   const fromLowest = has('from-lowest') && !is('ignores from-lowest');
 
@@ -80,7 +88,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     (zeroSilence && !is('takes a silence of zero as none')) ||
     (((badSilence && !zeroSilence) || badUntil) && !is('ignores an unreadable silence or until'));
   const from = badPeriod ? -Infinity : readTime(a.from);
-  const to = badPeriod ? Date.parse(p.times[p.times.length - 1] ?? '') : readTime(a.to);
+  const to = badPeriod ? readTime(p.times[p.times.length - 1]) : readTime(a.to);
 
   /** The first entry of a place, and whether any entry there says hidden. */
   const entriesAt = (place: number) => {
@@ -96,7 +104,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       (Number.isFinite(value) || is('takes a number that is not finite as a reading'));
     return {
       place,
-      time: Date.parse(p.times[place]),
+      time: readTime(p.times[place]),
       value: readable ? (value as number) : null,
       unreadable: value !== null && !readable,
       reason: hidden || is('calls every missing reading hidden')
@@ -129,8 +137,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const image = !nothing || (!twoSeries && !refused && is('draws an image of nothing'));
 
   const silence = a.silence === undefined || badSilence ? undefined : Number(a.silence) * 1000;
-  const strokes: { places: number[]; end: number }[] = [];
-  let stroke: { places: number[]; end: number } | null = null;
+  type Stroke = { places: number[]; start: number; end: number };
+  const strokes: Stroke[] = [];
+  let stroke: Stroke | null = null;
   let before: number | null = null;
   let quietSeen = false;
   // With steps, the latest time to which the value read at `read` may be held.
@@ -156,13 +165,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       (silence === undefined && stepped && quiet > 3_600_000 && is('breaks steps although no silence was given'));
     if (silent) quietSeen = true;
     if (stroke && breaks && stepped && before !== null) stroke.end = Math.min(r.time, limitOfHold(before));
-    if (!stroke || breaks) strokes.push((stroke = { places: [], end: r.time }));
+    if (!stroke || breaks) strokes.push((stroke = { places: [], start: r.time, end: r.time }));
     stroke.places.push(r.place);
     stroke.end = r.time;
     before = r.time;
   }
   if (stepped && stroke) {
-    const until = a.until && !badUntil && !is('ignores until') ? Date.parse(a.until) : undefined;
+    const until = a.until && !badUntil && !is('ignores until') ? readTime(a.until) : undefined;
     if (is('holds the last value to the end of the period')) stroke.end = to;
     else if (until !== undefined && until > stroke.end) {
       const held = is('lets until carry a value past the silence') ? until : Math.min(until, limitOfHold(before as number));
@@ -171,6 +180,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       stroke.end = is('draws past the end of the period') ? held : Math.min(held, to);
     }
   }
+
+  // A value from before the period, held level from its start.
+  const first = strokes[0];
+  if (first && stepped && is('carries a value from before the start into the period') &&
+    all.some((r) => r.time < from && r.value !== null)) first.start = from;
 
   const raised = fromLowest || is('starts the scale at the lowest value unasked');
   const base = raised ? lowest : Math.min(0, lowest);
@@ -196,7 +210,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       && (near || !is('measures three times also under a domain-max')));
   const limitDrawn = !nothing && !is('never draws the limit') && (is('always draws the limit') ? limit !== undefined : fits);
 
-  const candidates = is('takes the last readable reading as the newest') ? inside.filter((r) => !r.unreadable) : inside;
+  const upTo = is('names a reading after the period as the latest') ? all.filter((r) => r.time >= from) : inside;
+  const candidates = is('takes the last readable reading as the newest') ? upTo.filter((r) => !r.unreadable) : upTo;
   const latest = is('takes the last in the list as the latest')
     ? inside[inside.length - 1]
     : [...candidates].sort((x, y) => x.time - y.time).pop();
@@ -234,7 +249,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     ? [...new Set(missing.filter((r) => p.absences?.[r.place]).map((r) => r.reason))]
     : [];
   const visible: string[] = [];
-  if (nothing && !is('says nothing when there is nothing')) visible.push(a.empty ?? 'Nothing to show');
+  if (nothing && !is('says nothing when there is nothing') &&
+    !(a.empty === undefined && is('says nothing unless the page gives the words'))) visible.push(a.empty ?? 'Nothing to show');
   if (leftOutSaid) visible.push(`${leftOutSaid} left out.`);
   if (missingSaid) visible.push(`${missingSaid} missing${reasons.length ? ` (${reasons.join(', ')})` : ''}.`);
   if (quietSeen && !is('does not say that there are times without readings')) visible.push('Times without readings.');
@@ -263,10 +279,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const pixels = kind === 'margins and whole pixels';
   const period = to - from;
-  const readEnd = (end: number) => {
-    // The end as read from a drawing with 4 px of room at each side, on whole pixels, in a box 300 px wide.
+  const readTimeAt = (key: 'strokeStarts' | 'strokeEnds', end: number) => {
+    // The time as read from a drawing with 4 px of room at each side, on whole pixels, in a box 300 px wide.
     const at = pixels ? from + (Math.round(4 + ((end - from) / period) * 292) / 300) * period : end;
-    const due = list('strokeEnds').find((t) => Math.abs(Date.parse(t) - at) <= period * 0.03);
+    const due = list(key).find((t) => Math.abs(Date.parse(t) - at) <= period * 0.03);
     return due ?? iso(Math.round(at / 1000) * 1000);
   };
   // How high a value is drawn: at the edge when it is above a fixed top.
@@ -325,7 +341,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     highInUpperHalf: !is('scales by a hidden value') && !is('shows a hidden value'),
     places: is('marks no places') ? [] : strokes.flatMap((s) => s.places).sort((x, y) => x - y),
     between: (stepped && !is('slopes between steps')) || is('draws steps that were not asked for') ? 'level' : 'straight',
-    strokeEnds: strokes.map((s) => readEnd(s.end)),
+    strokeStarts: strokes.map((s) => readTimeAt('strokeStarts', s.start)),
+    strokeEnds: strokes.map((s) => readTimeAt('strokeEnds', s.end)),
     lowOverHigh: within(readShare, expected.lowOverHigh as number | undefined, 0.15),
     aboveCount: aboveSaid,
     warned,

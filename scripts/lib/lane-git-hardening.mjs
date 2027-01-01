@@ -65,6 +65,8 @@ export const LANE_GIT_CONFIG_PINS = Object.freeze([
   ['core.checkStat', 'default'],
   ['core.trustctime', 'true'],
   ['core.ignoreStat', 'false'],
+  // A fetch stays in the repository it was asked in.
+  ['fetch.recurseSubmodules', 'false'],
   // A reset or checkout never goes into a repository nested in the clone, whatever the clone's settings say.
   ['submodule.recurse', 'false'],
   // What a checkout reports afterwards, and any call that lacks the switch of laneReadArgs, stays out of nested files.
@@ -584,6 +586,22 @@ function settingsOutsideRepositories(env, strict = []) {
   return { main, conditional };
 }
 
+/** The settings taken over that git reads as a file's path, in any case of their letters. */
+const PATH_KEY_RE = /^(http\.(.+\.)?(sslcrlfile|pinnedpubkey)|gpg\.ssh\.revocationfile|user\.signingkey)$/is;
+
+/**
+ * The caller's entry with a path below "the home" written out, so that it still names the caller's file where `env`
+ * has another home; the same entry where nothing changes. Another account's home is the same from everywhere. PURE.
+ */
+function withCallerHome(entry, callerHome) {
+  const [key, value, ...rest] = entry;
+  const path = PATH_KEY_RE.test(key) ? /^(:\(optional\))?~(\/.*)?$/s.exec(value ?? '') : null;
+  if (!path) return entry;
+  // git stops here as well.
+  if (callerHome === undefined) throw unreadable();
+  return [key, `${path[1] ?? ''}${callerHome}${path[2] ?? ''}`, ...rest];
+}
+
 const lastOf = (entries, name) => entries.findLast(([key]) => key.toLowerCase() === name.toLowerCase());
 
 /**
@@ -656,11 +674,13 @@ function replacesHelper(entry, name, caller) {
  * A sign-in or list reset counts unless a later value is read by the new environment too. `spoken` (numbered pairs and
  * parameters) stands over every file. A file's name and email are not carried: as a pair they would stand over the
  * repository's own, which a file never does. A sign-in reset that the caller's files follow with a helper of their
- * own is not carried either: alone it would switch off the helper that the new environment signs in with.
+ * own is not carried either: alone it would switch off the helper that the new environment signs in with. `rehomed`
+ * holds the entries whose path was written out because the home changes.
  */
-function strictFromUnreadFiles(caller, account, { spoken, named, notFromUser }) {
+function strictFromUnreadFiles(caller, account, { spoken, named, notFromUser, rehomed }) {
   const read = new Set([...account.main, ...account.conditional].map((entry) => originFile(entry[3])));
-  const isRead = (entry) => read.has(originFile(entry[3]));
+  // A path below the caller's home names another file in the new environment, even where the setting is read there.
+  const isRead = (entry) => read.has(originFile(entry[3])) && !rehomed.has(entry);
   const unread = [...caller.main, ...caller.conditional].filter((entry) => !isRead(entry));
   const lost = unread.find((entry) => !mayDrop(entry[0], entry[1], notFromUser));
   if (lost) throw refused(shownKey(lost[0]));
@@ -740,9 +760,16 @@ export function keepCallerRestrictions(env, callerEnv, { signs = true } = {}) {
   const named = [['GIT_CONFIG_SYSTEM', 'system'], ['GIT_CONFIG_GLOBAL', 'global']]
     .filter(([key]) => namesFile(callerEnv[key])).map(([, scope]) => scope);
   const homeMoved = callerEnv.GIT_CONFIG_GLOBAL === undefined && ['HOME', 'XDG_CONFIG_HOME'].some((key) => out[key] !== callerEnv[key]);
-  const moved = named.length > 0 || homeMoved;
+  const otherHome = out.HOME !== callerEnv.HOME;
+  const moved = named.length > 0 || homeMoved || otherHome;
+  const rehomed = new Set();
+  const followed = (entries) => (otherHome ? entries.map((entry) => {
+    const own = withCallerHome(entry, callerEnv.HOME);
+    if (own !== entry) rehomed.add(own);
+    return own;
+  }) : entries);
   const notFromUser = isFalse(callerEnv.GIT_PROTOCOL_FROM_USER);
-  const spoken = [...countedPairs(callerEnv), ...parameterPairs(callerEnv.GIT_CONFIG_PARAMETERS)];
+  const spoken = followed([...countedPairs(callerEnv), ...parameterPairs(callerEnv.GIT_CONFIG_PARAMETERS)]);
   for (const [key, value] of spoken) judgeCallerSetting(key, value, notFromUser);
   // A demand the caller gave in the environment is put back even where `env` pins nothing but dropped it.
   const signingAsked = signs && (signingPinned
@@ -753,13 +780,14 @@ export function keepCallerRestrictions(env, callerEnv, { signs = true } = {}) {
   const none = { main: [], conditional: [] };
   const caller = signingAsked || moved
     ? settingsOutsideRepositories(callerEnv, homeMoved ? [...named, 'global'] : named) : none;
+  for (const list of ['main', 'conditional']) caller[list] = followed(caller[list]);
   for (const [key, value, scope] of [...caller.main, ...caller.conditional]) {
     // An include line is followed: what the file holds is judged, not the line.
     if (named.includes(scope) && !/^include(if\..+)?\.path$/is.test(key)) judgeCallerSetting(key, value, notFromUser);
   }
   const account = signingAsked || moved ? settingsOutsideRepositories(out) : none;
-  const fromFiles = moved ? strictFromUnreadFiles(caller, account, { spoken, named, notFromUser }) : [];
-  const kept = strictPairs(callerEnv, fromFiles);
+  const fromFiles = moved ? strictFromUnreadFiles(caller, account, { spoken, named, notFromUser, rehomed }) : [];
+  const kept = followed(strictPairs(callerEnv, fromFiles));
   // A caller's GIT_ASKPASS stands over the account's sign-in program, so where it is left behind that stays off.
   if (callerEnv.GIT_ASKPASS !== undefined && out.GIT_ASKPASS === undefined && !pinned.some(([key]) => key === 'core.askPass')) {
     kept.push(['core.askPass', '']);
@@ -807,7 +835,7 @@ export function launcherPushEnv(env = process.env, { home } = {}) {
 
 /** Lane settings a launcher refuses on top of {@link riskyLaneConfig}: programs a diff runs, and a second remote a
  *  missing object would be fetched from. {@link laneSettingsRefusal} adds a demand for signatures. */
-const LAUNCHER_REFUSED_KEY_RE = /^(diff\.external|diff\..+\.(command|textconv)|push\.recursesubmodules|push\.followtags|submodule\.recurse)$/is;
+const LAUNCHER_REFUSED_KEY_RE = /^(diff\.external|diff\..*\.(command|textconv)|push\.recursesubmodules|push\.followtags|submodule\.recurse|fetch\.recursesubmodules)$/is;
 const PROMISOR_KEY_RE = /^remote\.[^\n]+\.(promisor|partialclonefilter)$/i;
 
 /** Only the remote named exactly `origin` may supply missing objects; git keeps the case of a remote's name. */
@@ -1119,7 +1147,7 @@ export function hardenLaneGitArgs(args) {
 /** Lane-local config keys that name a command, proxy, remote rewrite or credential source and are NOT pinned inert
  *  (a pin to a fixed value would break legitimate auth). A lane whose local/worktree scope defines one is refused
  *  BEFORE the agent runs and again before the push — a baseline an earlier agent poisoned is not trusted. Pure. */
-export const RISKY_LANE_CONFIG_RE = /^(credential\..*|core\.(askpass|gitproxy|editor)|merge\..+\.(driver|recursive)|gpg\..*|trailer\..+\.(cmd|command)|gc\.recentobjectshook|http\..*|https\..*|url\..*\.(insteadof|pushinsteadof)|protocol\..*|remote\..+\.(pushurl|proxy|receivepack|uploadpack|vcs)|include\.path|includeif\..+|filter\..+|alias\..+|hook\..+)$/is;
+export const RISKY_LANE_CONFIG_RE = /^(credential\..*|core\.(askpass|gitproxy|editor)|merge\..*\.(driver|recursive)|gpg\..*|trailer\..*\.(cmd|command)|gc\.recentobjectshook|http\..*|https\..*|url\..*\.(insteadof|pushinsteadof)|protocol\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|include\.path|includeif\..+|filter\..+|alias\..+|hook\..+)$/is;
 export const SAFE_REMOTE_URL_RE = /^(https:\/\/|ssh:\/\/|git@[\w.-]+:)/i;
 export function riskyLaneConfig(listOutput) {
   const parts = String(listOutput ?? '').split('\0');
@@ -1131,7 +1159,7 @@ export function riskyLaneConfig(listOutput) {
     const risky = candidates.find(c => RISKY_LANE_CONFIG_RE.test(c));
     if (risky !== undefined) { found.push(risky); continue; }
     // A remote URL is judged by the text after the shortest candidate that reads as a `remote.*.url` key.
-    const url = candidates.find(c => /^remote\..+\.url$/is.test(c));
+    const url = candidates.find(c => /^remote\..*\.url$/is.test(c));
     if (url !== undefined && !SAFE_REMOTE_URL_RE.test(parts[i + 1].slice(url.length + 1))) found.push(url);
     // `<format>://<path>` puts the refs in another repository: every ref write lands there. A bare format is never
     // flagged: the scrub unsets flagged keys, and unsetting a real reftable lane's format would hide all its refs.
@@ -1143,7 +1171,7 @@ export function riskyLaneConfig(listOutput) {
 
 
 /** Settings a fetch acts on: a program it names, or another address it sends the fetch to. */
-const FETCH_STEERING_KEY_RE = /^((filter|hook)\..+|core\.gitproxy|gc\.recentobjectshook|url\..*\.(insteadof|pushinsteadof))$/is;
+const FETCH_STEERING_KEY_RE = /^((filter|hook)\..*|core\.gitproxy|gc\.recentobjectshook|url\..*\.(insteadof|pushinsteadof))$/is;
 
 /** What a lane's own settings may hold: what git, gh and the pool tools write into one, with a commit identity, branch
  *  tracking, submodule addresses and the lane's other remotes. */
@@ -1165,7 +1193,7 @@ function ownSettings(listOutput) {
 
 /** Taken out whatever they say, as are the {@link RISKY_LANE_CONFIG_RE} names: each can run something, send git
  *  elsewhere, or keep a change or a bad object from being seen. */
-const TAKE_OUT_KEY_RE = /^(core\.(sshcommand|fsmonitor|pager|alternaterefscommand|attributesfile|checkstat|ignorestat|autocrlf|eol)|init\.templatedir|(pager|difftool|mergetool|guitool|browser|man|sendemail|instaweb)\..+|tar\..+\.command|lfs\.(url|pushurl|customtransfer\..+|extension\..+)|diff\.(external|submodule|.+\.(command|textconv))|sequence\.editor|interactive\.difffilter|uploadpack\.packobjectshook|receive\.certnonceslop|submodule\.(recurse|.+\.update)|extensions\.partialclone|(fetch|transfer)\.bundleuri|fetch\.(recursesubmodules|all)|gc\.repackfilter(to)?|remote\.(pushdefault|origin\.(push|mirror))|checkout\.defaultremote|push\.pushoption|branch\..+\.pushremote|((fetch|receive)\.)?fsck\.skiplist)$/is;
+const TAKE_OUT_KEY_RE = /^(core\.(sshcommand|fsmonitor|pager|alternaterefscommand|attributesfile|checkstat|ignorestat|autocrlf|eol)|init\.templatedir|(pager|difftool|mergetool|guitool|browser|man|sendemail|instaweb)\..+|tar\..+\.command|lfs\.(url|pushurl|customtransfer\..+|extension\..+)|diff\.(external|submodule|.+\.(command|textconv))|sequence\.editor|interactive\.difffilter|uploadpack\.packobjectshook|submodule\.(recurse|.+\.update)|extensions\.partialclone|(fetch|transfer)\.bundleuri|fetch\.(recursesubmodules|all)|gc\.repackfilter(to)?|remote\.(pushdefault|origin\.(push|mirror))|checkout\.defaultremote|push\.pushoption|branch\..+\.pushremote|((fetch|receive)\.)?fsck\.skiplist)$/is;
 /** Taken out only when the value loosens a check or a protection. A key without a value reads as `true`. */
 const OFF = /^(false|no|off|0|)$/i;
 const LOOSENING = [
@@ -1313,7 +1341,7 @@ export function hidingLaneSettings(listOutput) {
     const key = cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut);
     const value = cut < 0 ? 'true' : parts[i + 1].slice(cut + 1);
     if (/^(core\.worktree|core\.excludesfile)$/i.test(key)
-      || (/^(diff\.ignoresubmodules|submodule\..+\.ignore)$/is.test(key) && !/^none$/i.test(value))
+      || (/^(diff\.ignoresubmodules|submodule\..*\.ignore)$/is.test(key) && !/^none$/i.test(value))
       || (/^core\.filemode$/i.test(key) && /^(false|no|off|0|)$/i.test(value))) found.push(key);
   }
   return found;

@@ -47,6 +47,8 @@ export const samples = [
   'does not look behind a modal dialog', 'takes any open dialog as modal',
   'takes the words in its own dialog as behind it', 'does not look again when a dialog changes',
   'never goes silent again', 'forces the words it was pointed at to be shown',
+  'takes an unreadable value as zero', 'measures the line from the left in a right-to-left page',
+  'draws the bar left to right under a line placed from the right',
 ] as const;
 /** The faulty samples for the filled part of a bar (PG-7). Every fault works in every case, those of the limit too. */
 export const fillSamples = [
@@ -285,14 +287,19 @@ export function pageView(is: (sample: string) => boolean) {
 }
 
 function build(
-  attributes: Record<string, string>, forced: boolean, drawing: Drawing, found: boolean, fault?: Sample,
+  attributes: Record<string, string>, forced: boolean, drawing: Drawing, found: boolean, rtl: boolean, fault?: Sample,
 ): Built {
   const is = (sample: Sample) => fault === sample;
   const a = attributes;
   const readMax = a.max === undefined ? (is('takes a max of 100 when none is given') ? 100 : 1) : Number(a.max);
   const badMax = !(Number.isFinite(readMax) && readMax > 0);
   const max = badMax ? 1 : readMax;
-  const given = a.value === undefined || a.value === '' ? null : Number(a.value);
+  const missingValue = a.value === undefined || a.value === '';
+  const badValue = !missingValue && !Number.isFinite(Number(a.value));
+  const asZero = badValue && is('takes an unreadable value as zero');
+  /** A value that cannot be read, or a max: there is no bar, and it goes before a missing value. */
+  const unreadable = (badValue && !asZero) || badMax;
+  const given = asZero ? 0 : (missingValue || badValue ? null : Number(a.value));
   const limitGiven = a.limit !== undefined && (a.limit.trim() !== '' || is('reads an empty limit as zero'));
   const limit = !limitGiven ? null
     : (is('reads a number from the start of the text') ? parseFloat(a.limit ?? '') : Number(a.limit));
@@ -300,7 +307,8 @@ function build(
   const sentence = is('writes no sentence') ? '' : (a['limit-text'] ?? '').trim();
   const markup = is('writes the sentence as markup') && sentence.startsWith('<');
   const written = markup ? '' : sentence;
-  const hasBar = (given !== null || is('draws an empty bar with the line when there is no value'))
+  const hasBar = (given !== null || (missingValue && is('draws an empty bar with the line when there is no value')))
+    && !(badValue && !asZero)
     && (!badMax || is('draws a bar when max cannot be read'));
   const saidBeside = a['said-beside'] !== undefined;
   const there = saidBeside && found;
@@ -320,11 +328,13 @@ function build(
   let missing: string | null = null;
   const sentenceFirst = written && is('puts the sentence before the words about the value');
   if (sentenceFirst) piece('limit-text', written);
-  const valueWords = given === null ? 'no value' : (given > max || given < 0 ? `${given} of ${max}` : '');
+  const outside = given !== null && (given > max || given < 0) ? `${given} of ${max}` : '';
+  const valueWords = unreadable ? 'value cannot be read' : (given === null ? 'no value' : outside);
   if (valueWords) {
     words.push(valueWords);
     piece('value', valueWords, saidBeside && is('hides its words about the value under said-beside'));
-    if (given === null && !is('draws an empty bar with the line when there is no value')) missing = 'none';
+    if (unreadable) missing = 'unreadable';
+    else if (given === null && !is('draws an empty bar with the line when there is no value')) missing = 'none';
   }
   if (hasBar) piece('bar', '', hidden);
   const replaced = unreadableLimit && is('writes the note in place of the sentence');
@@ -373,7 +383,8 @@ function build(
     const outwards = at === 0 ? -2 : (at === 1 ? 2 : (at > 0.5 ? -2 : 2));
     line = {
       // `place` is in CSS pixels on the bar, whose width the step names.
-      place: at * 300 + drawing.shift + (is('draws the line 2 pixels off, outwards at 0 and at max') ? outwards : 0),
+      place: (rtl && (is('measures the line from the left in a right-to-left page')
+        || is('draws the bar left to right under a line placed from the right')) ? 1 - at : at) * 300 + drawing.shift + (is('draws the line 2 pixels off, outwards at 0 and at max') ? outwards : 0),
       above: past,
       below: is('draws the line past the top of the bar only') ? 0 : past,
       colour,
@@ -530,7 +541,7 @@ export function observe(vector: ConformanceVector, drawing: Drawing, fault?: Sam
   /** Whether the part takes the words to be there, as it stands now. */
   const found = () => view.there(last_().attributes['said-beside'] ?? '') && !(spoke && is('never goes silent again'));
   const make = (s: (typeof renders)[number]['s'], there: boolean) =>
-    build(s.attributes, Boolean(s.forcedColors), drawing, there, fault);
+    build(s.attributes, Boolean(s.forcedColors), drawing, there, s.direction === 'rtl', fault);
   for (const step of vector.steps) {
     const s = step as unknown as PageStep & (typeof renders)[number]['s'] & { of?: string[] };
     truth.apply(s);
@@ -576,7 +587,7 @@ export function observe(vector: ConformanceVector, drawing: Drawing, fault?: Sam
     valueText: bar.words ?? part.valueText,
     filled: bar.filled,
     unfilled: bar.unfilled,
-    fillSide: bar.fillSide,
+    fillSide: line && bar.fillSide && is('draws the bar left to right under a line placed from the right') ? 'left' : bar.fillSide,
     limitAt: place(),
     limitPast: Boolean(line && limits.lineReaches(Math.min(line.above, line.below))),
     limitPastSides: (['above', 'below'] as const).filter((side) => Boolean(line && limits.lineReaches(line[side]))),

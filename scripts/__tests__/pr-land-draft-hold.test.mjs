@@ -204,7 +204,10 @@ function fixture(config = {}, { sourceMutation } = {}) {
     './lib/verify-lane-gate.mjs': 'export const initializeVerifierIdentity = () => {}; export const verifyPolicyKey = () => null;',
     './conveyor/fix-procedure.mjs': 'export const pushRefusal = () => null; export const repoKeyForCheckout = () => "we"; export const callerIdentity = () => ({});',
     './lib/approval-record.mjs': 'export const readApprovalRecord = () => null;',
-    './lib/pr-size-admission.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)}; export const createSizeAdmissionRunner = () => async r => {record(['admission']); return {body:r.body+${JSON.stringify(config.bodyChanges ? '\nSize admission note.' : '')},status:'small'};};`,
+    './lib/pr-size-admission.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)};
+      // The launcher constructs this reader; size admission remains injected here.
+      export const createPrDiffStatReader = () => () => {throw Error('unexpected diff-stat read');};
+      export const createSizeAdmissionRunner = () => async r => {record(['admission']); return {body:r.body+${JSON.stringify(config.bodyChanges ? '\nSize admission note.' : '')},status:'small'};};`,
     './lib/pr-limit.mjs': 'export const countOpenPrsForRepo = () => ({count:0,limit:100}); export const decideOpenPr = () => ({allowed:true}); export const isBranchAllowedLive = () => false; export const isGlobalOffLive = () => false;',
     './lib/forge-land-provider.mjs': `import {createGhLandProvider as make} from ${JSON.stringify(pathToFileURL(join(scripts,'lib/forge-land-provider.mjs')).href)}; import {gh} from ${JSON.stringify(pathToFileURL(transport).href)}; export const createGhLandProvider = options => make({...options,cwd:${JSON.stringify(dir)},exec:gh});`,
     './operations/build-pr-authorship.mjs': config.builderReceipt

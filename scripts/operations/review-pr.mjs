@@ -1547,7 +1547,7 @@ export function renderJudgeInput(read) {
       : ['## Net diff vs current main', '']),
     ...(read.deltaReview ? [
       `## Delta review: ${read.deltaReview.priorHead}..${read.deltaReview.head}`,
-      'Judge only this delta and whether it resolves the prior findings below. Use surrounding code as context; do not reopen unrelated code.',
+      'Judge only this delta and whether it resolves the prior findings below. Use surrounding code as context; do not reopen unrelated code. One exception: a way in, or something secret or held back getting out, is reported wherever you see it, also outside this delta. A prior finding below that is not resolved, and a fault that this delta causes, are rated by the normal rules, wherever they stand. Any other point outside the delta can be repaired after the merge: its `parallelizable` is true, unless its harm cannot be put right after the merge.',
       read.deltaReview.text, '## Prior findings to verify', read.deltaReview.priorFindings,
     ] : [read.diffText?.trim() || '_(the net diff could not be resolved — see the degraded note)_']),
   ];

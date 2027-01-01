@@ -25,15 +25,16 @@ const limited = (
   id: string,
   attributes: Record<string, string>,
   expect: Record<string, unknown>,
-  { before, forcedColors, page, after }: {
+  { before, forcedColors, direction, page, after }: {
     before?: Record<string, string>;
     forcedColors?: boolean;
+    direction?: 'rtl';
     page?: Record<string, unknown> & { do: string };
     after?: Record<string, unknown> & { do: string };
   } = {},
 ) => {
   const render = (given: Record<string, string>) =>
-    ({ do: 'render', attributes: given, barWidth: 300, ...(forcedColors ? { forcedColors } : {}) });
+    ({ do: 'render', attributes: given, barWidth: 300, ...(forcedColors ? { forcedColors } : {}), ...(direction ? { direction } : {}) });
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
   return {
     id: `meter/limit/${id}`,
@@ -222,6 +223,12 @@ export const meterSuite: ConformanceVectorSuite = {
       observeVia: ['role', 'valueNow', 'valueMax', 'valueTextHas', 'text'],
     },
     {
+      id: 'meter/range/below-zero-keeps-the-words', contract,
+      steps: [{ do: 'render', attributes: { label: 'Seats', value: '-1', max: '4' } }],
+      expect: { role: 'meter', valueNow: 0, valueMax: 4, valueTextHas: ['-1'], text: ['Seats', '-1'], matchers: { valueTextHas: 'deep-equal', text: 'deep-equal' } },
+      observeVia: ['role', 'valueNow', 'valueMax', 'valueTextHas', 'text'],
+    },
+    {
       id: 'meter/missing/no-value-is-not-zero', contract,
       steps: [{ do: 'render', attributes: { label: 'Disk' } }],
       expect: { noRole: 'meter', missing: 'none', text: ['Disk'], noText: ['0'], partWords: true, matchers: { text: 'deep-equal', noText: 'deep-equal' } },
@@ -260,10 +267,34 @@ export const meterSuite: ConformanceVectorSuite = {
       observeVia: ['noRole', 'missing', 'text', 'partWords'],
     },
     {
+      id: 'meter/unreadable/value-with-a-unit', contract,
+      steps: [{ do: 'render', attributes: { label: 'Disk', value: '3 GiB', max: '8' } }],
+      expect: { noRole: 'meter', missing: 'unreadable', text: ['Disk'], partWords: true, matchers: { text: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'text', 'partWords'],
+    },
+    {
+      id: 'meter/unreadable/infinite-value', contract,
+      steps: [{ do: 'render', attributes: { label: 'Disk', value: 'Infinity', max: '8' } }],
+      expect: { noRole: 'meter', missing: 'unreadable', text: ['Disk'], partWords: true, matchers: { text: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'text', 'partWords'],
+    },
+    {
+      id: 'meter/unreadable/max-zero', contract,
+      steps: [{ do: 'render', attributes: { label: 'Disk', value: '3', max: '0' } }],
+      expect: { noRole: 'meter', missing: 'unreadable', text: ['Disk'], partWords: true, matchers: { text: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'text', 'partWords'],
+    },
+    {
       id: 'meter/unreadable/goes-before-missing', contract,
       steps: [{ do: 'render', attributes: { label: 'Disk', max: 'all' } }],
       expect: { noRole: 'meter', missing: 'unreadable', text: ['Disk'], partWords: true, matchers: { text: 'deep-equal' } },
       observeVia: ['noRole', 'missing', 'text', 'partWords'],
+    },
+    {
+      id: 'meter/name/none-is-still-drawn', contract,
+      steps: [{ do: 'render', attributes: { value: '0.5' } }],
+      expect: { role: 'meter', valueNow: 0.5, named: false, partWords: false, warned: true },
+      observeVia: ['role', 'valueNow', 'named', 'partWords', 'warned'],
     },
     {
       id: 'meter/name/written-as-text', contract,
@@ -318,7 +349,14 @@ export const meterSuite: ConformanceVectorSuite = {
     limited('unreadable-is-said-with-no-value', { ...without(disk(), 'value', 'valuetext'), limit: 'full' }, {
       pieceWords: ['value', 'limit-note'], text: [floor],
     }),
-    limited('unreadable-max-has-no-line', { ...disk(), max: '-5' }, { noRole: 'meter', limitAt: null, text: [floor] }),
+    limited('unreadable-max-has-no-line', { ...disk(), max: '-5' }, {
+      noRole: 'meter', limitAt: null, text: [floor], piecesInOrder: ['value', 'limit-text'],
+    }),
+    limited('unreadable-value-keeps-the-words', without(disk('full'), 'valuetext'), {
+      noRole: 'meter', limitAt: null, missing: 'unreadable', text: [floor], piecesInOrder: ['value', 'limit-text'],
+    }),
+    // A right-to-left page: the fill starts at the right, and the line is measured from there (MT-9).
+    limited('from-the-right', disk(), { fillSide: 'right', limitAt: 0.3 }, { direction: 'rtl' }),
     limited('max-is-one-by-default', { label: 'Share', value: '0.5', limit: '0.8', 'limit-text': 'Work waits from 0.8' },
       { limitAt: 0.8 }),
     limited('words-written-as-text',{ ...disk(), 'limit-text': '<img src=x>' }, { text: ['<img src=x>'], noElement: ['img'] }),
