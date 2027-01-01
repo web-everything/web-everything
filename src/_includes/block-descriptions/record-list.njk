@@ -53,11 +53,12 @@
 &lt;/section&gt;
 &lt;script type="module"&gt;
   const rows = [...document.querySelectorAll('#tasks we-record-row')];
+  const first = rows.find((row) =&gt; row.hasAttribute('current'));
   const show = () =&gt; {
-    const open = rows.find((row) =&gt; row.getAttribute('href') === location.hash);
-    if (!open) return;
+    // Without a record in the address, as after Back to the start, it is the first one again.
+    const open = location.hash ? rows.find((row) =&gt; row.getAttribute('href') === location.hash) : first;
     for (const row of rows) row.toggleAttribute('current', row === open);
-    document.getElementById('shown').textContent = open.getAttribute('title');
+    document.getElementById('shown').textContent = open ? open.getAttribute('title') : 'This task is not in the list';
   };
   addEventListener('hashchange', show);
   show();

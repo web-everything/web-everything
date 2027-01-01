@@ -102,7 +102,7 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `leftOut` | the numbers that visible words give for steps not shown, each under what they are said to be: `outside` (outside the window), `unreadable` or `hidden`; a kind that is not said is not there |
 | `countsSaid` | the same numbers without their kinds, in the order said; an empty list when nothing is said |
 | `daysSaid` | `[earliest, planned, latest]` as the words for the whole plan give them, `null` for one not given; `null` as a whole when they give neither an earliest nor a latest day |
-| `roomSaid` | `["room", amount]` or `["over", amount]` as visible words give it, `0` for words that say there is no room; `null` when nothing of it is said |
+| `roomSaid` | `["room", amount]` or `["over", amount]` as visible words give it, `["room", 0]` for words that say there is no room; `null` when nothing of it is said |
 | `roomBounds` | of the expected `[kind, low, high]`, each one that `roomSaid` meets (same kind, amount from `low` to `high`); where it does not, what `roomSaid` would return |
 | `overSigned` | whether words that the plan ends after its latest day have beside them a sign that is a shape, seen with colours taken away |
 | `roomDrawn` | the places of the start and the end of the stretch drawn as room, or `null` when none is drawn |
@@ -235,7 +235,6 @@ pass every case for which it has no line.
 | says no work where none was given | `work/what-it-waits-for` | `workSaid` |
 | says no work where none was given | `inside/estimate-neither-time-nor-hours` | `workSaid` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
-| reads a label as markup | `open/markup-in-both-texts-stays-text` | `noElement` `text` |
 | keeps steps outside the window | `text/steps-outside-the-window-are-counted` | `rowPlaces` `rowLabels` `leftOut` |
 | keeps steps outside the window | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | keeps steps outside the window | `reading/names-for-styling` | `piecesHeld` `markPlaces` |
@@ -472,13 +471,19 @@ pass every case for which it has no line.
 | takes the tab key to every step | `reading/one-list-no-name-twice` | `tabStops` |
 | takes the tab key to every step | `reading/only-links-take-the-tab-key` | `tabStops` |
 | takes the tab key to every step | `reading/refused-addresses` | `tabStops` |
+| takes the tab key to every step | `reading/link-objects` | `tabStops` |
 | takes the tab key to every step | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | leads away without showing where | `reading/only-links-take-the-tab-key` | `originsShown` |
+| leads away without showing where | `reading/link-objects` | `originsShown` |
 | links the value instead of the name | `reading/only-links-take-the-tab-key` | `linkNames` |
 | links a script address | `reading/refused-addresses` | `linkTargets` `tabStops` `refusedSaid` |
 | links an address with a user name | `reading/refused-addresses` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
 | links an address with a password alone | `reading/refused-addresses` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
 | drops a refused link without a word | `reading/refused-addresses` | `refusedSaid` |
+| drops a refused link without a word | `reading/link-objects` | `refusedSaid` |
+| calls a link object without a link refused | `reading/link-objects` | `refusedSaid` |
+| takes every link object for no link | `reading/link-objects` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
+| links a link object whatever its state | `reading/link-objects` | `linkTargets` `tabStops` `refusedSaid` |
 | keeps a hidden name in a tooltip | `needs/a-step-with-a-hidden-name` | `nowhere` |
 | keeps a hidden name in a tooltip | `reading/a-hidden-name` | `nowhere` |
 | keeps a hidden name in a tooltip | `reading/an-entry-with-hidden-true` | `nowhere` |
@@ -569,6 +574,8 @@ pass every case for which it has no line.
 | opens every step at first | `open/a-step-without-a-key` | `before` `doneSaid` `buttonStates` |
 | opens every step at first | `open/a-step-without-a-key-closes-at-new-lists` | `before` `doneSaid` `buttonStates` |
 | opens every step at first | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` `buttonStates` |
+| opens every step at first | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` `buttonStates` |
+| opens every step at first | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `doneSaid` `buttonStates` |
 | opens every step at first | `open/tab-reaches-links-and-buttons-in-order` | `rowPlaces` `tabOrder` |
 | opens every step at first | `open/what-done-means-and-the-risks` | `before` `doneSaid` `risksSaid` `text` `events` |
 | opens every step at first | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` `risksSaid` |
@@ -604,6 +611,8 @@ pass every case for which it has no line.
 | opens nothing on a press | `open/a-step-without-a-key` | `before` |
 | opens nothing on a press | `open/a-step-without-a-key-closes-at-new-lists` | `before` |
 | opens nothing on a press | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` `buttonStates` |
+| opens nothing on a press | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` `buttonStates` |
+| opens nothing on a press | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `doneSaid` `buttonStates` |
 | opens nothing on a press | `open/what-done-means-and-the-risks` | `doneSaid` `risksSaid` `text` `events` |
 | opens nothing on a press | `actions/one-measure-and-opening-moves-nothing` | `actionPieces` |
 | opens nothing on a press | `actions/sums-of-inner-steps-at-two-depths` | `rowPlaces` `actionsSaid` `innerSumsSaid` `actionPieces` |
@@ -653,6 +662,10 @@ pass every case for which it has no line.
 | closes every step when lists are set anew | `open/the-focus-inside-stays-with-its-step` | `focusOn` `focusIs` `rowLabels` |
 | keeps a step without a key open by its place | `open/a-step-without-a-key-closes-at-new-lists` | `doneSaid` `buttonStates` |
 | closes a step without a key at new actions | `open/a-step-without-a-key-stays-open-at-new-actions` | `doneSaid` `buttonStates` |
+| closes a step without a key at new actions | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `doneSaid` `buttonStates` |
+| closes a step without a key at new actions | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `doneSaid` `buttonStates` |
+| closes a step without a key at new kinds alone | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `doneSaid` `buttonStates` |
+| closes a step without a key at new actions alone | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `doneSaid` `buttonStates` |
 | keeps steps open by their place | `open/lists-set-anew-keep-it-open` | `rowPlaces` `rowLabels` `buttonStates` `openedRead` |
 | keeps steps open by their place | `open/the-focus-inside-stays-with-its-step` | `focusOn` `focusIs` `rowLabels` |
 | loses the focus when the page closes around it | `open/the-page-closes-around-the-focus` | `focusOn` `focusIs` |
@@ -664,6 +677,8 @@ pass every case for which it has no line.
 | says closed of every button | `open/lists-that-bring-the-key` | `buttonStates` |
 | says closed of every button | `open/lists-set-anew-keep-it-open` | `buttonStates` |
 | says closed of every button | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `buttonStates` |
+| says closed of every button | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `buttonStates` |
+| says closed of every button | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `buttonStates` |
 | says closed of every button | `actions/actions-without-kinds` | `buttonStates` |
 | gives every button the same name | `inside/an-outer-step-with-a-hidden-name` | `buttonNames` |
 | gives every button the same name | `inside/an-outer-step-with-hidden-true` | `buttonNames` |
@@ -674,6 +689,7 @@ pass every case for which it has no line.
 | gives a button to every step | `reading/one-list-no-name-twice` | `tabStops` |
 | gives a button to every step | `reading/only-links-take-the-tab-key` | `tabStops` |
 | gives a button to every step | `reading/refused-addresses` | `tabStops` |
+| gives a button to every step | `reading/link-objects` | `tabStops` |
 | gives a button to every step | `inside/a-parent-key-that-two-steps-have` | `buttonNames` |
 | gives a button to every step | `inside/a-step-that-is-its-own-parent` | `buttonNames` |
 | gives a button to every step | `inside/a-circle-of-two-parents` | `buttonNames` |
@@ -691,10 +707,14 @@ pass every case for which it has no line.
 | gives a button to every step | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | gives a button to every step | `open/what-done-means-and-the-risks` | `before` |
 | gives a button to every step | `open/tab-back-up-with-nothing-covered` | `backStops` |
+| gives a button to every step | `actions/work-and-waiting` | `buttonStates` |
+| gives a button to every step | `actions/a-button-from-two-actions` | `buttonStates` `buttonNames` |
 | gives no button for the texts alone | `open/a-change-makes-a-new-list` | `openedRead` `openedIsPageList` |
 | gives no button for the texts alone | `open/a-step-without-a-key` | `before` `buttonStates` |
 | gives no button for the texts alone | `open/a-step-without-a-key-closes-at-new-lists` | `before` `buttonStates` |
 | gives no button for the texts alone | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` `buttonStates` |
+| gives no button for the texts alone | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` `buttonStates` |
+| gives no button for the texts alone | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `doneSaid` `buttonStates` |
 | gives no button for the texts alone | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | gives no button for the texts alone | `open/what-done-means-and-the-risks` | `before` `doneSaid` `risksSaid` `text` `events` |
 | gives no button for the texts alone | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` `risksSaid` |
@@ -704,11 +724,12 @@ pass every case for which it has no line.
 | leaves out what done means | `open/a-step-without-a-key` | `before` |
 | leaves out what done means | `open/a-step-without-a-key-closes-at-new-lists` | `before` |
 | leaves out what done means | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` |
+| leaves out what done means | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` |
+| leaves out what done means | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `doneSaid` |
 | leaves out what done means | `open/what-done-means-and-the-risks` | `doneSaid` `text` |
 | leaves out what done means | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` |
 | leaves out the risks | `open/what-done-means-and-the-risks` | `risksSaid` `text` |
 | leaves out the risks | `open/markup-in-both-texts-stays-text` | `text` `risksSaid` |
-| reads the two texts as markup | `text/host-text-is-never-markup` | `noElement` |
 | reads the two texts as markup | `open/markup-in-both-texts-stays-text` | `noElement` `text` |
 | hides the steps of a closed step from sight only | `open/all-closed-at-first` | `readPlaces` |
 | hides the steps of a closed step from sight only | `open/a-second-press-closes` | `readPlaces` |
@@ -759,7 +780,6 @@ pass every case for which it has no line.
 | sets inner steps in without a limit | `inside/narrow-three-levels-at-320` | `setInFault` |
 | takes the tab key to links only | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | takes the tab key into closed steps | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
-| moves the steps above when one opens | `open/a-press-opens` | `beforeStayed` |
 | moves the steps above when one opens | `open/a-press-on-a-later-step-moves-nothing-above-it` | `beforeStayed` |
 | keeps steps outside the window | `actions/a-left-out-step-does-not-count` | `rowPlaces` `leftOut` `actionPieces` `legendKinds` |
 | says nothing of steps it left out | `actions/a-left-out-step-does-not-count` | `leftOut` |
@@ -795,8 +815,6 @@ pass every case for which it has no line.
 | sends the old state with a press | `actions/closed-says-sums-and-open-one-by-one` | `events` |
 | gives every button the same name | `actions/a-button-from-two-actions` | `buttonNames` |
 | names the button by a hidden name | `actions/a-hidden-name-keeps-its-actions` | `nowhere` |
-| gives a button to every step | `actions/work-and-waiting` | `buttonStates` |
-| gives a button to every step | `actions/a-button-from-two-actions` | `buttonStates` `buttonNames` |
 | says a kind it does not know by its word | `actions/a-kind-without-a-label` | `actionsSaid` `nowhere` |
 | says a kind it does not know by its word | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` `nowhere` |
 | says a kind it does not know by its word | `actions/a-kind-label-with-hidden-true` | `actionsSaid` `nowhere` |
@@ -852,6 +870,8 @@ pass every case for which it has no line.
 | uses an own sign of any length | `actions/own-signs-that-cannot-be-used` | `legendSigns` |
 | uses one own sign for two kinds | `actions/own-signs-that-cannot-be-used` | `legendSigns` `kindsApart` |
 | says nothing of actions | `open/a-step-without-a-key-stays-open-at-new-actions` | `actionsSaid` |
+| says nothing of actions | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `actionsSaid` |
+| says nothing of actions | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `actionsSaid` |
 | says nothing of actions | `actions/work-and-waiting` | `actionsSaid` |
 | says nothing of actions | `actions/a-kind-without-a-label` | `actionsSaid` |
 | says nothing of actions | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
@@ -1043,9 +1063,9 @@ report those cases as not run.
 | RV-2 | `reading/a-hidden-name` | |
 | RV-3 | `real/a-real-time-that-cannot-be-read`, `now/a-value-that-cannot-be-read`, `latest/a-value-that-cannot-be-read` | a name or text of the wrong kind |
 | RV-5 | `signs/a-tone-is-a-sign-at-the-name`, `signs/an-unknown-tone-word` | |
-| RV-6 | `reading/only-links-take-the-tab-key`, `reading/refused-addresses` | link objects |
-| RV-7 | `reading/only-links-take-the-tab-key` | link objects and their warnings |
-| RV-8 | `reading/refused-addresses` | |
+| RV-6 | `reading/only-links-take-the-tab-key`, `reading/refused-addresses`, `reading/link-objects` | a link object of kind `record` |
+| RV-7 | `reading/only-links-take-the-tab-key`, `reading/link-objects` | the warning that a link object can carry; the origin of an object that leads to the page itself |
+| RV-8 | `reading/refused-addresses`, `reading/link-objects` | |
 | RV-10 | `text/host-text-is-never-markup` | the `empty` text as markup |
 | RV-12 | `scale/a-zone-not-given-is-the-readers`, `scale/an-unknown-zone-name` | |
 | RV-13 | `text/names-planned-times-and-zone` | |
