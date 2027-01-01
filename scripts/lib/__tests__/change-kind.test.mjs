@@ -38,6 +38,20 @@ describe('changeKind', () => {
     ['an unreadable request text', { body: undefined }],
     ['a yes line', { body: 'text\ncould-let-somebody-in: yes\n' }],
     ['a named way in', { body: '- **could-let-somebody-in:** the token is printed' }],
+    ['a yes in backticks', { body: '`could-let-somebody-in: yes`' }],
+    ['only the name in backticks', { body: '`could-let-somebody-in`: yes, the token is printed' }],
+    ['a numbered yes', { body: '1. could-let-somebody-in: yes' }],
+    ['a yes as a heading', { body: '## could-let-somebody-in: yes' }],
+    ['a ticked box', { body: '- [x] could-let-somebody-in: yes' }],
+    ['a ticked box without an answer', { body: '- [x] could-let-somebody-in' }],
+    ['a table row', { body: '| could-let-somebody-in | yes |' }],
+    ['a no that is asked', { body: 'could-let-somebody-in: no? yes' }],
+    ['a no that goes on', { body: 'could-let-somebody-in: no idea' }],
+    ['a no and then a yes', { body: 'could-let-somebody-in: no, or rather yes' }],
+    ['a no line before a yes line', { body: 'could-let-somebody-in: no\r\ncould-let-somebody-in: yes\r\n' }],
+    ['other dashes', { body: 'could\u2011let\u2011somebody\u2011in: yes' }],
+    ['the setting that turns this on', { paths: ['scripts/settings/merge-gate.json'] }],
+    ['the file above that setting', { paths: ['scripts/lib/delivery-platform-preferences.json'] }],
     ['the label a review sets on a yes', { labels: ['ready-to-merge', 'could-let-somebody-in'] }],
     ['that label as the repository returns it', { labels: [{ name: 'Could-Let-Somebody-In' }] }],
     ['labels that are not there', { labels: undefined }],
@@ -47,7 +61,10 @@ describe('changeKind', () => {
   });
 
   it('a missing line or a "no" line does not make it B', () => {
-    expect(changeKind(facts({ body: 'could-let-somebody-in: no, styles only' })).kind).toBe('A');
+    for (const body of ['could-let-somebody-in: no, styles only', '- **could-let-somebody-in:** no', '`could-let-somebody-in: no`',
+      'text\r\ncould-let-somebody-in: No.\r\nmore', 'could-let-somebody-in: no (styles)']) {
+      expect(changeKind(facts({ body })).kind, body).toBe('A');
+    }
     expect(changeKind(facts({ body: '' })).kind).toBe('A');
   });
 
@@ -313,6 +330,29 @@ describe('credentials a change adds', async () => {
 
   it('code that only builds one is not a value', () => {
     expect(introducedCredentials('`https://x-access-token:${token}@github.com/o/r`; const token = await getToken();')).toEqual([]);
+    expect(introducedCredentials('`postgres://${user}:${env.PASS}${suffix()}@db.example/x`')).toEqual([]);
+  });
+
+  const word = ['hunter', '2hunter2'].join('');
+  it.each([
+    ['a placeholder user', ['postgres://${user}', `${word}@db.example/x`]],
+    ['a placeholder after it', ['postgres://app', `${word}\${suffix}@db.example/x`]],
+    ['a placeholder before it', ['postgres://app', `\${prefix}${word}@db.example/x`]],
+    ['a shell default', ['postgres://app', `\${PW:-${word}}@db.example/x`]],
+    ['a quoted default', ['postgres://app', `\${pw||'${word}'}@db.example/x`]],
+  ])('a written password is a value beside %s', (_, parts) => {
+    expect(introducedCredentials(parts.join(':'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+  });
+
+  const tail = 'A1b2C3d4E5f6G7h8I9j0';
+  it.each([
+    ['pem', [pem]], ['api-key-sk', ['sk', '-', tail]], ['api-key-sk', ['sk', '-ant-', 'api03-', tail]],
+    ['api-key-sk', ['sk', '-ant-', 'admin-', tail]], ['api-key-sk', ['sk', '-proj-', tail]], ['api-key-sk', ['sk', '-svcacct-', tail]],
+    ['github-token', ['ghs', '_', tail]], ['github-pat', ['github', '_pat_', tail, tail]], ['slack-token', ['xoxb', '-', '1234567890-', tail]],
+    ['aws-key-id', ['AK', 'IA', 'ABCDEFGHIJKLMNOP']], ['google-api-key', ['AI', 'za', tail, tail]],
+    ['jwt', ['eyJ', tail, '.eyJ', tail, '.', tail]],
+  ])('knows the shape %s', (pattern, parts) => {
+    expect(introducedCredentials(`const k = '${parts.join('')}';`).map((hit) => hit.pattern)).toContain(pattern);
   });
 
   it('the required standards check runs it over every changed file', () => {

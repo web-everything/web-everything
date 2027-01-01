@@ -121,7 +121,7 @@ export function isHighEntropyToken(tok) {
 // Deny-at-the-write-seam (the #883 write-time-gate precedent). Each matcher returns a human reason.
 export const SECRET_PATTERNS = [
   [new RegExp('-----' + 'BEGIN [A-Z ]*(?:PRIVATE' + ' KEY|CERTIFICATE)'), 'PEM key/cert block'],
-  [/\b(?:sk|pk|rk)-[A-Za-z0-9]{16,}/, 'api-key-shaped token (sk-/pk-/rk-)'],
+  [/\b(?:sk|pk|rk)-(?:(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})/, 'api-key-shaped token (sk-/pk-/rk-)'],
   [/\bgh[posru]_[A-Za-z0-9]{16,}/, 'GitHub token (ghp_/gho_/…)'],
   [/\bgithub_pat_[A-Za-z0-9_]{40,}/, 'GitHub fine-grained PAT (github_pat_…)'],
   [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, 'Slack token (xox…)'],
@@ -366,14 +366,23 @@ const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) 
 // code holds hashes and `token = …` lines all over, and this check can stop a merge.
 const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
 
+// A name, a member or a plain call inside `${…}`; quotes, `:-` and `||` can carry a literal default.
+const PLACEHOLDER = /\$\{[\w$.()[\]]+\}/g;
+/** PURE: does the password of this URL (the part after the first colon of the login) hold nothing but placeholders? */
+function passwordIsPlaceholder(url) {
+  const login = url.slice(url.indexOf('://') + 3, -1).replace(PLACEHOLDER, '\0');
+  return /^\0+$/.test(login.slice(login.indexOf(':') + 1));
+}
+
 /**
  * Credential-shaped values in `current` that `baseline` did not already hold (counted, so a copy is new too).
- * Returns `{pattern, line}` only, never the matched text. A template placeholder (`${…}`) is not a value. Pure.
+ * Returns `{pattern, line}` only, never the matched text. A URL counts as code only when its whole password is made of
+ * placeholders; a literal beside one, or a default written inside one, is a value. Pure.
  */
 export function introducedCredentials(current, baseline = '') {
   const found = (text) => (findPublishMatches(text) ?? []).filter(({ pattern }) => CREDENTIAL_SHAPES.has(pattern))
     .map(({ pattern, start, end }) => ({ pattern, start, value: text.slice(start, end) }))
-    .filter(({ value }) => !value.includes('${'));
+    .filter(({ pattern, value }) => !(pattern === 'url-inline-cred' && passwordIsPlaceholder(value)));
   const known = new Map();
   for (const { pattern, value } of found(baseline)) known.set(`${pattern}\0${value}`, (known.get(`${pattern}\0${value}`) ?? 0) + 1);
   return found(current).filter(({ pattern, value }) => {

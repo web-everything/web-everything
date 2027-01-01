@@ -79,8 +79,10 @@ export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFOR
   return resolveReviewAfterMerge({ platform, repo, env: env?.[REVIEW_AFTER_MERGE_ENV], readErrors });
 }
 
-// A plain line of the request text. Any answer but "no" is a yes or a named way in.
-const BODY_LINE = /^[ \t>*-]*could-let-somebody-in[ \t*]*:[ \t*]*(.*)$/gim;
+// Any line of the request text that names the question, whatever stands around it. Only a plain "no" is a no: the word
+// at the start of the answer, then nothing or a reason after a comma, dot, dash or bracket.
+const BODY_LINE = /^.*could[-_\u2010-\u2015\u2212]let[-_\u2010-\u2015\u2212]somebody[-_\u2010-\u2015\u2212]in.*$/gim;
+const PLAIN_NO = /^[ \t>*_`-]*could-let-somebody-in[ \t*_`]*:[ \t*_`]*no[ \t*_`]*(?:$|[,.;(\u2013\u2014-](?!.*\byes\b))/i;
 
 /** The request's label names, or null when they cannot be read. */
 function labelNamesOf(labels) {
@@ -102,7 +104,7 @@ export function changeKind({ repo, paths, complete, owner, body, labels } = {}) 
   if (way.answer) return B(way.reason);
   if (owner !== 'ours') return B(owner === 'not-ours' ? 'author is not one of our accounts' : 'author unreadable');
   if (typeof body !== 'string') return B('request text unreadable');
-  if ([...body.matchAll(BODY_LINE)].some((m) => !/^no\b/i.test(m[1].trim()))) return B('the request says it could let somebody in');
+  if ([...body.matchAll(BODY_LINE)].some(([line]) => !PLAIN_NO.test(line.trimEnd()))) return B('the request says it could let somebody in');
   const names = labelNamesOf(labels);
   if (!names) return B('request labels unreadable');
   if (names.includes(COULD_LET_IN_LABEL)) return B('a review says it could let somebody in');
