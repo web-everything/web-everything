@@ -3669,11 +3669,25 @@ exit 64
       expect(passes(NAMED, name)).toBe(true);
     });
 
+    it.each([
+      ['a module source', 'b.mjs', './x.d.ts', 'made-up/t', { './t': './x.d.ts' }],
+      ['a CommonJS source', 'b.cjs', './x.d.cts', 'made-up/t', { './t': './x.d.cts' }],
+      ['an ES module declaration', 'b.mjs', './x.d.mts', 'made-up/t', { './t': './x.d.mts' }],
+      ['the root export', 'b.js', './x.d.ts', 'made-up', './x.d.ts'],
+      ['an export pattern', 'b.js', './x.d.ts', 'made-up/x', { './*': './x.d.ts' }],
+      ['an export array under a condition', 'b.js', './x.d.ts', 'made-up/t', { './t': { default: [null, './x.d.ts'] } }],
+    ])('may find a declaration through %s', (_label, source, target, name, exports) => {
+      const run = checkPacked(manifested({ name: 'made-up', exports }, {
+        ...A, [target.slice(2)]: '', [source]: `const declarationPath = ${call}('${name}');`,
+      }));
+      expect(run.exit, run.printed()).toBe(0);
+    });
+
     it.each(['made-up/v', 'made-up/w', 'made-up/gone', './gone.d.ts'])('is refused where there is nothing to find: %s', name => {
       expect(passes(NAMED, name)).toBe(false);
     });
 
-    it.each(["import 'made-up/t';", "require('made-up/t');", "import './x.d.ts';"])('leaves refused what runs beside it: %s', text => {
+    it.each(["import 'made-up/t';", "require('made-up/t');", "import('made-up/t');", "import './x.d.ts';"])('leaves refused what runs beside it: %s', text => {
       expect(passes(NAMED, 'made-up/t', ` ${text}`)).toBe(false);
     });
   });
