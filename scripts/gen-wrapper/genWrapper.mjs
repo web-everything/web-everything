@@ -395,7 +395,7 @@ const asNote = (name) => name.replaceAll('*/', '* /');
 const tsType = (decl, kind, { name, type }, missing = 'unknown') => {
   if (!type?.text) return missing;
   const text = typeIn(String(type.text).replace(/(^\s*|\|\s*)function(?=\s*(?:\||$))/g, '$1Function'));
-  if (text === undefined) throw new Error(`genWrapper: the ${kind} ${JSON.stringify(name)} of <${decl.tagName}> has a type that is not one TypeScript type which this generator writes: ${JSON.stringify(type.text)}`);
+  if (text === undefined || /<[/!]|[\u2028\u2029]/.test(text)) throw new Error(`genWrapper: the ${kind} ${JSON.stringify(name)} of <${decl.tagName}> has a type that is not one TypeScript type which this generator writes: ${JSON.stringify(type.text)}`);
   return text;
 };
 
@@ -608,7 +608,7 @@ export default ${comp};
 /** Vue lets null in at run time, but a page's own types would refuse it: a type that names null is written out. */
 const takesNull = (type) => /\bnull\b/.test(type?.text) && isPlain(type.text);
 /** How Vue is told of a prop. Without a default, it takes a boolean that is not given for `false`: right for one alone, not beside others. */
-const vueProp = (name, ctor, type, word = false) => `    ${name}: { type: ${ctor}${takesNull(type) ? ` as unknown as PropType<${typeIn(type.text)}>` : ''}, required: false${word || ctor.endsWith(', Boolean]') ? ', default: undefined' : ''} },`;
+const vueProp = (decl, kind, field, name, ctor, word = false) => `    ${name}: { type: ${ctor}${takesNull(field.type) ? ` as unknown as PropType<${tsType(decl, kind, field)}>` : ''}, required: false${word || ctor.endsWith(', Boolean]') ? ', default: undefined' : ''} },`;
 /** What Vue binds to an attribute: for `true` an empty one, for `false` none, except where these are words. */
 const vueAttribute = (a) => {
   const value = `props.${attrFieldName(a)}`;
@@ -654,8 +654,8 @@ function vueWrapper(decl) {
   ]);
 
   const propDefs = [
-    ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), a.type, isWord(a.name))),
-    ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type), p.type, vuePropCtor(p.type) === 'Boolean')),
+    ...attrs.map((a) => vueProp(decl, 'attribute', a, attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
+    ...props.map((p) => vueProp(decl, 'property', p, propName(p.name), vuePropCtor(p.type), vuePropCtor(p.type) === 'Boolean')),
   ].join('\n');
 
   const emits = evs.map((e) => quoted(e.name)).join(', ');
@@ -857,10 +857,24 @@ const PARTS = {
   react: [ts.isImportDeclaration, ts.isInterfaceDeclaration, ts.isFunctionDeclaration, ts.isExportAssignment],
   vue: [ts.isImportDeclaration, ts.isExportAssignment],
 };
-const isText = (statement) => ts.isVariableStatement(statement) && statement.declarationList.declarations.map(({ name }) => name.getText()).join() === '$text';
 
 /** File extension for a target's wrapper source. */
 export const wrapperExtension = (target) => (target === 'vue' ? 'ts' : 'tsx');
+
+/** Refuse source with unreadable syntax or anything beside the wrapper and its exact, single-use helpers. */
+export function assertWrapperSource(source, target, tagName) {
+  const file = readFile(source, wrapperExtension(target));
+  const waits = target === 'vue' ? vueWaits(tagName).map((text) => text.replace(/; \/\/.*$/, ';')) : [];
+  let text = readFile(looseText({ tagName }, [{ loose: true }]), wrapperExtension(target)).statements[0].getText();
+  const parts = file.statements.filter((statement) => {
+    if (text === statement.getText()) { text = undefined; return false; }
+    return !(waits[0] === statement.getText() && waits.shift());
+  });
+  // Neither listener statement is needed without properties; if one is present, both must be present.
+  if (file.parseDiagnostics.length || waits.length === 1 || !PARTS[target] || parts.length !== PARTS[target].length || !parts.every((statement, at) => PARTS[target][at](statement))) {
+    throw new Error(`genWrapper: the ${target} wrapper of <${tagName}> would not be the file that is meant; a name or a type in its manifest does not fit`);
+  }
+}
 
 /**
  * Generate consume-mode wrapper source for one CEM custom-element declaration + target.
@@ -878,12 +892,7 @@ export function generateWrapper(declaration, target) {
   if (!component || /^[a-z]/.test(component) || HIDDEN[target].includes(component)) throw new Error(`genWrapper: the name of the declaration of <${declaration.tagName}> is no name for a component, or would hide what its ${target} wrapper itself needs; choose another name`);
   const source = emit(declaration);
   // Whatever a manifest holds, the file is the one that is meant: it can be read, and nothing stands in it beside the wrapper.
-  const file = readFile(source, wrapperExtension(target));
-  const waits = target === 'vue' ? vueWaits(declaration.tagName).map((text) => text.replace(/; \/\/.*$/, ';')) : [];
-  const parts = file.statements.filter((statement) => !isText(statement) && !(waits[0] === statement.getText() && waits.shift()));
-  if (file.parseDiagnostics.length || parts.length !== PARTS[target].length || !parts.every((statement, at) => PARTS[target][at](statement))) {
-    throw new Error(`genWrapper: the ${target} wrapper of <${declaration.tagName}> would not be the file that is meant; a name or a type in its manifest does not fit`);
-  }
+  assertWrapperSource(source, target, declaration.tagName);
   return source;
 }
 

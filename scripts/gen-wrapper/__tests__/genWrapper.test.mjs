@@ -7,6 +7,7 @@ import { transformSync } from 'esbuild';
 import ts from 'typescript';
 import {
   generateWrapper as generate,
+  assertWrapperSource,
   customElementDeclarations,
   wrapperExtension,
   TARGETS,
@@ -2106,6 +2107,7 @@ describe('names of a manifest are data', () => {
   const TEXTS = [
     'onclic\\x6b', 'onclic\\u006b', 'M\\x61p', 'a\\', 'a\'b', 'a"b', 'a`b${c}', 'x\'); added(1); (\'',
     'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', '</script>', '<!--a', '__proto__', 'valueInput', 'row_select',
+    "'</script>' | null", 'null |', "'a' null",
   ];
   const base = () => ({ kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample', attributes: [], members: [], events: [] });
   const string = { text: 'string' };
@@ -2158,6 +2160,8 @@ describe('names of a manifest are data', () => {
     'a field name': (text) => [{ attributes: [{ name: 'entries', fieldName: text, type: string }] }, Object.fromEntries([[text, 'given']]),
       (seen) => [seen.attributes.map(([, value]) => value), ['given']]],
     'a property': (text) => [{ members: [{ kind: 'field', name: text, type: string }] }, 'property', (seen) => [seen.element[text], 'given']],
+    'the type of a property': (text) => [{ members: [{ kind: 'field', name: 'entries', type: { text } }] }, { entries: 'given' },
+      (seen) => [seen.element.entries, 'given']],
     'an event': (text) => [{ events: [{ name: text }] }, 'event', (seen) => [seen.listened, [text]]],
   };
 
@@ -2173,6 +2177,10 @@ describe('names of a manifest are data', () => {
       try {
         seen = run(declaration, target, props);
       } catch (error) {
+        if (place === 'the type of a property') {
+          expect(error.message, JSON.stringify(text)).toContain('the property "entries" of <view-sample> has a type that is not one TypeScript type');
+          continue;
+        }
         expect(error.message, JSON.stringify(text)).toMatch(/^genWrapper: .*(tagName|(attributes|members|events)\[0\])/);
         expect(error.message, JSON.stringify(text)).not.toContain(text);
         continue;
@@ -2222,10 +2230,65 @@ describe('names of a manifest are data', () => {
     expect(() => generateWrapper({ ...base(), name }, 'react')).toThrow('would hide what its react wrapper itself needs');
   });
 
+  it.each(TARGETS.flatMap((target) => ['$text', '$waits'].map((name) => [target, name])))('refuses the %s declaration name %s reserved for a module helper', (target, name) => {
+    expect(() => generateWrapper({ ...base(), name, attributes: [{ name: 'label' }], members: [{ kind: 'field', name: 'entries', type: string }] }, target))
+      .toThrow(`would hide what its ${target} wrapper itself needs`);
+  });
+
+  it.each(TARGETS.flatMap((target) => ['null |', "'a' null"].map((text) => [target, text])))('refuses an unreadable nullable property type for %s: %s', (target, text) => {
+    expect(() => generateWrapper({ ...base(), members: [{ kind: 'field', name: 'entries', type: { text } }] }, target))
+      .toThrow('has a type that is not one TypeScript type');
+  });
+
   it.each(['click-once', 'scroll-passive', 'focus-capture'])('refuses the event %s for Vue, which would take its last word for an option', (name) => {
     const declaration = { ...base(), events: [{ name }] };
     expect(() => generateWrapper(declaration, 'vue')).toThrow('for an option of the listener, at events[0].name');
     expect(() => generateWrapper(declaration, 'react')).not.toThrow();
+  });
+});
+
+describe('the final wrapper source check', () => {
+  const declaration = { ...fixture, attributes: [{ name: 'label' }] };
+  const assertSource = (source, target) => assertWrapperSource(source, target, fixture.tagName);
+
+  it.each(TARGETS)('accepts generated %s source with its exact helpers', (target) => {
+    expect(() => assertSource(generate(declaration, target), target)).not.toThrow();
+  });
+
+  it.each(TARGETS)('accepts generated %s source without optional helpers', (target) => {
+    expect(() => assertSource(generate({ ...fixture, attributes: [], members: [] }, target), target)).not.toThrow();
+  });
+
+  it.each(TARGETS)('refuses extra statements, malformed syntax and changed $text in %s source', (target) => {
+    const source = generate(declaration, target);
+    for (const changed of [`${source}\nadded();`, `${source}\nif (true) { added(); }`, `${source}\nconst broken = ;`,
+      source.replace("return value ? '' : undefined;", "return 'changed';")]) {
+      expect(() => assertSource(changed, target)).toThrow('would not be the file that is meant');
+    }
+  });
+
+  it.each([
+    ['a third statement', (source) => `${source}\nconst added = 1;`],
+    ['a foreign if', (source) => `${source}\nif (true) { added(); }`],
+    ['a changed $waits statement', (source) => source.replace('new Set<() => void>()', 'new Set<() => void>([])')],
+    ['a changed whenDefined body', (source) => source.replace('$waits.clear();', '$waits.clear(); added();')],
+    ['a second $waits', (source) => `${source}\nconst $waits = new Set<() => void>();`],
+    ['a repeated definition listener', (source) => {
+      const file = ts.createSourceFile('wrapper.ts', source, ts.ScriptTarget.Latest);
+      return `${source}\n${file.statements.find(ts.isIfStatement).getText(file)}`;
+    }],
+    ['a missing definition listener', (source) => {
+      const file = ts.createSourceFile('wrapper.ts', source, ts.ScriptTarget.Latest);
+      const statement = file.statements.find(ts.isIfStatement);
+      return source.slice(0, statement.pos) + source.slice(statement.end);
+    }],
+    ['a second $text', (source) => {
+      const file = ts.createSourceFile('wrapper.ts', source, ts.ScriptTarget.Latest);
+      return `${source}\n${file.statements.find(ts.isVariableStatement).getText(file)}`;
+    }],
+    ['a changed $text body', (source) => source.replace("return value ? '' : undefined;", "return 'changed';")],
+  ])('refuses Vue source with %s', (_, change) => {
+    expect(() => assertSource(change(generate(declaration, 'vue')), 'vue')).toThrow('would not be the file that is meant');
   });
 });
 
@@ -2249,7 +2312,14 @@ describe('the command that writes the wrappers', () => {
     }
   };
 
-  it.each([['a sign that ends a text', 'Lamp\0'], ['a line end', 'Lamp\nShade'], ['more signs than a disk takes', 'L'.repeat(300)], ['points alone', '..']])('stops before it removes anything where a name has %s', (_, name) => {
+  it.each([['a sign that ends a text', 'Lamp\0'], ['a line end', 'Lamp\nShade'], ['a final line end', 'Lamp\n'],
+    ['a final carriage return', 'Lamp\r'], ['a final Unicode line separator', 'Lamp\u2028'], ['a final Unicode paragraph separator', 'Lamp\u2029'],
+    ['more signs than a disk takes', 'L'.repeat(300)],
+    ['more than 80 ASCII signs', 'L'.repeat(81)], ['points alone', '..'],
+    ['supplementary-plane letters exceeding the filesystem byte limit', '\u{10400}'.repeat(80)],
+    ['an ASCII prefix and too many UTF-8 bytes', `L${'\u{10400}'.repeat(79)}`],
+    ['a Unicode normalization variant', 'Cafe\u0301'], ['a Unicode case-fold variant', 'Lo\u017f'], ['an expanding case-fold variant', 'L\u00df'],
+  ])('stops before it removes anything where a name has %s', (_, name) => {
     run([name], ({ status, stderr, files }) => {
       expect(status).toBe(1);
       expect(stderr).toContain("the name of declaration 1 of 1, <view-0>, can't be the name of a file");
@@ -2257,10 +2327,16 @@ describe('the command that writes the wrappers', () => {
     });
   });
 
-  it.each([['left/Shared', 'right/Shared'], ['Shared', 'Shared'], ['Shared', 'shared'], ['Caf\u00e9', 'Cafe\u0301']])('stops before it writes or removes anything where %s and %s would be one file', (first, second) => {
+  it.each([['left/Shared', 'right/Shared', 'two declarations would be written to one file'], ['Shared', 'Shared', 'two declarations would be written to one file'],
+    ['Shared', 'shared', 'two declarations would be written to one file'], ['Caf\u00e9', 'Cafe\u0301', "can't be the name of a file"],
+    ['Los', 'Lo\u017f', "can't be the name of a file"], ['Lss', 'L\u00df', "can't be the name of a file"],
+  ])('stops before it writes or removes anything where %s and %s would be one file', (first, second, message) => {
     run([first, second], ({ status, stderr, files }) => {
       expect(status).toBe(1);
-      expect(stderr).toContain(`two declarations would be written to one file: "${first}" and "${second}"`);
+      expect(stderr).toContain(message);
+      if (message === 'two declarations would be written to one file') {
+        expect(stderr).toContain(`${message}: "${first}" and "${second}"`);
+      }
       expect(files).toEqual(['Before.tsx']);
     });
   });
@@ -2275,5 +2351,10 @@ describe('the command that writes the wrappers', () => {
 
   it('writes a file for each name, in its own folder', () => {
     run(['First', '../../Second'], ({ status, files }) => expect([status, files]).toEqual([0, ['First.tsx', 'Second.tsx']]));
+  });
+
+  it('writes an 80-character ASCII filename at the accepted boundary', () => {
+    const name = 'L'.repeat(80);
+    run([name], ({ status, files }) => expect([status, files]).toEqual([0, [`${name}.tsx`]]));
   });
 });
