@@ -1021,6 +1021,33 @@ describe('both ways: the same meaning, or as it was with a word on it', () => {
     expect(out.diagnostics.map(({ rule }) => rule)).toContain('suspense-in-suspense');
   });
 
+  it.each([
+    '<Suspense fallback={<i/>}><p/></Suspense>',
+    '<Suspense fallback={<i title="< >"/>}><p/></Suspense>',
+    '<Suspense fallback={<Suspense><i/></Suspense>}><p/></Suspense>',
+    '<Suspense fallback={ready ? <i/> : <b/>}><p/></Suspense>',
+    '<Suspense\n fallback={<i/>}\n><p/></Suspense>',
+    '<Suspense fallback="< >"><p/></Suspense>',
+    '<Suspense fallback="/>"><p/></Suspense>',
+    '<Suspense/>',
+    '<Suspense fallback={<i/>}/>',
+  ])('lower preserves nested Suspense boundaries with attributes: %s', (nested) => {
+    const source = `<Suspense>{use(a)}${nested}</Suspense>`;
+    const out = lower(source);
+    // The ordinary interpolation pass still lowers the read; the element structure must stay intact.
+    expect(out.code).toBe(`<Suspense>{{ use(a) }}${nested}</Suspense>`);
+    expect(out.diagnostics.map(({ rule }) => rule)).toContain('suspense-in-suspense');
+    expect(out.diagnostics.map(({ rule }) => rule)).not.toContain('resource-suspends-on-read');
+    expect(() => parseJsx(out.code.replace('{{ use(a) }}', '{use(a)}'))).not.toThrow();
+  });
+
+  it.each(['SuspenseList', 'Suspense.Item', 'Suspense-extra'])('lower still converts resources containing %s', (name) => {
+    const body = `<${name}><p/></${name}>`;
+    const out = lower(`<Suspense>{use(a)}${body}</Suspense>`);
+    expect(out.code).toBe(`<template is="resource" from="a">${body}</template>`);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['resource-suspends-on-read']);
+  });
+
   // Each level that is read twice doubles the work, so a few levels are enough to see it.
   it('lower reads nested callbacks that it leaves once at each level', () => {
     const start = performance.now();

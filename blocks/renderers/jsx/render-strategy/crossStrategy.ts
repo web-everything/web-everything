@@ -618,8 +618,9 @@ function lowerResource(src: string, diags: Diagnostic[]): string {
       if (!ref || !own(offset + whole.indexOf('{'))) return whole;
       // `lowerInterpolation` says so.
       if (!asJavaScript(lowerExpression(ref))) return whole;
-      // The first end tag is then the inner one's, and the tags of a template made up to it would cross.
-      if (/<Suspense(?:\s[^<>]*)?(?<!\/)>/.test(body)) {
+      // A nested boundary can own the first end tag. Only read its name: JSX or quoted angle brackets
+      // in its attributes defeat a whole-tag pattern. Conservatively leave self-closing boundaries too.
+      if (/<Suspense(?=[\s/>])/.test(body)) {
         diags.push({ rule: 'suspense-in-suspense', message: 'a <Suspense> stands in another, which is not read here; no resource template is made of them.', fragment: whole });
         return whole;
       }
