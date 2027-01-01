@@ -17,6 +17,76 @@ function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../record-chart-harness-contract.md');
 const contract = readFileSync(contractPath, 'utf8');
+describe('hidden numbers do not reserve drawing space', () => {
+  const prefixes = ['a-hidden-number-keeps-its-partial-count-back', 'a-hidden-item-keeps-the-partial-count-back',
+    'a-value-hidden-later-takes-its-partial-count-along'];
+  it.each(['bars', 'columns', 'parts', 'line'])('%s checks the scale or whole for every hidden-count entry shape', (form) => {
+    for (const prefix of prefixes) {
+      const v = cases.find((one) => short(one.id) === `${prefix}-${form}`)!;
+      const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
+      expect(v.observeVia, short(v.id)).toContain(key);
+      expect((v.expect as Record<string, unknown>)[key], short(v.id)).toBe(true);
+    }
+  });
+
+  it('every case giving a hidden number checks its scale or whole', () => {
+    type Absence = { reason?: string; hidden?: boolean } | null;
+    type Props = { values?: unknown[]; absences?: (Absence | Absence[])[]; partLabels?: string[] };
+    const hidden = (one: Absence | undefined) => one?.hidden === true || one?.reason === 'hidden';
+    const number = (one: unknown) => typeof one === 'number' && Number.isFinite(one);
+    const missed: string[] = [];
+    for (const v of cases) {
+      const steps = v.steps as unknown as { attributes?: { form?: string }; properties?: Props }[];
+      const p = Object.assign({}, ...steps.map((step) => step.properties)) as Props;
+      const { form } = Object.assign({}, ...steps.map((step) => step.attributes));
+      const split = (form === 'bars' || form === 'columns') && Boolean(p.partLabels?.length);
+      const hasNumber = p.values?.some((value, i) => {
+        const entry = p.absences?.[i];
+        if (split && Array.isArray(value)) return value.some((part, n) => number(part) && hidden(Array.isArray(entry) ? entry[n] : entry));
+        return number(value) && (Array.isArray(entry) ? entry.some(hidden) : hidden(entry));
+      });
+      if (!hasNumber) continue;
+      // A line with fewer than two points at different heights tells nothing of its scale.
+      const seen = p.values!.filter((value, i) => number(value) && !(Array.isArray(p.absences?.[i])
+        ? (p.absences[i] as Absence[]).some(hidden) : hidden(p.absences?.[i] as Absence)));
+      if (form === 'line' && new Set(seen).size < 2) continue;
+      const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
+      if (!v.observeVia.includes(key) || (v.expect as Record<string, unknown>)[key] !== true) missed.push(short(v.id));
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it.each(['bars', 'columns', 'parts', 'line'])('%s rejects reserved space even when normalized ratios and text pass', (form) => {
+    for (const prefix of prefixes) {
+      const v = cases.find((one) => short(one.id) === `${prefix}-${form}`)!;
+      const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
+      const without = structuredClone(v);
+      (without.steps[0] as unknown as { properties: { values: unknown[] } }).properties.values[1] = null;
+      for (const plot of [30, 100.3, 400]) {
+        for (const kind of [undefined, 'marks on whole pixels'] as const) {
+          expect(broken(v, runVector(v, undefined, kind, { plot })), short(v.id)).toEqual([]);
+          expect(broken(v, runVector(v, 'keeps room on the scale for a hidden number', kind, { plot })), short(v.id)).toEqual([key]);
+          expect(broken(without, runVector(without, 'keeps room on the scale for a hidden number', kind, { plot })), short(v.id)).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it('parts cannot pass without layout and compare occupied length with a one-pixel tolerance', () => {
+    const parts = cases.filter((v) => v.observeVia.includes('wholeKept'));
+    expect(parts.length).toBeGreaterThan(0);
+    for (const v of parts) {
+      expect(runVector(v, undefined, undefined, { plot: 0 }).wholeKept, short(v.id)).toBeNull();
+      expect(broken(v, runVector(v, undefined, undefined, { plot: 0 })), short(v.id)).toContain('wholeKept');
+      for (const shorter of [0.99, 1, 1.004]) {
+        expect(runVector(v, undefined, undefined, { shorter }).wholeKept, short(v.id)).toBe(true);
+      }
+      for (const shorter of [1.006, 1.02]) {
+        expect(runVector(v, undefined, undefined, { shorter }).wholeKept, short(v.id)).toBe(false);
+      }
+    }
+  });
+});
 const lines = contract
   .slice(contract.indexOf('## Faulty samples'), contract.indexOf('## Not graded'))
   .split('\n')
@@ -30,7 +100,7 @@ const lines = contract
 describe('split bars, columns and records that open of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(201);
+    expect(cases).toHaveLength(211);
   });
 
   it('no list or object of one case is shared with its expected values or with another case', () => {
@@ -73,20 +143,82 @@ describe('split bars, columns and records that open of record chart on the model
     expect((right.rows as unknown[][])[0][1]).toBe(text);
   });
 
+  // 40095 in thousands with two decimals is 40.10, and 40.09 where a program has divided it first.
+  const thousands = (n: number, digits: number) => [(n / 1000).toFixed(digits),
+    new Intl.NumberFormat('en-US', { notation: 'compact', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n).replace('K', '')];
+
   it('every text that must be nowhere stands in the inputs of its case and in no other expected value', () => {
     for (const v of cases) {
       const { nowhere = [], matchers: _, ...others } = v.expect as { nowhere?: string[]; matchers?: unknown };
       const step = v.steps[0] as unknown as { properties: unknown };
       for (const text of nowhere) {
         // The inputs give a number whole and without grouping; a chart may write it with, or in thousands.
+        // A partial count may be written as a share too, of what is there or of what is missing.
         const given = JSON.stringify(step.properties);
         const inShort = /^([\d.]+)(?:k| thousand)$/i.exec(text)?.[1];
+        const inShare = /^([\d.]+)(?: ?%| percent)$/.exec(text)?.[1];
+        const counts = [...given.matchAll(/"used":(\d+),"of":(\d+)/g)].map(([, used, of]) => (Number(used) / Number(of)) * 100);
         const stands = given.includes(text) || given.includes(text.replaceAll(',', ''))
-          || (given.match(/\d{4,}/g) ?? []).some((n) => (Number(n) / 1000).toFixed(inShort?.split('.')[1]?.length ?? 0) === inShort);
+          || counts.flatMap((share) => [share, 100 - share]).some((share) => share.toFixed(inShare?.split('.')[1]?.length ?? 0) === inShare)
+          || (given.match(/\d{4,}/g) ?? []).some((n) => thousands(Number(n), inShort?.split('.')[1]?.length ?? 0).includes(inShort ?? ''));
         expect(stands, `${short(v.id)} ${text}`).toBe(true);
         expect(JSON.stringify(others), `${short(v.id)} ${text}`).not.toContain(text);
       }
     }
+  });
+
+  it('a case that keeps a count back looks for it whole, in short and as a share', () => {
+    const written = (n: number, options: Intl.NumberFormatOptions) => new Intl.NumberFormat('en-US', options).format(n);
+    const decimals = (most: number) => Array.from({ length: most + 1 }, (_, n) => ({ minimumFractionDigits: n, maximumFractionDigits: n }));
+    const due = [
+      ...[40095, 70154, 30059].flatMap((n) => [String(n), written(n, {}), ...decimals(3).flatMap((digits) => {
+        const inShort = written(n, { notation: 'compact', ...digits });
+        return [inShort, inShort.replace('K', 'k'), written(n, { notation: 'compact', compactDisplay: 'long', ...digits })];
+      })]),
+      ...[40095 / 70154, 30059 / 70154].flatMap((n) => decimals(2).flatMap((digits) => {
+        const share = written(n, { style: 'percent', ...digits });
+        return [share, share.replaceAll('%', ' %'), share.replaceAll('%', ' percent')];
+      })),
+    ];
+    const keeping = cases.filter((v) => (v.expect as { nowhere?: string[] }).nowhere?.includes('40095'));
+    expect(keeping.length).toBeGreaterThan(20);
+    for (const v of keeping) {
+      expect(due.filter((text) => !(v.expect as { nowhere: string[] }).nowhere.includes(text)), short(v.id)).toEqual([]);
+    }
+  });
+
+  const otherHeights = ['a plot of another height after a change', 'a plot of another height with margins that stay',
+    'a plot of another height with room below alone'] as const;
+  it.each(otherHeights)(
+    'a line that is not drawn from zero fails also on %s', (kind) => {
+      const line = cases.find((v) => short(v.id) === 'a-line-is-drawn-from-zero')!;
+      // On a plot of a few dozen pixels one pixel, which the contract allows, is as much as such a fault makes.
+      for (const plot of [100, 400, 1600]) {
+        // Higher and lower than before.
+        for (const grown of [1.5, 3, 0.9, 0.5]) {
+          expect(broken(line, runVector(line, undefined, kind, { plot, grown })), `${plot} ${grown}`).toEqual([]);
+          for (const fault of ['starts the scale at the lowest value', 'scales each record to the full length',
+            'keeps its first drawing when a value is set later'] as const) {
+            expect(broken(line, runVector(line, fault, kind, { plot, grown })), `${fault} ${plot} ${grown}`).toContain('heightsBefore');
+          }
+        }
+      }
+    });
+
+  it('zero before a change is found by what is measured, never by what is expected', () => {
+    // The same room for the points before and after, more, and less.
+    expect(limits.zeroBelow(30, 70, 40, 40)).toBe(40);
+    expect(limits.zeroBelow(45, 105, 40, 60)).toBe(40);
+    expect(limits.zeroBelow(30, 70, 90, 40)).toBe(90);
+    // No room above the points, and room below that grows with the plot.
+    expect(limits.zeroBelow(0, 90, 60, 90)).toBe(60);
+    // A highest point that stands below the top of its scale.
+    expect(limits.zeroBelow(10, 90, 60, 90)).toBeCloseTo(53.33, 2);
+    // The point of the value zero stands as high as the highest one.
+    expect(limits.zeroBelow(5.4, 5.4, 28, 25)).toBeNull();
+    // A first drawing whose points take the upper half of their room only: they would fit a zero in its middle.
+    const shares = [4.545, 0, 2.273].map((below) => Math.round((1 - below / limits.zeroBelow(0, 150, 100, 150)!) * 100) / 100);
+    expect(shares).toEqual([0.95, 1, 0.98]);
   });
 
   it('every host wording in thousands states the number it stands for (RC-11)', () => {

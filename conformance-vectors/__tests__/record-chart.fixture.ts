@@ -27,7 +27,10 @@ export const samples = [
   'writes the count of a hidden figure in short', 'gives the partial count of a hidden value where a number is given',
   'gives the partial count of a hidden value in a line and parts', 'drops the partial count beside every missing value',
   'hides the count only where the last part is hidden',
-  'says of a hidden value that a part of it is missing',
+  'says of a hidden value that a part of it is missing', 'writes the count of a hidden figure as a share',
+  'writes the count of a hidden figure with two decimals', 'draws a hidden number',
+  'reads a list of absences for the value and not for its partial count',
+  'hides the count only where the first or the last part is hidden', 'keeps the count of a figure that is hidden later',
   "writes its own number over the host's wording", 'takes the tone of the record',
   'names every small mark of many records', 'does not say where the small marks are read',
   'draws patterns that differ only in the width of stripes', 'keeps the old key when the marks change to patterns',
@@ -117,7 +120,8 @@ export type Sample = (typeof samples)[number];
 
 /** A right part that is built another way. It must pass every case too. */
 export const rightKinds = [
-  'marks on whole pixels', 'compact patterns', 'a taller plot', 'a plot of another height after a change', 'number signs on a low plot', 'a gap between marks',
+  'marks on whole pixels', 'compact patterns', 'a taller plot', 'a plot of another height after a change',
+  'a plot of another height with margins that stay', 'a plot of another height with room below alone', 'number signs on a low plot', 'a gap between marks',
   'the origin beside every link', 'every record as a part of its own',
 ] as const;
 export type RightKind = (typeof rightKinds)[number];
@@ -154,9 +158,10 @@ const bare = (text: string) => {
 
 /**
  * Another drawing of the same part, in CSS pixels: the plot's height, a hole before each later mark, and how much shorter
- * the longest stack of the case as built comes out than that of the second build (below zero: longer).
+ * the longest stack of the case as built comes out than that of the second build (below zero: longer); on a plot of another
+ * height after a change, how many times as high it is then.
  */
-export interface Drawing { plot?: number; hole?: number; shorter?: number }
+export interface Drawing { plot?: number; hole?: number; shorter?: number; grown?: number }
 
 /** Every limit that the contract sets on a measure of the split chart, as the model grades it. */
 export const limits = {
@@ -169,6 +174,12 @@ export const limits = {
   partAsDue: (share: number, due: number, plot: number) => toHundredth((Math.abs(share - due) - 0.005) * plot) <= 1,
   /** `partLengths`: what each of two marks gets of the gap between them. */
   halfGap: (between: number) => Math.min(between, 2) / 2,
+  /**
+   * `heightsBefore`: how far zero was below the highest point before a change, in CSS pixels; `null` where nobody can say.
+   * `area` is the height that the part has for its points, in each of the two drawings.
+   */
+  zeroBelow: (highestAfter: number, zeroAfter: number, area: number, areaAfter: number) => (
+    zeroAfter <= highestAfter ? null : (zeroAfter - highestAfter) * (area / areaAfter)),
   /** `marksSeen`: a mark is at least 2 CSS pixels long. */
   markSeen: (length: number) => toHundredth(length) >= smallest,
   /** `longerSaid`: whether saying, or not saying, that a record is drawn longer is right. */
@@ -189,6 +200,11 @@ const nameIsHidden = (entry: Absence | undefined, fault?: Sample) =>
 
 /** A partial count as a tooltip may give it, in thousands. */
 const short = (one?: { used: number; of: number } | null) => one && [one.used, one.of].map((n) => `${Math.round(n / 1000)}K`);
+
+const twoDecimals = (one?: { used: number; of: number } | null) => one && [one.used, one.of].map((n) => `${(n / 1000).toFixed(2)}K`);
+
+/** The same as a share of the whole. */
+const asShare = (one?: { used: number; of: number } | null) => one && `${Math.round((one.used / one.of) * 100)}%`;
 
 /** Whether a chart that is not split draws a mark for this value: from zero up, and nothing where there is none. */
 function markOf(value: unknown, fault?: Sample): boolean {
@@ -506,7 +522,10 @@ export function runVector(
   const toned = recordTones(properties as LinkInputs, attributes.form!, fault);
   const observed = runLinks(vector, base, fault, kind);
   // A text is nowhere only when neither the drawing, the links nor what is written of the tones holds it.
-  const nowhere = (observed.nowhere as string[]).filter((text) => !toned.wrote.includes(text));
+  // A tooltip that is written when the counts change, and not when only the reasons do.
+  const left = fault === 'keeps the count of a figure that is hidden later' && sets.some((one) => one.properties && 'absences' in one.properties)
+    ? JSON.stringify((first.properties as Inputs).coverage) : '';
+  const nowhere = (observed.nowhere as string[]).filter((text) => !toned.wrote.includes(text) && !left.includes(text));
   const due = (vector.expect as { heightsBefore?: (number | null)[] }).heightsBefore;
   const plot = drawing.plot ?? (kind === 'a taller plot' ? 2000 : kind === 'number signs on a low plot' ? 40 : 100);
   return {
@@ -515,7 +534,7 @@ export function runVector(
     ...caption(atFirst, attributes, fault),
     ...fold(attributes.form!, fault),
     heightsBefore: heightsBefore(first.properties as Inputs, properties as Inputs, fault, due, plot,
-      kind === 'a plot of another height after a change' ? plot * 1.5 : plot),
+      kind?.startsWith('a plot of another height') ? plot * (drawing.grown ?? 1.5) : plot, kind),
     nowhere,
   };
 }
@@ -539,12 +558,12 @@ function fold(form: string, fault?: Sample) {
 
 /**
  * How high each point of a line stood before the last `set`, measured against the point of the record that the `set`
- * gives the value zero (RC-3). Both are taken below the highest point, which the `set` leaves the highest, and each as a
- * share of the plot of its own drawing, as a plot may have another height after the `set`.
+ * gives the value zero (RC-3). Both are taken below the highest point, which the `set` leaves the highest. A plot may have
+ * another height after the `set`: what lies around the points then grows with it, or it stays as it was.
  */
 function heightsBefore(
   before: Inputs, after: Inputs, fault: Sample | undefined, due: (number | null)[] | undefined, plot: number,
-  plotAfter: number,
+  plotAfter: number, kind?: RightKind,
 ): (number | null)[] | null {
   // A page that gives no layout has no heights to tell of.
   if (!plot) return null;
@@ -564,17 +583,26 @@ function heightsBefore(
     return points.map((one) => (one === null ? null
       : is('scales each record to the full length') || top === low ? 1 : (one - low) / (top - low)));
   };
-  /** The same in pixels on a plot of this height, as a driver reads them. */
-  const onPlot = (heights: (number | null)[], height: number) => heights.map((one) => (one === null ? null : one * height));
+  /** The room above and below the points, and the height between, in a plot of this height. */
+  const area = (height: number) => {
+    const grows = 0.15 * (kind === 'a plot of another height with margins that stay' ? plot : height);
+    const [above, below] = !kind?.startsWith('a plot of another height') ? [0, 0]
+      : kind === 'a plot of another height with room below alone' ? [0, 0.4 * height] : [grows, grows];
+    return { above, height: height - above - below };
+  };
+  /** How far below the plot's upper edge each point is, in pixels, as a driver reads it. */
+  const onPlot = (heights: (number | null)[], height: number) => heights.map((one) => (
+    one === null ? null : area(height).above + (1 - one) * area(height).height));
   const first = onPlot(drawn(before.values), plot);
   const second = onPlot(drawn(is('keeps its first drawing when a value is set later') ? before.values : after.values), plotAfter);
-  const highest = (heights: (number | null)[]) => Math.max(0, ...heights.map((one) => one ?? 0));
-  const toZero = (highest(second) - (second[zero] ?? 0)) / plotAfter;
+  const highest = (places: (number | null)[]) => Math.min(...places.filter((one): one is number => one !== null));
+  const zeroAfter = second[zero];
+  const toZero = typeof zeroAfter === 'number' ? limits.zeroBelow(highest(second), zeroAfter, area(plot).height, area(plotAfter).height) : null;
   return first.map((one, i) => {
-    if (one === null || !toZero) return null;
-    const share = 1 - (highest(first) - one) / plot / toZero;
+    if (one === null || toZero === null || toZero <= 0) return null;
+    const share = 1 - (one - highest(first)) / toZero;
     const expected = due?.[i];
-    return typeof expected === 'number' && limits.lengthAsDue(share, expected, plot) ? expected : Math.round(share * 100) / 100;
+    return typeof expected === 'number' && limits.lengthAsDue(share, expected, toZero) ? expected : Math.round(share * 100) / 100;
   });
 }
 
@@ -638,10 +666,31 @@ function runUnsplit(
   // What is drawn: one mark for a number above zero, and a line also has a point on zero.
   const value = (i: number) => (p.values[i] === null && is('takes a missing record for zeros') ? 0 : p.values[i]);
   const hiddenAt = (i: number) => why(i) === 'hidden';
-  const drawn = p.labels.map((_, i) => !hiddenAt(i)
+  const drawn = p.labels.map((_, i) => (!hiddenAt(i) || (typeof p.values[i] === 'number' && is('draws a hidden number')))
     && (markOf(value(i), fault) || (form === 'line' && value(i) === 0)));
   const height = p.labels.map((_, i) => (drawn[i] ? Math.abs(typeof value(i) === 'number' ? (value(i) as number) : 0) : 0));
   const top = Math.max(0, ...height);
+  const hiddenNumbers = p.labels.flatMap((_, i) => hiddenAt(i) && typeof value(i) === 'number'
+    && Number.isFinite(value(i)) && (value(i) as number) > 0 ? [value(i) as number] : []);
+  const reserves = is('keeps room on the scale for a hidden number') && hiddenNumbers.length > 0;
+  // Measure actual pixels before normalizing to the longest visible mark. A reserved scale still has the right ratios.
+  const scaleTop = reserves ? Math.max(top * 1.25, ...hiddenNumbers) : top;
+  const pixels = (share: number) => {
+    const length = share > 0 ? Math.max(smallest, share * plot) : 0;
+    return kind === 'marks on whole pixels' ? Math.round(length) : length;
+  };
+  // A line has no length from zero in sight: its highest and its lowest point tell the scale. One that differs in
+  // neither build tells nothing, and is not taken for kept.
+  const between = (heights: number[], scale: number) => {
+    const far = heights.length ? ((Math.max(...heights) - Math.min(...heights)) / scale) * plot : 0;
+    return kind === 'marks on whole pixels' ? Math.round(far) : far;
+  };
+  const seen = height.filter((_, i) => drawn[i]);
+  const seenWithout = height.filter((_, i) => drawn[i] && !hiddenAt(i));
+  const longestDrawn = top <= 0 ? 0 : form === 'line' ? between(seen, scaleTop) : pixels(top / scaleTop);
+  const longestWithout = top <= 0 ? 0 : form === 'line' ? between(seenWithout, Math.max(...seenWithout)) : pixels(1);
+  const scaleKept = !plot ? null : top > 0 && (!longestDrawn || !longestWithout) ? false
+    : limits.asLong(longestDrawn - (drawing.shorter ?? 0), longestWithout);
   const low = is('starts the scale at the lowest value') ? Math.min(...height.filter((_, i) => drawn[i])) : 0;
   const lengths = height.map((one, i) => {
     if (!drawn[i]) return 0;
@@ -657,6 +706,7 @@ function runUnsplit(
     if (!c || is('drops the partial count of the host')
       || (value(i) === null && !hiddenAt(i) && is('drops the partial count beside every missing value'))
       || (hiddenAt(i) && !is('gives the partial count of a hidden value')
+        && !(Array.isArray(p.absences?.[i]) && is('reads a list of absences for the value and not for its partial count'))
         && !(typeof p.values[i] === 'number' && is('gives the partial count of a hidden value where a number is given'))
         && !((form === 'line' || form === 'parts') && is('gives the partial count of a hidden value in a line and parts')))) return null;
     return c.missing > 0 || is("shows the host's count when nothing is missing") ? [c.used, c.of] : null;
@@ -687,7 +737,7 @@ function runUnsplit(
     strokes[strokes.length - 1]!.push(i);
     open = true;
   });
-  const valued = p.labels.flatMap((_, i) => (drawn[i] ? [i] : []));
+  const valued = p.labels.flatMap((_, i) => (drawn[i] && !hiddenAt(i) ? [i] : []));
   const latest: number | undefined = is('takes the last record for the latest') ? count - 1 : valued[valued.length - 1];
   const written = latest === undefined || is('writes no latest value') ? undefined : latest;
 
@@ -695,7 +745,9 @@ function runUnsplit(
     ? null : nameIn(written, 'names a record with a hidden name beside its latest value');
   // Everything this part writes with a record's name, to search for what must be nowhere.
   const inShort = is('writes the count of a hidden figure in short') ? p.labels.map((_, i) => (hiddenAt(i) ? short(p.coverage?.[i]) : null)) : [];
-  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered, inShort]);
+  const inShares = is('writes the count of a hidden figure as a share') ? p.labels.map((_, i) => (hiddenAt(i) ? asShare(p.coverage?.[i]) : null)) : [];
+  const inDecimals = is('writes the count of a hidden figure with two decimals') ? p.labels.map((_, i) => (hiddenAt(i) ? twoDecimals(p.coverage?.[i]) : null)) : [];
+  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered, inShort, inShares, inDecimals]);
 
   // A target.
   const mark = a.mark;
@@ -757,6 +809,13 @@ function runUnsplit(
   // The share of the whole that each part takes: its length among the lengths of all parts (RC-3).
   const taken = height.map((one, i) => (!drawn[i] ? 0 : is('scales each record to the full length') ? 1 : one - low));
   const whole = taken.reduce((sum, one) => sum + one, 0);
+  // The whole's available length includes any reserved empty sector. The comparison build has null at hidden places.
+  const reservedWhole = whole + (reserves ? hiddenNumbers.reduce((sum, one) => sum + one, 0) : 0);
+  const extent = (total: number) => taken.reduce((sum, one) => sum + (total > 0 ? pixels(one / total) : 0), 0);
+  const occupied = extent(reservedWhole);
+  const occupiedWithout = extent(whole);
+  const wholeKept = !plot ? null : whole > 0 && (!occupied || !occupiedWithout) ? false
+    : limits.asLong(occupied - (drawing.shorter ?? 0), occupiedWithout);
   // A page that gives no layout has no lengths to tell of.
   const shares = !plot ? null : taken.map((one, i) => {
     const exact = whole ? one / whole : 0;
@@ -770,6 +829,8 @@ function runUnsplit(
     itemSeries,
     partSigns,
     shares,
+    scaleKept,
+    wholeKept,
     keys: 0,
     rows,
     whyNot: allRows.flatMap(([, one], i) => {
@@ -1014,6 +1075,8 @@ function runSplit(
     &&!(is('hides the count only when the whole record is hidden') && Array.isArray(p.absences?.[i]))
     && !(is('hides the count only where the last part is hidden') && Array.isArray(p.absences?.[i])
       && !hides((p.absences[i] as Absence[]).at(-1)))
+    && !(is('hides the count only where the first or the last part is hidden') && Array.isArray(p.absences?.[i])
+      && ![0, -1].some((part) => hides((p.absences![i] as Absence[]).at(part))))
     && !(is('reads only one spelling of hidden for the count') && !oneSpelling[i]));
   const absent = (i: number) => records[i].cells.some((c) => c.why);
   // The longest stack of the case as built, and of the second build.
@@ -1119,7 +1182,9 @@ function runSplit(
     ? records.filter((r) => r.cells.some((c) => c.hidden)).map((r) => r.entry) : [];
   const wrote = JSON.stringify([key, partOrder, rows, totals, sentence, named, toneSaid, markTones, hostCounts, hiddenInALabel,
     hiddenInALabel.length ? records.map((r) => r.text) : [],
-    is('writes the count of a hidden figure in short') ? records.map((_, i) => (withheld[i] ? short(p.coverage?.[i]) : null)) : []]);
+    is('writes the count of a hidden figure in short') ? records.map((_, i) => (withheld[i] ? short(p.coverage?.[i]) : null)) : [],
+    is('writes the count of a hidden figure as a share') ? records.map((_, i) => (withheld[i] ? asShare(p.coverage?.[i]) : null)) : [],
+    is('writes the count of a hidden figure with two decimals') ? records.map((_, i) => (withheld[i] ? twoDecimals(p.coverage?.[i]) : null)) : []]);
   const made = [
     ...(is('reads a part name as markup') ? p.partLabels.flatMap(tagsIn) : []),
     ...(is('reads a host wording as markup') ? records.flatMap((r) => (r.text ?? []).flatMap(tagsIn)) : []),
