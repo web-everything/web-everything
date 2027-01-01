@@ -10,7 +10,7 @@ tags: []
 
 # we:secret-scrub.mjs:458 The new credential check lets a real private key through when the file already held a PEM (web-everything#8301)
 
-1. `we:scripts/lib/secret-scrub.mjs:458` — The new credential check lets a real private key through when the file already held a PEM header: the value it compares with the base is only the `-----BEGIN ... PRIVATE KEY` header, never the key body.
+1. `we:scripts/lib/secret-scrub.mjs:458` — The new credential check lets a real private key through when the file already held a PEM header: the value it compares with the base is only the opening PEM header line, never the key body.
 
 Operator card follow-up for web-everything/web-everything#8301 (head 5014d45868a81846b454cdfde67b877b59bd6dad).
 
