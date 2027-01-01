@@ -781,6 +781,27 @@ describe('the stored result is the authority on every status shape (self-review 
   });
 });
 
+describe('a stored list with an entry that is no record', () => {
+  const clean = { findings: [], findingsCount: 0, foldedVerdict: 'accept', confirmedMissCount: 0 };
+  const owed = () => ({ repo, pr: 42, head, status: 'finished', result: { status: 'ran', comment: 'withheld',
+    provider: 'claude', model: 'test-model', recheckStatus: 'ok', ...clean } });
+  it.each([[null], ['x'], [17], [[]]])('holds the head with the entry %j beside a clean row, and posts nothing', entry => {
+    store([entry, seatRow(clean)]);
+    writeStatusFile(owed());
+    const { out, postComment } = publish([]);
+    expect(out.status).toBe('held');
+    expect(postComment).not.toHaveBeenCalled();
+    expect(readStatusFile().sealedBreaks).toBe('unreadable');
+  });
+  it('posts the same result when every entry is a record', () => {
+    store([seatRow(clean)]);
+    writeStatusFile(owed());
+    const { out, postComment } = publish([]);
+    expect(out.status).toBe('posted');
+    expect(postComment).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('(e) every disposition caller reports the hold', () => {
   const seal = () => { store([seatRow()]); writeStatusFile(legacyStatus()); publish([clearComment]); };
   it('readRedTeamDisposition, the gate queue helpers and the drain enqueue hold all see held >= 1', () => {

@@ -453,6 +453,11 @@ describe('strict scorecard reads for red-team admission', () => {
     expect(() => readStore({ path: '/fixture/store', strict: true, read: () => text })).toThrow('scorecard store malformed');
     expect(readStore({ path: '/fixture/store', exists: () => true, read: () => text }).records).toEqual([]);
   });
+  it.each([[null], ['x'], [17], [[]]])('refuses a list with the entry %j beside a good row, and the ordinary read keeps the list', entry => {
+    const text = JSON.stringify({ records: [entry, baseRow()] });
+    expect(() => readStore({ path: '/fixture/store', strict: true, read: () => text })).toThrow('scorecard store malformed');
+    expect(readStore({ path: '/fixture/store', exists: () => true, read: () => text }).records).toHaveLength(2);
+  });
   it('preserves unreadable-store errors instead of admitting an empty history', () => {
     expect(() => readStore({ path: '/fixture/store', strict: true,
       read: () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); } })).toThrow('denied');
