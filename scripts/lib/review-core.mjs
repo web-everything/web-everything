@@ -229,7 +229,8 @@ export const GUARANTEE_NEEDS_A_TEST_RULE = [
   'have NO tools (a tool-free juror), you cannot break anything — name the test you believe SHOULD defend it,',
   'say plainly that you could not verify by mutation, and never claim a mutation result you did not produce. A',
   'guarantee no test defends is a COVERAGE finding, not a prose one, and it is worth raising even unverified:',
-  'prose is the only thing in a diff that nothing checks. Watch',
+  'prose is the only thing in a diff that nothing checks. Rate it as the send-back rule says for a promise without',
+  'a test. Watch',
   'DEFAULTS in particular — a default value quietly satisfying a check written for the explicit value is the',
   'single most common shape here.',
   // #4418 — RISKS-TO-TEST-PLAN TRACEABILITY. The same coverage question, asked of a backlog card's own prose.
@@ -290,7 +291,9 @@ export const MUTATION_PROBE_RULE = [
 export const PROSE_IMPRECISION_RULE = [
   'PROSE IMPRECISION IS NON-BLOCKING. Wording, framing, and claims about history or significance are worth a',
   'NOTE, never a change-request, unless the imprecision would cause a wrong ACTION — a maintainer editing the',
-  'wrong thing, trusting a guarantee that does not hold, or building against a premise that is false. Bounce',
+  'wrong thing, trusting a guarantee that does not hold, or building against a premise that is false — AND that is',
+  'one of the send-back cases. A text that sessions, tools or the operator follow as an instruction counts as what',
+  'it makes them do. Bounce',
   'on behaviour. Measured cost of the alternative: PRs in this repo have taken three and four review rounds on',
   'significance framing while the code was correct throughout.',
 ].join(' ');
@@ -1243,9 +1246,10 @@ export function buildValidatorMandate({ lens, contextIsolation = 'diff-only' } =
     'changes on their own merits ONLY. You are NOT shown, and must not ask for, the editor\'s or the reviewers\'',
     'self-assessment, dismissals, or reasoning — a converged negotiation can still land a plausible-but-wrong',
     'result, and your value is that you never saw why they thought it was right. Assume nothing has been',
-    'validated. Report any concrete reason this should NOT land (a real bug, an unhandled case, a missing or',
-    'gamed test that would pass while the behaviour is wrong), or accept ONLY if you independently would — never',
-    'defer to the fact that a panel already accepted it.',
+    'validated. Report every concrete problem you find (a real bug, an unhandled case, a missing or',
+    'gamed test that would pass while the behaviour is wrong) — only a send-back case, or test gaming as set out',
+    'below, stops the land — and accept ONLY if you independently would: never defer to the fact that a panel',
+    'already accepted it.',
     // #2440 (slice C of epic #2410) — the ANTI-TEST-GAMING mandate. A deterministic gate
     // (`scanTestTampering` in `pr-merge-gate.mjs`) already refuses the auto-land on the diff-VISIBLE tamper
     // forms (a deleted / `.skip`-ed / `.only`-ed / removed test). Your job is the JUDGMENT half a script cannot
@@ -1255,7 +1259,12 @@ export function buildValidatorMandate({ lens, contextIsolation = 'diff-only' } =
     'on the PRE-CHANGE behaviour — a test that passes both before and after proves nothing and is a red flag;',
     '(2) reject a change that WEAKENS coverage — an assertion loosened or deleted, a case narrowed, an edge',
     'stripped — even when the suite still goes green; (3) treat any author-peer edit to a test as suspect by',
-    'default and satisfy yourself it strengthens rather than launders the check. A gamed green is a NOT-land.',
+    'default and satisfy yourself it strengthens rather than launders the check. A gamed green, and an assertion',
+    'loosened or narrowed, is a NOT-land, also when you find it by reading: rate it a `blocker` and `broken`. A test',
+    'given as the proof of a repair that also passes on the code before is a gamed green. A test that is only',
+    'missing or thin is a note: `degraded` or `cosmetic`. One exception: the repair of a fault under send-back',
+    'case 1, 2 or 3 needs a test that fails on the code before, or a shown run where no test is possible; without',
+    'either it is a NOT-land, rated the same way.',
   ].join(' ');
 }
 
