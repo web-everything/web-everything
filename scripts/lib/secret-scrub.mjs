@@ -366,16 +366,61 @@ const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) 
 // code holds hashes and `token = …` lines all over, and this check can stop a merge.
 const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
 
-// Source URL logins may contain template expressions with whitespace, slashes and quoted defaults.
-// Keep this source-only matcher separate from the corpus-calibrated publish patterns. Quoted braces and
-// escaped quotes belong to the expression; a colon inside it is not the user/password separator.
-const LOGIN_EXPRESSION = /\$\{(?:[^{}"'`]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)*\}/.source;
-const SOURCE_CREDENTIAL_URL = new RegExp(String.raw`\b[a-z][a-z0-9+.-]*:\/\/(?:${LOGIN_EXPRESSION}|[^\s/@:$]|\$(?!\{))+:((?:${LOGIN_EXPRESSION}|[^\s/@$]|\$(?!\{))+)@`, 'g');
-// A name, a member or a plain call inside `${…}`; quotes, `:-` and `||` can carry a literal default.
-const PLACEHOLDER = /\$\{\s*[\w$.()[\]]+\s*\}/g;
+// Parse the expressions we understand to preserve pure-password exemptions, including quoted
+// @ and colons in the user. Unknown expression syntax goes through the conservative scan below.
+const LOGIN_EXPRESSION = /\$\{(?:\{\s*[\w$.()[\]]+\s*\}|(?:[^{}"'`/@\\]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)*)\}/.source;
+const SOURCE_CREDENTIAL_URL = new RegExp(String.raw`\b[a-z][a-z0-9+.-]*:\/\/(?:${LOGIN_EXPRESSION}|[^\s/@:$]|\$(?!\{))+:((?:${LOGIN_EXPRESSION}|[^\s/@$]|\$(?!\{))+)@`, 'y');
+const SOURCE_PLACEHOLDER = /\$\{(?:\s*[\w$.()[\]]+\s*|\{\s*[\w$.()[\]]+\s*\})\}/y;
+// Parsing is only an exemption: overlong or unsupported logins fall back to a finding at @.
+// Bound speculative parsing, and never rescan a consumed login for nested URL starts.
+const LOGIN_PARSE_LIMIT = 8192;
+function sourceCredentialUrls(text) {
+  const urls = [];
+  const schemes = /\b[a-z][a-z0-9+.-]*:\/\//g;
+  let scannedThrough = 0;
+  for (const scheme of text.matchAll(schemes)) {
+    const start = scheme.index;
+    if (start < scannedThrough) continue;
+    SOURCE_CREDENTIAL_URL.lastIndex = 0;
+    const parsed = SOURCE_CREDENTIAL_URL.exec(text.slice(start, start + LOGIN_PARSE_LIMIT));
+    if (parsed && passwordIsPlaceholder(parsed[1]) && !parsed[0].slice(scheme[0].length).includes('://')) {
+      urls.push({ start, value: parsed[0], password: parsed[1] });
+      scannedThrough = start + parsed[0].length;
+      continue;
+    }
+    let unknown = false;
+    let separator = -1;
+    for (let i = start + scheme[0].length; i < text.length; i++) {
+      const char = text[i];
+      scannedThrough = i + 1;
+      if (char === '@') {
+        if (unknown || (separator !== -1 && i > separator + 1)) {
+          urls.push({ start, value: text.slice(start, i + 1),
+            password: unknown ? null : text.slice(separator + 1, i) });
+        }
+        break;
+      }
+      if (unknown) continue;
+      if (char === '$' && text[i + 1] === '{') {
+        SOURCE_PLACEHOLDER.lastIndex = i;
+        const placeholder = SOURCE_PLACEHOLDER.exec(text);
+        if (placeholder) i += placeholder[0].length - 1;
+        else unknown = true;
+      } else if (/[\s/]/.test(char)) {
+        break;
+      } else if (char === ':' && separator === -1) {
+        separator = i;
+      }
+    }
+  }
+  return urls;
+}
+// Only names, members and plain calls earn an exemption, including GitHub's `${{ … }}`.
+// Quotes, object arguments, defaults and syntax we cannot understand remain values.
+const PLACEHOLDER = /\$\{(?:\s*[\w$.()[\]]+\s*|\{\s*[\w$.()[\]]+\s*\})\}/g;
 /** PURE: does the captured password hold nothing but placeholders? */
 function passwordIsPlaceholder(password) {
-  return /^\0+$/.test(password.replace(PLACEHOLDER, '\0'));
+  return password !== null && /^\0+$/.test(password.replace(PLACEHOLDER, '\0'));
 }
 
 /**
@@ -385,8 +430,8 @@ function passwordIsPlaceholder(password) {
  */
 export function introducedCredentials(current, baseline = '') {
   const found = (text) => {
-    const urls = Array.from(text.matchAll(SOURCE_CREDENTIAL_URL));
-    const urlStarts = new Set(urls.map(match => match.index));
+    const urls = sourceCredentialUrls(text);
+    const urlStarts = new Set(urls.map(match => match.start));
     const other = (findPublishMatches(text) ?? []).filter(({ pattern }) => CREDENTIAL_SHAPES.has(pattern))
       .map(({ pattern, start, end }) => ({ pattern, start, value: text.slice(start, end) }))
       .filter(({ pattern, start, value }) => {
@@ -396,8 +441,8 @@ export function introducedCredentials(current, baseline = '') {
         const login = value.slice(value.indexOf('://') + 3, -1);
         return !passwordIsPlaceholder(login.slice(login.indexOf(':') + 1));
       });
-    return [...other, ...urls.filter(match => !passwordIsPlaceholder(match[1]))
-      .map(match => ({ pattern: 'url-inline-cred', start: match.index, value: match[0] }))]
+    return [...other, ...urls.filter(match => !passwordIsPlaceholder(match.password))
+      .map(({ start, value }) => ({ pattern: 'url-inline-cred', start, value }))]
       .sort((a, b) => a.start - b.start);
   };
   const known = new Map();

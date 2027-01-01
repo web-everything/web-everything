@@ -698,6 +698,17 @@ describe('R971 standards producer', () => {
     expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
     expect(gate({ ...options, contents: { [file]: 'postgres://app:${ token }@db.example/x' } }).err).not.toHaveBeenCalled();
   });
+  it('refuses a workflow URL literal beside a nested placeholder through the standards producer', () => {
+    const file = '.github/workflows/example.yml';
+    const word = ['hunter', '2hunter2'].join('');
+    const line = ['postgres://${{ secrets.DB_USER }}', `${word}@db.example/x`].join(':');
+    const options = { changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: `env:\n  URL: ${line}` } };
+    const { err } = gate(options);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining(`${file}:2 adds a credential-shaped value (url-inline-cred)`),
+      { kind: 'privacy-terms', file });
+    expect(JSON.stringify(err.mock.calls)).not.toContain(word);
+    expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
+  });
   it('excludes only the literally ignored root dependency symlink, preserving tracked and explicit link scanning', () => {
     const options = { changes: { changedFiles: ['node_modules'], deletedFiles: [], untrackedFiles: ['node_modules'] },
       symlinks: { node_modules: '/home\u002falice/dependencies' } };

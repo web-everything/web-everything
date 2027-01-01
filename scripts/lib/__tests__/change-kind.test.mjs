@@ -335,6 +335,43 @@ describe('credentials a change adds', async () => {
 
   const word = ['hunter', '2hunter2'].join('');
   it.each([
+    ['workflow user', '${{ secrets.DB_USER }}', word],
+    ['workflow suffix', 'app', `${word}\${{ secrets.S }}`],
+    ['workflow prefix', 'app', `\${{ secrets.S }}${word}`],
+    ['workflow default', 'app', `\${{ secrets.PW || '${word}' }}`],
+    ['object argument', 'app', `\${env('P', { d: '${word}' })}`],
+    ['lone quote in regex', 'app', `\${pw.replace(/'/g, '') || '${word}'}`],
+    ['brace in regex', 'app', `\${pw.replace(/}/g, '') || '${word}'}`],
+    ['brace in comment', 'app', `\${pw /* } */ || '${word}'}`],
+    ['unfinished nested expression', '${{ secrets.USER ', word],
+    ['unfinished quoted expression', 'app', `\${pw || '${word}`],
+  ])('refuses a template URL with %s', (_, user, password) => {
+    const url = [`postgres://${user}`, `${password}@db.example/x`].join(':');
+    expect(introducedCredentials(url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(introducedCredentials(url, url)).toEqual([]);
+    expect(introducedCredentials(`prefix\n${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: 3 }]);
+  });
+
+  it.each(['', ' ', '\t', '\n', '\r\n', '\u2028', '\u00a0'])('allows pure workflow placeholders with whitespace %j', space => {
+    const user = `\${{${space}secrets.USER${space}}}`;
+    const password = `\${{${space}secrets.PW${space}}}\${ suffix() }`;
+    expect(introducedCredentials([`postgres://${user}`, `${password}@db.example/x`].join(':'))).toEqual([]);
+  });
+
+  it('preserves username-only URLs, empty passwords, and quoted at signs in user expressions', () => {
+    expect(introducedCredentials('postgres://${user}@db.example/x')).toEqual([]);
+    expect(introducedCredentials('postgres://app:@db.example/x')).toEqual([]);
+    expect(introducedCredentials("postgres://${user || 'name@example'}:${token}@db.example/x")).toEqual([]);
+    expect(introducedCredentials('https://${host}/docs contact name@example.test')).toEqual([]);
+  });
+
+  it('reports oversized unknown logins conservatively and still counts repeated occurrences', () => {
+    const user = `\${{ secrets.USER ${' '.repeat(9000)}`;
+    const url = [`postgres://${user}`, `${word}@db.example/x`].join(':');
+    expect(introducedCredentials(`${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: 2 }]);
+  });
+
+  it.each([
     ['a placeholder user', ['postgres://${user}', `${word}@db.example/x`]],
     ['a placeholder after it', ['postgres://app', `${word}\${suffix}@db.example/x`]],
     ['a placeholder before it', ['postgres://app', `\${prefix}${word}@db.example/x`]],
@@ -347,8 +384,8 @@ describe('credentials a change adds', async () => {
     ['a quoted brace in a default', ['postgres://app', `\${pw || '${word}} /part'}@db.example/x`]],
     ['a backtick default', ['postgres://app', `\${pw ?? \`${word}\`}@db.example/x`]],
     ['an escaped quote in a default', ['postgres://app', `\${pw || '${word}\\' /part'}@db.example/x`]],
-    ['a spaced user expression', ["postgres://${user ?? 'app'}", `${word}@db.example/x`]],
-    ['a colon in the user expression', ["postgres://${ready ? user : 'app'}", `${word}@db.example/x`]],
+    ['a spaced user expression', [['postgres', "://${user ?? 'app'}"].join(''), `${word}@db.example/x`]],
+    ['a colon in the user expression', [['postgres', "://${ready ? user : 'app'}"].join(''), `${word}@db.example/x`]],
     ['concatenated placeholders and a literal', ['postgres://app', `\${ token }${word}\${ suffix() }@db.example/x`]],
     ['an unfinished placeholder', ['postgres://app', `\${${word}@db.example/x`]],
   ])('a written password is a value beside %s', (_, parts) => {
