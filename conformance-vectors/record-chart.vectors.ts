@@ -333,6 +333,7 @@ const unsplit = (
 };
 
 const fourDays = ['Mon', 'Tue', 'Wed', 'Thu'];
+const oneHidden = ['Mon', 'Zed clinic', 'Wed'];
 const week = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', 'Later'];
 const teams = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 const partly = { used: 9, of: 12, missing: 3 };
@@ -371,6 +372,20 @@ const unsplitVectors = [
     chartName: 'Reviews', rows: [['Mon', 8], [null, 4], [null, 6], [null, 2]], nameWhy: ['unknown', 'hidden', 'none'],
     nowhere: ['Zed clinic'],
   }),
+  // A hidden name is in no sentence beside the drawing either (RC-2, RC-5, RC-6).
+  unsplit('a-hidden-name-is-not-said-among-those-not-drawn', 'columns',
+    { labels: oneHidden, values: [8, -4, 6], labelAbsences: [null, { reason: 'hidden' }, null] }, {
+      rows: [['Mon', 8], [null, -4], ['Wed', 6]], saidNotDrawn: [null], nowhere: ['Zed clinic'],
+    }),
+  unsplit('a-hidden-name-is-not-said-beside-the-latest-value', 'line',
+    { labels: oneHidden, values: [8, 4, null], labelAbsences: [null, { reason: 'hidden' }, null] }, {
+      rows: [['Mon', 8], [null, 4], ['Wed', null]], latestValue: 4, latestName: null, namedBeside: [['Wed']],
+      nowhere: ['Zed clinic'],
+    }),
+  unsplit('a-hidden-name-is-not-said-among-those-with-a-missing-value', 'columns',
+    { labels: oneHidden, values: [8, null, 6], labelAbsences: [null, { hidden: true }, null] }, {
+      rows: [['Mon', 8], [null, null], ['Wed', 6]], namedBeside: [[null]], nowhere: ['Zed clinic'],
+    }),
 
   // A target (RC-8).
   ...(['columns', 'line'] as Form[]).map((form) => unsplit(`a-target-is-drawn-and-written-${form}`, form,

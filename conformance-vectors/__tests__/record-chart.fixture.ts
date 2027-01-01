@@ -99,6 +99,8 @@ export const samples = [
   'sends the whole address of this page along', 'opens a press on a mark with nothing held back',
   'asks for a linked address before any press', 'writes the key of a record into an attribute',
   'keeps the old address of a link that stays', 'knows a hidden name by its reason alone',
+  'names a record with a hidden name among those not drawn', 'names a record with a hidden name beside its latest value',
+  'names a record with a hidden name among those with a missing value',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -511,9 +513,11 @@ function runUnsplit(
   const is = (sample: Sample) => fault === sample;
   const expected = vector.expect as Record<string, unknown>;
   const plot = drawing.plot ?? (kind === 'a taller plot' ? 2000 : kind === 'number signs on a low plot' ? 40 : 100);
-  const allRows = p.labels.map((given, i) => {
-    // A hidden name is written nowhere.
-    const label = nameIsHidden(p.labelAbsences?.[i], fault) ? null : given;
+  // A hidden name is written nowhere: not in the list or table, and in no sentence beside the drawing.
+  const names = p.labels.map((given, i) => (nameIsHidden(p.labelAbsences?.[i], fault) ? null : given ?? null));
+  const nameIn = (i: number, leak: Sample) => (is(leak) ? p.labels[i] : names[i]) ?? null;
+  const allRows = p.labels.map((_, i) => {
+    const label = names[i]!;
     const value = p.values[i] === null && is('takes a missing record for zeros') ? 0 : p.values[i];
     const said = p.absences?.[i];
     const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
@@ -531,7 +535,6 @@ function runUnsplit(
     return [label, read ? String(own) : value];
   });
   const rows = is('drops a record without a name') ? allRows.filter(([label]) => label !== null) : allRows;
-  const wrote = JSON.stringify(rows);
   // The reason of a value that is not given: a list says only hidden.
   const why = (i: number) => {
     const said = p.absences?.[i];
@@ -566,15 +569,16 @@ function runUnsplit(
   });
   // A line and columns keep their values behind a control: the records with a missing value are named beside it.
   const behind = (form === 'columns' || form === 'line') && !is('says what is missing only behind the control');
-  const namedBeside = p.labels.flatMap((label, i) => {
+  const namedBeside = p.labels.flatMap((_, i) => {
     if (!behind) return [];
     const missing = allRows[i]?.[1] === null && !is('names no record whose value is missing');
     const partial = (p.coverage?.[i]?.missing ?? 0) > 0 && !is("names no record for the host's count");
-    return missing || partial ? [[label]] : [];
+    return missing || partial ? [[nameIn(i, 'names a record with a hidden name among those with a missing value')]] : [];
   });
-  const saidNotDrawn = is('does not say which records are not drawn') ? [] : p.labels.filter((_, i) => {
+  const saidNotDrawn = is('does not say which records are not drawn') ? [] : p.labels.flatMap((_, i) => {
     const one = value(i);
-    return typeof one === 'number' && one < 0 && !drawn[i];
+    return typeof one === 'number' && one < 0 && !drawn[i]
+      ? [nameIn(i, 'names a record with a hidden name among those not drawn')] : [];
   });
 
   // A line: its strokes, and the latest value that it writes outside the table.
@@ -592,6 +596,11 @@ function runUnsplit(
   const valued = p.labels.flatMap((_, i) => (drawn[i] ? [i] : []));
   const latest: number | undefined = is('takes the last record for the latest') ? count - 1 : valued[valued.length - 1];
   const written = latest === undefined || is('writes no latest value') ? undefined : latest;
+
+  const latestName = written === undefined || written === count - 1 || is('leaves the name off the latest value')
+    ? null : nameIn(written, 'names a record with a hidden name beside its latest value');
+  // Everything this part writes with a record's name, to search for what must be nowhere.
+  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName]);
 
   // A target.
   const mark = a.mark;
@@ -632,8 +641,7 @@ function runUnsplit(
     saidNotDrawn,
     strokes: is('does not mark a value alone between two gaps') ? strokes.filter((one) => one.length > 1) : strokes,
     latestValue: written === undefined ? null : (value(written) ?? null),
-    latestName: written === undefined || written === count - 1 || is('leaves the name off the latest value')
-      ? null : p.labels[written] ?? null,
+    latestName,
     chartName: is('gives the chart no name') ? null : a.label ?? null,
     nameWhy: is('drops a record without a name') ? [] : p.labels.flatMap((label, i) => {
       const entry = p.labelAbsences?.[i];

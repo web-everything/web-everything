@@ -21,14 +21,19 @@ const rulesOf = (page: string, html: string) => [...html.matchAll(/<li id="[a-z]
     return { rule: found[1]!, page, text: text.replace(/\s+/g, ' ').trim() };
   });
 
-type Row = { rules: string[]; contract: string; cells: string[] };
+type Row = { rules: string[]; contract: string; cells: string[]; answered: boolean };
 /** The rows of the tables from rule to case. `RC-2 to RC-4` stands for three rules. */
-const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatMap((line) => {
+const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatMap((line, at, all) => {
   if (!/^\|.*\|\s*$/.test(line)) return [];
   const [first = '', ...cells] = line.split('|').slice(1, -1).map((cell) => cell.trim());
+  // The heads of this table. What a rule asks is no answer to it: a case or a reason stands in another column.
+  let top = at;
+  while (all[top - 1]?.startsWith('|')) top -= 1;
+  const heads = all[top]!.split('|').slice(2, -1).map((cell) => cell.trim());
+  const answered = cells.some((cell, i) => heads[i] !== 'What it asks' && /[a-z]/i.test(cell));
   const rules = [...first.matchAll(/\b([A-Z]{2})-(\d+)(?: to \1-(\d+))?/g)]
     .flatMap(([, code, from, to]) => Array.from({ length: Number(to ?? from) - Number(from) + 1 }, (_, i) => `${code}-${Number(from) + i}`));
-  return rules.length ? [{ rules, contract, cells }] : [];
+  return rules.length ? [{ rules, contract, cells, answered }] : [];
 });
 
 const rules = readdirSync(pages).filter((name) => name.endsWith('.njk') && statSync(join(pages, name)).isFile())
@@ -46,7 +51,11 @@ describe('the tables from rule to case', () => {
     expect(rulesOf('x', '<ol>\n<li id="zz-1"><strong>ZZ-1 One.</strong> It <em>holds</em>\n so.</li><li>no rule</li></ol>'))
       .toEqual([{ rule: 'ZZ-1', page: 'x', text: 'ZZ-1 One. It holds so.' }]);
     expect(rowsOf('x', '| Rule | Cases |\n| ZZ-1, ZZ-3 to ZZ-4 | `a` | |\nZZ-9 in a sentence\n| `a` | ZZ-8 |'))
-      .toEqual([{ rules: ['ZZ-1', 'ZZ-3', 'ZZ-4'], contract: 'x', cells: ['`a`', ''] }]);
+      .toEqual([{ rules: ['ZZ-1', 'ZZ-3', 'ZZ-4'], contract: 'x', cells: ['`a`', ''], answered: true }]);
+    const head = '| Rule | What it asks | Cases, or why it is not graded |\n|---|---|---|\n';
+    for (const [cell, answered] of [['', false], ['-', false], ['`a`', true], ['Not graded: a person looks', true]] as const) {
+      expect(rowsOf('x', `${head}| ZZ-1 | one | ${cell} |`).map((row) => row.answered), cell).toEqual([answered]);
+    }
   });
 
   it('have a row for every numbered rule', () => {
@@ -62,7 +71,7 @@ describe('the tables from rule to case', () => {
 
   it('name no rule that is not there, and give each a case or a reason', () => {
     expect([...new Set(rows.flatMap((row) => row.rules))].filter((rule) => !standsOn(rule).length)).toEqual([]);
-    expect(rows.filter((row) => row.cells.every((cell) => !cell)).map((row) => `${row.contract} ${row.rules.join(' ')}`)).toEqual([]);
+    expect(rows.filter((row) => !row.answered).map((row) => `${row.contract} ${row.rules.join(' ')}`)).toEqual([]);
   });
 
   it('are looked at again when the text of a rule changes', async () => {

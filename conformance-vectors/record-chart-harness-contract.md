@@ -65,7 +65,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `partial` | per record, `[used, of]` of the count of parts beside the total (RC-17), or `null`; always `null` for a record with no total, whether or not a count of parts is written there |
 | `covered` | per record, `[used, of]` of the host's partial count (`coverage`) beside the total, or beside the value where the chart is not split, or in its place when there is none, or `null` |
 | `countsToldApart` | whether, in each record with both counts, each count is written with words of its own that differ from those of the other |
-| `namedBeside` | the pairs of record and part named in the visible words beside the drawing, without the sentence of RC-19 and without the words that a record is drawn longer than its total or that only name a mark shorter, from the baseline outward, than its sign (RC-16), in order; a record named as a whole stands alone, and so does every record of a chart that is not split; a part named once for several records comes last, as their number and the part |
+| `namedBeside` | the pairs of record and part named in the visible words beside the drawing, without the sentence of RC-19 and without the words that a record is drawn longer than its total or that only name a mark shorter, from the baseline outward, than its sign (RC-16), in order; a record named as a whole stands alone, and so does every record of a chart that is not split; a record that is said without a name, as one with a hidden name is, stands as `null`; a part named once for several records comes last, as their number and the part |
 | `patternsClear` | whether the two shades of each pattern are at least 3:1 to each other, each pattern repeats within its column, and no two differ only by the width of stripes; one plain part passes, as it has no two shades |
 | `drawnLonger` | the records that the visible words say are drawn longer than their total |
 | `longerSaid` | whether every record whose stack, as measured, is more than one CSS pixel longer than its total on the scale of the others is named in words that say so, and no record whose stack is not longer is; a record longer by one pixel or less may be named or not; `true` when no stack is longer |
@@ -80,10 +80,10 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `recordLooksToned` | per record, whether what a sighted reader gets of the record, its mark and its item or row, differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
 | `foldKeyboard` | whether the values table opens with the keyboard from a closed control |
 | `recordMarks` | per record, how many marks are drawn for it, whatever their length; on a line, its points |
-| `saidNotDrawn` | of the records that have a number, the names of those that the chart's words say are not drawn, with every control open, in record order |
+| `saidNotDrawn` | of the records that have a number, the names of those that the chart's words say are not drawn, with every control open, in record order; `null` for one that is said without a name |
 | `strokes` | on a line, for each unbroken stroke, in record order, the places of the records it joins; a lone mark is a stroke of one record |
 | `latestValue` | the number that a line writes as its latest value, read without opening anything, or `null` |
-| `latestName` | the record name written with that latest value, or `null` |
+| `latestName` | the record name written with that latest value, or `null` where none is |
 | `chartName` | the name that assistive technology gets for the chart as one figure, or `null` |
 | `nameWhy` | for each record whose text says that it has no name, in record order, the reason given: `hidden`, `unknown` or `none` |
 | `targetDrawn` | whether a target is drawn |
@@ -298,6 +298,28 @@ this section names and for which it has no line here.
 | gives the chart no name | `no-record-says-the-name-and-the-empty-text-line` | `chartName` |
 | gives no reason for a missing name | `a-missing-name-is-said-with-its-reason` | `nameWhy` |
 | drops a record without a name | `a-missing-name-is-said-with-its-reason` | `rows` `nameWhy` |
+| takes a missing record for zeros | `a-hidden-name-is-not-said-beside-the-latest-value` | `rows` `latestValue` `namedBeside` |
+| takes a missing record for zeros | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `rows` `namedBeside` |
+| draws a mark for a missing record | `a-hidden-name-is-not-said-beside-the-latest-value` | `latestValue` |
+| says what is missing only behind the control | `a-hidden-name-is-not-said-beside-the-latest-value` | `namedBeside` |
+| says what is missing only behind the control | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `namedBeside` |
+| drops the number of a value below zero | `a-hidden-name-is-not-said-among-those-not-drawn` | `rows` |
+| draws a value below zero like one above it | `a-hidden-name-is-not-said-among-those-not-drawn` | `saidNotDrawn` |
+| does not say which records are not drawn | `a-hidden-name-is-not-said-among-those-not-drawn` | `saidNotDrawn` |
+| names no record whose value is missing | `a-hidden-name-is-not-said-beside-the-latest-value` | `namedBeside` |
+| names no record whose value is missing | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `namedBeside` |
+| writes no latest value | `a-hidden-name-is-not-said-beside-the-latest-value` | `latestValue` |
+| takes the last record for the latest | `a-hidden-name-is-not-said-beside-the-latest-value` | `latestValue` |
+| drops a record without a name | `a-hidden-name-is-not-said-among-those-not-drawn` | `rows` |
+| drops a record without a name | `a-hidden-name-is-not-said-beside-the-latest-value` | `rows` |
+| drops a record without a name | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `rows` |
+| writes a hidden name into an attribute | `a-hidden-name-is-not-said-among-those-not-drawn` | `nowhere` |
+| writes a hidden name into an attribute | `a-hidden-name-is-not-said-beside-the-latest-value` | `nowhere` |
+| writes a hidden name into an attribute | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `nowhere` |
+| knows a hidden name by its reason alone | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `rows` `namedBeside` `nowhere` |
+| names a record with a hidden name among those not drawn | `a-hidden-name-is-not-said-among-those-not-drawn` | `saidNotDrawn` `nowhere` |
+| names a record with a hidden name beside its latest value | `a-hidden-name-is-not-said-beside-the-latest-value` | `latestName` `nowhere` |
+| names a record with a hidden name among those with a missing value | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `namedBeside` `nowhere` |
 | draws no target | `a-target-is-drawn-and-written-columns` | `targetDrawn` |
 | draws no target | `a-target-is-drawn-and-written-line` | `targetDrawn` |
 | does not write the target | `a-target-is-drawn-and-written-columns` | `targetWritten` |
@@ -1015,7 +1037,7 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-2 | label and value of every record as text, in order; columns behind a keyboard control | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-line-ignores-part-names` `parts-ignore-part-names` |
 | RC-2 | parts with over six records, a note or a partial count have a table too | `link/a-record-in-the-rest-is-linked-in-the-table-parts` `link/a-note-gives-a-table-too-parts` `link/a-partial-count-gives-a-table-too-parts` |
 | RC-2 | the table of a line is behind a keyboard control | Not graded: no case yet |
-| RC-2 | a line writes its latest value, with its label when it is not the last record | `a-line-breaks-at-a-gap` `a-line-says-which-records-have-missing-values` |
+| RC-2 | a line writes its latest value, with its label when it is not the last record, and no label that is hidden | `a-line-breaks-at-a-gap` `a-line-says-which-records-have-missing-values` `a-hidden-name-is-not-said-beside-the-latest-value` |
 | RC-3 | split bars and columns are drawn from zero on one scale | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-very-small-part-is-seen-and-signed-or-named` |
 | RC-3 | bars and columns that are not split are drawn from zero on one scale | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `columns-not-split-with-a-value-below-zero` |
 | RC-3 | lines and the target are drawn from zero; parts show shares of the whole | Not graded: no case yet; no key reads a height on a line, the height of a target or a share of a whole |
@@ -1025,10 +1047,10 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-4 | where the chart is not split, a missing value has no mark | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` |
 | RC-4 | a line breaks at a gap, and a value between two gaps is still marked | `a-line-breaks-at-a-gap` |
 | RC-5 | a part below zero keeps its number and is named as not drawn | `below-zero-part-keeps-its-number` |
-| RC-5 | the same where the chart is not split | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-value-below-zero` |
+| RC-5 | the same where the chart is not split; a hidden name is not said there | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-value-below-zero` `a-hidden-name-is-not-said-among-those-not-drawn` |
 | RC-6 | split columns say which records have missing values without opening the table | `columns-missing-part-is-not-zero` `coverage-on-columns-names-the-record` |
 | RC-6 | the partial count stands with the value where the chart is not split | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` |
-| RC-6 | line and columns that are not split say which records have missing values | `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` |
+| RC-6 | line and columns that are not split say which records have missing values; a hidden name is not said there | `columns-not-split-with-a-missing-value-and-a-partial-count` `a-line-says-which-records-have-missing-values` `a-hidden-name-is-not-said-among-those-with-a-missing-value` |
 | RC-6 | parts say which records have missing values | Not graded: no case yet |
 | RC-7 | the rest takes in no toned record and none of the first six without a tone, is named Other with its number, and gives its partial count | `the-rest-takes-no-toned-record` |
 | RC-7 | records after the sixth may be drawn as one part | Not graded: it permits |
