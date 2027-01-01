@@ -1173,6 +1173,16 @@ export function settleSpeculativeRedTeam({ spec, accepted, out, input }, io) {
         log(`${result.status} (${result.reason ?? ''}) — sequential pass instead; spend ${spend?.status ?? '-'}`);
         return { decision: result.status, reason: result.reason ?? null, spend, ...base, result: null };
       }
+      // The finish wrote nothing (the owner could not be read, or the request is not ours), and the pass is removed
+      // below: its spend is recorded here, or it would be lost.
+      if (result?.status === 'skipped') {
+        // A failed record must not replace the deferral: the queued pass still has to be put back.
+        let spend;
+        try { spend = io.recordDiscardedRedTeam({ pr: out.pr, repo: out.repo, pass, reason: `finish skipped: ${result.reason ?? ''}` }); }
+        catch (e) { spend = { status: 'error', reason: tail(e?.message ?? e, 300) }; }
+        log(`finish skipped (${result.reason ?? ''}); spend ${spend?.status ?? '-'}`);
+        return { decision: 'finish', spend, ...base, result };
+      }
       return { decision: 'finish', ...base, result };
     }
     if (decision === 'failed') {

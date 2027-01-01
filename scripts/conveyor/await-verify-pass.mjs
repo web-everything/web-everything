@@ -641,22 +641,31 @@ export async function runAwaitVerifyPass({
       Object.assign(row, { action: d.action, reason: d.reason });
       // Every counter that bounds an effect is persisted BEFORE the effect, and a failed write skips the effect: a store that
       // went unwritable would otherwise reload the old counters every tick and repeat the request / push / resume forever.
+      // The record as the store holds it: `record` can differ in memory, so a compare-and-delete uses this.
+      let onDisk = stored;
       const persist = (next) => {
-        if (io.writeRecord(next)?.ok === true) { record = next; return true; }
+        if (io.writeRecord(next)?.ok === true) { record = next; onDisk = JSON.parse(JSON.stringify(next)); return true; }
         row.result = `${row.result ? `${row.result}; ` : ''}persist-failed`;
         return false;
       };
-      // Whose request it is: asked at most once per record per pass, before its first push or resume. A delivery or
-      // prepare wait has no request. Not ours: the wait is cleared. Not read: it is kept, nothing is counted against it,
-      // and the next pass reads again.
+      // Whose request it is: asked at most once per record per pass, before its first push, resume or verify re-run. A
+      // delivery or prepare wait has no request. Not ours: the wait is cleared, only if it is still the one read. Not
+      // read: it is kept, nothing is counted against it, and the next pass reads again.
       let owner = null;
       const notCleared = () => {
         if (isNoPushRecord(record)) return false;
         if (owner === null) {
           owner = readOwner({ pr: record.pr, repo: record.repo });
           if (owner !== 'ours') {
-            if (owner === 'not-ours' && io.clearRecord(key, record)?.cleared === false) resumedUnclearable.add(`${key}|${record.requestedAt}`);
-            row.result = `${row.result ? `${row.result}; ` : ''}${owner === 'unknown' ? 'owner-unread: whose request this is could not be read; wait kept' : `not-our-request: wait cleared. ${OWN_REQUESTS_ONLY}`}`;
+            let cleared = false;
+            if (owner === 'not-ours') {
+              const compared = typeof io.clearStoredRecordIf === 'function';
+              const retired = compared ? io.clearStoredRecordIf(key, onDisk) : io.clearRecord(key, onDisk);
+              cleared = compared ? retired?.cleared === true : retired?.cleared !== false;
+              if (!cleared) resumedUnclearable.add(`${key}|${record.requestedAt}`);
+              else if (compared) io.clearLaneRecordIf?.(onDisk);
+            }
+            row.result = `${row.result ? `${row.result}; ` : ''}${owner !== 'not-ours' ? 'owner-unread: whose request this is could not be read; wait kept' : `not-our-request: ${cleared ? 'wait cleared' : 'wait changed or could not be removed; left in place'}. ${OWN_REQUESTS_ONLY}`}`;
           }
         }
         return owner !== 'ours';
@@ -723,6 +732,7 @@ export async function runAwaitVerifyPass({
         } });
         else if (d.reason === 'red-load-deferred' && exemptionStale) persist({ ...record, requestedAt: new Date(nowMs).toISOString() });
         // `rerunAt` lets the next tick tell the re-run's verdict from the red it replaces, should this request fail.
+        if (d.loadRerun && notCleared()) { rows.push(row); continue; }
         if (d.loadRerun && persist({ ...record, requestedAt: new Date(nowMs).toISOString(), loadRetry: {
           attempts: (record.loadRetry?.attempts ?? 0) + 1, waiting: false, rerunAt: new Date(nowMs).toISOString(),
         } })) {
@@ -781,6 +791,7 @@ export async function runAwaitVerifyPass({
           if (!retry?.freshVerify && !retry?.blocked) {
             row.action = 'infra-fresh-verify';
             // Persist intent before the effect: even an unconfirmed request is never sent twice for this head.
+            if (notCleared()) { rows.push(row); continue; }
             if (persist({ ...record, requestedAt: new Date(nowMs).toISOString(), infraRetry: {
               ...retry, exhausted: true, freshVerify: { requestedAt: new Date(nowMs).toISOString() },
             } })) {
@@ -811,6 +822,7 @@ export async function runAwaitVerifyPass({
           row.action = 'wait';
         } else {
           row.action = 'infra-retry';
+          if (notCleared()) { rows.push(row); continue; }
           if (persist({ ...record, requestedAt: new Date(nowMs).toISOString(), infraRetry: {
             ...retry, attempts: retry.attempts + 1, scheduled: false,
           } })) {
@@ -835,6 +847,7 @@ export async function runAwaitVerifyPass({
       }
       if (d.action === 'skip' || d.action === 'wait') { rows.push(row); continue; }
       if (d.action === 'rerequest') {
+        if (notCleared()) { rows.push(row); continue; }
         if (!persist({ ...record, retries: (record.retries ?? 0) + 1, requestedAt: new Date(nowMs).toISOString(), lastRetry: d.reason })) { rows.push(row); continue; }
         const r = io.rerequest(record.lane);
         row.result = r?.status ?? (r?.ok ? 'requested' : 'request-failed');
@@ -936,7 +949,7 @@ export async function runAwaitVerifyPass({
     }
     rows.push(row);
   }
-  if (io.listSalvage) rows.push(...runSalvagePhase({ io, nowMs }));
+  if (io.listSalvage) rows.push(...runSalvagePhase({ io, nowMs, readOwner }));
   // Name the layer that set fix.pushBeforeGate: once per process, and again whenever the effective value changes.
   const timingLine = timing ? `; pushAfterCi=${timing.pushAfterCi} (${timing.sources?.pushAfterCi ?? 'standard'}), pushAfterCiMaxMin=${timing.pushAfterCiMaxMin} (${timing.sources?.pushAfterCiMaxMin ?? 'standard'})` : '';
   const policyLine = policy ? `${formatFixPushPolicyLine(policy)}${timingLine}` : null;
@@ -946,7 +959,7 @@ export async function runAwaitVerifyPass({
 }
 
 /** Re-try every saved green-verified sha whose push GitHub failed. Every outcome is a row (and so a log line). */
-export function runSalvagePhase({ io, nowMs, tuning = resolveSalvageTuning() }) {
+export function runSalvagePhase({ io, nowMs, tuning = resolveSalvageTuning(), readOwner = io.readOwner ?? defaultReadOwner() }) {
   const rows = [];
   for (const { key, record } of io.listSalvage()) {
     const row = { key, pr: record.pr, repo: record.repo, sha: record.sha, action: 'salvage' };
@@ -955,6 +968,15 @@ export function runSalvagePhase({ io, nowMs, tuning = resolveSalvageTuning() }) 
       row.reason = plan.reason;
       if (plan.action === 'drop') { io.clearSalvage(key); row.result = `dropped: ${plan.reason}; ${record.sha.slice(0, 8)} was never pushed to ${record.ref}`; rows.push(row); continue; }
       if (plan.action === 'wait') { row.action = 'skip'; rows.push(row); continue; }
+      // Asked before an attempt is counted or anything is pushed.
+      const owner = readOwner({ pr: record.pr, repo: record.repo });
+      if (owner !== 'ours') {
+        if (owner === 'not-ours') {
+          io.clearSalvage(key);
+          row.result = `not-our-request: saved push dropped; ${record.sha.slice(0, 8)} was never pushed to ${record.ref}. ${OWN_REQUESTS_ONLY}`;
+        } else row.result = 'owner-unread: whose request this is could not be read; saved push kept';
+        rows.push(row); continue;
+      }
       const attempts = (record.attempts ?? 0) + 1;
       const next = { ...record, attempts, nextAttemptAt: new Date(nowMs + tuning.retryMs * attempts).toISOString() };
       if (io.writeSalvage(next)?.ok !== true) { row.result = 'persist-failed'; rows.push(row); continue; }
@@ -1198,6 +1220,12 @@ export async function defaultAwaitVerifyIo({
           && lower(local.sha) === lower(record.sha)) clearAwaitVerifyRecord(record.lane);
       }
       return { cleared: store.cleared };
+    },
+    // The lane's own copy goes only while it is the record given: a re-mark there is left alone.
+    clearLaneRecordIf: (record) => {
+      if (!record?.lane || outsidePool(record.lane)) return;
+      const local = readAwaitVerifyRecord(record.lane);
+      if (local && Object.entries(local).every(([field, value]) => isDeepStrictEqual(record[field], value))) clearAwaitVerifyRecord(record.lane);
     },
     laneState: (lane, { hashDirty = false } = {}) => {
       let scratch = null;

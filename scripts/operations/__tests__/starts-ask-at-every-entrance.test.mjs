@@ -4,16 +4,19 @@
  * Every account below is made up except our App's published number, and every test names its own owner facts.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runAwaitVerifyPass } from '../../conveyor/await-verify-pass.mjs';
+import { runAwaitVerifyPass, runSalvagePhase, defaultAwaitVerifyIo } from '../../conveyor/await-verify-pass.mjs';
+import { readAwaitVerifyRecord, writeAwaitVerifyRecord } from '../../conveyor/await-verify.mjs';
+import { runSlotAwareAwaitPass } from '../../conveyor/await-verify-loop.mjs';
+import { settleSpeculativeRedTeam } from '../review-job.mjs';
 import { runWithRedTeamQueue } from '../../lib/red-team-dispatch-queue.mjs';
 import { runRedTeamOnSkip, ownRequestsOnly } from '../../lib/review-red-team-on-skip.mjs';
 import { runBacklogOnlyPrep } from '../../lib/red-team-backlog-only.mjs';
 import { runReconcilePass, defaultReadPrs } from '../../conveyor/reconcile-pass.mjs';
 import { runOperationCli } from '../cli-adapter.mjs';
-import { runExtraSeatsCli } from '../review-extra-seats.mjs';
+import { runExtraSeatsCli, finishExtraSeats, recordDiscardedSeats, redTeamReadFingerprint } from '../review-extra-seats.mjs';
 import { writeOpenPrSnapshot } from '../../conveyor/open-pr-snapshot.mjs';
 import { watchStuckPrs } from '../../conveyor/stuck-pr-watch.mjs';
 import { createLiveOwnerWatchIo } from '../../conveyor/pr-live-owner-watch-io.mjs';
@@ -183,6 +186,277 @@ describe('stored repair waits', () => {
     await h.pass(readOwner);
     expect(readOwner).not.toHaveBeenCalled();
     expect(h.calls.resume).toHaveLength(1);
+  });
+});
+
+describe('a restart with only a saved push due', () => {
+  const NOW = Date.parse('2026-12-28T12:00:00Z');
+  const saved = () => ({ v: 1, repo: SLUG, pr: 12, ref: 'lane/x-12', sha: HEAD, who: 'fix-12', attempts: 0,
+    savedAt: new Date(NOW - 60_000).toISOString(), nextAttemptAt: new Date(NOW - 1000).toISOString(), lastReason: 'x' });
+  function restart() {
+    const store = new Map([['k', saved()]]);
+    const salvagePush = vi.fn(() => ({ ok: true }));
+    const io = { listRecords: () => [], listSalvage: () => [...store].map(([key, record]) => ({ key, record })),
+      writeSalvage: (record) => { store.set('k', record); return { ok: true }; }, clearSalvage: (key) => { store.delete(key); }, salvagePush };
+    const pass = (readOwner) => runAwaitVerifyPass({ io, nowMs: NOW, readOwner, loggedPolicyLine: { value: null } });
+    return { store, salvagePush, pass };
+  }
+
+  it('that is not ours is dropped, with no push', async () => {
+    const h = restart(), readOwner = vi.fn(() => 'not-ours');
+    const out = await h.pass(readOwner);
+    expect(readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+    expect(h.salvagePush).not.toHaveBeenCalled();
+    expect(h.store.size).toBe(0);
+    expect(JSON.stringify(out.rows)).toContain('not-our-request');
+  });
+
+  it('whose owner could not be read is kept, with no push and no attempt counted', async () => {
+    const h = restart(), readOwner = vi.fn(() => 'unknown');
+    const out = await h.pass(readOwner);
+    await h.pass(readOwner);
+    expect(readOwner).toHaveBeenCalledTimes(2);
+    expect(h.salvagePush).not.toHaveBeenCalled();
+    expect(h.store.get('k')).toEqual(saved());
+    expect(JSON.stringify(out.rows)).toContain('owner-unread');
+  });
+
+  it('of ours is pushed', async () => {
+    const h = restart();
+    await h.pass(() => 'ours');
+    expect(h.salvagePush).toHaveBeenCalledTimes(1);
+  });
+
+  it('is asked for when the caller hands in no reader', async () => {
+    const h = restart(), readOwner = vi.fn(() => 'unknown');
+    runSalvagePhase({ io: { listSalvage: () => [...h.store].map(([key, record]) => ({ key, record })), readOwner,
+      writeSalvage: () => ({ ok: true }), clearSalvage: () => {}, salvagePush: h.salvagePush }, nowMs: NOW });
+    expect(readOwner).toHaveBeenCalledTimes(1);
+    expect(h.salvagePush).not.toHaveBeenCalled();
+  });
+});
+
+describe('a stored wait that is not ours', () => {
+  const NOW = Date.parse('2026-12-28T12:00:00Z');
+  const record = () => ({ v: 1, sessionId: 's-1', who: 'fix-12', repo: SLUG, pr: 12, sha: HEAD, attempt: 1,
+    requestedAt: new Date(NOW - 1000).toISOString(), lane: '/lanes/lane-5', ref: 'lane/x-12', kind: 'fix' });
+  const newer = () => ({ ...record(), requestedAt: new Date(NOW).toISOString() });
+  async function run({ remark, status = 'green' }) {
+    let current = record();
+    const clearRecord = vi.fn(), clearLaneRecordIf = vi.fn(), rerequest = vi.fn(() => ({ ok: true }));
+    const writeRecord = vi.fn((value) => { current = value; return { ok: true }; });
+    const io = {
+      listRecords: () => [{ key: 's-1', record: current }],
+      writeRecord,
+      clearRecord, clearLaneRecordIf,
+      clearStoredRecordIf: (_key, expected) => {
+        if (JSON.stringify(expected) !== JSON.stringify(current)) return { cleared: false };
+        current = null; return { cleared: true };
+      },
+      laneState: () => ({ head: HEAD, dirty: false, treeHash: 'f'.repeat(64) }),
+      readMarker: () => ({ sha: HEAD, status, startedAt: new Date(NOW - 1000).toISOString(), treeHash: 'f'.repeat(64), exitCode: status === 'red' ? 1 : 0 }),
+      rerequest, push: vi.fn(), listSessions: () => [{ sessionId: 's-1', name: 'fix-12', state: 'done' }], resume: vi.fn(),
+    };
+    const readOwner = () => { if (remark) current = newer(); return 'not-ours'; };
+    await runAwaitVerifyPass({ io, nowMs: NOW, ttlMs: 150 * 60_000, readOwner, loggedPolicyLine: { value: null }, resumedUnclearable: new Set() });
+    return { current, clearRecord, clearLaneRecordIf, writeRecord };
+  }
+
+  it('is removed only as it was read, the lane copy with it', async () => {
+    const h = await run({ remark: false });
+    expect(h.current).toBeNull();
+    expect(h.clearLaneRecordIf).toHaveBeenCalledWith(record());
+    expect(h.clearRecord).not.toHaveBeenCalled();
+  });
+
+  it('leaves a newer one, marked while the owner was read', async () => {
+    const h = await run({ remark: true });
+    expect(h.current).toEqual(newer());
+    expect(h.clearLaneRecordIf).not.toHaveBeenCalled();
+    expect(h.clearRecord).not.toHaveBeenCalled();
+  });
+
+  it('is removed in one pass after a red verdict saves pendingResume', async () => {
+    const h = await run({ remark: false, status: 'red' });
+    expect(h.writeRecord).toHaveBeenCalledTimes(1);
+    const saved = h.writeRecord.mock.calls[0][0];
+    expect(saved).toMatchObject({ pendingResume: { kind: 'red' } });
+    expect(h.current).toBeNull();
+    expect(h.clearLaneRecordIf).toHaveBeenCalledWith(saved);
+    expect(h.clearRecord).not.toHaveBeenCalled();
+  });
+});
+
+describe('the lane copy of a wait', () => {
+  it('goes only while it is the record given', async () => {
+    const pool = mkdtempSync(join(tmpdir(), 'lane-copy-'));
+    try {
+      const lane = join(pool, 'lane-5');
+      mkdirSync(join(lane, '.git'), { recursive: true });
+      const given = { v: 1, sessionId: 's-1', who: 'fix-12', repo: SLUG, pr: 12, sha: HEAD, attempt: 1,
+        requestedAt: '2026-12-28T12:00:00.000Z', lane, ref: 'lane/x-12', kind: 'fix' };
+      const io = await defaultAwaitVerifyIo({ dispatchIo: {}, stopSessionFn: () => {}, pushRefusalFn: () => ({}), readClaimFn: () => null, poolRoot: pool });
+      expect(writeAwaitVerifyRecord({ cwd: lane, record: { ...given, requestedAt: '2026-12-28T12:00:01.000Z' } }).ok).toBe(true);
+      io.clearLaneRecordIf(given);
+      expect(readAwaitVerifyRecord(lane)).not.toBeNull();
+      writeAwaitVerifyRecord({ cwd: lane, record: given });
+      io.clearLaneRecordIf({ ...given, previousCi: { firstHeldAt: 1 } });
+      expect(readAwaitVerifyRecord(lane)).toBeNull();
+    } finally { rmSync(pool, { recursive: true, force: true }); }
+  });
+});
+
+describe('a verify re-run', () => {
+  const NOW = Date.parse('2026-12-28T12:00:00Z');
+  const CASES = [
+    { action: 'rerequest', saved: {}, marker: null },
+    { action: 'load-rerun', saved: { loadRetry: { attempts: 0, waiting: true, since: new Date(NOW - 1000).toISOString() } },
+      marker: { status: 'red', exitCode: 1, redCause: 'test-timeout', failureDetails: {
+        tests: [{ file: 'a.test.mjs', name: 'slow', timeout: true }], summary: 'Error: Test timed out in 15000ms.', truncated: false,
+      } } },
+    { action: 'infra-fresh-verify', saved: { retries: 2, infraRetry: { attempts: 3 } }, marker: { status: 'infrastructure-failure' } },
+    { action: 'infra-retry', saved: { retries: 2, infraRetry: { attempts: 1, scheduled: true, nextAttemptAt: new Date(NOW - 1).toISOString() } },
+      marker: { status: 'infrastructure-failure' } },
+  ];
+  async function rerun({ saved, marker }, owner) {
+    let current = { v: 1, sessionId: 's-1', who: 'fix-12', repo: SLUG, pr: 12, sha: HEAD, attempt: 1,
+      requestedAt: new Date(NOW - 1000).toISOString(), lane: '/lanes/lane-5', ref: 'lane/x-12', kind: 'fix', ...structuredClone(saved) };
+    const initial = structuredClone(current);
+    const rerequest = vi.fn(() => ({ ok: true })), writeRecord = vi.fn(value => { current = value; return { ok: true }; });
+    const readOwner = vi.fn(() => owner);
+    const io = { listRecords: () => [{ key: 's-1', record: current }], writeRecord, clearRecord: () => { current = null; }, rerequest,
+      laneState: () => ({ head: HEAD, dirty: false, treeHash: 'f'.repeat(64) }), loadHigh: () => false,
+      readMarker: () => marker && ({ sha: HEAD, startedAt: new Date(NOW - 1000).toISOString(), treeHash: 'f'.repeat(64), ...marker }),
+      listSessions: () => [] };
+    const out = await runAwaitVerifyPass({ io, nowMs: NOW, ttlMs: 150 * 60_000, readOwner, loggedPolicyLine: { value: null },
+      retryPolicy: { value: { infraRetry: { maxAttempts: 3, backoffMinutes: 15 }, loadRetry: { maxAttempts: 3 } }, sources: {} } });
+    return { out, rerequest, writeRecord, readOwner, current, initial };
+  }
+  it.each(CASES.flatMap(test => ['not-ours', 'unknown'].map(owner => ({ ...test, owner }))))(
+    '$action is not asked for a $owner request, and nothing is counted', async (test) => {
+      const h = await rerun(test, test.owner);
+      expect(h.out.rows[0].action).toBe(test.action);
+      expect(h.out.rows[0].result).toContain(test.owner === 'unknown' ? 'owner-unread' : 'not-our-request');
+      expect(h.readOwner).toHaveBeenCalledTimes(1);
+      expect(h.readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+      expect(h.rerequest).not.toHaveBeenCalled();
+      expect(h.writeRecord).not.toHaveBeenCalled();
+      expect(h.current).toEqual(test.owner === 'unknown' ? h.initial : null);
+    });
+  it.each(CASES)('$action is requested once for our request', async (test) => {
+    const h = await rerun(test, 'ours');
+    expect(h.out.rows[0].action).toBe(test.action);
+    expect(h.readOwner).toHaveBeenCalledTimes(1);
+    expect(h.readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+    expect(h.rerequest).toHaveBeenCalledTimes(1);
+    expect(h.rerequest).toHaveBeenCalledWith('/lanes/lane-5');
+    expect(h.writeRecord).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('slot admission', () => {
+  const NOW = Date.parse('2026-12-28T12:00:00Z');
+  const owed = (key, pr, age) => ({ v: 1, sessionId: key, who: `fix-${pr}`, repo: SLUG, pr, sha: HEAD, kind: 'fix', lane: `/lanes/lane-${pr}`,
+    requestedAt: new Date(NOW - age).toISOString(), pendingResume: { kind: 'red' } });
+  it('shares one owner answer across both phases and admission', async () => {
+    const record = owed('shared-owner', 12, 1000);
+    const io = { listRecords: () => [{ key: record.sessionId, record }] };
+    const readOwner = vi.fn().mockReturnValueOnce('ours').mockReturnValue('unknown');
+    const answers = [];
+    const runPass = vi.fn(async ({ readOwner: ownerOf, allowResume }) => {
+      answers.push({ allowResume, owner: ownerOf({ pr: record.pr, repo: record.repo }) });
+      return { rows: [{ key: record.sessionId, pr: record.pr, action: 'resume', result: 'resume-paused' }] };
+    });
+    const out = await runSlotAwareAwaitPass({ io, runPass, allowResume: true, settings: { parkedReleasesSlot: true }, claims: [],
+      nowMs: NOW, ttlMs: 150 * 60_000, cap: 1, log: () => {}, readOwner });
+    expect(readOwner).toHaveBeenCalledTimes(1);
+    expect(readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+    expect(runPass).toHaveBeenCalledTimes(2);
+    expect(answers).toEqual([{ allowResume: false, owner: 'ours' }, { allowResume: true, owner: 'ours' }]);
+    expect(out.admitted).toEqual([record.sessionId]);
+    expect(out.deferred).toEqual([]);
+  });
+  it.each(['unknown', 'not-ours'])('a %s request takes no slot, so the next one is woken', async (answer) => {
+    const records = new Map([['a', owed('a', 1, 5000)], ['b', owed('b', 2, 1000)]]);
+    const woken = [];
+    const io = { listRecords: () => [...records].map(([key, record]) => ({ key, record })) };
+    const runPass = async ({ io: ports, allowResume }) => {
+      const rows = ports.listRecords().map(({ key, record }) => ({ key, pr: record.pr, action: 'resume', result: 'resume-paused' }));
+      if (allowResume) woken.push(...rows.map(r => r.key));
+      return { rows };
+    };
+    const out = await runSlotAwareAwaitPass({ io, runPass, allowResume: true, settings: { parkedReleasesSlot: true }, claims: [],
+      nowMs: NOW, ttlMs: 150 * 60_000, cap: 1, log: () => {}, readOwner: ({ pr }) => (pr === 1 ? answer : 'ours') });
+    expect(out.admitted).toEqual(['b']);
+    expect(out.deferred).toEqual([]);
+    expect(records.has('a')).toBe(true);
+    // The unread one does not reach the waking pass; one that is not ours does, to be cleared there.
+    expect(woken).toEqual(answer === 'unknown' ? ['b'] : ['b', 'a']);
+  });
+});
+
+describe('seats-finish binds every saved call', () => {
+  const rev = 'c'.repeat(40);
+  const read = (over = {}) => ({ pr: 12, repo: SLUG, diffText: 'd', title: 't', body: 'b', netBasis: { rev }, ...over });
+  const call = (over = {}) => ({ callId: 'c1', pr: 12, repo: SLUG, provider: 'codex', model: 'm', effort: 'high',
+    seats: [{ seat: 'extra', lens: 'correctness', key: 'correctness' }], call: { status: 'ok' }, parsed: {}, ...over });
+  async function finish(calls, loopRead = read()) {
+    const append = vi.fn();
+    const pass = { status: 'speculated', rev, readFingerprint: redTeamReadFingerprint(loopRead), calls };
+    const out = await finishExtraSeats({ pr: 12, repo: SLUG, pass, loopPayload: { findings: { read: loopRead } }, env: {} },
+      { append, log: () => {}, now: () => 0 });
+    return { out, append };
+  }
+  it('writes the rows of the checked request', async () => {
+    const { append } = await finish([call(), call({ callId: 'c2' })]);
+    expect(append).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ['another number on a later call', [call(), call({ callId: 'c2', pr: 13 })], read()],
+    ['another repository on a call', [call({ repo: 'someone/else' })], read()],
+    ['another number in the loop input', [call()], read({ pr: 13 })],
+    ['another repository in the loop input', [call()], read({ repo: 'someone/else' })],
+    ['a loop input that names no request', [call()], read({ pr: undefined, repo: undefined })],
+  ])('writes nothing for %s', async (_name, calls, loopRead) => {
+    const { out, append } = await finish(calls, loopRead);
+    expect(out).toMatchObject({ status: 'discarded', reason: expect.stringContaining('another request') });
+    expect(append).not.toHaveBeenCalled();
+  });
+  it('a discarded pass writes its quota rows under the checked request only', () => {
+    const rows = [];
+    recordDiscardedSeats({ pr: 12, repo: SLUG, reason: 'x', pass: { status: 'speculated', rev,
+      reservations: [{ callId: 'c1', provider: 'codex' }], calls: [call({ pr: 13, repo: 'someone/else' })] } },
+    { append: (row) => rows.push(row), log: () => {}, now: () => 0 });
+    expect(rows.length).toBe(2);
+    expect(rows.map(r => [r.pr, r.repo])).toEqual([[12, SLUG], [12, SLUG]]);
+  });
+});
+
+describe('a speculative red team whose finish is skipped', () => {
+  it('preserves deferredByGuard when discarded-spend recording throws', () => {
+    const pass = { status: 'speculated', rev: HEAD, callId: 'c1' };
+    const result = { status: 'skipped', deferredByGuard: true, reason: 'owner-unread' };
+    const recordDiscardedRedTeam = vi.fn(() => { throw new Error('spend unavailable'); });
+    const cleanupSpeculativeRedTeam = vi.fn();
+    const out = settleSpeculativeRedTeam({ spec: { startedAt: Date.now() }, accepted: true, input: { loopPayload: {} },
+      out: { pr: 12, repo: SLUG, sessionSlug: 's' } }, { awaitSpeculativeRedTeam: () => ({ spec: pass }),
+      finishSpeculativeRedTeam: () => result, recordDiscardedRedTeam, cleanupSpeculativeRedTeam, log: () => {} });
+    expect(recordDiscardedRedTeam).toHaveBeenCalledTimes(1);
+    expect(recordDiscardedRedTeam.mock.calls[0][0]).toMatchObject({ pr: 12, repo: SLUG, pass });
+    expect(out.result).toBe(result);
+    expect(out).toMatchObject({ decision: 'finish', spend: { status: 'error' } });
+    expect(cleanupSpeculativeRedTeam).toHaveBeenCalledTimes(1);
+  });
+  it.each([['owner-unread', true], ['not-our-request', false]])('records the paid pass as discarded: %s', (why, deferred) => {
+    const pass = { status: 'speculated', rev: HEAD, callId: 'c1' };
+    const result = { status: 'skipped', ...(deferred ? { deferredByGuard: true } : {}), reason: why };
+    const recordDiscardedRedTeam = vi.fn(() => ({ status: 'recorded' }));
+    const out = settleSpeculativeRedTeam({ spec: { startedAt: Date.now() }, accepted: true, input: { loopPayload: {} },
+      out: { pr: 12, repo: SLUG, sessionSlug: 's' } }, { awaitSpeculativeRedTeam: () => ({ spec: pass }),
+      finishSpeculativeRedTeam: () => result, recordDiscardedRedTeam, cleanupSpeculativeRedTeam: () => {}, log: () => {} });
+    expect(recordDiscardedRedTeam).toHaveBeenCalledTimes(1);
+    expect(recordDiscardedRedTeam.mock.calls[0][0]).toMatchObject({ pr: 12, repo: SLUG, pass });
+    expect(out).toMatchObject({ decision: 'finish', result, spend: { status: 'recorded' } });
   });
 });
 

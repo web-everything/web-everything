@@ -79,7 +79,7 @@ describe('review aiRouting sites', () => {
     const runSeat = vi.fn(async () => ({ exitCode: 1 }));
     const result = await runExtraSeats({ pr: 6956, repo: 'web-everything/web-everything', lanePath: '/lane',
       routingPolicy: policy, env: {}, loopPayload: { findings: { read: {
-        diffText: 'diff --git a/x b/x\n+1\n', netChangedFiles: ['x'], netBasis: { rev: 'a'.repeat(40) },
+        pr: 6956, repo: 'web-everything/web-everything', diffText: 'diff --git a/x b/x\n+1\n', netChangedFiles: ['x'], netBasis: { rev: 'a'.repeat(40) },
       } } },
     }, {
       now: () => Date.parse('2026-11-17T00:00:00Z'), readRecords: () => [], log: () => {},
