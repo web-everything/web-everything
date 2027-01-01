@@ -2248,6 +2248,7 @@ describe('publishing: only a release, and one way at a time', () => {
     ...['&&', '||', ';', '|', '&'].map(separator => `echo x ${separator} npm publish`),
     '(echo x && npm publish)', 'echo "$(npm publish)"', 'echo x \\\n && npm publish',
     'echo x && "n"pm publish',
+    '# note \\\nnpm publish', 'echo x # note \\\nnpm publish', 'echo x \\\\\nnpm publish',
   ])('sees a step that publishes somewhere else, with %s', command => {
     const doc = loaded(RELEASE);
     alter(() => doc.jobs['release-please'].steps.push({ name: 'made up', run: command }));
