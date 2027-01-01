@@ -11,6 +11,7 @@
       "type": "boolean",
       "default": false,
       "fieldName": "open",
+      "changedByUse": true,
       "description": "Whether the surface is shown; reflects the native `<dialog>` open state (top-layer mount)."
     },
     {
@@ -29,6 +30,7 @@
       "type": "boolean",
       "reflects": true,
       "attribute": "open",
+      "changedByUse": true,
       "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6)."
     },
     {

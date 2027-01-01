@@ -29,7 +29,7 @@
   ],
   "properties": [
     { "name": "files", "type": "FileList | null", "readonly": true, "description": "The chosen files, as the platform's list (read-only)." },
-    { "name": "value", "type": "string", "description": "The name of the first chosen file, or empty. Only an empty text can be set, and it takes the files away." },
+    { "name": "value", "type": "string", "changedByUse": true, "description": "The name of the first chosen file, or empty. Only an empty text can be set, and it takes the files away." },
     { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
     { "name": "clear", "kind": "method", "description": "Takes the chosen files away, without an event." },
     { "name": "checkValidity", "kind": "method", "description": "The input's own check." },
