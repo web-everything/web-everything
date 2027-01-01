@@ -683,6 +683,7 @@ ${props.length ? `    let $last: unknown;
     const $owed = new Map<string, unknown>(); // left out, and held back from its first value by what is given: what it reads now
     const $late = new Set<string>(); // looked at again once the element had it: others could have been given by then
     const $waiting = new Set<string>(); // given, and only kept by an element that isn't defined yet
+    let $kind: unknown; // the element's prototype at that draw: a definition gives it another one
     const $settled = new Map<string, unknown>(); // what each given one read when the last draw that wrote anything was over
     let $looked = false;
 ` : ''}    return () => {
@@ -693,7 +694,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
-        if ($node.el !== $last) { $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $waiting.clear(); $late.clear(); $looked = false; $last = $node.el; }
+        if ($node.el !== $last) { $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $looked = false; $last = $node.el; }
         const $look = (name: string) => {
           $none.delete(name);
           try {
@@ -722,7 +723,9 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         const $writes = $back.length > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
         // When the element has been defined since, the definition can have changed them all: then nobody is known to have.
         const $theirs = new Map<string, unknown>();
-        if ($writes && [...$waiting].some((name) => !Object.hasOwn($element, name))) $settled.clear();
+        const $defined = () => Object.getPrototypeOf($element) !== $kind
+          || [...$waiting].some((name) => !('value' in (Object.getOwnPropertyDescriptor($element, name) ?? {})));
+        if ($writes && $defined()) $settled.clear();
         if ($writes) for (const [name, value] of $settled) try {
           const now = $element[name];
           if (!Object.is(now, value)) $theirs.set(name, now);
@@ -773,7 +776,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             else $owed.delete(name);
           } catch { /* it can't be read now, and waits on */ }
         }
-        if ($writes) $waiting.clear();
+        if ($writes) { $waiting.clear(); $kind = Object.getPrototypeOf($element); }
         if ($writes) for (const [name, value] of $given) if (value !== undefined && $none.has(name) && Object.hasOwn($element, name)) $waiting.add(name);
         if ($writes) for (const [name, value] of $given) if (!$theirs.has(name)) try {
           if (value === undefined) $settled.delete(name);

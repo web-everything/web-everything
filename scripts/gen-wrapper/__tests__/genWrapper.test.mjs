@@ -641,6 +641,31 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect(element).toEqual({ value: 9, size: 1, late: 1 });
   });
 
+  it.each([
+    ['an accessor of its own', (element) => { let value = 0; Object.defineProperty(element, 'value', { configurable: true, get: () => value, set: (next) => { value = next; } }); }],
+    ['a class field', (element) => { Object.setPrototypeOf(element, {}); element.value = 0; }],
+    ['an accessor of its class', (element) => { let value = 0; delete element.value; Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } }); }],
+  ])('a definition that puts %s in place of a given value gets that value again', (_, define) => {
+    const element = { size: 1 };
+    const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+    define(element);
+    expect(element.value).toBe(0);
+    update({ value: 5 });
+    expect([element.value, element.size]).toEqual([5, 1]);
+  });
+
+  it('a person’s change after the definition stays, once a draw has written something since', () => {
+    const element = { size: 1, other: 0 };
+    const update = mounted(['value', 'size', 'other'], element, { value: 5, size: 2, other: 1 });
+    let value = 5;
+    delete element.value;
+    Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } });
+    update({ value: 5, size: 2, other: 2 });
+    element.value = 9;
+    update({ value: 5, other: 2 });
+    expect([element.value, element.size]).toEqual([9, 1]);
+  });
+
   it('a person’s change that the way back of another property has overwritten gives way to the given value', () => {
     const element = { value: 0, kept: 1, get size() { return this.kept; }, set size(next) { this.kept = next; this.value = -1; } };
     const update = mounted(['size', 'value'], element, { size: 2, value: 5 });
