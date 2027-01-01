@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -245,6 +245,20 @@ describe('the setting', () => {
       expect(ask({})).toMatchObject({ out: { allowed: false }, asked: 0 });
     });
 
+    it('that is a link without its target holds', () => {
+      const path = own();
+      mkdirSync(dirname(path), { recursive: true });
+      symlinkSync(join(dir, 'no-such-target.json'), path);
+      expect(ask({})).toEqual({ out: expect.objectContaining({ allowed: false, reason: 'the setting file cannot be read' }), asked: 0 });
+    });
+
+    it('that is a link to a usable setting is read', () => {
+      const path = own();
+      mkdirSync(dirname(path), { recursive: true });
+      symlinkSync(hostFile('{"command":["/x/tool"]}'), path);
+      expect(ask({})).toMatchObject({ out: { allowed: false }, asked: 1 });
+    });
+
     it('gives way to a named file', () => {
       put('{');
       expect(ask({ WE_MERGE_OWNER_SETTINGS_FILE: hostFile('{"command":["/x/tool"],"mode":"report"}') })).toMatchObject({ out: { allowed: true }, asked: 1 });
@@ -287,7 +301,15 @@ describe('the setting', () => {
   });
 });
 
+// The environment of a service a test starts: invented tools only, and still the test run's empty account home.
+const serviceEnv = bin => ({ PATH: bin, HOME: bin, NODE_OPTIONS: process.env.NODE_OPTIONS, TEST_ACCOUNT_HOME: process.env.TEST_ACCOUNT_HOME });
+
 describe('a process a test starts', () => {
+  it('with invented tools as its PATH still reads the test run\'s account home', () => {
+    const code = "import os from 'node:os'; process.stdout.write(os.userInfo().homedir);";
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: serviceEnv(dir) })).toBe(os.userInfo().homedir);
+  });
+
   it('reads an empty account home, never the host\'s: no setting file there, so no command', () => {
     const code = `import os from 'node:os'; import { askMergeOwner } from ${JSON.stringify(new URL('../merge-owner-check.mjs', import.meta.url).href)};
       process.stdout.write(JSON.stringify([os.userInfo().homedir, askMergeOwner({ env: {} }).asked]));`;
@@ -410,6 +432,27 @@ function forge({ refuseJump = false } = {}) {
   const enqueue = extra => enqueuePr({ repo: 'o/r', num: 7, headSha: HEAD, cwd: '/fixture', exec, log: logs().log, ...extra });
   return { exec, sent, enqueue };
 }
+
+describe('the direct merge names the repository that was asked about', () => {
+  const sentBy = (extra, list) => {
+    const env = { ...owner(['drain'], { WE_MERGE_OWNER_REPOS: JSON.stringify([list]) }).env, GH_REPO: 'frontier-ui/frontierui' };
+    const exec = vi.fn();
+    mergePr({ pr: 1, caller: 'drain', exec, env, log: logs().log, ...extra });
+    return exec.mock.calls[0][1];
+  };
+
+  it.each(['web-everything/web-everything', 'frontier-ui/frontierui'])('also when GH_REPO says another one (list: %s)', list => {
+    vi.stubEnv('GH_REPO', 'frontier-ui/frontierui');
+    try {
+      expect(sentBy({ ownerRepo: 'web-everything/web-everything' }, list))
+        .toEqual(['pr', 'merge', '1', '--repo', 'web-everything/web-everything', '--merge', '--delete-branch']);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('a call with no known repository is as before', () => {
+    expect(sentBy({}, 'web-everything/web-everything')).toEqual(['pr', 'merge', '1', '--merge', '--delete-branch']);
+  });
+});
 
 describe('every merge call asks first', () => {
   it('enqueue: the answer changes between two requests of one round', () => {
@@ -562,19 +605,73 @@ describe.each(Object.entries(CALLS))('an asked %s leaves nothing behind', (_name
     const tools = invented(), o = owner(['drain']);
     const service = join(tools.bin, 'service.mjs');
     writeFileSync(service, `
+import { writeFileSync } from 'node:fs';
+import os from 'node:os';
 import { ${call.fn} } from ${JSON.stringify(lib(call.module))};
+writeFileSync(${JSON.stringify(tools.at('home'))}, os.userInfo().homedir);
 process.on(${JSON.stringify(signal)}, () => process.exit(0));
 ${call.fn}({ ...${JSON.stringify(call.args({ env: o.env }))}, log: { write() {} } });
 `);
-    const child = spawn(process.execPath, [service], { env: { PATH: tools.bin, HOME: tools.bin }, stdio: 'ignore' });
+    const child = spawn(process.execPath, [service], { env: serviceEnv(tools.bin), stdio: 'ignore' });
     const ended = new Promise(resolve => child.on('exit', (code, sig) => resolve(sig ?? code)));
     for (let i = 0; i < 400 && !tools.has('parent'); i++) await new Promise(r => setTimeout(r, 25));
     expect(tools.has('parent')).toBe(true);
+    expect(readFileSync(tools.at('home'), 'utf8')).toBe(os.userInfo().homedir);
     await new Promise(r => setTimeout(r, 100));
     child.kill(signal);
     expect(await ended).toBe(signal);
     await new Promise(r => setTimeout(r, WAIT_MS + 500));
     expect(tools.has('sent')).toBe(false);
+  }, 30_000);
+
+  // A service in its own process group; `out` gets whether its call came back as one that may still arrive.
+  const startService = async (tools, extra = {}) => {
+    const service = join(tools.bin, 'service.mjs');
+    writeFileSync(service, `
+import { writeFileSync } from 'node:fs';
+import { ${call.fn} } from ${JSON.stringify(lib(call.module))};
+let out;
+try { out = ${call.fn}({ ...${JSON.stringify(call.args({ env: owner(['drain']).env, ...extra }))}, log: { write() {} } }); } catch (e) { out = e; }
+writeFileSync(${JSON.stringify(tools.at('out'))}, String(out?.endedAtLimit === true));
+`);
+    const child = spawn(process.execPath, [service], { env: serviceEnv(tools.bin), stdio: 'ignore', detached: true });
+    const ended = new Promise(resolve => child.on('exit', (code, sig) => resolve(sig ?? code)));
+    for (let i = 0; i < 400 && !tools.has('parent'); i++) await new Promise(r => setTimeout(r, 25));
+    expect(tools.has('parent')).toBe(true);
+    // The runner is the service's one child while the call runs.
+    const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).split('\n').map(row => row.trim().split(/\s+/).map(Number));
+    const runner = rows.find(([, ppid]) => ppid === child.pid)?.[0];
+    expect(runner).toBeGreaterThan(1);
+    return { child, ended, runner };
+  };
+  const later = () => new Promise(r => setTimeout(r, WAIT_MS + 500));
+
+  it('when the runner alone is killed outright: nothing is sent, and the call may still arrive', async () => {
+    const tools = invented(), { ended, runner } = await startService(tools);
+    process.kill(runner, 'SIGKILL');
+    expect(await ended).toBe(0);
+    await later();
+    expect(tools.has('sent')).toBe(false);
+    expect(readFileSync(tools.at('out'), 'utf8')).toBe('true');
+  }, 30_000);
+
+  it('when the service\'s whole process group is killed outright: nothing is sent', async () => {
+    const tools = invented(), { child, ended } = await startService(tools);
+    process.kill(-child.pid, 'SIGKILL');
+    expect(await ended).toBe('SIGKILL');
+    await later();
+    expect(tools.has('sent')).toBe(false);
+  }, 30_000);
+
+  it('when the runner cannot act: the limit is kept inside the group', async () => {
+    const tools = invented(), { ended, runner } = await startService(tools, { callLimitMs: 700 });
+    process.kill(runner, 'SIGSTOP');
+    try {
+      await later();
+      expect(tools.has('sent')).toBe(false);
+    } finally { process.kill(runner, 'SIGCONT'); }
+    expect(await ended).toBe(0);
+    expect(readFileSync(tools.at('out'), 'utf8')).toBe('true');
   }, 30_000);
 
   it('a repository that is not named: gh is this process\'s own child, with the options as before', () => {
@@ -608,6 +705,20 @@ describe('a queue call that reached its limit', () => {
     const f = forge(), sent = [];
     const exec = (cmd, args, options) => {
       if (args.some(a => a.includes('enqueuePullRequest'))) { sent.push(args); timedOut(); }
+      return f.exec(cmd, args, options);
+    };
+    const out = f.enqueue({ exec, env: owner(['drain']).env, jump: true, sameHeadAdmission: () => ({ hold: false }) });
+    expect(out).toMatchObject({ ok: false, endedAtLimit: true });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('whose runner was ended before an answer came is not tried a second time either', () => {
+    const f = forge(), sent = [];
+    const exec = (cmd, args, options) => {
+      if (args.some(a => a.includes('enqueuePullRequest'))) {
+        sent.push(args);
+        throw Object.assign(new Error('made up kill'), { status: null, signal: 'SIGKILL' });
+      }
       return f.exec(cmd, args, options);
     };
     const out = f.enqueue({ exec, env: owner(['drain']).env, jump: true, sameHeadAdmission: () => ({ hold: false }) });
