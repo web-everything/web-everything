@@ -800,7 +800,7 @@ export function launcherPushEnv(env = process.env, { home } = {}) {
 }
 
 /** Lane settings a launcher refuses on top of {@link riskyLaneConfig}: programs a diff runs, and a second remote a
- *  missing object would be fetched from. */
+ *  missing object would be fetched from. {@link laneSettingsRefusal} adds a demand for signatures. */
 const LAUNCHER_REFUSED_KEY_RE = /^(diff\.external|diff\..+\.(command|textconv)|push\.recursesubmodules|push\.followtags|submodule\.recurse)$/is;
 const PROMISOR_KEY_RE = /^remote\.[^\n]+\.(promisor|partialclonefilter)$/i;
 
@@ -820,9 +820,11 @@ export function laneSettingsRefusal(listOutput) {
     // Where missing objects are fetched from: only the lane's own origin.
     const [name, value] = parts[i + 1].split('\n');
     if (/^extensions\.partialclone$/i.test(name) && value !== 'origin') found.push(name);
+    // The launcher's own calls don't sign for a lane, so a lane that asks for it is refused and not passed over.
+    if (/^(commit|push)\.gpgsign$/i.test(name) && !/^(false|no|off|0|)$/i.test(value ?? 'true')) found.push(name);
   }
   return found.length
-    ? redactUrlCredentials(`the lane's git settings name a program or another remote (${found.join(', ')}); refusing to run git in it`)
+    ? redactUrlCredentials(`the lane's git settings name a program or another remote, or ask for signatures (${found.join(', ')}); refusing to run git in it`)
     : null;
 }
 

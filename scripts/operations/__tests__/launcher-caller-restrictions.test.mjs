@@ -13,8 +13,9 @@ import { realIo as buildIo } from '../probation-build-run.mjs';
 import { realIo as healIo } from '../probation-heal-run.mjs';
 import { GIT_HARDENING_ENV, runCodexWorker } from '../codex-worker.mjs';
 import { fallbackMinNext, withHooksDisabled } from '../../lib/queue-branch-numbering.mjs';
-import { keepCallerRestrictions, laneHistoryProofEnv, launcherGitEnv } from '../../lib/lane-git-hardening.mjs';
+import { keepCallerRestrictions, LANE_CONFIG_LIST_ARGS, laneHistoryProofEnv, laneSettingsRefusal, launcherGitEnv } from '../../lib/lane-git-hardening.mjs';
 import { launcherPush } from '../../lib/launcher-push-guard.mjs';
+import { launcherLaneRefusal } from '../../lib/launcher-lane-check.mjs';
 
 let root;
 beforeEach(() => {
@@ -373,6 +374,26 @@ describe('a demand for signing', () => {
   it('is not made by the lane\'s own settings', () => {
     inWork(['config', 'commit.gpgsign', 'true']);
     expect(signed(account(''))).toBe(false);
+  });
+
+  it.each([['commit.gpgsign', 'true'], ['commit.gpgsign', 'yes'], ['push.gpgSign', 'true'], ['push.gpgSign', 'if-asked']])(
+    'by the lane (%s = %s) stops the launcher, and nothing goes out unsigned', (key, value) => {
+      // A lane sits in a pool folder named for its repository.
+      const lane = join(root, 'webeverything', 'lane-1');
+      const inLane = (args) => execFileSync('git', args, { cwd: lane, encoding: 'utf8' });
+      execFileSync('git', ['init', '-q', lane]);
+      inLane(['remote', 'add', 'origin', 'https://github.com/web-everything/web-everything.git']);
+      const push = () => launcherPush({ laneDir: lane, branch: 'lane/x', env: account(''), home: join(root, 'home') }).refusal ?? '';
+      expect(push()).not.toMatch(/signatures/);
+      inLane(['config', key, value]);
+      expect(launcherLaneRefusal(lane)).toMatch(/ask for signatures \((commit|push)\.gpgsign\)/);
+      expect(push()).toMatch(/ask for signatures/);
+    });
+
+  it('switched off by the lane, or asked for outside it, stops nothing', () => {
+    inWork(['config', 'commit.gpgsign', 'false']);
+    inWork(['config', 'push.gpgSign', 'no']);
+    expect(laneSettingsRefusal(inWork(LANE_CONFIG_LIST_ARGS))).toBe(null);
   });
 
   it('is not withdrawn by the lane\'s own settings', () => {
