@@ -23,7 +23,7 @@ export const samples = [
   'drops the number of a value below zero', 'takes a value below zero from the total', 'says no sentence',
   'gives a partial sum as if complete', 'says values are missing when none is',
   'gives a sum of zero for a part with nothing to add', 'drops a value past the last part without a word',
-  'reads a single number as the first part', 'drops the partial count of the host',
+  'reads a single number as the first part', 'drops the partial count of the host', 'gives the partial count of a hidden value',
   "writes its own number over the host's wording", 'takes the tone of the record',
   'names every small mark of many records', 'does not say where the small marks are read',
   'draws patterns that differ only in the width of stripes', 'keeps the old key when the marks change to patterns',
@@ -564,7 +564,8 @@ function runUnsplit(
   // The host's partial count of a record, when it is shown.
   const covered = p.labels.map((_, i) => {
     const c = p.coverage?.[i];
-    if (!c || is('drops the partial count of the host') || hiddenAt(i)) return null;
+    if (!c || is('drops the partial count of the host')
+      || (hiddenAt(i) && !is('gives the partial count of a hidden value'))) return null;
     return c.missing > 0 || is("shows the host's count when nothing is missing") ? [c.used, c.of] : null;
   });
   // A line and columns keep their values behind a control: the records with a missing value are named beside it.
@@ -600,7 +601,7 @@ function runUnsplit(
   const latestName = written === undefined || written === count - 1 || is('leaves the name off the latest value')
     ? null : nameIn(written, 'names a record with a hidden name beside its latest value');
   // Everything this part writes with a record's name, to search for what must be nowhere.
-  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName]);
+  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered]);
 
   // A target.
   const mark = a.mark;

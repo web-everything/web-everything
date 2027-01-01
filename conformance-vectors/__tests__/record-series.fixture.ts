@@ -40,7 +40,7 @@ export const samples = [
   'measures three times also under a domain-max', 'takes in zero above a domain-max below zero',
   'looks only at the first of several entries',
   'does not say that a domain-max below zero leaves zero out', 'draws a limit below the start under a domain-max',
-  'names a reading after the period as the latest', 'takes a time without an offset as UTC',
+  'names a reading after the period as the latest', 'takes a time without an offset as UTC', 'takes every offset for UTC',
   'carries a value from before the start into the period', 'says nothing unless the page gives the words',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -73,7 +73,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const has = (name: string) => a[name] !== undefined;
   const readTime = (text: string | undefined) => {
     if (text === undefined) return NaN;
-    if (offset.test(text)) return Date.parse(text);
+    if (offset.test(text)) return Date.parse(is('takes every offset for UTC') ? text.replace(offset, 'Z') : text);
     return is('takes a time without an offset as UTC') ? Date.parse(`${text}Z`) : NaN;
   };
   const stepped = has('stepped');

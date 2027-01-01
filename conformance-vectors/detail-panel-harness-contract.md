@@ -1115,8 +1115,8 @@ The tables of faulty samples above name the rules DP-2, DP-4, DP-5, DP-8, DP-9 a
 | DP-7 | the part asks before unsaved text is lost, not when nothing changed; `saved()`, `reload()`, and a record the platform already moved comes back | `unsaved/navigation-outcomes/*` `unsaved/change-detection-and-saved/*` `unsaved/reload-preserves-edits/*` `unsaved/restore-before-confirmation/*` `api/methods-and-row-refresh/reload` `api/methods-and-row-refresh/close-asks-first` `api/methods-and-row-refresh/open-asks-first` `api/methods-and-row-refresh/close-asks-then-keeps` `api/methods-and-row-refresh/open-asks-then-keeps` |
 | DP-7 | some ways of closing and kinds of field, the focus around the question | Not graded: no case yet; see DP-7 under "Not graded" |
 | DP-7 | the warning when the reader leaves the page | Not graded: the page’s duty |
-| DP-10 | a pane is a region and a drawer or sheet a modal dialog, named by the title; the row of the shown record is marked; `Close` is named | `accessibility/roles-names-current-row/*` `api/binding-and-reflected-state/list-in-the-same-tree` `api/methods-and-row-refresh/mark-row` |
-| DP-10 | the name for a record that is not there, a link elsewhere in a row, a title that is the page’s own link | Not graded: no case yet; see DP-10 under "Not graded" |
+| DP-10 | a pane is a region and a drawer or sheet a modal dialog, named by the title; the row of the shown record is marked; in a pane, `Close` is named | `accessibility/roles-names-current-row/*` `api/binding-and-reflected-state/list-in-the-same-tree` `api/methods-and-row-refresh/mark-row` |
+| DP-10 | the name for a record that is not there, a link in a row outside its notes and action, the name of `Close` in a drawer or sheet, a title that is the page’s own link | Not graded: no case yet; see DP-10 under "Not graded" |
 | DP-11 | a gesture is never the only way; no handle that does nothing; no gesture from the left, right or bottom edge | `unsaved/change-detection-and-saved/untouched` `gestures/control-handle-and-edges/*` |
 | DP-11 | other gestures, a handle’s look and place | Not graded: no case yet; see DP-11 under "Not graded" |
 

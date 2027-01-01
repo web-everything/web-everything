@@ -150,6 +150,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | looks only at the first of several entries | `gap/one-of-several-entries-says-hidden` | `strokes` `missingCount` `reasonsSaid` `nowhere` |
 | names a reading after the period as the latest | `left-out/after-the-period` | `nameHas` `nameTimes` `nameLacks` |
 | takes a time without an offset as UTC | `left-out/time-without-an-offset` | `strokes` `leftOutCount` `nameHas` `nameTimes` `nameLacks` |
+| takes every offset for UTC | `left-out/times-with-other-offsets` | `strokes` `leftOutCount` `nameHas` `nameTimes` `nameLacks` |
 | carries a value from before the start into the period | `steps/a-reading-before-the-start-is-not-carried-in` | `strokeStarts` |
 | says nothing unless the page gives the words | `input/no-start` `input/no-end` `input/unreadable-end` `input/start-after-end` `input/unreadable-silence` `input/silence-of-zero` `input/endless-silence` `input/unreadable-until` `empty/no-readings-and-no-words-from-the-page` `series/more-than-one-draws-no-line` | `visibleWords` |
 
@@ -168,6 +169,7 @@ Case names stand after `record-series/`.
 | SS-1 | `label` and `unit` are in the name; a host wording is used | `small/name/latest-value-and-time` `small/name/host-wording` |
 | SS-1 | an empty text is missing; what is no finite number, or a time that cannot be read, is not drawn | `small/gap/unknown-value-says-why` `small/gap/a-number-that-is-not-finite-breaks` `small/gap/unreadable-value-breaks` `small/left-out/unreadable-time` |
 | SS-1 | a new list draws the line again | `small/redraw/a-new-list-draws-again` |
+| SS-1, SS-3, SS-9 | times are compared as instants, whatever their offset | `small/left-out/times-with-other-offsets` |
 | SS-1 | a reading’s time without an offset cannot be read | `small/left-out/time-without-an-offset` |
 | SS-1 | `from`, `to` or `until` without an offset, a zone other than UTC, a wording of the wrong kind | Not graded: no case yet |
 | SS-2 | one line, 56 pixels high; no axis, tick, key or table, nothing to focus, no other words | `small/look/nothing-but-the-line` `small/limit/drawn-and-named` `small/limit/empty-is-no-limit` |

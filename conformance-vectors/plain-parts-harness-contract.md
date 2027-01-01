@@ -380,7 +380,7 @@ case does.
 | BT-4 | `button/icon/*`, `button/empty/icon-alone-draws-nothing`, `button/empty/drawing-alone-draws-nothing` | |
 | BT-5 | `button/switch/*`, `button/state/pressed-set-by-the-page` | |
 | BT-6 | `button/controls/*`, `button/state/open-*`, `button/state/closed-from-the-start` | |
-| BT-7 | `button/switch/press-turns-it-over`, `button/switch/second-press-turns-it-off`, `button/controls/*`, `button/state/*`, `button/press/enter-counts-once` | |
+| BT-7 | `button/switch/press-turns-it-over`, `button/switch/press-turns-it-off`, `button/switch/second-press-turns-it-off`, `button/controls/*`, `button/state/*`, `button/press/enter-counts-once` | |
 | BT-8 | `button/address/*`, `button/kind/address-makes-a-link` | an `http` address: no case yet; what the words of the refusal say: a person judges it; an address from a record: the page's duty |
 | BT-9 | `button/press/*`, `button/switch/press-turns-it-over` | a click counted once on a link: no case yet; a key held down: the platform's own |
 | BT-10 | `button/native/*`, `button/kind/own-type-is-kept` | that a form is sent; an attribute such as `disabled` that the page sets after the part is drawn: no case yet |
@@ -410,7 +410,7 @@ case does.
 | MT-3 | `meter/value/named-with-words`, `meter/range/above-max-keeps-the-words`, `meter/range/below-zero-keeps-the-words`, `meter/limit/said-beside-keeps-out-of-range`, `meter/fill/*` | what the drawn words say where `valuetext` is given: no case yet; the words beside the part: the page's duty; for PG-7, see its row |
 | MT-4 | `meter/missing/*`, `meter/limit/no-value-keeps-the-words`, `meter/limit/said-beside-keeps-no-value` | what the words say: a person judges it |
 | MT-5 | `meter/unreadable/*`, `meter/limit/unreadable-max-has-no-line`, `meter/limit/unreadable-value-keeps-the-words` | |
-| MT-6 | | that a colour is also said in words: the page's duty; a part that colours a high or low reading by itself: no case yet |
+| MT-6 | | no case yet: that a part which colours or patterns a high or low reading by itself says so in words; for a colour that the page's own styles add, the words are the page's duty |
 | MT-7 | `meter/limit/floor-is-drawn-and-said`, `meter/limit/ceiling-is-drawn`, `meter/limit/words-written-as-text`, `meter/limit/no-words-no-line`, `meter/limit/blank-words-no-line`, `meter/limit/no-limit-no-line`, `meter/limit/empty-is-no-limit`, `meter/limit/blank-is-no-limit` | the warning for a `limit` with no words: no case yet; whether the sentence names the effect and the limit: a person judges it |
 | MT-8 | `meter/limit/above-max-is-not-drawn`, `meter/limit/below-zero-is-not-drawn`, `meter/limit/zero-is-drawn`, `meter/limit/max-is-drawn`, `meter/limit/unreadable-is-said`, `meter/limit/infinite-is-unreadable`, `meter/limit/number-with-unit-is-unreadable`, `meter/limit/unreadable-is-said-with-no-value`, `meter/limit/unreadable-max-has-no-line`, `meter/limit/no-value-keeps-the-words` | what the words for an unreadable limit say: a person judges it |
 | MT-9 | `meter/limit/floor-is-drawn-and-said`, `meter/limit/ceiling-is-drawn`, `meter/limit/seen-*`, `meter/limit/zero-is-drawn`, `meter/limit/max-is-drawn`, `meter/limit/from-the-right` | dark colours: no case yet; the width of the line: the part's choice |
@@ -634,6 +634,7 @@ pass every case for which it has no line. The names of the cases are those under
 | renames a switch when it is pressed | `switch/press-turns-it-over` | `name` |
 | tells the page of a switch before turning it over | `switch/press-turns-it-over` | `stateWhenTold` |
 | tells the page of a switch before turning it over | `switch/second-press-turns-it-off` | `stateWhenTold` |
+| tells the page of a switch before turning it over | `switch/press-turns-it-off` | `stateWhenTold` |
 | reads false where it is no switch | `switch/plain-button-reads-null` | `pressedProperty` |
 | reads false where it is no switch | `switch/null-ends-the-switch` | `pressedProperty` |
 | reads false where it is no switch | `switch/open-makes-no-switch` | `pressedProperty` |
@@ -664,7 +665,8 @@ pass every case for which it has no line. The names of the cases are those under
 | lets a link with open show and hide | `kind/link-shows-and-hides-nothing` | `expandedState` `told` |
 | tells the page of a press while it draws nothing | `empty/nothing-to-press-without-a-name` | `told` |
 | tells the page of a press while it draws nothing | `empty/nothing-to-press-when-the-name-goes` | `told` |
-| turns a switch on but never off | `switch/second-press-turns-it-off` | `pressedState` `told` `stateWhenTold` |
+| turns a switch on but never off | `switch/second-press-turns-it-off` | `pressedState` `told` `stateWhenTold` `pressedProperty` |
+| turns a switch on but never off | `switch/press-turns-it-off` | `pressedState` `pressedProperty` `told` `stateWhenTold` |
 | ends the switch when the page sets false | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
 | makes a switch of a button that gets open | `switch/open-makes-no-switch` | `pressedState` `pressedProperty` `told` |
 | makes a switch of a button that gets open | `switch/open-true-makes-no-switch` | `pressedState` `pressedProperty` `told` |
@@ -735,7 +737,10 @@ pass every case for which it has no line. The names of the cases are those under
 | draws a button for an icon with no name | `empty/icon-alone-draws-nothing` | `drawn` `anyRole` |
 | draws a button for a drawing with no name | `empty/drawing-alone-draws-nothing` | `drawn` `anyRole` |
 | starts every switch off | `switch/on-from-the-start` | `pressedState` `pressedProperty` |
+| starts every switch off | `switch/press-turns-it-off` | `pressedState` `pressedProperty` `told` `stateWhenTold` |
 | starts every control closed | `state/open-from-the-start` | `expandedState` |
 | says nothing of a closed control until it is pressed | `state/closed-from-the-start` | `expandedState` |
 | says nothing of a closed control until it is pressed | `state/open-false-as-a-property` | `expandedState` |
 | counts a click twice on a plain button | `press/click-counts-once` | `clicks` |
+| keeps the property pressed as the page set it | `switch/press-turns-it-over` | `pressedProperty` |
+| keeps the property pressed as the page set it | `switch/press-turns-it-off` | `pressedProperty` |

@@ -209,6 +209,11 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
     small('left-out/after-the-period', {}, { times: hours('09:00', '10:00', '13:00'), values: [40, 60, 82] }, {
       strokes: [[0, 1]], leftOutCount: 1, nameHas: ['60'], nameTimes: hours('10:00'), nameLacks: ['82'],
     }),
+    // Times are compared as instants, whatever their offset (SS-1, SS-3, SS-9): 09:00, 10:00, 11:00 and 16:30 UTC.
+    small('left-out/times-with-other-offsets', {}, {
+      times: ['2026-03-02T10:00:00+01:00', '2026-03-02T05:00:00-05:00', '2026-03-02T16:30:00+05:30', '2026-03-02T11:30:00-05:00'],
+      values: [40, 60, 50, 82],
+    }, { strokes: [[0, 1, 2]], leftOutCount: 1, nameHas: ['50'], nameTimes: hours('11:00'), nameLacks: ['82'] }),
     // A time is a date and time with an offset (SS-1).
     small('left-out/time-without-an-offset', {}, { times: [...hours('09:00', '10:00'), '2026-03-02T11:00'], values: [40, 60, 82] }, {
       strokes: [[0, 1]], leftOutCount: 1, nameHas: ['60'], nameTimes: hours('10:00'), nameLacks: ['82'],

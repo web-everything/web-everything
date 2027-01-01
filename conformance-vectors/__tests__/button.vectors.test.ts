@@ -29,7 +29,7 @@ const lines = contract
 describe('the button on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(buttonSuite)).not.toThrow();
-    expect(cases).toHaveLength(52);
+    expect(cases).toHaveLength(53);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('the model passes %s', (_, v) => {

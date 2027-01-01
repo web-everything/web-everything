@@ -41,6 +41,7 @@ export const samples = [
   'lets a link with open show and hide',
   'tells the page of a press while it draws nothing',
   'turns a switch on but never off',
+  'keeps the property pressed as the page set it',
   'ends the switch when the page sets false',
   'makes a switch of a button that gets open',
   'opens but never closes',
@@ -108,6 +109,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   let open: boolean | null = null;
   let touched = false;
   let everPressed = false;
+  let flipped = false;
   let firstAddress: string | undefined;
   let clicks = 0;
   const told: Record<string, unknown>[] = [];
@@ -183,6 +185,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       if (pressed && fault === 'turns a switch on but never off') return;
       const before = pressed;
       pressed = !pressed;
+      flipped = !flipped;
       attributes = { ...attributes, pressed: String(pressed) };
       tell({ on: pressed }, fault === 'tells the page of a switch before turning it over' ? before : pressed);
     }
@@ -281,7 +284,8 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       case 'linkTo': return linkTo(expected);
       case 'followed': return followed;
       case 'pressedState': return element ? pressed : null;
-      case 'pressedProperty': return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
+      case 'pressedProperty': if (flipped && fault === 'keeps the property pressed as the page set it') return !pressed;
+        return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
       case 'expandedState':
         return element && !(open === false && !everPressed && fault === 'says nothing of a closed control until it is pressed')
           ? open : null;
