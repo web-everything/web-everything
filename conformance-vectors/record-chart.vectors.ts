@@ -137,6 +137,8 @@ const moved = {
   keys: ['key-zq2', 'key-zq3', 'key-zq1'],
 };
 const alike = { labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/mon', '/days/mon'], keys: threeKeys.slice(0, 2) };
+/** Two records of one name and one address, and no keys. */
+const twins = { labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/week', '/days/week'] };
 
 const linkVectors = [
   // Where the link stands.
@@ -245,7 +247,32 @@ const linkVectors = [
   ...both.map((form) => link('two-alike-records-are-told-apart-by-their-keys', form, alike, {
     focusBefore: ['link', 1], focusOn: ['link', 0], rows: [['Mon', 4], ['Mon', 8]], nowhere: threeKeys.slice(0, 2),
   }, [focusOn(1), put({ values: [4, 8], keys: [threeKeys[1], threeKeys[0]] })])),
-  // Without keys a record is told by its address and its name, never by its place.
+  ...both.map((form) => link('a-key-that-occurs-twice-sends-the-focus-to-the-part', form, {
+    keys: ['key-zq1', 'key-zq2', 'key-zq2'],
+  }, {
+    focusBefore: ['link', 1], focusOn: 'part', linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' },
+    nowhere: threeKeys.slice(0, 2),
+  }, [focusOn(1), put({ ...moved, keys: ['key-zq2', 'key-zq2', 'key-zq1'] })])),
+  // Without keys a record is told by its address and its name, or by an address that only it had and has; never by
+  // its place.
+  ...both.map((form) => link('a-renamed-record-keeps-the-focus-by-its-address', form, {}, {
+    focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tuesday', 1: 'Wed', 2: 'Mon' },
+    linkTargets: movedTargets,
+  }, [focusOn(1), put({ labels: ['Tuesday', 'Wed', 'Mon'], values: moved.values, links: moved.links })])),
+  ...both.map((form) => link('two-records-of-one-name-and-address-send-the-focus-to-the-part', form, twins, {
+    focusBefore: ['link', 1], focusOn: 'part', rows: [['Mon', 4], ['Mon', 8]],
+  }, [focusOn(1), put({ values: [4, 8] })])),
+  ...both.map((form) => link('one-of-two-alike-records-goes-and-the-focus-goes-to-the-part', form, twins, {
+    focusBefore: ['link', 1], focusOn: 'part', rows: [['Mon', 4]],
+  }, [focusOn(1), put({ labels: ['Mon'], values: [4], links: ['/days/week'] })])),
+  ...both.map((form) => link('an-address-that-two-records-had-finds-none', form, {
+    labels: ['Mon', 'Tue'], values: [8, 4], links: ['/days/week', '/days/week'],
+  }, {
+    focusBefore: ['link', 1], focusOn: 'part', linkNames: { 0: 'Later' },
+  }, [focusOn(1), put({ labels: ['Later'], values: [4], links: ['/days/week'] })])),
+  ...both.map((form) => link('an-address-that-two-records-have-now-finds-none', form, {}, {
+    focusBefore: ['link', 1], focusOn: 'part', linkNames: { 0: 'Mon', 1: 'Later', 2: 'Soon' },
+  }, [focusOn(1), put({ labels: ['Mon', 'Later', 'Soon'], links: ['/days/mon', '/days/tue', '/days/tue'] })])),
   ...both.map((form) => link('the-focus-stays-on-the-record-without-keys', form, {}, {
     focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' }, linkTargets: movedTargets,
   }, [focusOn(1), put({ labels: moved.labels, values: moved.values, links: moved.links })])),

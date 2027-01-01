@@ -81,6 +81,9 @@ export const samples = [
   'writes a hidden name into an attribute', 'writes the address of a record with a hidden name into an attribute',
   'finds a record without a key by its place', 'finds a record without a key by its name alone',
   'finds a record without a key by its address alone', 'gives no table for a partial count',
+  'loses a renamed record', 'takes the first of two alike records', 'counts alike records only as they are now',
+  'takes an address that two records had', 'takes an address that two records have now',
+  'takes the first record of a key that occurs twice',
   'trusts the address of a link object', 'gives the opened page a handle on this one',
   'sends the whole address of this page along', 'opens a press on a mark with nothing held back',
   'asks for a linked address before any press', 'writes the key of a record into an attribute',
@@ -353,14 +356,39 @@ function runLinks(
 
   const focused = later.find((one) => one.do === 'focus')?.record ?? 0;
   const key = first.properties.keys?.[focused];
-  // Without a key the record is the one with the same address and the same name (RV-16), never the one at its place.
   const was = before.records[focused];
-  const same = (one: (typeof now.records)[number]) =>
-    (is('finds a record without a key by its name alone') || one.address === was?.address)
-    && (is('finds a record without a key by its address alone') || one.label === was?.label);
+  type Drawn = (typeof now.records)[number];
+  // With a key, the one record with that key (RV-16).
+  const byKey = () => {
+    const places = (keys: string[]) => keys.flatMap((one, at) => (one === key ? [at] : []));
+    const hits = places(p.keys ?? []);
+    if (is('takes the first record of a key that occurs twice')) return hits[0] ?? -1;
+    return hits.length === 1 && places(first.properties.keys ?? []).length === 1 ? (hits[0] ?? -1) : -1;
+  };
+  // Without one, the record with the same address and name, else the address alone when only one record had it
+  // before and only one has it now. Never the record at its place.
+  const byFacts = () => {
+    if (is('finds a record without a key by its place')) return focused;
+    if (is('finds a record without a key by its name alone')) return now.records.findIndex((r) => r.label === was?.label);
+    if (is('finds a record without a key by its address alone')) {
+      return now.records.findIndex((r) => r.address === was?.address);
+    }
+    const address = (r: Drawn) => r.address === was?.address;
+    const both = (r: Drawn) => address(r) && r.label === was?.label;
+    const alike = now.records.filter(both);
+    if (alike.length) {
+      const sure = alike.length === 1
+        && (before.records.filter(both).length === 1 || is('counts alike records only as they are now'));
+      return sure || is('takes the first of two alike records') ? (alike[0]?.i ?? -1) : -1;
+    }
+    if (is('loses a renamed record')) return -1;
+    const there = now.records.filter(address);
+    const had = before.records.filter(address).length === 1 || is('takes an address that two records had');
+    const has = there.length === 1 || is('takes an address that two records have now');
+    return had && has ? (there[0]?.i ?? -1) : -1;
+  };
   const found = is('finds the record by its place') ? focused
-    : key !== undefined && p.keys ? p.keys.indexOf(key)
-      : is('finds a record without a key by its place') ? focused : now.records.findIndex(same);
+    : key !== undefined && key !== '' && p.keys ? byKey() : byFacts();
   const stays = now.records[found]?.linked === true;
   const other = now.records.find((r) => r.linked)?.i ?? 0;
   const set = later.some((one) => one.do === 'set');

@@ -80,6 +80,7 @@ export const samples = [
   'tells the old words after the language changes', 'reads empty-label as markup', 'reads failed-label as markup without a field',
   // CB-5: a part put back before the answer, and the text on the event beside its detail
   'looks only whether it is in the page when the answer comes', 'puts the text into a property of the event',
+  'puts the text into a property of the event only where no-field is set',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -252,7 +253,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return is('reads from when it is built') ? builtTexts.get(source) ?? '' : sourceText(source);
   };
 
-  const event = (ok: boolean, text: string, secretField = false) => {
+  const event = (ok: boolean, text: string, secretField = false, hidden = flag('no-field')) => {
     atEvent ??= { clipboard };
     const detail: Record<string, unknown> = { ok: ok || is('says ok when the copy failed') };
     if (is('puts the text into the event')) detail.text = text;
@@ -262,7 +263,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       detail.text = text;
     }
     events.push(detail);
-    if (is('puts the text into a property of the event')) onEvents.push(text);
+    if (is('puts the text into a property of the event')
+      || (hidden && is('puts the text into a property of the event only where no-field is set'))) onEvents.push(text);
     if (is('sends an event that does not bubble')) eventBubbles = false;
     /* Sent on the document, it is never heard on the part. */
     if (is('sends the event on the document itself, also once the part is out of the page')) eventBubbles = false;
@@ -329,7 +331,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (!attached || taken) {
       /* The document is still there when the part is gone. */
       if (is('sends events after it is taken out')
-        || is('sends the event on the document itself, also once the part is out of the page')) event(ok, text, sent.password);
+        || is('sends the event on the document itself, also once the part is out of the page')) {
+        event(ok, text, sent.password, sent.noField || flag('no-field'));
+      }
       if (is('draws the answer after it is put back')) {
         late = { kind: ok ? 'copied' : 'failed', lang };
         if (attached) said = late;
@@ -340,7 +344,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const before = is('sends the event before the attempt');
     const silent = is('sends one event for two presses') && !newest;
     const stale = sent.generation !== generation;
-    if (!before && !silent && !(stale && is('sends no event for an answer after a change'))) event(ok, text, sent.password);
+    if (!before && !silent && !(stale && is('sends no event for an answer after a change'))) {
+      event(ok, text, sent.password, sent.noField || flag('no-field'));
+    }
     if (stale && !(ok ? is('shows a yes that comes after a change') : is('shows a refusal that comes after a change'))) {
       return;
     }

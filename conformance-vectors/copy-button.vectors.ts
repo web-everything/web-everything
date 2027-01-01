@@ -386,7 +386,7 @@ export const copyButtonSuite: ConformanceVectorSuite = {
     // CB-6: hidden text
     one('no-field-refused-says-only-that', [render({ value: secret, 'no-field': true }, refused), focus, press()], {
       saidSeen: 'not-copied', saidToAt: 'not-copied', fields: 0, noText: [secret], notSaid: [secret],
-      focused: 'control', events: [no],
+      focused: 'control', events: [no], notOnEvent: [secret],
     }),
     one('no-field-words-go-when-the-focus-leaves', [
       render({ value: secret, 'no-field': true }, refused), focus, press(), read('saidSeen'), away,
@@ -401,10 +401,16 @@ export const copyButtonSuite: ConformanceVectorSuite = {
 
     one('no-field-taken-away-after-the-press-still-counts', [
       render({ value: secret, 'no-field': true }, waits), focus, press(), change({ 'no-field': null }), answer(1, false),
-    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no] }),
+    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no], notOnEvent: [secret] }),
     one('no-field-set-after-the-press-counts', [
       render({ value: secret }, waits), focus, press(), change({ 'no-field': true }), answer(1, false),
-    ], { saidSeen: 'not-copied', saidToAt: 'not-copied', fields: 0, noText: [secret], notSaid: [secret] }),
+    ], {
+      saidSeen: 'not-copied', saidToAt: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no],
+      notOnEvent: [secret],
+    }),
+    one('no-field-copy-that-works-tells-no-text', [
+      render({ value: secret, 'no-field': true }), focus, press(),
+    ], { clipboard: secret, saidSeen: 'copied', fields: 0, events: [ok], notOnEvent: [secret] }),
     one('no-field-set-while-the-field-stands-takes-it', [
       render({ value: secret }, refused), focus, press(), read('field', 'focused'), change({ 'no-field': true }),
     ], {

@@ -772,6 +772,116 @@ records that open for which it has no line here.
 | keeps the old address of a link that stays | `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` | `linkTargets` |
 | knows a hidden name by its reason alone | `link/a-name-flagged-hidden-takes-its-tone-and-link-bars` | `linkNames` `linkTargets` `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
 | knows a hidden name by its reason alone | `link/a-name-flagged-hidden-takes-its-tone-and-link-columns` | `linkNames` `linkTargets` `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
+| reads an empty list of part names as split | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `rows` |
+| reads an empty list of part names as split | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `rows` |
+| reads an empty list of part names as split | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `rows` |
+| reads an empty list of part names as split | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `rows` |
+| makes no link on a record | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `focusBefore` `linkNames` |
+| makes no link on a record | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `focusBefore` `linkNames` |
+| makes no link on a record | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `focusBefore` `focusOn` `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `focusBefore` `focusOn` `linkNames` `linkTargets` |
+| makes no link on a record | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusBefore` |
+| makes no link on a record | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusBefore` |
+| makes no link on a record | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `focusBefore` |
+| makes no link on a record | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `focusBefore` |
+| makes no link on a record | `link/an-address-that-two-records-had-finds-none-bars` | `focusBefore` `linkNames` |
+| makes no link on a record | `link/an-address-that-two-records-had-finds-none-columns` | `focusBefore` `linkNames` |
+| makes no link on a record | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusBefore` `linkNames` |
+| makes no link on a record | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusBefore` `linkNames` |
+| puts the link on the value of a record | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `linkNames` |
+| puts the link on the value of a record | `link/an-address-that-two-records-had-finds-none-bars` | `linkNames` |
+| puts the link on the value of a record | `link/an-address-that-two-records-had-finds-none-columns` | `linkNames` |
+| puts the link on the value of a record | `link/an-address-that-two-records-have-now-finds-none-bars` | `linkNames` |
+| puts the link on the value of a record | `link/an-address-that-two-records-have-now-finds-none-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `linkNames` |
+| takes the value into the name of a link | `link/an-address-that-two-records-had-finds-none-bars` | `linkNames` |
+| takes the value into the name of a link | `link/an-address-that-two-records-had-finds-none-columns` | `linkNames` |
+| takes the value into the name of a link | `link/an-address-that-two-records-have-now-finds-none-bars` | `linkNames` |
+| takes the value into the name of a link | `link/an-address-that-two-records-have-now-finds-none-columns` | `linkNames` |
+| gives each record the address of the next | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `linkTargets` |
+| keeps its first links when something is set later | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `linkNames` |
+| keeps its first links when something is set later | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `linkNames` |
+| keeps its first links when something is set later | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `focusOn` `linkNames` `linkTargets` |
+| keeps its first links when something is set later | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `focusOn` `linkNames` `linkTargets` |
+| keeps its first links when something is set later | `link/an-address-that-two-records-had-finds-none-bars` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/an-address-that-two-records-had-finds-none-columns` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusOn` `linkNames` |
+| finds the record by its place | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `focusOn` |
+| finds the record by its place | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `focusOn` |
+| finds the record by its place | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `focusOn` |
+| finds the record by its place | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `focusOn` |
+| finds the record by its place | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusOn` |
+| finds the record by its place | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusOn` |
+| finds the record by its place | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusOn` |
+| finds the record by its place | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusOn` |
+| loses the focus when the chart draws again | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `focusOn` |
+| loses the focus when the chart draws again | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/an-address-that-two-records-had-finds-none-bars` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/an-address-that-two-records-had-finds-none-columns` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusOn` |
+| moves the focus to another link when a link goes | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `focusOn` |
+| moves the focus to another link when a link goes | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `focusOn` |
+| moves the focus to another link when a link goes | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusOn` |
+| moves the focus to another link when a link goes | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusOn` |
+| moves the focus to another link when a link goes | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `focusOn` |
+| moves the focus to another link when a link goes | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `focusOn` |
+| moves the focus to another link when a link goes | `link/an-address-that-two-records-had-finds-none-bars` | `focusOn` |
+| moves the focus to another link when a link goes | `link/an-address-that-two-records-had-finds-none-columns` | `focusOn` |
+| moves the focus to another link when a link goes | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusOn` |
+| moves the focus to another link when a link goes | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusOn` |
+| finds a record without a key by its place | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `focusOn` |
+| finds a record without a key by its place | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `focusOn` |
+| finds a record without a key by its place | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusOn` |
+| finds a record without a key by its place | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusOn` |
+| finds a record without a key by its place | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusOn` |
+| finds a record without a key by its place | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusOn` |
+| finds a record without a key by its name alone | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `focusOn` |
+| finds a record without a key by its name alone | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `focusOn` |
+| finds a record without a key by its name alone | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusOn` |
+| finds a record without a key by its name alone | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusOn` |
+| finds a record without a key by its name alone | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `focusOn` |
+| finds a record without a key by its name alone | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `focusOn` |
+| finds a record without a key by its address alone | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusOn` |
+| finds a record without a key by its address alone | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusOn` |
+| finds a record without a key by its address alone | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `focusOn` |
+| finds a record without a key by its address alone | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `focusOn` |
+| finds a record without a key by its address alone | `link/an-address-that-two-records-had-finds-none-bars` | `focusOn` |
+| finds a record without a key by its address alone | `link/an-address-that-two-records-had-finds-none-columns` | `focusOn` |
+| finds a record without a key by its address alone | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusOn` |
+| finds a record without a key by its address alone | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusOn` |
+| loses a renamed record | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `focusOn` |
+| loses a renamed record | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `focusOn` |
+| takes the first of two alike records | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` | `focusOn` |
+| takes the first of two alike records | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` | `focusOn` |
+| takes the first of two alike records | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `focusOn` |
+| takes the first of two alike records | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `focusOn` |
+| counts alike records only as they are now | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` | `focusOn` |
+| counts alike records only as they are now | `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` | `focusOn` |
+| takes an address that two records had | `link/an-address-that-two-records-had-finds-none-bars` | `focusOn` |
+| takes an address that two records had | `link/an-address-that-two-records-had-finds-none-columns` | `focusOn` |
+| takes an address that two records have now | `link/an-address-that-two-records-have-now-finds-none-bars` | `focusOn` |
+| takes an address that two records have now | `link/an-address-that-two-records-have-now-finds-none-columns` | `focusOn` |
+| takes the first record of a key that occurs twice | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `focusOn` |
+| takes the first record of a key that occurs twice | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `focusOn` |
+| writes the key of a record into an attribute | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` | `nowhere` |
+| writes the key of a record into an attribute | `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` | `nowhere` |
+| keeps the old address of a link that stays | `link/a-renamed-record-keeps-the-focus-by-its-address-bars` | `linkTargets` |
+| keeps the old address of a link that stays | `link/a-renamed-record-keeps-the-focus-by-its-address-columns` | `linkTargets` |
 
 A case name that starts with `link/` is short for `record-chart/<name>`; every other one is short for
 `record-chart/split/<name>`. The sample "says nothing of opening, whatever words it adds for records with links" may,
@@ -839,10 +949,10 @@ which have none, and why.
 | RC-20 | a press on a mark follows the same record's link or nothing, and the drawing is no way in for a keyboard | `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` |
 | RC-20 | the control says that records can be opened, only when one behind it has a link | `link/the-control-says-that-records-open-columns` `link/the-control-says-that-records-open-line` `link/the-control-says-that-records-open-parts` `link/without-links-the-control-keeps-its-words-columns` `link/without-links-the-control-keeps-its-words-line` `link/with-only-refused-links-the-control-keeps-its-words-columns` `link/a-link-of-a-hidden-value-changes-no-control-columns` `link/links-taken-away-later-columns` |
 | RC-20 | set, taken away or refused later, in place | `link/links-set-later-bars` `link/links-set-later-columns` `link/a-link-refused-later-bars` `link/a-link-refused-later-columns` |
-| RC-20 | the focus stays on the same record, and goes to the part when its link goes (RV-16) | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` `link/the-focus-stays-on-the-record-when-the-order-changes-columns` `link/two-alike-records-are-told-apart-by-their-keys-bars` `link/two-alike-records-are-told-apart-by-their-keys-columns` `link/the-focus-leaves-a-link-that-goes-bars` `link/the-focus-leaves-a-link-that-goes-columns` `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` |
-| RC-20 | without `keys` the focus follows the record by its address and its name, never by its place (RV-16) | `link/the-focus-stays-on-the-record-without-keys-bars` `link/the-focus-stays-on-the-record-without-keys-columns` `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` `link/two-records-of-one-address-are-told-apart-by-their-names-bars` `link/two-records-of-one-address-are-told-apart-by-their-names-columns` |
+| RC-20 | the focus stays on the same record, and goes to the part when its link goes (RV-16) | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` `link/the-focus-stays-on-the-record-when-the-order-changes-columns` `link/two-alike-records-are-told-apart-by-their-keys-bars` `link/two-alike-records-are-told-apart-by-their-keys-columns` `link/the-focus-leaves-a-link-that-goes-bars` `link/the-focus-leaves-a-link-that-goes-columns` `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-bars` `link/a-key-that-occurs-twice-sends-the-focus-to-the-part-columns` |
+| RC-20 | without `keys` the focus follows the record by its address and its name, or by its address alone when only one record had it before and only one has it now, never by its place (RV-16) | `link/the-focus-stays-on-the-record-without-keys-bars` `link/the-focus-stays-on-the-record-without-keys-columns` `link/two-records-of-one-name-are-told-apart-by-their-addresses-bars` `link/two-records-of-one-name-are-told-apart-by-their-addresses-columns` `link/two-records-of-one-address-are-told-apart-by-their-names-bars` `link/two-records-of-one-address-are-told-apart-by-their-names-columns` `link/a-renamed-record-keeps-the-focus-by-its-address-bars` `link/a-renamed-record-keeps-the-focus-by-its-address-columns` |
+| RC-20 | without `keys`, where it is not certain which record had the focus, it goes to the part: two of one name and address, or an address that two had or two have (RV-16) | `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-bars` `link/two-records-of-one-name-and-address-send-the-focus-to-the-part-columns` `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-bars` `link/one-of-two-alike-records-goes-and-the-focus-goes-to-the-part-columns` `link/an-address-that-two-records-had-finds-none-bars` `link/an-address-that-two-records-had-finds-none-columns` `link/an-address-that-two-records-have-now-finds-none-bars` `link/an-address-that-two-records-have-now-finds-none-columns` |
 | RC-20 | with split bars the link is the whole record's, never one part's | `link/a-split-record-has-one-link-bars` `link/a-split-record-has-one-link-columns` `link/a-split-record-with-a-missing-part-keeps-the-link-bars` `link/a-split-record-with-a-missing-part-keeps-the-link-columns` `link/a-split-record-hidden-as-a-whole-has-no-link-bars` `link/a-split-record-hidden-as-a-whole-has-no-link-columns` `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` `link/a-split-record-with-all-parts-hidden-has-no-link-bars` `link/a-split-record-with-all-parts-hidden-has-no-link-columns` |
-| RC-20 | two records with one name and one address and no `keys` | Not graded: nobody can tell them apart after a redraw |
 | RC-20 | a mark below 24 by 24 CSS pixels needs no link | Not graded: it permits, and a press on a mark may follow nothing |
 | RC-20 | the page's own code listens for the press, and the part sends no event | Not graded: that no event is sent under any name cannot be observed |
 | Styling | the names `x-total` and `x-summary` | Not graded yet: the pages give the names, and no case reads them |

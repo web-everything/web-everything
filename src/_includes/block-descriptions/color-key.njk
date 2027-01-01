@@ -60,8 +60,10 @@ key.values = [41, 0, null];
   key.tones = checks.map((c) => c.tone);
   key.signs = checks.map((c) => c.sign);
   for (const c of checks) {
+    if (!c.count) continue; // no part for none: the words below still say it
     const part = document.createElement('div');
-    part.style.cssText = 'min-width: 0; overflow: hidden; text-align: center; border: 1px solid CanvasText';
+    /* Basis 0, so that only the counts share the width. An outline, unlike a border, takes none of it. */
+    part.style.cssText = 'flex-basis: 0; min-width: 0; overflow: hidden; text-align: center; outline: 1px solid CanvasText; outline-offset: -1px';
     part.style.flexGrow = c.count;
     part.style.background = `var(--tone-${c.tone})`;
     /* The sign stands on a plain patch, so that its contrast does not depend on the colour. */
