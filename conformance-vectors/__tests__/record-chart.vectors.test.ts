@@ -78,7 +78,9 @@ describe('split bars, columns and records that open of record chart on the model
       const { nowhere = [], matchers: _, ...others } = v.expect as { nowhere?: string[]; matchers?: unknown };
       const step = v.steps[0] as unknown as { properties: unknown };
       for (const text of nowhere) {
-        expect(JSON.stringify(step.properties), `${short(v.id)} ${text}`).toContain(text);
+        // The inputs give a number without grouping; a chart may write it with.
+        const given = JSON.stringify(step.properties);
+        expect(given.includes(text) || given.includes(text.replaceAll(',', '')), `${short(v.id)} ${text}`).toBe(true);
         expect(JSON.stringify(others), `${short(v.id)} ${text}`).not.toContain(text);
       }
     }
