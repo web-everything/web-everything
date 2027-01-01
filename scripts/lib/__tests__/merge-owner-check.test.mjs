@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
@@ -624,7 +624,7 @@ const lib = name => new URL(`../${name}`, import.meta.url).href;
 // The real runner source executes with process and scheduling ports; no signals leave this fixture.
 const groupSource = () => readFileSync(new URL('../run-in-group.mjs', import.meta.url), 'utf8');
 function groupLifecycle(source, { lead = true, parent = 10 } = {}) {
-  const child = Object.assign(new EventEmitter(), { pid: 30 });
+  const child = Object.assign(new EventEmitter(), { pid: 30, stdio: [null, null, null, new EventEmitter()] });
   const proc = Object.assign(new EventEmitter(), {
     argv: ['node', 'run-in-group.mjs', ...(lead ? ['--lead'] : []), '1000', '10', '/invented/tool'],
     pid: 20, ppid: parent, stderr: { write: vi.fn() }, kill: vi.fn(),
@@ -633,11 +633,13 @@ function groupLifecycle(source, { lead = true, parent = 10 } = {}) {
   proc.exit = vi.fn(code => { proc.exitCode = code; throw stopped; });
   const act = fn => { try { fn(); } catch (e) { if (e !== stopped) throw e; } };
   const spawnCommand = vi.fn(() => child);
+  const order = [], writeSync = vi.fn((fd, text) => { order.push(`answer ${fd} ${text.trim()}`); });
+  proc.kill.mockImplementation((pid, signal) => { order.push(`${signal} ${pid}`); });
   act(() => runInNewContext(source.replace(/^import .*;$/gm, '').replaceAll('import.meta.url', JSON.stringify(lib('run-in-group.mjs'))), {
-    process: proc, spawn: spawnCommand, fileURLToPath: () => '/invented/run-in-group.mjs',
+    process: proc, spawn: spawnCommand, writeSync, fileURLToPath: () => '/invented/run-in-group.mjs',
     setTimeout: vi.fn(), clearTimeout: vi.fn(), setInterval: vi.fn(), clearInterval: vi.fn(),
   }));
-  return { child, proc, spawnCommand, act };
+  return { child, proc, spawnCommand, act, writeSync, order };
 }
 
 describe('run-in-group lifecycle guards', () => {
@@ -653,20 +655,43 @@ describe('run-in-group lifecycle guards', () => {
     },
     {
       name: 'a leader ends lingering descendants when the command exits just after the runner died',
-      from: 'if (!lead || callerGone()) endGroup();', to: 'if (!lead) endGroup();',
+      from: "catch { /* no runner is left to read it */ }\n  endGroup();", to: "catch { return; }\n  endGroup();",
       check: source => {
-        const { child, proc } = groupLifecycle(source);
+        const { child, proc, writeSync } = groupLifecycle(source);
         proc.ppid = 99;
+        writeSync.mockImplementation(() => { throw Object.assign(new Error('EPIPE'), { code: 'EPIPE' }); });
         child.emit('exit', 0);
         expect(proc.kill).toHaveBeenCalledWith(-proc.pid, 'SIGKILL');
       },
     },
     {
+      // The runner may die at any moment after this: the leader has already ended everything.
+      name: 'a leader with a live runner hands over the exit code and ends its whole group itself',
+      from: "  endGroup();\n};", to: "  if (callerGone()) endGroup();\n};",
+      check: source => {
+        const { child, proc, order } = groupLifecycle(source);
+        child.emit('exit', 3);
+        expect(order).toEqual(['answer 3 3', `SIGKILL ${-proc.pid}`]);
+      },
+    },
+    {
+      name: 'a runner answers with the code the leader handed over, not with how the leader ended',
+      from: 'Number(answer) : 124', to: '124 : 124',
+      check: source => {
+        const { child, proc } = groupLifecycle(source, { lead: false });
+        child.stdio[3].emit('data', '3\n');
+        child.emit('exit', null, 'SIGKILL');
+        child.emit('close', null, 'SIGKILL');
+        expect(proc.exitCode).toBe(3);
+      },
+    },
+    {
       name: 'a runner reports 124 when the leader alone is killed outright',
-      from: 'code ?? (lead ? 1 : 124)', to: 'code ?? 1',
+      from: 'Number(answer) : 124', to: 'Number(answer) : 1',
       check: source => {
         const { child, proc } = groupLifecycle(source, { lead: false });
         child.emit('exit', null, 'SIGKILL');
+        child.emit('close', null, 'SIGKILL');
         expect(proc.exitCode).toBe(124);
         expect(proc.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
       },
@@ -691,11 +716,18 @@ describe('run-in-group lifecycle guards', () => {
     });
   }
 
-  it('a live leader preserves an ordinary command exit without ending itself', () => {
-    const { child, proc } = groupLifecycle(groupSource());
-    child.emit('exit', 3);
-    expect(proc.exitCode).toBe(3);
-    expect(proc.kill).not.toHaveBeenCalled();
+  it.each([0, 3, 127])('the real runner passes on exit code %s, and the command gets no extra pipe', code => {
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../run-in-group.mjs', import.meta.url)), '5000', String(process.pid), process.execPath, '-e',
+      `let extra = 'none'; try { require('fs').writeSync(3, '9'); extra = 'open'; } catch {} process.stdout.write(extra); process.exitCode = ${code};`],
+    { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    expect([run.status, run.stdout]).toEqual([code, 'none']);
+  });
+
+  it('a command that cannot be started answers 127', () => {
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../run-in-group.mjs', import.meta.url)), '5000', String(process.pid), join(dir, 'no-such-tool')],
+      { encoding: 'utf8', timeout: 15_000 });
+    expect(run.status).toBe(127);
+    expect(run.stderr).toContain('ENOENT');
   });
 
   it('direct --lead with a caller that is not its parent starts nothing', () => {

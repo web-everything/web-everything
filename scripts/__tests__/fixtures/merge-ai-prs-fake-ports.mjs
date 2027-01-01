@@ -6,6 +6,8 @@ import { completeCommentReadFixture } from './complete-comment-read-fixture.mjs'
 
 function prestageGh(process, fs, page, scoredGit, commentRead) {
 const a = process.argv.slice(2), primary = JSON.parse(fs.readFileSync(process.env.PRESTAGE_PR, 'utf8'));
+// As the real tool: a request call without --repo goes to the repository GH_REPO names. Kept apart, so a test can see where.
+if (a[0] === 'pr' && !a.includes('--repo')) fs.appendFileSync(process.env.PRESTAGE_LOG + '.where', JSON.stringify(process.env.GH_REPO || process.env.PRESTAGE_REPO) + '\n');
 const prs = [primary, ...(primary.peers || [])];
 const query = a.find(x => x.startsWith('query=')) || '';
 const number = Number((a[0] === 'pr' && (a[1] === 'view' || (primary.mqRoute && a[1] === 'comment')) ? a[2] : null)

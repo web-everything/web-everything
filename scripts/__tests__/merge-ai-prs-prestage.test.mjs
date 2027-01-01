@@ -218,15 +218,28 @@ describe('real drain pre-stage path', () => {
     prestagePorts['merge-owner'] = () => ({ status: 0, stdout: 'drain\n', stderr: '' });
     vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
     vi.stubEnv('WE_MERGE_OWNER_REPOS', JSON.stringify([slug]));
-    vi.stubEnv('GH_REPO', 'frontier-ui/frontierui');
     // The follow-up job a landed request starts is not part of this test.
     prestagePorts.node = () => ({ status: 0, stdout: '', stderr: '' });
     try {
-      const next = await run();
+      const next = await run(false, { ghRepo: 'frontier-ui/frontierui' });
       const merges = next.calls.filter(a => a.includes('pr') && a.includes('merge'));
       expect(merges.length, next.stderr).toBe(1);
       expect(merges[0].join(' ')).toContain(`--repo ${slug} `);
     } finally { delete prestagePorts['merge-owner']; delete prestagePorts.node; vi.unstubAllEnvs(); }
+  }));
+  // A call that names no repository goes where GH_REPO says: the pass sets that to the checkout's own repository.
+  it.each(['github-merge-queue', 'drain-direct'])('every request call of a this-repo pass goes to its own repository, also when GH_REPO says another one (%s)', strategy => world(async ({pr,run,dir,slug}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    prestagePorts.node = () => ({ status: 0, stdout: '', stderr: '' });
+    try {
+      const next = await run(false, { ghRepo: 'frontier-ui/frontierui' });
+      expect(next.report.failed ?? [], next.stderr).toEqual([]);
+      const where = readFileSync(join(dir, 'calls.jsonl.where'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(where.length).toBeGreaterThan(0);
+      expect([...new Set(where)]).toEqual([slug]);
+    } finally { delete prestagePorts.node; }
   }));
   // The settings are only in the env handed to `main`: the question at the call must read that one.
   it.each(['github-merge-queue', 'drain-direct'])('the merge owner setting given to main alone is asked at the call too (%s)', strategy => world(async ({pr,run,dir}) => {

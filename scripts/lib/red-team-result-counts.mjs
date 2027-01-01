@@ -10,12 +10,13 @@ import { planRedTeamActions, readConfirmedBreaks } from './red-team-gate.mjs';
  * What the send-back rule says about one parsed result, asked once for each environment in `envs` (the queue asks with
  * an empty one). `sendsBack`: every answer sends a confirmed finding back and every finding-shaped line was read; only
  * such a result is a break that counts from any trusted account. `holds`: some answer sends a finding back, confirmed or
- * not, or a line could not be read. A policy that cannot be read is doubt: it holds, and it is no such break.
+ * not, or a line could not be read. A policy that cannot be read is doubt: it holds, and it is no such break;
+ * `unread` says so, since asking another reader of the same policy about it would answer by its defaults.
  */
 export function redTeamResultBreak(parsed, { envs = [{}] } = {}) {
   let answers;
   try { answers = envs.map(env => planRedTeamActions(parsed, readConfirmedBreaks({ env, strict: true }).value).sendBack); }
-  catch { return { sendsBack: false, holds: true }; }
+  catch { return { sendsBack: false, holds: true, unread: true }; }
   const unread = (parsed?.shapedLines?.length ?? 0) > 0;
   return { sendsBack: !unread && answers.every(back => back.some(f => f.confirmed)), holds: unread || answers.some(back => back.length > 0) };
 }
