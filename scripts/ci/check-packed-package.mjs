@@ -33,7 +33,8 @@
 // `imports`, unless source runs an import of it by the package's own name (right for a package of types only); any other file Node does not run, as `.css`, or `.ts` in an installed
 // package, which the contracts package is made of, so it is never refused; an `.mjs` file behind `require`, which Node
 // 22.1 does not load; conditions that shut each other out, as `{"import": {"require": …}}`, which nobody loads; which
-// names a `*` of `imports` is asked with (one packed file has to fit); which condition of `exports` or `imports` a caller
+// names a `*` of `imports` is asked with (one packed file has to fit); that a declaration which `require.resolve()` or
+// `import.meta.resolve()` finds is then handed to something that runs it; which condition of `exports` or `imports` a caller
 // takes, so an entry only for `import`, `require`, `types` or `browser` passes; a `null` in `exports` or `imports`, which
 // shuts a name; a bundled `node_modules`; a declaration beside a runtime entry; that a path without an ending resolves in
 // every Node mode; other capitals in a name where the file system ignores them; source that imports source, which Node
@@ -46,6 +47,7 @@
 // (`module-sync` and `node-addons` count as such); in `exports` or `imports`, a key that starts with `.` among
 // conditions, a `%`, `?` or `#` in a target or a space at its end, a backslash or a control character in a target that
 // starts with `./`, which Node reads past, an empty list, one Node skips in a list before a good one,
+// a list in which one condition stands twice, where Node never reaches the second,
 // a key that ends in `/` or holds two `*` beside good ones, which Node only passes over, and an `exports` key such as
 // `./a/*/`, which Node does serve for a name with a `/` behind it; in `imports`, a built-in name
 // under a condition Node does not use, a built-in name such as `fs` or `punycode` as a target, which `import` takes and
