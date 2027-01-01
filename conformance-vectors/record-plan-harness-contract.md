@@ -42,8 +42,8 @@ The "bar of actions" of a step is a second drawing for its kinds of action, and 
 A step is named in a drawing list by its `data-record`, and such a list is in the order of the steps shown. A "place" is
 a horizontal position on the time scale, as a share of the width of the track: `0` at its start, `1` at its end. A
 place within 0.01 of the expected one is returned as that one (PL-2), else rounded to two decimals. A moment is written
-as `YYYY-MM-DD HH:MM`, from whatever usual written form the part uses; a year written once for two moments belongs to
-both. An amount of time is a whole number of minutes, from whatever units the words use; a day is 24 hours. A name said
+as `YYYY-MM-DD HH:MM`, from whatever usual written form the part uses; a year, or a whole date, written once for two
+moments belongs to both. An amount of time is a whole number of minutes, from whatever units the words use; a day is 24 hours. A name said
 of another step is the name as written, or, where it is said to be missing, the reason: `hidden`, `unknown`, `none` or
 `unreadable`; a step that is said not to be shown is `not shown`.
 
