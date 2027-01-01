@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, the kinds of action in each step, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-plan/index.ts",
+  "exports": [
+    "RecordPlanElement",
+    "registerRecordPlan"
+  ],
   "tagName": "we-record-plan",
   "relatedProject": "webblocks",
   "dependsOn": [],
