@@ -127,6 +127,20 @@ describe('a setting that arrives while origin is being asked', () => {
     expect(existsSync(marker), r.out + r.err).toBe(false);
   });
 
+  it.each([['reclaim', []], ['reclaim --salvage', ['--salvage']]])('%s runs nothing set after its last look at the history', (_name, extra) => {
+    const ran = join(base, 'ran');
+    const set = join(base, 'set');
+    const dir = behindWithAFetchThatChanges(() => '');
+    if (extra.length) writeFileSync(join(dir, 'unsaved.txt'), 'work\n');
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase " $* " in *" merge-base --is-ancestor refs/remotes/origin/"*FETCH_HEAD*) "${real}" "$@"; code=$?; ${extra.length ? `[ -n "$(ls -A '${join(base, 'salvage')}' 2>/dev/null)" ] || exit $code; ` : ''}: > '${set}'; "${real}" -C '${dir}' config filter.late.smudge "touch '${ran}'; cat"; mkdir -p '${dir}/.git/info'; echo 'file.txt filter=late' > '${dir}/.git/info/attributes'; exit $code;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = runPoolWithEnv(['reclaim', '--lane=2', ...extra, ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });
+    expect(existsSync(set), r.out + r.err).toBe(true);
+    expect(existsSync(ran), r.out + r.err).toBe(false);
+    // The lane was still reset: the look that removed the setting did not stop the reclaim.
+    expect(readFileSync(join(dir, 'file.txt'), 'utf8'), r.out + r.err).toBe('v2\n');
+  });
+
   it('reclaim keeps a lane whose work tree was set elsewhere, and writes to neither folder', () => {
     const other = join(base, 'other');
     mkdirSync(other);
@@ -166,6 +180,14 @@ describe('a work tree set once the command has begun', () => {
     writeFileSync(join(lanePath(2), 'unsaved.txt'), 'work\n');
     const t = moved('reset', { after: true });
     stands(t, runPoolWithEnv(['reclaim', '--lane=2', '--salvage', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') }));
+  });
+
+  it.each([['reclaim', []], ['reclaim --salvage', ['--salvage']]])('%s writes and deletes nothing there when it is set right before the reset', (_name, extra) => {
+    if (extra.length) writeFileSync(join(lanePath(2), 'unsaved.txt'), 'work\n');
+    const t = moved('reset', { after: false });
+    const r = runPoolWithEnv(['reclaim', '--lane=2', ...extra, ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });
+    stands(t, r);
+    expect(readdirSync(t.other).sort(), r.out + r.err).toEqual(['.pr-body.md', 'only-here.txt']);
   });
 
   it('the litter cleanup of a release deletes nothing there', () => {
@@ -257,6 +279,36 @@ describe('reclaim --salvage and the lane’s own settings', () => {
   };
   const STATUS_UNREAD = '(the status of the lane cannot be read)';
 
+  it('a comparison that fails under the hold refuses the reclaim and releases it', () => {
+    const seen = join(base, 'compared');
+    gitThat('ls-files -v -z', `if [ -e '${seen}' ]; then exit 1; fi; touch '${seen}'`);
+    const r = runPool(['reclaim', '--lane=2', '--json', ...poolArgs()]);
+    expect(r.code, r.err).toBe(0);
+    expect(JSON.parse(r.out)).toMatchObject({ reclaimed: false, unpreservedFiles: ['(the content of the lane cannot be compared)'] });
+    expect(existsSync(leaseMarker(2))).toBe(false);
+  });
+
+  it.each([['reclaim', []], ['reclaim --salvage', ['--salvage']]])(
+    'the whole of a %s follows the same rule, also in a repository held inside the lane', (_name, more) => {
+      const dir = lanePath(2);
+      const inner = join(dir, 'sub');
+      const marker = join(base, 'ran');
+      const program = join(base, 'program.sh');
+      writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\ncat\n`); chmodSync(program, 0o755);
+      const own = ['-c', 'user.email=t@t.com', '-c', 'user.name=t'];
+      git(['init', '--quiet', inner]);
+      writeFileSync(join(inner, 'kept.txt'), 'one\n');
+      git(['add', '.'], inner); git([...own, 'commit', '--quiet', '-m', 'one'], inner);
+      git(['add', 'sub'], dir); git([...own, 'commit', '--quiet', '-m', 'inner'], dir);
+      git(['push', '--quiet', 'origin', 'HEAD:main'], dir); git(['fetch', '--quiet', 'origin'], dir);
+      git(['config', 'filter.made.clean', program], inner);
+      writeFileSync(join(inner, '.git', 'info', 'attributes'), '*.txt filter=made\n');
+      utimesSync(join(inner, 'kept.txt'), new Date(2000, 0, 1), new Date(2000, 0, 1));
+      runPoolWithEnv(['reclaim', '--lane=2', ...more, '--json', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(inner, 'kept.txt'))).toBe(true);
+    });
+
   it('keeps a lane whose list of changes is longer than the read limit', () => {
     for (let i = 0; i < 6000; i++) writeFileSync(join(lanePath(2), `${'n'.repeat(190)}${i}`), 'new\n');
     expect(look()).toMatchObject({ preserved: false, unpreservedFiles: [STATUS_UNREAD] });
@@ -319,6 +371,11 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     ['a commit on another branch', (dir) => onlyHere(dir, () => git(['branch', 'aside'], dir))],
     ['a commit under a tag', (dir) => onlyHere(dir, () => git(['tag', 'v-local'], dir))],
     ['a commit under a ref of another kind', (dir) => onlyHere(dir, () => git(['update-ref', 'refs/notes/kept', 'HEAD'], dir))],
+    ['a commit under a symbolic ref to a name that is not listed', (dir) => {
+      onlyHere(dir, () => {});
+      git(['symbolic-ref', 'refs/notes/kept', 'ORIG_HEAD'], dir);
+      expect(git(['for-each-ref', '--format=%(symref) %(contents:subject)', 'refs/notes/kept'], dir).trim()).toBe('ORIG_HEAD here');
+    }],
     ['a commit in a linked worktree', (dir) => {
       appendFileSync(join(dir, '.git', 'info', 'exclude'), 'spare\n');
       const at = join(dir, 'spare', 'wt-1');
@@ -337,11 +394,70 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     const dir = lanePath(3);
     git(['branch', 'aside', 'origin/main'], dir);
     git(['tag', 'v-shared', 'origin/main'], dir);
-    git([...own, 'tag', '-a', 'noted', '-m', 'note', 'origin/main'], dir);
+    git(['symbolic-ref', 'refs/notes/same', 'refs/tags/v-shared'], dir);
+    // An annotated tag that origin lists too.
+    git([...own, 'tag', '-a', 'released', '-m', 'note', 'origin/main'], dir);
+    git(['push', '--quiet', 'origin', 'refs/tags/released'], dir);
     appendFileSync(join(dir, '.git', 'info', 'exclude'), 'spare\n');
     git(['worktree', 'add', '--quiet', '--detach', join(dir, 'spare', 'wt-1'), 'origin/main'], dir);
     expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
     expect(existsSync(dir)).toBe(false);
+  });
+
+  /** A commit that origin had on branch `side`, known here only by the tracking ref `ref`. */
+  const onSide = (dir, ref) => onlyHere(dir, () => git(['update-ref', ref, 'HEAD'], dir));
+  it.each([
+    ['a commit under a tracking ref of another remote', (dir) => onSide(dir, 'refs/remotes/backup/side')],
+    ['a commit under a tracking ref of a branch origin no longer has', (dir) => onSide(dir, 'refs/remotes/origin/side')],
+    ['an annotated tag that origin does not have', (dir) => git([...own, 'tag', '-a', 'noted', '-m', 'note', 'origin/main'], dir)],
+    ['a commit under a ref that a linked worktree keeps of its own', (dir) => {
+      appendFileSync(join(dir, '.git', 'info', 'exclude'), 'spare\n');
+      const at = join(dir, 'spare', 'wt-1');
+      git(['worktree', 'add', '--quiet', '--detach', at, 'origin/main'], dir);
+      writeFileSync(join(at, 'here.txt'), 'only here\n');
+      git(['add', 'here.txt'], at);
+      git([...own, 'commit', '--quiet', '-m', 'here'], at);
+      git(['update-ref', 'refs/worktree/kept', 'HEAD'], at);
+      git(['reset', '--quiet', '--hard', 'origin/main'], at);
+    }],
+  ])('trim leaves a lane that holds %s', (_name, setUp) => {
+    setUp(lanePath(3));
+    expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
+    expect(existsSync(lanePath(3))).toBe(true);
+  });
+
+  it.each([
+    ['has moved on since the lane fetched it', () => {
+      const other = join(base, 'elsewhere');
+      git(['clone', '--quiet', '--branch', 'side', originDir, other], base);
+      writeFileSync(join(other, 'more.txt'), 'more\n');
+      git(['add', 'more.txt'], other);
+      git([...own, 'commit', '--quiet', '-m', 'more'], other);
+      git(['push', '--quiet', 'origin', 'side'], other);
+    }],
+    ['is where the lane last saw it', () => {}],
+  ])('trim still removes a lane whose tracking ref names a branch that %s', (_name, later) => {
+    const dir = lanePath(3);
+    onlyHere(dir, () => git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], dir));
+    later();
+    expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('trim leaves a lane whose own symbolic ref names a tracking ref that origin has rewritten since', () => {
+    const dir = lanePath(3);
+    onlyHere(dir, () => git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], dir));
+    git(['symbolic-ref', 'refs/notes/kept', 'refs/remotes/origin/side'], dir);
+    const other = join(base, 'elsewhere');
+    git(['clone', '--quiet', '--branch', 'main', originDir, other], base);
+    writeFileSync(join(other, 'more.txt'), 'more\n');
+    git(['add', 'more.txt'], other);
+    git([...own, 'commit', '--quiet', '-m', 'instead'], other);
+    git(['push', '--quiet', 'origin', 'HEAD:refs/heads/instead'], other);
+    // On origin `side` no longer holds the lane's commit.
+    git(['update-ref', 'refs/heads/side', 'refs/heads/instead'], originDir);
+    expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
+    expect(existsSync(dir)).toBe(true);
   });
 
   /** Lane settings under which git reports less than the lane holds, each with work it would not report. */
@@ -954,6 +1070,32 @@ describe('trim and an earlier save', () => {
   };
   const whole = ({ dir, bundle }) => git(['bundle', 'create', bundle, REF, '^origin/main'], dir);
 
+  it('trusts no checksum once the time for the check is over', () => {
+    const { dir, bundle } = saved(({ dir: d, bundle: b }) => git(['bundle', 'create', b, REF], d));
+    const sum = createHash('sha256').update(readFileSync(bundle)).digest('hex');
+    writeFileSync(join(store(), 'index.jsonl'), `${JSON.stringify({ pool: 'reclaimpool', lane: 3, bundle, bundleSha256: sum })}\n`);
+    const refs = [{ ref: REF, sha: git(['rev-parse', REF], dir) }];
+    const late = [];
+    const look = (more) => notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3, ...more });
+    expect(look({})).toEqual([]);
+    expect(look({ limitMs: 0, onOverLimit: (b) => late.push(b) })).toEqual(refs);
+    expect(late).toEqual([bundle]);
+  });
+
+  it('checks a bundle again when its content changed but its size and time did not', () => {
+    const { dir, bundle } = saved(whole);
+    const when = new Date(2001, 0, 1);
+    utimesSync(bundle, when, when);
+    const refs = [{ ref: REF, sha: git(['rev-parse', REF], dir) }];
+    const look = () => notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3 });
+    expect(look()).toEqual([]);
+    const bytes = readFileSync(bundle);
+    bytes[bytes.length - 1] ^= 0xff;
+    writeFileSync(bundle, bytes);
+    utimesSync(bundle, when, when);
+    expect(look()).toEqual(refs);
+  });
+
   it('frees the lane when the bundle restores and lists the ref at that commit; the row is left as it was', () => {
     const { bundle } = saved(whole);
     const r = trim();
@@ -1206,6 +1348,27 @@ describe('what a removal counts as on origin, and what else it keeps', () => {
   ])('trim keeps a lane with a linked worktree when %s', (_what, match, answer) => {
     const shim = gitThat(match, answer);
     keeps(cleanWorktree, /lane-3: keep/, { PATH: `${shim}:${env.PATH}` });
+  });
+
+  it.each([['the clone', ['modules']], ['a linked worktree', ['worktrees', 'wt', 'modules']]])(
+    'trim keeps a lane with a submodule repository in the git folder of %s', (_what, at) =>
+      keeps((dir) => {
+        if (at.length > 1) cleanWorktree(dir);
+        git(['init', '--quiet', '--bare', join(dir, '.git', ...at, 'sub')]);
+      }, /lane-3\b.*submodule repository/));
+
+  it('trim keeps a lane with a repository of its own inside, also in an ignored folder', () =>
+    keeps((dir) => {
+      appendFileSync(join(dir, '.git', 'info', 'exclude'), 'inner/\n');
+      git(['init', '--quiet', join(dir, 'inner')]);
+      git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '--allow-empty', '-m', 'only here'], join(dir, 'inner'));
+    }, /lane-3\b.*repository inside the lane/));
+
+  it('the sweep keeps a clone with a submodule repository in its git folder', () => {
+    const { poolDir, dir } = stray();
+    git(['init', '--quiet', '--bare', join(dir, '.git', 'modules', 'sub')]);
+    expect(sweep(poolDir).error).toMatch(/git folder, "modules\/sub"/);
+    expect(existsSync(dir)).toBe(true);
   });
 
   it('the sweep keeps a clone when the worktree list comes back empty', () => {

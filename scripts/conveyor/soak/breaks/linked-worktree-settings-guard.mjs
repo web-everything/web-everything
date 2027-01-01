@@ -56,18 +56,21 @@ export default {
             operationStopped: (dir) => { contentReads.push(dir); return false; },
             contentNotOnDisk: (dir) => { contentReads.push(dir); return []; },
             planLitterCleanup: () => ({ leaveDirty: [] }),
+            nestedRepositoryState: () => null, LANE_GIT_ENV: {},
             laneDir: () => 'fixture/lane',
             acquireBlockingWork: () => ({ commits: '' }),
             parseWorktreeList: () => [{ path: 'fixture/lane' }, { path: linked, head: 'saved-head' }],
             goneWorktreesHolding: () => [],
             notInStore: () => [], resolveSalvageRoot: () => 'fixture/saves', basename: () => 'pool',
             commitsPresent: () => [],
+            submoduleRepository: () => null, findRepositories: () => [], realpathSync: (path) => path, relative: () => '', leadsToOwnRecord: () => true,
             WORKTREE_WORK: 'linked worktree requires retention', OTHER_WORK: 'other work', UNCHECKED_SAVES: 'unchecked',
             readRemovalLease: () => null, isReservedLease: () => false, laneHoldRefuses: () => null,
             damagedRefs: () => null, effectiveDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
             unseenContent: () => null, stoppedOperation: () => null, HIDING_SETTING: 'unsafe lane settings',
             // The fixture holds no other repository; that search is proven with real Git elsewhere.
             heldRepositoryReason: () => null,
+            foreignGitDir: () => false, // the lane's .git is its own folder in this scenario
           };
           context.laneConfigListing = runInNewContext(`(${listingSource})`, context);
           for (const name of ['laneMayHideWork', 'worktreeHoldsWork', 'holdsOtherWork', entry]) {

@@ -57,7 +57,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative, basename } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv, hidingLaneSettings, isRepositoryMode } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv, redactUrlCredentials, hidingLaneSettings, isRepositoryMode } from './lane-git-hardening.mjs';
 import { journalLaneEvent, readLaneJournalTail, laneOfDir, LANE_JOURNAL_MAX_BYTES } from './lane-history.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
@@ -224,7 +224,7 @@ function refuseGitlinks(dir, listing, carried = []) {
 }
 
 /** The paths of the nested repositories among listed entries (`<mode> … \t<path>`). */
-const nestedPaths = (listing) =>listing.split('\0').filter((entry) => isRepositoryMode(parseInt(entry, 8)))
+const nestedPaths = (listing) => listing.split('\0').filter((entry) => isRepositoryMode(parseInt(entry, 8)))
   .map((entry) => entry.slice(entry.indexOf('\t') + 1));
 
 /** Throw when `dir` cannot be saved whole: its settings (local or worktree scope, includes followed) name a filter or
@@ -312,10 +312,24 @@ function refuseEditsBehindLinks(dir, entries) {
   if (path !== undefined) throw kept(dir, `a file behind a linked folder differs from the index, ${shown(path)},`);
 }
 
-/** The files and links below `folder`; `.git` and `node_modules` are not entered. */
-function filesBelow(folder) {
-  return readdirSync(folder, { withFileTypes: true }).filter((e) => e.name !== '.git' && e.name !== 'node_modules')
-    .flatMap((e) => (e.isDirectory() ? filesBelow(join(folder, e.name)) : [join(folder, e.name)]));
+/** The most files that linked folders may show, counted once for each linked name. */
+const LINKED_MAX_FILES = 20_000;
+
+/** The files and links below `folder`; `.git` and `node_modules` are not entered. More than the limit throws `over()`. */
+function filesBelow(folder, over) {
+  const found = [];
+  const stack = [folder];
+  let read = 0;
+  while (stack.length) {
+    const at = stack.pop();
+    for (const e of readdirSync(at, { withFileTypes: true })) {
+      if (e.name === '.git' || e.name === 'node_modules') continue;
+      if (++read > LINKED_MAX_FILES) throw over();
+      if (e.isDirectory()) stack.push(join(at, e.name));
+      else found.push(join(at, e.name));
+    }
+  }
+  return found;
 }
 
 /** Where a tracked folder is now a link to another place in the clone, git reads nothing through the link. A file
@@ -333,12 +347,19 @@ function refuseFilesBehindLinks(dir) {
     for (let at = dirname(path); at !== '.' && !folders.has(at); at = dirname(at)) folders.add(at);
   }
   const unmatched = new Map(); // real path in the clone -> linked name
+  const walked = new Map(); // linked target -> the files below it
+  const over = () => kept(dir, 'more files behind linked folders than can be checked,');
+  let shownFiles = 0;
   for (const folder of folders) {
     if (!onDisk(dir, folder)?.isSymbolicLink() || behindLink(dir, folder)) continue;
     let target;
     try { target = realpathSync(join(dir, folder)); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
     if (!isIn(target, root) || !statSync(target).isDirectory()) continue;
-    for (const file of filesBelow(target)) {
+    // Each target is read once, and what all the linked names show together is bounded.
+    if (!walked.has(target)) walked.set(target, filesBelow(target, over));
+    shownFiles += walked.get(target).length;
+    if (shownFiles > LINKED_MAX_FILES) throw over();
+    for (const file of walked.get(target)) {
       const path = join(folder, relative(target, file));
       const same = [index.get(path), head.get(path)].some((held) => held && !notAsIndexed(dir, [{ path, ...held }], { throughLinks: true }).length);
       if (!same) unmatched.set(relative(root, file), path);
@@ -396,10 +417,20 @@ function stagedInGitDir(dir, data, branchRef) {
 /** `origin/<branch>` written in full: git reads the short form as a tag or a local branch of that name first. */
 export const originRef = (ref) => (ref.startsWith('origin/') ? `refs/remotes/${ref}` : ref);
 
+/** The most a pointer file of a repository (`HEAD`, `gitdir`, a `.git` file) is read. */
+const POINTER_MAX = 64 * 1024;
+
+/** The text of a pointer file. The clone writes it, so anything but a small regular file throws before it is opened. */
+function readPointer(path) {
+  const st = statSync(path);
+  if (!st.isFile() || st.size > POINTER_MAX) throw new Error(`${shown(path)} is not a small regular file`);
+  return readFileSync(path, 'utf8');
+}
+
 /** Is the head of the worktree git folder `data` a commit that nothing else is known to name? A head on a branch is
  *  named by that branch. */
 function headOfItsOwn(dir, data, branchRef, liveShas) {
-  const head = readFileSync(join(data, 'HEAD'), 'utf8').trim();
+  const head = readPointer(join(data, 'HEAD')).trim();
   if (head.startsWith('ref: ')) {
     return / missing$/m.test(execFileSync('git', ['cat-file', '--batch-check'], { ...readIn(dir, { input: `${head.slice(5)}\n` }), maxBuffer: READ_MAX }));
   }
@@ -408,15 +439,20 @@ function headOfItsOwn(dir, data, branchRef, liveShas) {
   return beyond([]) && beyond(commitsPresent(dir, [...liveShas()]));
 }
 
+/** Does the worktree git folder `data` keep refs of its own, or what a merge set aside? Neither is in a save. */
+function keepsOwnState(data) {
+  const own = join(data, 'refs');
+  return existsSync(join(data, 'MERGE_AUTOSTASH'))
+    || (existsSync(own) && readdirSync(own, { recursive: true, withFileTypes: true }).some((entry) => !entry.isDirectory()));
+}
+
 /** The worktree records of `dir` whose folder is gone and that are not proven to hold nothing: a staged edit, a
  *  stopped operation, refs of its own, or a commit nothing else is known to name. A record that cannot be read counts. */
 export function goneWorktreesHolding(dir, { branchRef, liveShas = () => [] }) {
   return worktreeGitDirs(dir).filter(({ data, dotGit }) => {
     if (dotGit && existsSync(dotGit)) return false;
     try {
-      const own = join(data, 'refs');
-      return Boolean(operationIn(data)) || existsSync(join(data, 'MERGE_AUTOSTASH'))
-        || (existsSync(own) && readdirSync(own, { recursive: true, withFileTypes: true }).some((entry) => !entry.isDirectory()))
+      return Boolean(operationIn(data)) || keepsOwnState(data)
         || stagedInGitDir(dir, data, branchRef) || headOfItsOwn(dir, data, branchRef, liveShas);
     } catch { return true; }
   }).map(({ data }) => basename(data));
@@ -436,7 +472,7 @@ function worktreeGitDirs(dir) {
   return names.map((name) => {
     const data = join(root, name);
     let dotGit = null;
-    try { dotGit = resolve(data, readFileSync(join(data, 'gitdir'), 'utf8').trim()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    try { dotGit = resolve(data, readPointer(join(data, 'gitdir')).trim()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     return { data, dotGit };
   });
 }
@@ -484,21 +520,57 @@ function dataInCopies(folder, copied) {
       return e.code === 'ENOENT'; // a pointer to a folder that is gone: there is nothing more to copy
     }
   }
-  const inCopy = (path) => copied.some((base) => isIn(path, base));
   const objects = join(target, 'objects');
   if (existsSync(join(objects, 'info', 'alternates'))) return false;
-  // A linked object folder is copied as a link: what it points at must be in a copy too.
-  if (lstatSync(objects, { throwIfNoEntry: false })?.isSymbolicLink() && !(existsSync(objects) && inCopy(realpathSync(objects)))) return false;
-  return inCopy(target);
+  if (storeLinkedOut(objects, copied)) return false;
+  return copied.some((base) => isIn(target, base));
 }
 
-/** A linked object folder is copied as a link: is what it points at outside every copy? */
+/** A link is copied as a link. Is the object store `objects`, or a part of it (its pack folder included), a link to a
+ *  place outside every copy? A store that cannot be read throws. */
+function storeLinkedOut(objects, copied) {
+  const outside = (path) => Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+    && !(existsSync(path) && copied.some((base) => isIn(realpathSync(path), base)));
+  if (outside(objects)) return true;
+  if (!existsSync(objects)) return false;
+  const entries = (folder) => (existsSync(folder) ? readdirSync(folder).map((name) => join(folder, name)) : []);
+  return [...entries(objects), ...entries(join(objects, 'pack'))].some(outside);
+}
+
+/** `storeLinkedOut` for the repository in `folder`. */
 function objectsLinkedOut(folder, copied) {
   const dotGit = join(folder, '.git');
   const st = lstatSync(dotGit, { throwIfNoEntry: false });
-  const objects = join(!st ? folder : st.isDirectory() ? dotGit : nestedGitdir(folder).dir, 'objects');
-  if (!lstatSync(objects, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
-  return !(existsSync(objects) && copied.some((base) => isIn(realpathSync(objects), base)));
+  return storeLinkedOut(join(!st ? folder : st.isDirectory() ? dotGit : nestedGitdir(folder).dir, 'objects'), copied);
+}
+
+/** The first submodule repository folder that holds anything in the git folder the clone owns (`modules`, and that of
+ *  each of its worktrees), as a path under that git folder; null when there is none. Folders alone hold nothing, and
+ *  nothing here is proven saved elsewhere. `carried` are git folders the save copies whole. What cannot be read
+ *  throws. */
+export function submoduleRepository(dir, carried = []) {
+  const common = join(dir, '.git');
+  if (!lstatSync(common, { throwIfNoEntry: false })?.isDirectory()) return null;
+  const skip = new Set(carried.map((path) => realpathSync(path)));
+  const worktrees = join(common, 'worktrees');
+  const roots = [join(common, 'modules'),
+    ...(existsSync(worktrees) ? readdirSync(worktrees).map((name) => join(worktrees, name, 'modules')) : [])];
+  for (const root of roots) {
+    const top = lstatSync(root, { throwIfNoEntry: false });
+    if (!top) continue;
+    if (!top.isDirectory()) return relative(common, root);
+    const stack = [root];
+    while (stack.length) {
+      const folder = stack.pop();
+      if (skip.has(realpathSync(folder))) continue;
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const path = join(folder, entry.name);
+        if (entry.isDirectory()) stack.push(path);
+        else return join(relative(common, root), relative(root, path).split(sep)[0]);
+      }
+    }
+  }
+  return null;
 }
 
 /** The `^<rev>` lines of what origin is known to hold. For a clone about to be deleted that is `branchRef` alone, since
@@ -518,12 +590,12 @@ function savedElsewhere(dir, folder, onOrigin) {
     if (!lstatSync(join(folder, '.git')).isFile()) return false;
     data = nestedGitdir(folder).dir;
     if (!data.startsWith(join(common, 'worktrees') + sep)) return false;
-    if (realpathSync(resolve(data, readFileSync(join(data, 'gitdir'), 'utf8').trim())) !== realpathSync(join(folder, '.git'))) return false;
+    if (realpathSync(resolve(data, readPointer(join(data, 'gitdir')).trim())) !==realpathSync(join(folder, '.git'))) return false;
   } catch { return false; }
   if (operationIn(data)) return false;
   refuseUnsavable(folder);
   refuseHiddenEdits(folder);
-  const there = readIn(folder);
+  const there = readWithoutOwnFilters(folder);
   if (wholeCount(execFileSync('git', ['rev-list', '--count', '--stdin'], { ...readIn(folder, { input: `HEAD\n${onOrigin}` }), maxBuffer: READ_MAX }))) return false;
   return execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--no-renames', '--ignore-submodules=dirty'], { ...there, maxBuffer: READ_MAX })
     .split('\0').filter(Boolean)
@@ -542,11 +614,14 @@ function refuseUncarriedRepositories(dir, { saved, nested, litter, branchRef, on
   const registered = parseWorktreeList(execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], { ...readIn(dir), maxBuffer: READ_MAX }))
     .filter((w) => w.path !== root);
   const refuse = (path) => kept(dir, `a repository the save does not carry, ${shown(relative(root, path))}, holds work that is not proven saved elsewhere,`);
+  const gitFolders = [...whole].flatMap((folder) => { try { return [nestedGitdir(folder).dir]; } catch { return []; } });
+  const submodule = submoduleRepository(dir, gitFolders);
+  if (submodule) throw kept(dir, `a submodule's repository kept only in the clone's git folder, ${shown(submodule)}, is not carried by the save,`);
   // A worktree's git folder holds its index and the state of a stopped operation; neither is in the save.
   for (const { data, dotGit } of worktreeGitDirs(dir)) {
     const gone = !dotGit || !existsSync(dotGit);
     const inside = Boolean(dotGit) && isIn(real(dotGit), root);
-    if (((gone || inside) && operationIn(data)) || (gone && stagedInGitDir(dir, data, branchRef))) throw refuse(dotGit ? dirname(dotGit) : data);
+    if (((gone || inside) && (operationIn(data) || keepsOwnState(data))) || (gone && stagedInGitDir(dir, data, branchRef))) throw refuse(dotGit ? dirname(dotGit) : data);
   }
   const notOnOrigin = (head) => wholeCount(execFileSync('git', ['rev-list', '--count', '--stdin'],
     { ...readIn(dir, { input: `${head}\n${onOrigin}` }), maxBuffer: READ_MAX }));
@@ -595,7 +670,7 @@ function refuseUncarriedHistory(dir, shas, nested, onOrigin) {
 }
 
 /** A folder of the save store: made or narrowed to the owner only. */
-function privateDir(path) {
+export function privateDir(path) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   chmodSync(path, 0o700);
 }
@@ -855,6 +930,7 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
   refuseFilesBehindLinks(dir);
   const indexOnly = indexOnlyPaths(dir).length > 0;
   let stagedSha = null;
+  let stagedTree = null;
   const nestedRepos = git(dir, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')
     .filter((p) => p.endsWith('/') && !isWorktreeLitterPath(p))
     .map((p) => p.slice(0, -1))
@@ -930,6 +1006,7 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
         const onCopy = readIn(dir, { env: laneGitHardeningEnv({ ...env, GIT_INDEX_FILE: copy }) });
         try { tree = execFileSync('git', ['write-tree'], { ...onCopy, maxBuffer: READ_MAX }).trim(); }
         catch { throw kept(dir, 'content that is only in the index cannot be put into the save (unmerged entries), in the work tree'); }
+        stagedTree = tree;
         stagedSha = commit(tree, [headSha], 'staged state');
       }
       wipSha = commit(wipTree, stagedSha ? [headSha, stagedSha] : [headSha], 'uncommitted + untracked state');
@@ -937,7 +1014,7 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
   }
   // No catch: an unknown count is never "nothing ahead" — that reported success with no bundle, then a reset.
   const aheadCount = wholeCount(git(dir, ['rev-list', '--count', `${originRef(branchRef)}..${headSha}`]));
-  const snapshot = { dir, headSha, wipSha, wipTree, stagedSha, aheadCount, dirtyCount: paths.length, refs: null, nestedRepos };
+  const snapshot = { dir, headSha, wipSha, wipTree, stagedSha, stagedTree, aheadCount, dirtyCount: paths.length, refs: null, nestedRepos };
   if (refs) writeSnapshotRefs(dir, snapshot, refs);
   return snapshot;
 }
@@ -1007,7 +1084,7 @@ function nestedGitdir(repoDir) {
   if (st.isSymbolicLink()) {
     target = realpathSync(dotGit);
   } else {
-    const m = /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(readFileSync(dotGit, 'utf8'));
+    const m = /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(readPointer(dotGit));
     if (!m) throw new Error(`nested repo ${repoDir}: ${dotGit} is not a "gitdir: <path>" pointer — not salvaging`);
     target = resolve(repoDir, m[1]);
   }
@@ -1068,14 +1145,15 @@ function salvageSlug(name) {
   return encoded.length <= 180 ? encoded : `%h${textSha256(text)}`;
 }
 
-/** A file's sha256, read in blocks (a patch can be far larger than a string may be). */
-function fileSha256(path) {
+/** A file's sha256, read in blocks (a patch can be far larger than a string may be). `tick` runs before each block
+ *  and may throw, which ends the read. */
+function fileSha256(path, { tick = () => {} } = {}) {
   const hash = createHash('sha256');
   const block = Buffer.alloc(1024 * 1024);
   const fd = openSync(path, 'r');
   try {
     let n;
-    while ((n = readSync(fd, block, 0, block.length, null)) > 0) hash.update(block.subarray(0, n));
+    while ((tick(), n = readSync(fd, block, 0, block.length, null)) > 0) hash.update(block.subarray(0, n));
   } finally { closeSync(fd); }
   return hash.digest('hex');
 }
@@ -1168,7 +1246,8 @@ function isCompleteSave(row, { dir, lane, salvageRoot, pool, snapshots, bundled,
     const listed = row.unpushedSha256[i];
     if (fileSha256(`${p}.unpushed.txt`) !== listed || textSha256(s.unpushed) !== listed) return false;
   }
-  if (!bundled.length) return true;
+  // With nothing to bundle there is no bundle: a row that names one anyway is not trusted.
+  if (!bundled.length) return !row.bundle;
   const bundle = `${prefix}.bundle`;
   if (row.bundle !== bundle || !lstatSync(bundle).isFile()) return false;
   // The very bytes git wrote. The content check below may borrow objects from this lane, so it cannot show one is missing.
@@ -1188,12 +1267,29 @@ function isCompleteSave(row, { dir, lane, salvageRoot, pool, snapshots, bundled,
   return true;
 }
 
-/** An earlier save may have been written while the store was open to other accounts: narrow the store, the save's
- *  folder and the files its row names, all of which `isCompleteSave` has just looked at. */
+/** An earlier save that is relied on may have been written while the store was open to other accounts: narrow the
+ *  store, the save's folder and the files its row names. The row may say anything, so all of it is checked before the
+ *  first change: only what really lies in the store, with no link on the way, is narrowed, so only that is relied on. */
 function narrowSave(row, salvageRoot, pool) {
-  for (const folder of [salvageRoot, join(salvageRoot, pool), row.outDir]) privateDir(folder);
-  const files = row.patches.flatMap((patch) => [patch, patch.replace(/\.uncommitted\.patch$/, '.unpushed.txt')]);
-  for (const file of [salvageIndexPath(salvageRoot), row.bundle, ...files].filter(Boolean)) chmodSync(file, 0o600);
+  const store = resolve(salvageRoot);
+  const realStore = realpathSync(store);
+  const unlinked = (path) => realpathSync(path) === join(realStore, relative(store, resolve(path)));
+  if (row.stamp && (typeof row.stamp !== 'string' || ['.', '..'].includes(row.stamp) || basename(row.stamp) !== row.stamp)) {
+    throw new Error('the stamp of the earlier save is not a folder name');
+  }
+  const own = row.stamp && row.outDir === join(salvageRoot, pool, row.stamp) ? row.outDir : null;
+  const folders = [salvageRoot, join(salvageRoot, pool), own].filter((folder) => folder && existsSync(folder));
+  if (!folders.every(unlinked)) throw new Error('a folder of the earlier save is a link');
+  const files = [salvageIndexPath(salvageRoot), row.bundle,
+    ...(row.patches || []).flatMap((patch) => [patch, patch.replace(/\.uncommitted\.patch$/, '.unpushed.txt')])].filter(Boolean);
+  for (const file of files) {
+    if (!isIn(resolve(file), store)) throw new Error('a file of the earlier save is outside the store');
+    // A link would pass the change on to what it points at.
+    if (!lstatSync(file).isFile()) throw new Error('a file of the earlier save is not a regular file');
+    if (!unlinked(file)) throw new Error('a file of the earlier save lies behind a link');
+  }
+  folders.forEach((folder) => privateDir(folder));
+  for (const file of files) chmodSync(file, 0o600);
 }
 
 /** The newest index row of this pool and lane that already holds this content completely, or `null`. */
@@ -1242,26 +1338,27 @@ function copiedContentStamp(paths) {
 function tellSalvageFailure(dir, content, error) {
   const where = laneOfDir(dir);
   if (!where) return;
-  const first = String(error?.message || error).split('\n')[0]
+  // Masked before it is cut short, so a cut never leaves half of a URL login behind.
+  const first = redactUrlCredentials(String(error?.message || error).split('\n')[0])
     .replace(/\d{8}-\d{6}/g, '<stamp>').replace(/[0-9a-f]{40,64}/g, '<sha>').replace(/lane-salvage-[a-z]+-\w{6}/g, '<tmp>');
   const salvageKey = createHash('sha256').update(JSON.stringify([first, error?.status ?? null, content])).digest('hex');
   const told = readLaneJournalTail(where.poolDir, { maxBytes: LANE_JOURNAL_MAX_BYTES })
     .some((e) => e?.action === 'salvage-failed' && e.lane === where.lane && e.salvageKey === salvageKey);
   if (told) return;
-  const cause = String(error?.stderr || '').trim().split('\n').pop().slice(0, 300);
   journalLaneEvent(dir, {
     action: 'salvage-failed', salvageKey, loud: true,
-    reason: `lane salvage failed, lane not reset: ${first.slice(0, 300)}${cause ? ` | ${cause}` : ''}`,
+    reason: `lane salvage failed, lane not reset: ${first.slice(0, 300)}`,
   });
 }
 
-/** Every ref outside `refs/remotes/` and every entry of the stash list, as `{ref, sha, type, peeled, peeledType}`. */
+/** Every ref and every entry of the stash list, as `{ref, sha, type, peeled, peeledType}`. Tracking refs are listed
+ *  too: a clone about to be deleted may hold a commit under one that origin no longer has. */
 function namedRefs(dir) {
   const refs = execFileSync('git', ['for-each-ref', '--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)'], { ...readIn(dir), maxBuffer: READ_MAX })
     .split('\n').filter(Boolean).map((line) => {
       const [sha, type, peeled, peeledType, ref] = line.split(' ');
       return { ref, sha, type, peeled, peeledType };
-    }).filter((r) => !r.ref.startsWith('refs/remotes/'));
+    });
   if (!refs.some((r) => r.ref === 'refs/stash')) return refs;
   const stashes = execFileSync('git', ['rev-list', '--walk-reflogs', 'refs/stash'], { ...readIn(dir), maxBuffer: READ_MAX })
     .split('\n').filter(Boolean).map((sha, i) => ({ ref: `refs/stash-${i}`, sha, type: 'commit' }));
@@ -1328,6 +1425,15 @@ function headsThatRestore(dir, bundle, left, { branchRef, liveShas }) {
   catch (e) { if (e.code !== 'ENOENT') throw e; }
   const clone = `${realpathSync(dir)}${sep}`;
   borrowed = borrowed.map((path) => realpathSync(resolve(own, path))).filter((path) => !path.startsWith(clone));
+  const bytes = readFileSync(bundle);
+  // The unpacking is done once per content and process; what origin holds is asked again at every look, above.
+  const content = createHash('sha256').update(bytes).digest('hex');
+  if (restoredContent.has(content)) {
+    const known = restoredContent.get(content);
+    if (!known) throw new Error(`${bundle} did not restore`);
+    return known;
+  }
+  restoredContent.set(content, null);
   const tmp = mkdtempSync(join(tmpdir(), 'lane-salvage-verify-'));
   try {
     execFileSync('git', ['init', '--bare', '--quiet'], { ...readIn(tmp, { timeout: left() }), maxBuffer: READ_MAX });
@@ -1335,7 +1441,7 @@ function headsThatRestore(dir, bundle, left, { branchRef, liveShas }) {
     writeFileSync(alternates, borrowed.map((path) => `${path}\n`).join(''));
     execFileSync('git', ['update-ref', '--stdin'],
       { ...readIn(tmp, { timeout: left(), input: prerequisites.map((sha, i) => `create refs/base/${i} ${sha}\n`).join('') }), maxBuffer: READ_MAX });
-    execFileSync('git', ['bundle', 'unbundle', '-'], { ...readIn(tmp, { timeout: left(), input: readFileSync(bundle) }), maxBuffer: READ_MAX });
+    execFileSync('git', ['bundle', 'unbundle', '-'], { ...readIn(tmp, { timeout: left(), input: bytes }), maxBuffer: READ_MAX });
     const needed = execFileSync('git', ['rev-list', '--objects', '--stdin'], {
       ...readIn(tmp, { timeout: left(), input: [...heads.map((l) => l.split(' ')[0]), ...prerequisites.map((sha) => `^${sha}`)].map((rev) => `${rev}\n`).join('') }),
       maxBuffer: READ_MAX,
@@ -1345,17 +1451,20 @@ function headsThatRestore(dir, bundle, left, { branchRef, liveShas }) {
     const held = new Set(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch-check'], { ...readIn(tmp, { timeout: left() }), maxBuffer: READ_MAX })
       .split('\n').map((l) => l.split(' ')[0]));
     if (needed.some((sha) => !held.has(sha))) throw new Error(`${bundle} does not hold all of what it lists`);
-    return new Set(heads);
+    restoredContent.set(content, new Set(heads));
+    return restoredContent.get(content);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-/** One check per bundle and process: the heads that restore, or `null`. */
-const restoringHeads = new Map();
+/** By content hash: the heads that restore, or `null` for a content that did not. */
+const restoredContent = new Map();
 const BUNDLE_CHECK_LIMIT_MS = 60_000;
 
 /** `refs` without the refs of an earlier save of this clone that a bundle in the store still holds, unchanged, and that
- *  origin can still complete. A row with no checksum counts only after its bundle restores. `onOverLimit` hears of a check the time limit cut off. */
-export function notInStore(dir, refs, { salvageRoot, pool, lane, limitMs = BUNDLE_CHECK_LIMIT_MS, onOverLimit = () => {}, branchRef = 'origin/main', liveShas = () => [] }) {
+ *  origin can still complete. A row with no checksum counts only after its bundle restores. A row older than
+ *  {@link SALVAGE_REUSE_MAX_AGE_MS} does not count, since the clean-up removes rows by age. A save that counts is
+ *  narrowed to the owner. `onOverLimit` hears of a check the time limit cut off. */
+export function notInStore(dir, refs, { salvageRoot, pool, lane, limitMs = BUNDLE_CHECK_LIMIT_MS, onOverLimit = () => {}, branchRef = 'origin/main', liveShas = () => [], now = new Date() }) {
   if (!refs.some((r) => r.ref.startsWith('refs/salvage/'))) return refs;
   const clone = `${realpathSync(dir)}${sep}`;
   // A bundle kept inside the clone goes away with it.
@@ -1376,12 +1485,20 @@ export function notInStore(dir, refs, { salvageRoot, pool, lane, limitMs = BUNDL
     try {
       const row = JSON.parse(line);
       if (row.pool !== pool || String(row.lane) !== String(lane) || row.expired) continue;
-      if (!row.bundleSha256) { if (row.bundle) unsummed.push(row.bundle); continue; }
-      if (!outside(row.bundle) || fileSha256(row.bundle) !== row.bundleSha256) continue;
+      // A row with neither a time nor a stamp is never removed by age.
+      const written = Date.parse(row.ts);
+      const age = now.getTime() - written;
+      // A save dated after now says nothing about how long it has left.
+      if (Number.isNaN(written) ? row.stamp : !(age >= 0 && age < SALVAGE_REUSE_MAX_AGE_MS)) continue;
+      if (!row.bundleSha256) { if (row.bundle) unsummed.push(row); continue; }
+      if (!outside(row.bundle)) continue;
+      // The header first: only a bundle that lists a ref still wanted is read whole, and only within the time limit.
       const { heads, prerequisites } = bundleHeader(row.bundle);
       if (!heads.some((head) => wanted.has(head) && !stored.has(head))) continue;
       bundle = row.bundle;
+      if (fileSha256(bundle, { tick: left }) !== row.bundleSha256) continue;
       refusePrerequisitesOffOrigin(dir, bundle, prerequisites, left, { branchRef, liveShas });
+      narrowSave(row, salvageRoot, pool);
       for (const head of heads) stored.add(head);
     } catch (e) { // a torn line, a bundle that is gone or that origin cannot complete: its refs are carried again
       if (bundle && e.code === 'ETIMEDOUT') onOverLimit(bundle);
@@ -1389,28 +1506,21 @@ export function notInStore(dir, refs, { salvageRoot, pool, lane, limitMs = BUNDL
   }
   let rest = refs.filter((r) => !stored.has(`${r.sha} ${r.ref}`));
   // The newest rows first: they list the most.
-  for (const bundle of unsummed.reverse()) {
-    let heads, key;
+  for (const row of unsummed.reverse()) {
+    const { bundle } = row;
+    let heads;
     try {
-      // The file is looked at again each time: one that changed or went since its check counts as unchecked.
-      const { size, mtimeMs } = statSync(bundle);
-      key = `${bundle}\0${size}\0${mtimeMs}`;
+      // The file is read again at each look: one that changed or went since its check counts as unchecked.
       if (!outside(bundle)) continue;
-      heads = restoringHeads.get(key);
-      if (heads === undefined) {
-        const listed = new Set(bundleHeader(bundle).heads);
-        if (!rest.some((r) => listed.has(`${r.sha} ${r.ref}`))) continue;
-        heads = headsThatRestore(dir, bundle, left, { branchRef, liveShas });
-        restoringHeads.set(key, heads);
-      } else if (heads) { // the content was checked before; origin may have moved since
-        refusePrerequisitesOffOrigin(dir, bundle, bundleHeader(bundle).prerequisites, left, { branchRef, liveShas });
-      }
+      const listed = new Set(bundleHeader(bundle).heads);
+      if (!rest.some((r) => listed.has(`${r.sha} ${r.ref}`))) continue;
+      heads = headsThatRestore(dir, bundle, left, { branchRef, liveShas });
+      if (rest.some((r) => heads.has(`${r.sha} ${r.ref}`))) narrowSave(row, salvageRoot, pool);
     } catch (e) {
-      if (key) restoringHeads.set(key, null);
       if (e.code === 'ETIMEDOUT') onOverLimit(bundle);
       continue;
     }
-    if (heads) rest = rest.filter((r) => !heads.has(`${r.sha} ${r.ref}`));
+    rest = rest.filter((r) => !heads.has(`${r.sha} ${r.ref}`));
   }
   return rest;
 }
@@ -1456,13 +1566,50 @@ function refuseUnaccounted(dir, { snapshots, bundled, refs, onOrigin }) {
 export function salvageLane(options) {
   const found = { content: null, copied: [] };
   try { return saveLane(options, found); }
-  catch (error) {
+  catch (thrown) {
+    const error = withoutGitText(thrown);
     try { tellSalvageFailure(options.dir, [found.content, copiedContentStamp(found.copied)], error); } catch { /* the first error is the one thrown */ }
     throw error;
   }
 }
 
-function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false }, found) {
+/** What git writes about a failure can repeat what stands in a lane's settings, so a failed git command is told by
+ *  the command line and its exit status, with nothing git wrote. Every other error stays as it is. */
+function withoutGitText(error) {
+  try {
+    if (error?.stderr === undefined) return error;
+    const [said] = String(error.message).split('\n');
+    const what = said.startsWith('Command failed: ') ? said : 'a git command failed during the save';
+    return Object.assign(new Error(`${what} (exit ${error.status ?? error.code ?? 'unknown'})`), { status: error.status, code: error.code });
+  } catch { return error; } // an error that cannot be looked at stays the one thrown
+}
+
+/** The most annotated-tag text one save takes: it is all held in memory while the save is written. */
+const TAG_TEXT_LIMIT = 16 * 1024 * 1024;
+
+/** The bytes of every annotated tag `refs` name, one entry for each ref with its own object, then of each tag that
+ *  only another tag points to, under a label no ref can have (`<ref>^{tag}`). */
+function tagObjects(dir, refs, limit) {
+  const found = [];
+  const read = new Map();
+  let size = 0;
+  /** Adds one entry; returns the tag this one points to, if it points to a tag. */
+  const note = (ref, sha) => {
+    const raw = read.get(sha) ?? execFileSync('git', ['cat-file', 'tag', sha], { ...readIn(dir, { encoding: null }), maxBuffer: READ_MAX });
+    read.set(sha, raw);
+    size += raw.length;
+    if (size > limit) throw kept(dir, 'more tag text than a save takes,');
+    found.push({ ref, sha, raw });
+    return /^object ([0-9a-f]+)\ntype tag\n/.exec(raw.toString('latin1'))?.[1];
+  };
+  const chains = refs.filter((r) => r.type === 'tag').map(({ ref, sha }) => ({ ref, next: note(ref, sha) }));
+  for (let { ref, next } of chains) {
+    while (next && !read.has(next)) next = note(ref += '^{tag}', next);
+  }
+  return found;
+}
+
+function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false, tagTextLimit = TAG_TEXT_LIMIT }, found) {
   refuseUnsavable(dir);
   const worktrees = listLitterWorktrees(dir);
   for (const w of worktrees) if (existsSync(w.path)) refuseUnsavable(w.path);
@@ -1502,7 +1649,7 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
     if (trouble) throw kept(dir, `its refs cannot be read cleanly (${trouble}),`);
   }
   const onOrigin = onOriginLines(dir, branchRef, includeLocalBranches);
-  const refs = includeLocalBranches ? notInStore(dir, namedRefs(dir), { salvageRoot, pool, lane, branchRef }) : [];
+  const refs = includeLocalBranches ? notInStore(dir, namedRefs(dir), { salvageRoot, pool, lane, branchRef, now }) : [];
   for (const { sha, ref, type, peeledType } of refs) {
     if (type !== 'commit' && peeledType !== 'commit') continue; // refuseUnaccounted's case
     // No catch: the clone is deleted after this save, so a failed query must never read as "nothing unique".
@@ -1516,8 +1663,7 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
   }
   // A bundle leaves out an annotated tag whose commit it does not carry. Keep its raw object bytes:
   // tag messages need not be UTF-8, and decoding/re-encoding would change the object ID.
-  const tags = refs.filter((r) => r.type === 'tag').map(({ ref, sha }) => (
-    { ref, sha, raw: execFileSync('git', ['cat-file', 'tag', sha], { ...readIn(dir, { encoding: null }), maxBuffer: READ_MAX }) }));
+  const tags = tagObjects(dir, refs, tagTextLimit);
   refuseUnaccounted(dir, { snapshots, bundled, refs, onOrigin });
   refuseUncarriedHistory(dir, [...bundled.map((b) => b.sha)],
     snapshots.flatMap((s) => s.nestedRepos.map((path) => ({ path, folder: join(s.dir, path) }))), onOrigin);
@@ -1528,7 +1674,7 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
     branchRef,
     onOrigin,
   });
-  found.content = [snapshots.map((s) => [s.worktree ?? null, s.headSha, s.wipTree]), localRefs.map((r) => r.sha), litter.map((i) => i.rel)];
+  found.content = [snapshots.map((s) => [s.worktree ?? null, s.headSha, s.wipTree, s.stagedTree ?? null]), localRefs.map((r) => r.sha), litter.map((i) => i.rel)];
   found.copied = [...litter.map((i) => i.path), ...snapshots.flatMap((s) => s.nestedRepos.map((p) => join(s.dir, p)))];
   for (const s of snapshots) s.unpushed = s.aheadCount ? git(dir, ['log', '--oneline', `${originRef(branchRef)}..${s.headSha}`]) : '';
   let branch = null;
@@ -1607,7 +1753,8 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
     bundle = `${prefix}.bundle`;
     git(dir, ['bundle', 'create', bundle, ...bundleRefs.map((r) => r.ref), '--not', originRef(branchRef)]);
     chmodSync(bundle, 0o600);
-    git(dir, ['bundle', 'verify', bundle]);
+    // Read back whole before its checksum is noted: the header check alone does not look at the packed content.
+    verifyBundleContent(dir, bundle);
     const heads = git(dir, ['bundle', 'list-heads', bundle]);
     for (const r of bundleRefs) {
       if (!heads.includes(`${r.sha} ${r.ref}`)) throw new Error(`salvage bundle ${bundle} is missing ${r.ref} (${r.sha}) — not resetting lane-${lane}`);

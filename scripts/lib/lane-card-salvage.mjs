@@ -22,7 +22,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   copyFileSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
-  rmdirSync, rmSync, mkdtempSync, writeFileSync, chmodSync,
+  rmdirSync, rmSync, mkdtempSync, writeFileSync, chmodSync, openSync, closeSync, fstatSync, fchmodSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { laneGitHardeningEnv, laneEnvWithoutOwnFilters, laneReadArgs } from './lane-git-hardening.mjs';
@@ -164,6 +164,16 @@ function privateStore(folder) {
   for (const path of [dirname(dirname(folder)), dirname(folder), folder]) chmodSync(path, 0o700);
 }
 
+/** Make the regular file at `path` readable by its owner only. Opened without following a link; anything else
+ *  throws and keeps its permissions. */
+function ownerOnly(path) {
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error('the retired card is not a regular file');
+    fchmodSync(fd, 0o600);
+  } finally { closeSync(fd); }
+}
+
 /**
  * Take `rel` out of the lane only if its bytes equal `expected`; otherwise leave it exactly where it is. The file is
  * never unlinked: it is RENAMED into `trashDir` under the salvage root (outside the lane, so a later `trim`/`remove` of
@@ -172,12 +182,12 @@ function privateStore(folder) {
  */
 function retireIfUnchanged(dir, rel, expected, trashDir, isLeaseCurrent) {
   const src = join(dir, rel);
-  if (!readFileSync(src).equals(expected)) return false;
+  if (!lstatSync(src).isFile() || !readFileSync(src).equals(expected)) return false;
   privateStore(trashDir);
   if (!isLeaseCurrent()) throw new Error('lease changed during card retirement; not cleaning');
   const dest = join(trashDir, `${Date.now()}-${randomUUID()}-${basename(rel)}`);
   renameSync(src, dest);
-  chmodSync(dest, 0o600);
+  ownerOnly(dest);
   pruneEmptyParents(dir, rel);
   return true;
 }

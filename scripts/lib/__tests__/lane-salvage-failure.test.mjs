@@ -20,6 +20,7 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdirSync, symlinkSync, renameSync,
   lstatSync, appendFileSync,
@@ -191,6 +192,25 @@ describe('a save that fails', () => {
     expect(git(lane, 'status', '--porcelain')).toMatch(/\?\? new\.txt$/);
   });
 
+  it('refuses a save whose bundle is damaged while it is written', () => {
+    work();
+    const untouched = neighbour();
+    fault.exec = (real, file, args, opts) => {
+      const out = real(file, args, opts);
+      const at = args.indexOf('create');
+      if (at > 0 && args[at - 1] === 'bundle') {
+        const bytes = readFileSync(args[at + 1]);
+        bytes[bytes.length - 30] ^= 0xff; // one byte inside the packed content
+        writeFileSync(args[at + 1], bytes);
+      }
+      return out;
+    };
+    expect(() => save()).toThrow();
+    expect(folders()).toEqual(['20260101-000000']);
+    expect(rows()).toEqual([]);
+    untouched();
+  });
+
   it('throws the FIRST error when the removal fails too', () => {
     work();
     failGit('bundle', 'create');
@@ -308,6 +328,23 @@ describe('a save that fails', () => {
     failGit('bundle', 'create');
     fault.fs.appendFileSync = () => { throw new Error('disk full'); };
     expect(() => save()).toThrow(/bundle create/);
+  });
+
+  it.each([
+    ['a whole line', ''],
+    ['a line cut short inside the address', 'x'.repeat(250)],
+  ])('writes no login from an address into the journal: %s', (_name, lead) => {
+    work();
+    const [user, word] = [`u${randomUUID().replaceAll('-', '')}`, `w${randomUUID().replaceAll('-', '')}`];
+    fault.exec = (real, file, args, opts) => {
+      if (args.includes('bundle') && args.includes('create')) throw new Error(`${lead} https://${user}:${word}@example.invalid/made/up\nsecond line`);
+      return real(file, args, opts);
+    };
+    expect(() => save()).toThrow();
+    const told = JSON.stringify(events());
+    expect(events()).toHaveLength(1);
+    expect(told).not.toContain(user.slice(0, 12));
+    expect(told).not.toContain(word.slice(0, 12));
   });
 
   it('still throws the first error when telling about it breaks', () => {

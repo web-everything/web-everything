@@ -14,8 +14,9 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { sharedRepos, withGhStub } from './fixtures/shared-git-fixture.mjs';
 import { expireLaneLease } from './fixtures/expired-lane-lease.mjs';
+import { salvageLane } from '../lib/lane-salvage.mjs';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { writeFileSync, mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, renameSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -160,6 +161,26 @@ describe('lane-pool trim (#4025) — TOCTOU: a lane acquired between evaluation 
     expect(parsed.removed).toEqual([1]);
   });
 
+  it('removes no further lane once origin cannot be asked in the last check', async () => {
+    provision(2);
+    const away = `${originDir}.away`;
+    let parsed;
+    try {
+      parsed = await trimWithMidRunAcquire(['--max=0'], 2, {
+        acquire: false, dirty: false,
+        during: () => {
+          git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '--allow-empty', '-m', 'late'], laneDir(2));
+          renameSync(originDir, away);
+        },
+      });
+    } finally {
+      if (existsSync(away)) renameSync(away, originDir);
+    }
+    expect(parsed.removed).toEqual([]);
+    expect(existingLaneNums()).toEqual([1, 2]);
+    expect(parsed.kept.find((k) => k.lane === 1).reason).toMatch(/origin could not be asked/);
+  });
+
   it("a lease that REPLACES trim's own claim before the move (acquire's non-O_EXCL rewrite/reclaim paths) keeps the lane", async () => {
     provision(1);
     const marker = join(laneDir(1), '.git', '.lane-lease');
@@ -242,6 +263,20 @@ describe('lane-pool trim (#4025) — safety: never removes real work', () => {
     expect(parsed.removed).not.toContain(2);
     expect(existingLaneNums()).toContain(2);
     expect(parsed.kept.find((k) => k.lane === 2).kind).toBe('work');
+  });
+
+  it.each([['an hour old, removes', 1, true], ['two days old, keeps', 48, false]])('with a save %s the lane it came from', (_name, hours, removed) => {
+    provision(2);
+    writeFileSync(join(laneDir(2), 'new-file.txt'), 'unpushed work\n');
+    git(['add', 'new-file.txt'], laneDir(2));
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'unpushed'], laneDir(2));
+    const salvageRoot = join(base, 'salvage');
+    salvageLane({ dir: laneDir(2), lane: 2, pool: 'trimtest', branchRef: 'origin/main', salvageRoot, now: new Date(Date.now() - hours * 3600_000) });
+    git(['reset', '--quiet', '--hard', 'origin/main'], laneDir(2));
+
+    const r = runPool(['trim', ...REPO(), '--json', '--max=0'], { ...ENV(), WE_LANE_SALVAGE_DIR: salvageRoot });
+    expect(JSON.parse(r.out).removed.includes(2)).toBe(removed);
+    expect(existingLaneNums().includes(2)).toBe(!removed);
   });
 
   it('a lane whose ONLY dirty files are on the scratch litter allowlist IS still removed', () => {
