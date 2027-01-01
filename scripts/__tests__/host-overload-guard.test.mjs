@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { findPrimaryForPool, poolNameFromLanePath } from '../lib/lane-alternates.mjs';
 const dirs = [];
@@ -14,7 +14,7 @@ function poolFunction(name, seams) {
   const source = readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8');
   const body = source.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))?.[0];
   if (!body) throw Error(`missing lane-pool function ${name}`);
-  return runInNewContext(`(${body})`, seams);
+  return runInNewContext(`(${body})`, { isAbsolute, ...seams });
 }
 
 it.each(['absent .git', 'missing HEAD'])('refresh heals %s before configuring gc and continues to the next lane', (damage) => {
