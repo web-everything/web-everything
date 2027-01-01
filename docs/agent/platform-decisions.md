@@ -2174,7 +2174,7 @@ sidebar = one sidebar role + a landmark annotation). **Diagnostic:** *different 
 *different look, same arrangement* → variant; *different content meaning, same arrangement* → annotation.
 
 **Two altitudes.** Primitive region roles (stack, cluster, grid, box, center, sidebar, frame, …) are the
-per-role taxonomy where **FUI ships exactly one block per role**. **Page archetypes** (app-shell,
+per-role taxonomy where **FUI ships exactly one implementation per role**. **Page archetypes** (app-shell,
 list-detail, feed, holy-grail) are *compositions of* region roles and live in a **separate
 composition-intent tier** — impl'd as FUI *blocks* composing region components + plateau assembler
 presets, **never** admitted as atomic roles (that would make "one component per role" re-implement the
