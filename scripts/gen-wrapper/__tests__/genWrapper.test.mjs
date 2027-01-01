@@ -810,14 +810,27 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     });
   });
 
-  it('a given value that a definition nobody told of has replaced is written again though nothing is left out', () => {
+  it.each([2, 3])('a person’s change after a definition nobody told of stays while nothing is left out, with the size %i', (size) => {
+    const element = { size: 1 };
+    const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+    let value = 5;
+    delete element.value;
+    Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } });
+    element.value = 9;
+    update({ value: 5, size });
+    expect([element.value, element.size]).toEqual([9, size]);
+    update({ value: 6, size });
+    expect([element.value, element.size]).toEqual([6, size]);
+  });
+
+  it('a given value that a definition nobody told of has replaced is written again when another is left out', () => {
     const element = { size: 1 };
     const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
     let value = 0;
     delete element.value;
     Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } });
-    update({ value: 5, size: 2 });
-    expect([element.value, element.size]).toEqual([5, 2]);
+    update({ value: 5 });
+    expect([element.value, element.size]).toEqual([5, 1]);
   });
 
   it.each([[['open', 'closed', 'size']], [['closed', 'open', 'size']]])('two opposites that went back stay so when another is left out, in the order %j', (names) => {

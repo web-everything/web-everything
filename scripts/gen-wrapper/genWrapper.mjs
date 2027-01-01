@@ -756,9 +756,10 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         // One that was looked at late goes back before the others: what it read at first may come from one of them.
         $back.sort((one, other) => Number($late.has(other)) - Number($late.has(one)));
         // One that no longer reads as the last draw left it was changed by somebody else, such as a person: that stays.
-        // When a definition has come that was not noted, it can have changed them all: then nobody is known to have.
+        // When a definition has come that was not noted, it can have changed them all, and so can somebody else: what is
+        // given is then written again only if something is left out, which writes the given ones again anyway.
         const $missed = $defined();
-        if ($missed) for (const [name, value] of $given) if (value !== undefined && $previous.has(name)) $lost.add(name);
+        if ($missed && $back.length) for (const [name, value] of $given) if (value !== undefined && $previous.has(name)) $lost.add(name);
         const $writes = $back.length > 0 || $lost.size > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
         const $theirs = new Map<string, unknown>();
         if ($writes && $missed) $settled.clear();
