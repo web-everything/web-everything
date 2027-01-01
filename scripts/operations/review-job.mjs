@@ -2,7 +2,7 @@
 import { standingRulingScope, readUneditedCommentIds } from '../conveyor/standing-ruling-io.mjs';
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, ABANDONED_REVIEW_AFTER_MS, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, ABANDONED_REVIEW_AFTER_MS, restoreRecoveryWriter, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
 import { pidNamespace } from '../lib/pid-alive.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
@@ -100,7 +100,7 @@ import { laterReviewHold, latestAcceptRecord, isLaterVerdictBody } from '../lib/
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
-import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipMayRestart, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews, operatorClearanceOwesRedTeam, withoutOperatorClearedHead, clearedPassStateRefusal, clearedNewestReview } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipMayRestart, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews, operatorClearanceOwesRedTeam, withoutOperatorClearedHead, clearedPassStateRefusal, clearedNewestReview, sourceCheckedPublisher, ruledRowsRefuse } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
 import { readRedTeamRecoveryFact, resolveWeAppId } from '../lib/red-team-check-run.mjs';
@@ -664,6 +664,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
             const status = fresh.rawWriter?.parsed;
             const ruled = releasedRuledRedTeamResult({ ...live, repo: key.repo, standingRuling, env, pr: key.pr, head, sealed: sealedFromStatus(status, head) });
             if (live?.head !== head || fresh.markers?.retry !== false
+              || ruledRowsRefuse(status, fresh)
               || !ruledRedTeamRerun({ ...live, repo: key.repo, standingRuling, env, pr: key.pr, head, status })
               || ruled?.id !== recovery.ruledResult.id || ruled?.at !== recovery.ruledResult.at)
               throw Error('ruled rerun release withdrawn or result changed');
@@ -827,8 +828,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     // The outbox marker outlives a failed attempt, so the on-skip recovery pass retries the carried check (#6606). The
     // write takes the writers' host lock, so a settlement in progress can never delete it (send-back item 2).
     markCarriedCheckOwed: ({ pr, repo, headSha }) => markCarriedCheckUnpublished({ repo, pr, head: headSha, env }),
-    // The shared writer resolves the App id from the setting and lets the writer env (the WE App) win (#6606).
-    publishCarriedCheck: createCarriedCheckPublisher({ env, run: (args, options) => exec('gh', args, { cwd: root, ...options }) }),
+    // The shared writer resolves the App id from the setting and lets the writer env (the WE App) win (#6606). It
+    // reads the carried result's source again before and after publishing.
+    publishCarriedCheck: sourceCheckedPublisher({ env, run: (args, options) => exec('gh', args, { cwd: root, ...options }) }),
     now,
     newActorId: () => randomUUID(),
     readPrevCompletion: (slug) => { try { return tryReadCompletion(slug); } catch { return null; } },
@@ -1753,7 +1755,8 @@ function runReviewArc({
               recheck();
               const restamp = { pr: planned.pr, repo: planned.repo, newHead: evidence.headSha,
                 reason: `${decision.reason}; from ${prior.sha}; patch-id ${headPatchId}${carryOnly ? `; carry-attempt ${randomUUID()}` : ''}` };
-              if (carryOnly) carryRestamp = restamp;
+              // From here a refusal takes the restamp back; the reason line identifies this attempt.
+              carryRestamp = restamp;
               const stamped = io.restampVerdict(restamp);
               if (!stamped?.ok) throw Error(`restamp refused: ${stamped?.reason ?? 'unknown error'}`);
               // Carry only the gate decisions made on the result being carried, named by that result (PR #5482).
@@ -1769,11 +1772,11 @@ function runReviewArc({
               recheck(); try { io.markCarriedCheckOwed?.({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha }); }
               catch (error) { if (carryOnly) throw error; io.log(`review-job ${slug}: carried-check retry marker not written (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)})`); }
               recheck(); ownBody = body;
-              if (carryOnly) carryRestamp.ownBody = body;
+              carryRestamp.ownBody = body;
               const posted = io.postCarryComment({ pr: planned.pr, repo: planned.repo, body });
-              if (carryOnly && posted?.ok === false) throw Error('carry comment refused');
-              // Only the merge-only carry can take its comment back; the check publisher reads the thread itself.
-              if (carryOnly) recheck();
+              if (posted?.ok === false) throw Error('carry comment refused');
+              // The source may have changed during the write: ask again, and take the carry back if it did.
+              recheck();
               let checkPublished = false;
               try {
                 const published = io.publishCarriedCheck({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha });
@@ -1791,7 +1794,7 @@ function runReviewArc({
           }
         }
       } catch (e) { carryReason = tail(safeErrorText(e).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300);
-        if (carryOnly && carryRestamp) {
+        if (carryRestamp) {
           try {
             const revoked = io.revokeCarryRestamp(carryRestamp);
             if (revoked?.ok !== true) throw Error('carry restamp revocation unconfirmed; inspect the PR before retrying');

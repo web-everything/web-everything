@@ -897,6 +897,23 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     expect(decide({ rawPrs: [{ number: pr, headRefOid: head, comments: f.comments }], readStatus: () => f.status,
       readCheckFact: () => f.checkFact, lastDispatch: new Map([[`${repo}#${pr}@${head}`, 2_000_000]]) }).why).toBe('retry cooldown active');
   });
+  it('a security miss stored beside the pass refuses the ruled rerun before the retry is spent', () => {
+    const f = witness();
+    const rows = [{ status: 'ok', findings: [] }, { findings: [{ summary: 'auth bypass', category: 'security' }] }];
+    const w = { repo, pr, head, rawWriter: { parsed: f.status }, newest: payload(), seats: [rows[0]], headRows: rows,
+      markers: { retry: false, redispatch: null } };
+    expect(planRedTeamRecovery(w, { comments: f.comments, checkFact: f.checkFact, now: 2_000_000, standingRuling: null,
+      releaseSetting: f.setting, operatorRulings: f.operatorRulings, env: {}, probe: {}, setting: { retryCooldownMin: 30 } }))
+      .toMatchObject({ mode: 'skip', why: expect.stringContaining('a new commit ends this hold') });
+    expect(plan(f, { readWitness: () => w })).toMatchObject({ action: 'skip', escalate: true,
+      why: expect.stringContaining('ruled rerun refused') });
+  });
+  it('a ruled rerun is not planned where the stored evidence cannot be read', () => {
+    const f = witness();
+    expect(plan(f, { readWitness: () => null }).action).toBe('dispatch');
+    expect(plan(f, { readWitness: () => { throw Error('unreadable'); } })).toMatchObject({ action: 'skip',
+      why: expect.stringContaining('could not be read') });
+  });
   const released = f => ruledRuns.releasedRuledRedTeamResult?.({ ...f, sealed: sealedFromStatus(f.status, f.head) });
   function standingGrantFixture(shape, { trusted = true } = {}) {
     const f = witness(), grantId = 'IC_standing_grant';
@@ -3068,6 +3085,56 @@ describe('daemon rows without formal reviews', () => {
       const ok = daemonOptions(5929);
       ok.env = o.env; ok.publishCheck = vi.fn(() => { throw Error('offline'); });
       expect(runRedTeamOnSkip(ok).rows[0]).toMatchObject({ action: 'carry' });
+    } finally { runGhSync.mockReset(); }
+  });
+
+  // The policy carry writes a check and a comment: one hold spans both, and only the source-checked publisher releases it.
+  it('holds publication across both policy-carry writes and retries only the release', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0], order = [];
+    o.holdPolicyCarry = vi.fn(() => order.push('hold'));
+    o.publishCheck = vi.fn(() => { order.push('check'); return { ok: true }; });
+    o.publishCarriedCheck = vi.fn(() => { order.push('release'); return { ok: false, reason: 'HTTP 502' }; });
+    runGhSync.mockReset();
+    runGhSync.mockImplementation((_args, options) => { order.push('comment'); raw.comments.push({ body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); });
+    try {
+      expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('publication hold kept') });
+      expect(order).toEqual(['hold', 'check', 'comment', 'release']);
+      expect(o.syncLabels).not.toHaveBeenCalled();
+      o.readCarriedCheck = () => true;
+      o.publishCarriedCheck = vi.fn(() => ({ ok: true }));
+      expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ why: 'carried red-team check republished from live evidence' });
+      expect(o.publishCarriedCheck).toHaveBeenCalledWith({ pr: 5929, headSha: raw.headRefOid });
+    } finally { runGhSync.mockReset(); }
+  });
+
+  it.each([
+    ['a quoted value with blanks', ['password="made up', 'words"'].join(' '), 'words'],
+    ['a lowercase variable name', ['api_key', 'madeupvalue123456'].join('='), 'madeupvalue'],
+    ['a multi-line value', ['token="first', 'secondmadeup"'].join('\n'), 'secondmadeup'],
+    ['a value cut short', ['secret="unclosed', 'madeuptail'].join(' '), 'madeuptail'],
+  ])('keeps %s out of the policy-carry release refusal', (_, leak, part) => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    o.holdPolicyCarry = () => {};
+    o.publishCheck = () => ({ ok: true });
+    o.publishCarriedCheck = () => ({ ok: false, reason: leak });
+    runGhSync.mockReset();
+    runGhSync.mockImplementation((_args, options) => { raw.comments.push({ body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); });
+    try {
+      const row = runRedTeamOnSkip(o).rows[0];
+      expect(row.why).toContain('publication hold kept');
+      expect(row.why).not.toContain(part);
+    } finally { runGhSync.mockReset(); }
+  });
+
+  it('writes nothing when the policy-carry hold cannot be set', () => {
+    const o = daemonOptions(5929);
+    o.holdPolicyCarry = () => { throw Error('HTTP 502'); };
+    o.publishCheck = vi.fn(() => ({ ok: true }));
+    runGhSync.mockReset();
+    try {
+      expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('carry failed: HTTP 502') });
+      expect(o.publishCheck).not.toHaveBeenCalled();
+      expect(runGhSync).not.toHaveBeenCalled();
     } finally { runGhSync.mockReset(); }
   });
 

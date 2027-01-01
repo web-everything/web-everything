@@ -20,8 +20,8 @@ import { writeJsonAtomic } from './atomic-json-file.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
-  readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
+  readCarriedCheckUnpublished, createCarriedCheckPublisher, markCarriedCheckUnpublished } from './drain-red-team-evidence.mjs';
+import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamResultId, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
 import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass, rowsRecordBreak, breakOnAnotherRow } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -30,10 +30,12 @@ import { PreStartDispatchRefusalError } from './main-staleness.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { requestOwner, OWN_REQUESTS_ONLY } from './our-account.mjs';
 import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId,
-  POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
+  POLICY_CLEAR_HOLD_OWED, createLiveCheckPublisher, publishRedTeamCheckFromLive, postRedTeamPublicationHold } from './red-team-check-run.mjs';
+import { redTeamEnqueueHold } from './drain-queue-safety.mjs';
+import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { cascadePolicy } from './policy-cascade.mjs';
-import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat, ruledRedTeamRerun, releasedRuledRedTeamResult } from './red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat, ruledRedTeamRerun, releasedRuledRedTeamResult, storedRedTeamSecurity } from './red-team-run-result.mjs';
 
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
@@ -161,6 +163,11 @@ export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now,
     throw Error(TRUSTED_ACCEPT_STATE_REFUSAL);
   }
 }
+
+const RULED_SECURITY_REFUSAL = 'ruled rerun refused: stored evidence holds a security finding or cannot prove none; a new commit ends this hold';
+
+/** The seat's own stored-evidence rule for a ruled rerun, over every row of the head the witness read. */
+export const ruledRowsRefuse = (status, witness) => Boolean(witness?.headRows) && storedRedTeamSecurity(status, witness.headRows);
 
 /** Refusals {@link planRedTeamRecovery} reaches only after the owner is proven gone. */
 const DEAD_OWNER_REFUSALS = ['stale re-dispatch already spent', 'prior result not resumable', 'prior pass cannot restart'];
@@ -294,6 +301,8 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     refill = true;
   }
   if (w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw, repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings })) {
+    // Asked of every stored row of the head, before the one retry is spent. Ends with a new commit.
+    if (ruledRowsRefuse(raw, w)) return reject(RULED_SECURITY_REFUSAL);
     const ruled = releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head), repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings });
     return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
       ruledResult: { id: ruled.id, at: ruled.at } };
@@ -853,7 +862,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
     // The marker binds only while the head's newest result IS the carried one: a carry whose comment failed (the job
     // fell back to a normal review) or a later round's result leaves a stale marker the round's own writers own.
     const carriedCheckOwed = () => {
-      if (!redTeamResultCommentForHead(rawPr?.comments, pr, head)?.carriedFrom) return false;
+      const onHead = redTeamResultCommentForHead(rawPr?.comments, pr, head);
+      if (!onHead?.carriedFrom && !POLICY_CARRY_PROSE.test(onHead?.comment?.body ?? '')) return false;
       try { return readCarriedCheck({ repo, pr, head }) !== false; } catch { return true; }
     };
     const pendingEscalation = () => Array.isArray(rawPr?.labels) && rawPr.labels.some(label =>
@@ -887,6 +897,13 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           try { standingRuling = readStandingRuling({ repo, pr: { number: pr, headRefOid: head, comments: rawPr.comments } }); }
           catch { return skip('ruled rerun standing ruling unreadable; inspect standing ruling before retrying'); }
           if (ruledRedTeamRerun({ comments: rawPr.comments, pr, head, status, checkFact: fact, repo, standingRuling, env, setting: releaseSetting, operatorRulings })) {
+            if (readWitness) {
+              let stored = null;
+              try { stored = readWitness({ repo, pr, head }); }
+              catch { return skip('ruled rerun not started: the stored evidence could not be read; the next pass reads it again'); }
+              if (ruledRowsRefuse(status, stored))
+                return { ...skip(RULED_SECURITY_REFUSAL), escalate: true, escalationContext: RULED_SECURITY_REFUSAL };
+            }
             const ruled = releasedRuledRedTeamResult({ comments: rawPr.comments, pr, head, sealed: sealedFromStatus(status, head), repo, standingRuling, env, setting: releaseSetting, operatorRulings });
             return dispatchDecision({ action: 'dispatch', mode: 'fresh', ruledRerun: ruled.id,
               why: 'operator released the sealed result; one fresh ruled red-team rerun' });
@@ -1340,9 +1357,57 @@ const hasReviewCapacity = capacity => capacity?.lanes > 0
   && (!capacity.budget || capacity.budget.left > 0)
   && (capacity.remainingStarts == null || capacity.remainingStarts > 0);
 
-/** The recovery pass's production carried-check republisher (#6606): the shared publisher bound to this repo. */
+const POLICY_CARRY_PROSE = /^Red team not required on this head: prior policy-clear carried from ([0-9a-f]{8}) /m;
+const POLICY_CARRY_HOLD = 'live red-team check not clear: policy-clear carry awaiting its result comment';
+
+/** Why a carried result on `head` no longer stands on its source, or null. Read before and after each publication. */
+function carrySourceHold({ comments, repo, pr, head, readUnedited }) {
+  const hit = redTeamResultCommentForHead(comments, pr, head);
+  // The posted comment itself: a carried record's own `comment` holds only the result part.
+  const posted = hit ? comments[hit.commentIndex] : null;
+  const body = posted?.body?.replace(/\r\n/g, '\n');
+  if (!body) return null;
+  const from = hit.carriedFrom;
+  const policyFrom = POLICY_CARRY_PROSE.exec(body)?.[1];
+  if (!from && !policyFrom) return null;
+  const hold = why => `carried result no longer stands on its source (${why}); a new commit ends this hold`;
+  const results = comments.map((c, at) => ({ c, at, parsed: isTrustedMarkerAuthor(c) ? parseRedTeamComment(c.body) : null }))
+    .filter(x => x.c !== posted && x.parsed?.pr === Number(pr));
+  // Each other comment is read by the shared record reader as well, which also sees a result inside a carry comment.
+  // The same result carried twice is no other result.
+  const differs = c => {
+    const other = c === posted ? null : redTeamResultCommentForHead([c], pr, head);
+    return Boolean(other) && redTeamResultId(other.parsed) !== redTeamResultId(hit.parsed);
+  };
+  if (results.some(x => x.parsed.rev === head) || comments.some(differs)) return hold('another result on this head');
+  // An ordinary envelope names the immediate source; copied policy prose may name an older ancestor.
+  if (!from && policyFrom) {
+    const source = results.filter(x => x.parsed.rev.startsWith(policyFrom)).at(-1);
+    if (!source) return hold('source result missing');
+    // Match the planner's record split: enveloped results are as late as direct ones, excluding this carry itself.
+    if (latestRedTeamResultPosition(comments.slice(source.at + 1).filter(c => c !== posted), pr) >= 0) return hold('a later result');
+    return carriedClearCounts({ comments, repo, pr, from: source.parsed.rev, readUnedited }) ? null : hold('source no longer counts');
+  }
+  if (!results.some(x => x.parsed.rev === from) && !comments.some(c => parseVerdictCarriedMarker(c?.body)?.toSha === from)) return hold('source result missing');
+  const { latest, refused } = redTeamResultsToCarry({ comments: comments.filter(c => c !== posted), pr, sha: from,
+    unedited: readUnedited({ repo, number: pr }) });
+  const marker = body.indexOf(redTeamMarker(pr, head));
+  if (refused || !latest || marker < 0) return hold('source edited, uncounted or broken');
+  return body.slice(marker).trim() === latest.body.replace(redTeamMarker(pr, from), redTeamMarker(pr, head)).replace(/\r\n/g, '\n').trim()
+    ? null : hold('source result changed');
+}
+
+/** The one carried-check publisher (#6606) of the review job and the recovery pass, with the source check inside the
+ * live publisher's own before-and-after inspection. */
+export const sourceCheckedPublisher = ({ env = process.env, run = runGhSync,
+  readUnedited = key => readUneditedCommentIds(key, { gh: args => run(args, { env, encoding: 'utf8', timeout: 60_000 }) }) } = {}) =>
+  createCarriedCheckPublisher({ env, run, writer: createLiveCheckPublisher({ env, run,
+    publish: args => publishRedTeamCheckFromLive({ ...args,
+      holdFn: input => carrySourceHold({ ...input, readUnedited }) ?? redTeamEnqueueHold(input) }) }) });
+
+/** The recovery pass's production carried-check republisher: the shared publisher bound to this repo. */
 export const carriedCheckPublisher = ({ repo, env = process.env, run = runGhSync }) => {
-  const publish = createCarriedCheckPublisher({ env, run });
+  const publish = sourceCheckedPublisher({ env, run });
   return ({ pr, headSha }) => publish({ repo, pr, headSha });
 };
 
@@ -1399,6 +1464,14 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
   readCarriedCheck = isUnderTest() || isUnderTest(env) ? () => false : key => readCarriedCheckUnpublished({ ...key, env }),
   // The shared writer resolves the App id from the setting (the daemon never sets WE_APP_ID) and lets the writer env win.
   publishCarriedCheck = isUnderTest() || isUnderTest(env) ? null : carriedCheckPublisher({ repo, env }),
+  // A policy-clear carry writes a check and a comment. This hold spans both; only publishCarriedCheck, which reads
+  // source and head again, releases it. The outbox marker makes a later pass retry that release.
+  holdPolicyCarry = isUnderTest() || isUnderTest(env) ? null : key => {
+    markCarriedCheckUnpublished({ ...key, env, remoteHold: true });
+    const held = postRedTeamPublicationHold({ repo: key.repo, pr: key.pr, headSha: key.head, held: true,
+      reason: POLICY_CARRY_HOLD, env });
+    if (held.ok !== true) throw Error(held.reason);
+  },
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   sealStored = isUnderTest() || isUnderTest(env) ? null : publishStoredRedTeamResult,
   isLegacyRan = isUnderTest() || isUnderTest(env) ? null : key => {
@@ -1635,9 +1708,15 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
               from: row.from, readUnedited })) throw Error('source result no longer counts');
             // Read everything again and plan again: the head, every result, the source and the acceptance.
             if (!freshSettlement(row)) continue;
+            holdPolicyCarry?.({ repo, pr: row.prNumber, head: row.head });
             publishPolicyClearCheck(row.prNumber, row.head);
             runGhSync(['pr', 'comment', String(row.prNumber), `--repo=${repo}`, '--body-file', '-'],
               { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
+            if (holdPolicyCarry) {
+              const released = publishCarriedCheck?.({ pr: row.prNumber, headSha: row.head });
+              // The publisher's own text is not echoed here; the retry pass reports the cause.
+              if (released?.ok !== true) throw Error('publication hold kept: the carried check was not released');
+            }
             syncLabels({ repo, pr: row.prNumber, head: row.head, env, log: note });
           } catch (error) { row.action = 'skip'; row.why = `carry failed: ${safeErrorText(error)}`; }
         }

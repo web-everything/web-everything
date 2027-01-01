@@ -11,7 +11,7 @@ import { normalizeDiffFingerprint, parseLatestHumanClearedSha } from '../../lib/
 import { latestAcceptRecord } from '../../lib/accept-carry-forward.mjs';
 import { redTeamForHead, redTeamResultCommentForHead, isPublishableRedTeamResult } from '../../lib/red-team-gate.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
-import { planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
+import { planRedTeamOnSkip, sourceCheckedPublisher, carriedCheckPublisher } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveCarryAcrossClearedHead } from '../../lib/rebase-verdict-carry.mjs';
 import { redTeamStatusDir, readCarriedCheckUnpublished, createCarriedCheckPublisher } from '../../lib/drain-red-team-evidence.mjs';
 import { publishRedTeamCheckFromLive } from '../../lib/red-team-check-run.mjs';
@@ -857,5 +857,189 @@ describe('cleared-head carry (#7675)', () => {
     if (kind === 'empty') expect(io.readCarryReviews({ repo, pr: 1 })).toEqual([]);
     else expect(() => io.readCarryReviews({ repo, pr: 1 })).toThrow();
     expect(exec.mock.calls.length).toBe(kind === 'capped' ? 10 : 1);
+  });
+});
+
+const repoSlug = 'web-everything/web-everything';
+const resultOf = (rev, findings = []) => renderRedTeamComment({ pr: 1, rev, provider: 'codex', model: 'fixture', findings,
+  recheckStatus: findings.length ? 'ok' : 'not-needed', foldedVerdict: 'accept' });
+const lateBreak = rev => resultOf(rev, [{ summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }]);
+
+describe('an ordinary carry is taken back when its source stops standing', () => {
+  function raced(change) {
+    const comments = [`<!-- reviewed-sha: ${a} -->`, clearA, gateA].map((body, i) => ({ ...trusted(body), id: `IC_${i}` }));
+    let posted = false;
+    const io = Object.assign(fixture(), {
+      readCarryEvidence: () => ({ headSha: b, comments: [...comments] }),
+      revokeCarryRestamp: vi.fn(() => ({ ok: true })),
+      postCarryComment: vi.fn(({ body }) => {
+        posted = true;
+        comments.push({ ...trusted(body), id: 'IC_envelope' });
+        change(comments);
+      }),
+    });
+    const out = runReviewJob({ pr: 1, repo: repoSlug }, io);
+    expect(posted).toBe(true);
+    return { io, out };
+  }
+  it.each([
+    ['a break of the source head arrives during the post', list => list.splice(-1, 0, { ...trusted(lateBreak(a)), id: 'IC_late' })],
+    ['the source result is replaced during the post', list => { list[1] = { ...list[1], body: lateBreak(a) }; }],
+    ['the post times out', () => { throw Error('timed out'); }],
+  ])('when %s, it revokes the restamp, publishes nothing and reviews', (_, change) => {
+    const { io, out } = raced(change);
+    expect(out.outcome).not.toBe('carried');
+    expect(io.revokeCarryRestamp).toHaveBeenCalledWith(expect.objectContaining({ newHead: b,
+      ownBody: io.postCarryComment.mock.calls[0][0].body }));
+    expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+    expect(io.runLoop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an ordinary carry and the comments of a formal review', () => {
+  it.each([['before', '2026-12-13T10:00:00Z'], ['after', '2026-12-13T13:00:00Z']])('is not made beside one written %s the acceptance', (_, submitted) => {
+    const comments = [`<!-- reviewed-sha: ${a} -->`, clearA, gateA].map(body => ({ ...trusted(body), createdAt: '2026-12-13T12:00:00Z' }));
+    const run = reviews => runReviewJob({ pr: 1, repo: repoSlug }, Object.assign(fixture(), {
+      readCarryEvidence: () => ({ headSha: b, comments }), readCarryReviews: () => reviews })).outcome;
+    expect(run([])).toBe('carried');
+    expect(run([{ state: 'COMMENTED', submitted_at: submitted, user: { login: 'human' } }])).not.toBe('carried');
+  });
+});
+
+describe('the carried-check publisher reads the source again', () => {
+  beforeEach(() => { countingRule.on = true; vi.stubEnv('WE_DELIVERY_IDENTITY', 'none'); });
+  afterEach(() => { countingRule.on = false; vi.unstubAllEnvs(); });
+  const app = 5037855;
+  const note = (id, body) => ({ id, url: 'u', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body,
+    createdAt: '2026-11-07T12:00:00Z' });
+  const source = note('n1', resultOf(a));
+  const envelope = note('n2', [`<!-- review-verdict-carried from=${a} to=${b} patch-id=${p} -->`,
+    'Review verdict carried across an identical contribution.', resultOf(a).replace(`rev=${a}`, `rev=${b}`)].join('\n'));
+  const policyCarry = note('n2', `<!-- we:red-team-advisory pr=1 rev=${b} -->\nRed team not required on this head: prior policy-clear carried from ${a.slice(0, 8)} across a content-preserving rebase (acceptance re-stamped)`);
+  const c = 'd'.repeat(40);
+  const repeatedPolicyCarry = note('n3', [
+    `<!-- review-verdict-carried from=${b} to=${c} patch-id=${p} -->`,
+    'Review verdict carried across an identical contribution.',
+    policyCarry.body.replace(`rev=${b}`, `rev=${c}`),
+  ].join('\n'));
+  function attempt(comments, build, onCheckPosted = () => {}, headSha = b) {
+    const dir = mkdtempSync(join(tmpdir(), 'carry-source-'));
+    const env = { WE_SHARED_RUNS_DIR: join(dir, 'runs'), WE_RED_TEAM_CHECK_LOCK_DIR: join(dir, 'locks') };
+    const runs = [];
+    const exec = (file, args, options = {}) => {
+      if (args.includes('POST')) {
+        if (String(args[1]).includes('/statuses/')) return '{}';
+        runs.push({ ...JSON.parse(options.input), id: 100 + runs.length, app: { id: app } });
+        onCheckPosted(comments);
+        return JSON.stringify({ id: 99 + runs.length });
+      }
+      if (String(args[1]).startsWith('installation/')) return '1';
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: headSha, labels: [] });
+      if (String(args).includes('/issues/1/comments')) return `${comments.map(c => JSON.stringify(c)).join('\n')}\n`;
+      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
+      if (String(args[1]).includes('/check-runs')) return JSON.stringify({ total_count: runs.length, check_runs: runs });
+      if (/\/status\?/.test(String(args[1]))) return JSON.stringify({ total_count: 0, statuses: [] });
+      throw Error('unexpected gh read');
+    };
+    try { return { out: build({ dir, env, exec })({ pr: 1, repo: repoSlug, headSha }), runs }; }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  const injected = unedited => ({ env, exec }) => sourceCheckedPublisher({ env,
+    run: (args, options) => exec('gh', args, options), readUnedited: () => unedited });
+  describe.each([
+    ['ordinary', source, envelope],
+    ['policy', note('n1', clearA), policyCarry],
+  ])('%s carry refuses missing source evidence', (_, original, carried) => {
+    describe.each([
+      ['source removed', () => []],
+      ['source withdrawn', row => [{ ...row, body: `withdrawn: ${row.body}` }]],
+      ['source no longer parses', row => [{ ...row, body: row.body.replace('<!--', '> <!--') }]],
+      ['source envelope revoked', row => [{ ...row,
+        body: `Merge-only carry refused; fresh review and red team owed. Revoked carry evidence:\n\n${[
+          `<!-- review-verdict-carried from=${'c'.repeat(40)} to=${a} patch-id=${p} -->`, row.body,
+        ].join('\n').replaceAll('<!--', '&lt;!--')}` }]],
+    ])('%s', (_, replaceSource) => {
+      it('posts no check when source evidence is missing before publication', () => {
+        const { out, runs } = attempt([...replaceSource(original), carried], injected(['n1', 'n2']));
+        expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source result missing') });
+        expect(runs).toEqual([]);
+      });
+      it('withdraws the carried check when source evidence disappears during publication', () => {
+        const { out, runs } = attempt([original, carried], injected(['n1', 'n2']), comments => {
+          comments.splice(0, comments.length, ...replaceSource(original), carried);
+        });
+        expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source result missing') });
+        expect(runs.map(run => run.conclusion)).toEqual(['success', 'failure']);
+      });
+    });
+  });
+  it('publishes a carry that was written down twice', () => {
+    const { out } = attempt([source, note('n3', envelope.body), envelope], injected(['n1', 'n2', 'n3']));
+    expect(out).toEqual({ ok: true });
+  });
+  it('publishes a carry whose source still stands', () => {
+    const { out, runs } = attempt([source, envelope], injected(['n1', 'n2']));
+    expect(out).toEqual({ ok: true });
+    expect(runs).toEqual([expect.objectContaining({ conclusion: 'success' })]);
+  });
+  describe.each([
+    ['direct', lateBreak(c)],
+    ['enveloped', [`<!-- review-verdict-carried from=${a} to=${c} patch-id=${p} -->`,
+      'Review verdict carried across an identical contribution.', lateBreak(c)].join('\n')],
+  ])('a later %s result on another head supersedes a policy carry', (_, body) => {
+    it('refuses before publication without posting a check', () => {
+      const { out, runs } = attempt([note('n1', clearA), note('n3', body), policyCarry], injected(['n1', 'n2', 'n3']));
+      expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('a later result') });
+      expect(runs).toEqual([]);
+    });
+    it('withdraws the check when the later result arrives during publication', () => {
+      const { out, runs } = attempt([note('n1', clearA), policyCarry], injected(['n1', 'n2', 'n3']), comments => {
+        if (!comments.some(comment => comment.id === 'n3')) comments.push(note('n3', body));
+      });
+      expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('a later result') });
+      expect(runs.map(run => run.conclusion)).toEqual(['success', 'failure']);
+    });
+  });
+  it('publishes an ordinary carry of a policy carry using the envelope immediate source', () => {
+    const comments = [note('n1', clearA), policyCarry];
+    expect(attempt(comments, injected(['n1', 'n2'])).out).toEqual({ ok: true });
+    comments.push(repeatedPolicyCarry);
+    const { out, runs } = attempt(comments, injected(['n1', 'n2', 'n3']), undefined, c);
+    expect(out).toEqual({ ok: true });
+    expect(runs).toEqual([expect.objectContaining({ head_sha: c, conclusion: 'success' })]);
+  });
+  it.each(['before', 'during'])('refuses the repeated carry when its immediate source is edited %s publication', timing => {
+    const unedited = timing === 'before' ? ['n1', 'n3'] : ['n1', 'n2', 'n3'];
+    const { out, runs } = attempt([note('n1', clearA), policyCarry, repeatedPolicyCarry], injected(unedited), () => {
+      if (timing === 'during') unedited.splice(0, unedited.length, 'n1', 'n3');
+    }, c);
+    expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source edited, uncounted or broken') });
+    expect(runs.map(run => run.conclusion)).toEqual(timing === 'before' ? [] : ['success', 'failure']);
+  });
+  it.each([
+    ['an edited source', [source, envelope], ['n2']],
+    ['a later break on the source head', [source, note('n3', lateBreak(a)), envelope], ['n1', 'n2', 'n3']],
+    ['an earlier break on the new head', [source, note('n3', lateBreak(b)), envelope], ['n1', 'n2', 'n3']],
+    ['an earlier break on the new head inside a carry comment', [source, note('n3', [
+      `<!-- review-verdict-carried from=${'c'.repeat(40)} to=${b} patch-id=${p} -->`,
+      'Review verdict carried across an identical contribution.', lateBreak(b)].join('\n')), envelope], ['n1', 'n2', 'n3']],
+    ['a policy carry with an edited source', [note('n1', clearA), policyCarry], ['n2']],
+    ['a policy carry with a break before it', [note('n1', clearA), note('n3', lateBreak(b)), policyCarry], ['n1', 'n2', 'n3']],
+  ])('posts no check for %s', (_, comments, unedited) => {
+    const { out, runs } = attempt(comments, injected(unedited));
+    expect(out.ok).toBe(false);
+    expect(runs).toEqual([]);
+  });
+  describe.each([
+    ['ordinary', envelope], ['policy', policyCarry],
+  ])('%s carry with a missing source', (_, carried) => {
+    it.each([
+      ['review job', ({ dir, env, exec }) => createReviewJobIo({ root: dir, env, exec }).publishCarriedCheck],
+      ['recovery pass', ({ env, exec }) => carriedCheckPublisher({ repo: repoSlug, env, run: (args, options) => exec('gh', args, options) })],
+    ])('the %s publisher refuses publication', (_, build) => {
+      const { out, runs } = attempt([carried], build);
+      expect(out).toMatchObject({ ok: false, reason: expect.stringContaining('source result missing') });
+      expect(runs).toEqual([]);
+    });
   });
 });
