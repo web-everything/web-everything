@@ -4309,6 +4309,30 @@ test.describe('a view that is taken out of the document', () => {
     });
   }
 
+  test('a leave guard takes the view out after a visit that has failed, writes another address, puts it back and starts a step that is cancelled: the page of that address is drawn once', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await set(page, 'answer', '() => { throw new Error("broken"); }');
+    expect(await go(page, '/app/asked')).toContain('broken');
+    await page.evaluate(() => { (window as any).t.events.length = 0; });
+    await set(page, 'leave', `() => {
+      if (t.done) return true;
+      t.done = true;
+      const view = document.querySelector('route-view');
+      view.remove();
+      history.pushState(null, '', '/app/b');
+      document.body.append(view);
+      navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true });
+      navigation.navigate('/app/part').committed.catch(() => {});
+      return true;
+    }`);
+    await start(page, '/app/a');
+    await shows(page, 'b');
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+    expect((await read(page, 'events')).filter(([type]: string[]) => type === 'route-change').length).toBe(1);
+  });
+
   test('a leave guard moves the view after a visit that has failed, and a later listener cancels its step: the visit does not start again', async ({ page }) => {
     await open(page, '/app/leave');
     await shows(page, 'leave');
