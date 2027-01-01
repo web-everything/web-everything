@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,5 +113,41 @@ it('verify-lane check reports unreadable settings before inspecting a marker', (
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('verify-lane: refused, the settings of this clone cannot be read');
     expect(result.stdout).toBe('');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it.each([
+  ['directory', 'local'], ['directory', 'worktree'],
+  ['pointer file', 'local'], ['pointer file', 'worktree'],
+])('verify-lane check accepts relative core.worktree with a .git %s (%s scope)', (layout, scope) => {
+  const root = mkdtempSync(join(tmpdir(), 'verify-relative-worktree-'));
+  const checkout = join(root, 'checkout');
+  const metadata = layout === 'pointer file' ? join(root, 'metadata') : join(checkout, '.git');
+  const toolsRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  const env = laneGitHardeningEnv(scrubGitLocationEnv({
+    ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    WE_TOOLS_ROOT: toolsRoot, WE_LAND_UNVERIFIED: '0', WE_REQUIRE_VERIFIED: '1',
+  }));
+  const git = args => execFileSync('git', args, {
+    cwd: root, env, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
+  });
+  try {
+    git(['init', '--quiet', ...(layout === 'pointer file' ? ['--separate-git-dir', metadata] : []), checkout]);
+    if (scope === 'worktree') git(['-C', checkout, 'config', 'extensions.worktreeConfig', 'true']);
+    git(['-C', checkout, 'config', `--${scope}`, 'core.worktree', relative(metadata, checkout)]);
+    git(['-C', checkout, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+      '-c', 'commit.gpgSign=false', 'commit', '--quiet', '--allow-empty', '-m', 'fixture']);
+    const sha = git(['-C', checkout, 'rev-parse', 'HEAD']).trim();
+    expect(realpathSync.native(git(['-C', checkout, 'rev-parse', '--show-toplevel']).trim()))
+      .toBe(realpathSync.native(checkout));
+    // Seed only this throwaway checkout's marker; check must find it through the actual Git directory.
+    writeFileSync(join(metadata, '.lane-verify'), JSON.stringify({ sha, status: 'green', suites: 'fixture' }));
+    const result = spawnSync(process.execPath, [join(toolsRoot, 'scripts/verify-lane.mjs'),
+      'check', `--repo=${checkout}`, '--json'], {
+      cwd: root, env, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ sha, ok: true, status: 'green', reason: 'verified' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
