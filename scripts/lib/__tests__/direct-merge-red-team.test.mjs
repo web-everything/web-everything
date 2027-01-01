@@ -45,7 +45,7 @@ const ruled = (pr) => {
 const notOwed = (pr) => [bot(`${redTeamMarker(pr, sha)}\nRed team not required on this head: card-only diff.`)];
 
 /** One drain pass with direct merges. `comments(num)` is each request's thread; `couple` adds an impl half (#42) ahead of its carrier (#43). */
-async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple = false } = {}) {
+async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple = false, liveLabels } = {}) {
   const merged = [], labelled = [];
   const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }), gh: (args, env, input) => {
     const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
@@ -57,7 +57,12 @@ async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple 
     }
     if (args[0] === 'pr' && args[1] === 'edit' && args.includes('--add-label')) { labelled.push(args.at(-1)); return ok(''); }
     if (args[0] === 'pr' && args[1] === 'merge') { merged.push(Number(args[2])); return ok(''); }
-    return prestagePorts.gh(args, env, input);
+    const response = prestagePorts.gh(args, env, input);
+    if (liveLabels !== undefined && args[0] === 'pr' && args[1] === 'view'
+      && args.includes('headRefOid,labels,reviews')) {
+      return ok({ ...JSON.parse(response.stdout), labels: liveLabels });
+    }
+    return response;
   } };
   let out;
   await createPrestageWorld((argv, options) => runInProcess(argv, { ...options, ports }))(async ({ pr, run, dir }) => {
@@ -106,6 +111,30 @@ describe('a direct merge of a change that could let somebody in', () => {
 
   it('is held on an open confirmed break', async () => {
     heldBy(await pass({ comments: (pr) => [result(pr, sha, BREAK)] }), 'requiring send-back');
+  });
+
+  it.each(['red-team:blocked', 'red-team:pending', 'review:changes', 'review:human', 'review:pending'])(
+    'holds a live %s label despite current-head clearance', async (label) => {
+      heldBy(await pass({ comments: (pr) => [result(pr)],
+        liveLabels: ['ready-to-merge', 'review:accepted', label].map((name) => ({ name })) }), `state is ${label}`);
+    });
+
+  it('holds when ready-to-merge was removed despite current-head clearance', async () => {
+    heldBy(await pass({ comments: (pr) => [result(pr)], liveLabels: [{ name: 'review:accepted' }] }), 'ready-to-merge was removed');
+  });
+
+  it.each([[null], [{}], [[null]], [[{ name: 7 }]], [['ready-to-merge', {}]]])(
+    'holds when live labels are unreadable (%j) despite current-head clearance', async (liveLabels) => {
+      heldBy(await pass({ comments: (pr) => [result(pr)], liveLabels }), 'live labels could not be read');
+    });
+
+  it('retries a pending label hold after current-head labels are reconciled', async () => {
+    const comments = (pr) => [result(pr)];
+    const held = await pass({ comments, liveLabels: ['ready-to-merge', 'review:accepted', 'red-team:pending'] });
+    heldBy(held, 'state is red-team:pending');
+    expect(held.report.enqueueOutcomes[0].reason).toContain('reconcile the labels for this head before retrying');
+    const released = await pass({ comments, liveLabels: ['ready-to-merge', 'review:accepted', 'red-team:clear'] });
+    expect(released.merged, released.stderr).toEqual([42]);
   });
 
   it.each([
@@ -177,7 +206,7 @@ describe('a head nobody reviews', () => {
     expect(edits).toEqual([['pr', 'edit', '7', '--repo', WE, '--add-label', 'review:pending']]);
   });
 
-  it.each([['has a review label', ['review:accepted'], NONE], ['has a run under way', [], { ...NONE, inFlight: true, scheduled: true }]])(
+  it.each([['has a review label', ['ready-to-merge', 'review:accepted'], NONE], ['has a run under way', ['ready-to-merge'], { ...NONE, inFlight: true, scheduled: true }]])(
     'is left alone when it %s', (_, labels, evidence) => {
       const { reason, edits } = ask(labels, evidence);
       expect(reason).toBeTruthy();
@@ -196,7 +225,7 @@ describe('a failed read is said without the error text', () => {
   const safety = () => ({ value: { waitForRedTeamBeforeEnqueue: true } });
   const facts = (args) => {
     if (args[1] === 'edit') return '';
-    if (args[1] === 'view') return JSON.stringify({ headRefOid: sha, labels: [], reviews: [] });
+    if (args[1] === 'view') return JSON.stringify({ headRefOid: sha, labels: [{ name: 'ready-to-merge' }], reviews: [] });
     if (args.includes('--slurp')) return JSON.stringify([[{ filename: 'package.json' }]]);
     if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0 } } } } });
     if (/\/comments/.test(args.join(' '))) return '';

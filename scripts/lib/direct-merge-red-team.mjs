@@ -12,7 +12,7 @@
  *   then handed to review with `review:pending`.
  */
 import { changeKind, GITHUB_FILE_LIMIT, readRequestFacts } from './change-kind.mjs';
-import { readDrainQueueSafety, redTeamEnqueueHold } from './drain-queue-safety.mjs';
+import { readDrainQueueSafety, redTeamEnqueueHold, sendBackReason, redTeamLabelHoldReason } from './drain-queue-safety.mjs';
 import { readDrainRedTeamEvidence, settleUnknownEvidenceByComment } from './drain-red-team-evidence.mjs';
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
@@ -58,6 +58,12 @@ export function directMergeRedTeamHold({ slug, num, headSha, env = process.env, 
     if (kind.kind === 'A') return null;
     const live = JSON.parse(gh(['pr', 'view', String(num), '--repo', slug, '--json', 'headRefOid,labels,reviews']));
     if (live?.headRefOid !== headSha) return 'the head changed or could not be read right before the merge';
+    if (!Array.isArray(live.labels) || live.labels.some((label) => typeof (label?.name ?? label) !== 'string'))
+      return 'live labels could not be read right before the merge';
+    const labelHold = sendBackReason(live.labels) ?? redTeamLabelHoldReason(live.labels);
+    // A passing result cannot cancel an explicit hold. Direct merges do not sync labels:
+    // reconcile a stale pending label on this head, then the next pass asks again.
+    if (labelHold) return `${labelHold}; reconcile the labels for this head before retrying`;
     const comments = readCompletePrComments(num, { repo: slug, exec: (_file, args) => gh(args) });
     let standingRuling = null;
     try { standingRuling = readStanding({ repo: slug, pr: { number: num, headRefOid: headSha, comments } }) ?? null; } catch { /* no automatic credit */ }
