@@ -365,7 +365,10 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     // Some words fit and some do not: one box with the name alone, one with the name and the share.
     vector('words/a-partially-fitting-linked-box-keeps-only-the-record-name', [
       render(flat([5, 3], { links: ['/search', '/billing'] }), { fit: { 0: 'name', 1: 'name-and-share' } }),
-    ], { boxWords: { 0: ['name'], 1: ['name', 'share'] }, boxLinkNames: { 0: 'Search', 1: 'Billing' } }),
+    ], {
+      boxWords: { 0: ['name'], 1: ['name', 'share'] }, boxLinkNames: { 0: 'Search', 1: 'Billing' },
+      boxSays: { 0: everyPart, 1: everyPart },
+    }),
     vector('words/the-text-on-hover-is-never-markup', [
       render(marked(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), hover('box', 0),
     ], { tip: { 0: fullText }, noElement: ['i', 'b'], nowhere: treeKeys }),

@@ -1,6 +1,6 @@
 # Record Table: how to grade an implementation
 
-Suite: `record-table.vectors.ts`, rules RV-1 to RV-18, RS-1 to RS-4 and RT-1 to RT-11 of the Record Table page; the
+Suite: `record-table.vectors.ts`, rules RV-1 to RV-18, RS-1 to RS-4 and RT-1 to RT-12 of the Record Table page; the
 table at the end says which have a case. A case asks only for what a reader or a page can observe, and for the `data-`
 names that the pages give. It never asks for class names or a markup shape.
 
@@ -411,6 +411,8 @@ pass every case for which it has no line.
 | takes the tone from every cell of a row with a hidden name | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` |
 | draws no row for a record that comes later | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `text` |
 | keeps the row of a record that has gone | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `nowhere` |
+| finds records by name and link although keys are given | `redraw/a-key-that-occurs-twice-leaves-the-focus-on-the-part` | `focusOn` |
+| takes the first record that has the key | `redraw/a-key-that-occurs-twice-leaves-the-focus-on-the-part` | `focusOn` |
 
 The case names are short for `record-table/<name>`.
 

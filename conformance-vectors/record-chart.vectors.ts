@@ -108,8 +108,18 @@ const newer = ['New', 'Later', 'Soon', 'Next'];
 /** The same three records, with four more before them. */
 const grown = {
   labels: [...newer, ...days], values: [1, 2, 3, 5, ...plain], links: [...newer.map((name) => `/days/${name}`), ...linkDays],
-  keys: ['d', 'e', 'f', 'g', 'a', 'b', 'c'],
+  keys: ['key-zq4', 'key-zq5', 'key-zq6', 'key-zq7', 'key-zq1', 'key-zq2', 'key-zq3'],
 };
+/** Keys of the host's own, distinct enough to search the chart for them (RV-16). */
+const threeKeys = ['key-zq1', 'key-zq2', 'key-zq3'];
+/** Where the links of the three records lead once the first record has moved to the end. */
+const movedTargets = { 0: toDays[1], 1: toDays[2], 2: toDays[0] };
+/** Link objects that have all that they need, each with an address that may not be linked. */
+const unfitObjects = [
+  { kind: 'record', state: 'resolved', href: 'javascript:void(0)', standard: 'day', id: 'mon' },
+  { kind: 'address', state: 'resolved', href: 'https://someone@other.example/x', origin: 'https://other.example' },
+  { kind: 'record', state: 'resolved', href: 'mailto:review@example.invalid', standard: 'day', id: 'wed' },
+];
 const eight = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 const eightLinks = eight.map((name) => `/teams/${name}`);
 const long = { labels: eight, values: [9, 8, 7, 6, 5, 4, 3, 2], links: eightLinks };
@@ -122,8 +132,11 @@ const flagged = {
   kind: 'address', state: 'resolved', href: 'https://other.example/days/mon', origin: 'https://other.example',
   flag: 'text-names-another-address',
 };
-const moved = { labels: ['Tue', 'Wed', 'Mon'], values: [4, 6, 8], links: [linkDays[1], linkDays[2], linkDays[0]], keys: ['b', 'c', 'a'] };
-const alike = { labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/mon', '/days/mon'], keys: ['a', 'b'] };
+const moved = {
+  labels: ['Tue', 'Wed', 'Mon'], values: [4, 6, 8], links: [linkDays[1], linkDays[2], linkDays[0]],
+  keys: ['key-zq2', 'key-zq3', 'key-zq1'],
+};
+const alike = { labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/mon', '/days/mon'], keys: threeKeys.slice(0, 2) };
 
 const linkVectors = [
   // Where the link stands.
@@ -131,6 +144,7 @@ const linkVectors = [
     linkNames: allNames, linkTargets: toDays, linksReached: [0, 1, 2], valueRead: [0, 1, 2],
     ...(inList(form) ? { listLinks: [0, 1, 2] } : { tableLinks: [0, 1, 2] }),
     marksDrawn: 3, markPressSafe: true, drawingStops: 0, drawingTold: false,
+    noHandle: true, originOnly: true, askedFor: false,
   })),
   link('a-note-gives-a-table-too', 'parts', { notes: ['first day', null, null] }, {
     listLinks: [0, 1, 2], tableLinks: [0, 1, 2],
@@ -160,6 +174,9 @@ const linkVectors = [
   ...both.map((form) => link('addresses-that-may-not-be-linked', form, {
     links: ['javascript:void(0)', 'mailto:review@example.invalid', 'https://someone@other.example/x'],
   }, { linkNames: {}, rowRefused: [0, 1, 2], markPressSafe: true })),
+  ...both.map((form) => link('link-objects-with-addresses-that-may-not-be-linked', form, { links: unfitObjects }, {
+    linkNames: {}, linkTargets: {}, rowRefused: [0, 1, 2], markPressSafe: true,
+  })),
   ...both.map((form) => link('a-flagged-link-says-so', form, { links: [flagged] }, {
     linkNames: { 0: 'Mon' }, rowOrigins: { 0: 'https://other.example' }, rowWarnings: [0],
   })),
@@ -174,6 +191,15 @@ const linkVectors = [
   ...both.map((form) => link('a-hidden-name-has-no-link', form, {
     labelAbsences: [null, { reason: 'hidden' }, null], links: secret,
   }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['Tue', 'zed-5521'], markPressSafe: true })),
+  // The other spelling of hidden (RV-1): the name, the tone and the address all go.
+  ...both.map((form) => link('a-name-flagged-hidden-takes-its-tone-and-link', form, {
+    labelAbsences: [null, { hidden: true }, null], links: secret, tones: ['success', 'error', 'warning'],
+  }, {
+    linkNames: outerNames, linkTargets: outerTargets, markPressSafe: true,
+    recordTonesMarked: [['success', 'success'], [null, null], ['warning', 'warning']],
+    recordToneSaid: ['success', null, 'warning'], recordLooksToned: [true, false, true],
+    nowhere: ['Tue', 'zed-5521', 'error'],
+  })),
   ...both.map((form) => link('a-missing-name-has-no-link', form, { labels: ['Mon', null, 'Wed'] }, {
     linkNames: outerNames, linkTargets: outerTargets, markPressSafe: true,
   })),
@@ -207,18 +233,21 @@ const linkVectors = [
     linkNamesBefore: {}, linkNames: allNames, linkTargets: toDays, saysOpensBefore: false, saysOpens: true,
     saysOpensBeside: true,
   }, [put({ links: linkDays })], linkedBeside),
+  // In the same turn the first record gets another address and the second one is refused.
   ...both.map((form) => link('a-link-refused-later', form, {}, {
-    linkNamesBefore: allNames, linkNames: outerNames, rowRefused: [1], markPressSafe: true,
-  }, [put({ links: [linkDays[0], false, linkDays[2]] })])),
-  ...both.map((form) => link('the-focus-stays-on-the-record-when-the-order-changes', form, { keys: ['a', 'b', 'c'] }, {
+    linkNamesBefore: allNames, linkNames: outerNames, linkTargets: { 0: `${origin}/days/thu`, 2: toDays[2] },
+    rowRefused: [1], markPressSafe: true,
+  }, [put({ links: ['/days/thu', false, linkDays[2]] })])),
+  ...both.map((form) => link('the-focus-stays-on-the-record-when-the-order-changes', form, { keys: threeKeys }, {
     focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' },
+    linkTargets: movedTargets, nowhere: threeKeys,
   }, [focusOn(1), put(moved)])),
   ...both.map((form) => link('two-alike-records-are-told-apart-by-their-keys', form, alike, {
-    focusBefore: ['link', 1], focusOn: ['link', 0], rows: [['Mon', 4], ['Mon', 8]],
-  }, [focusOn(1), put({ values: [4, 8], keys: ['b', 'a'] })])),
+    focusBefore: ['link', 1], focusOn: ['link', 0], rows: [['Mon', 4], ['Mon', 8]], nowhere: threeKeys.slice(0, 2),
+  }, [focusOn(1), put({ values: [4, 8], keys: [threeKeys[1], threeKeys[0]] })])),
   // Without keys a record is told by its address and its name, never by its place.
   ...both.map((form) => link('the-focus-stays-on-the-record-without-keys', form, {}, {
-    focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' },
+    focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' }, linkTargets: movedTargets,
   }, [focusOn(1), put({ labels: moved.labels, values: moved.values, links: moved.links })])),
   ...both.map((form) => link('two-records-of-one-name-are-told-apart-by-their-addresses', form, {
     labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/a', '/days/b'],
@@ -233,9 +262,9 @@ const linkVectors = [
   ...both.map((form) => link('the-focus-leaves-a-link-that-goes', form, {}, {
     focusBefore: ['link', 1], focusOn: 'part', linkNames: outerNames,
   }, [focusOn(1), put({ links: [linkDays[0], false, linkDays[2]] })])),
-  link('the-focused-link-stays-in-sight-when-records-come-in-above', 'bars', { keys: ['a', 'b', 'c'] }, {
-    focusBefore: ['link', 1], focusOn: ['link', 5], focusInSight: true,
-  }, [focusOn(1), put(grown)], undefined, 'short'),
+  link('the-focused-link-stays-in-sight-when-records-come-in-above', 'bars', { keys: threeKeys }, {
+    focusBefore: ['link', 1], focusOn: ['link', 5], focusInSight: true, nowhere: threeKeys,
+  },[focusOn(1), put(grown)], undefined, 'short'),
 
   // Split bars and columns: the link is the whole record's.
   ...both.map((form) => link('a-split-record-has-one-link', form, { partLabels: names, values: whole }, {

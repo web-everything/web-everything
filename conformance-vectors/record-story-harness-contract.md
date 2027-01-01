@@ -63,7 +63,7 @@ driver reads them out of the words the part wrote, in whatever form the words ha
 | `whoBeforeTitle` | the entries where that stands before the title |
 | `states` | by `id`, the state word that is both seen and told |
 | `tonesMarked` | by `id`, the tone word that the entry carries as a name for styling (`data-tone`); an entry that carries none has no member |
-| `toneSaid` | by `id`, the tone when assistive technology gets words of the part that say it with that entry, as a name, a description or an announcement (the tone word, or the implementation's wording for it); an entry without such words has no member, and one whose state word says its state needs none |
+| `toneSaid` | by `id`, the tone when assistive technology gets words of the part that say it with that entry, as a name, a description or an announcement (the tone word, or the implementation's wording for it); an entry without such words has no member, and one whose state word says its state needs none: where the words say that entry's own tone all the same, it is left out of the answer, since RV-5 does not forbid it; another tone said with it stays in the answer |
 | `looksToned` | the `id`s of the entries of which what a sighted reader gets differs from what a second build of the case gives, in which no entry is given a tone: in colour, shape, pattern, outline or a word |
 | `textInOrder` | the expected texts that the seen text of the part contains in this order (stop at the first that it does not) |
 | `text` | the expected texts that the seen text contains |

@@ -53,6 +53,7 @@ export const samples = [
   'does not look behind a modal dialog', 'takes any open dialog as modal',
   'takes the words in its own dialog as behind it', 'does not look again when a dialog changes',
   'never goes silent again', 'forces the words it was pointed at to be shown',
+  'keeps only the label in the name of the picture that it keeps', 'hides the count that it shows under said-beside',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -284,6 +285,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const warnedOfWords = once.told && !is('does not warn the developer');
   const shown = once.there && is('hides the whole part under said-beside') ? '' : seen;
 
+  const onlyLabel = attributes['said-beside'] !== undefined && !once.there
+    && is('keeps only the label in the name of the picture that it keeps');
+
   return {
     images: images(once.there),
     reach: once.reach,
@@ -297,7 +301,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const step = all.filter((one) => one.do === 'read')[n]!;
       return Object.fromEntries(step.of!.map((key) => [key, values[key]]));
     }),
-    nameItems,
+    nameItems: onlyLabel ? [] : nameItems,
+    leftOutTold: once.there && (is('hides the whole part under said-beside') || is('hides the count that it shows under said-beside'))
+      ? null : leftOutSaid,
     firstItems: nameItems.slice(0, ((vector.expect as Record<string, unknown>).firstItems as unknown[] | undefined)?.length ?? 0),
     nameHas: list('nameHas').filter((part) => name.includes(part) && !(markup && part.startsWith('<'))),
     nameCounts: counts,
