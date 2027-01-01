@@ -232,25 +232,53 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 
 ## Not graded
 
-What the page writes (BA-13): the descriptions, the text of the difference, words that fit, and that no address of a
-held picture stands anywhere in the page. A person checks these.
+A passing run says nothing about what the table below marks as not graded. Also not graded: marks that are not
+pictures or words, such as an arrow or a badge, and words added beside the part's rules.
 
-Also not graded, so a driver's passing run says nothing about them:
+## Rules and cases
 
-- whether the part's own words mean the right thing, and what a screen reader says, after a switch too (BA-6);
-- marks that are not pictures or words, such as an arrow or a badge, and words added beside the part's rules;
-- the name of the large view, and a description given both as the image's text and as words (BA-6);
-- three or more figures, and the warnings to the developer (BA-1);
-- windows of other widths than 320 and 390 (BA-3);
-- that the image is not read beside its control, that the sign stands clear of the picture's detail, and the size of
-  the controls (BA-5);
-- that a failed picture keeps its description on the page, and what the large view offers to press for it (BA-9);
-- movement while the large view closes (BA-12);
-- where the focus goes on close when the picture that was pressed failed to load, or was taken away, while the large
-  view was open (BA-7): no case yet, since no step makes either happen;
-- a change made while the large view is open, other than a picture held back (BA-1);
-- a file that arrives after it failed (BA-9);
-- whether the browser fetched a held file that the page wrote by mistake: the page's HTML asks for it (BA-10).
+Case names stand after `picture-pair/`.
+
+| Rule | What it asks | Cases, or why it is not graded |
+|---|---|---|
+| BA-1 | one or two figures; words and files as written, in the order written; no second place for one picture | `look/two-side-by-side` `look/one-picture` `look/words-and-order-as-written` |
+| BA-1 | figures are read again when they change | `loading/second-picture-comes-later` |
+| BA-1 | `data-held-back` takes effect at once, also with the large view open | `held/marked-while-open` |
+| BA-1 | another change made while the large view is open is read when it closes | Not graded: no case yet |
+| BA-1 | three or more figures are left as written | Not graded: no case yet |
+| BA-1 | the developer is warned (SHOULD) | Not graded: no case yet; no key of this suite reads a warning |
+| BA-2 | without script the pictures, words and difference are readable | `plain/without-script` |
+| BA-2 | a held image stays hidden without script | `held/without-script` |
+| BA-3 | two equal columns side by side, also without script; nothing cropped, stretched or scrolling sideways; no word cut at 200% text | `look/two-side-by-side` `look/narrow-screen` `look/large-text` `look/different-sizes` `plain/without-script` |
+| BA-3 | each word stands directly with its picture | Not graded: no case yet; the words are read in order, not by where they stand |
+| BA-3 | widths other than 320 and 390 | Not graded: no case yet |
+| BA-4 | the box has its proportions before the file arrives; a size that is no number above zero counts as not given | `loading/room-is-kept` `zoom/size-not-readable` |
+| BA-4 | a size not written at all, or below zero | Not graded: no case yet |
+| BA-5 | each shown picture is one keyboard control, named by its word and description, with a visible sign that it opens | `look/two-side-by-side` `look/one-picture` `press/names` `fail/one-cannot-load` |
+| BA-5 | the image is not read beside its control; the size of the controls | Not graded: no case yet |
+| BA-5 | the sign stands clear of the picture’s detail | Not graded: a matter for a person who looks |
+| BA-6 | a modal that opens on the pressed picture, all of it in view, never drawn larger than it is | `press/opens-the-one-pressed` `press/small-picture-stays-small` `zoom/back-to-whole` `zoom/opens-whole-again` |
+| BA-6 | word, description and difference; a switch with two named choices and the shown one marked; none with one picture; one view and one picture | `press/opens-the-one-pressed` `press/switch` `press/one-picture-has-no-switch` `held/in-the-large-view` `loading/second-picture-comes-later` `fail/switch-to-the-failed-one` |
+| BA-6 | the name of the large view; the description once, not as text and words both; that it fills the screen | Not graded: no case yet |
+| BA-6 | the description follows the choice in reading order and nothing else is announced | Not graded: no case yet |
+| BA-6 | what a screen reader says, and whether the part’s own words mean the right thing | Not graded: a person with a screen reader judges it |
+| BA-7 | the focus goes back to the pressed picture, also after a switch | `close/escape-back-to-the-pressed` `close/control` |
+| BA-7 | a picture held back meanwhile: to the other control, else to the part, which is a named group and no `Tab` stop | `held/close-goes-to-the-other` `held/close-goes-to-the-part` |
+| BA-7 | the same when the pressed picture fails to load or is taken away while the view is open | Not graded: no case yet; no step makes either happen |
+| BA-7 | with two pictures the part that takes the focus is named by the difference | Not graded: no case yet |
+| BA-8 | one control enlarges to twice the width and no less than its own, and back; the top first; moved by the platform’s scrolling; only the picture scrolls sideways; zoom not blocked | `zoom/enlarge` `zoom/back-to-whole` `zoom/tall-page` |
+| BA-8 | a switch keeps the size and the place | `zoom/switch-keeps-size-and-place` |
+| BA-9 | a picture that cannot load says so, keeps its word and has nothing to press; the other works; also before the start and after a switch | `fail/one-cannot-load` `fail/failed-before-the-part-started` `fail/the-other-still-opens` `fail/switch-to-the-failed-one` |
+| BA-9 | a failed picture keeps its description on the page | Not graded: no case yet |
+| BA-9 | a file that loads later takes the words away | Not graded: no case yet |
+| BA-9 | a picture that has not arrived can be pressed | Not graded: no case yet |
+| BA-10 | the held words and no picture, no alt, no copy of image or address, nothing to press, in the large view and without script too | `held/held-back` `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` `held/without-script` |
+| BA-10 | the browser does not fetch a held file that the page wrote by mistake | Not graded: the page’s HTML asks for it |
+| BA-11 | the large view shows the file the page chose, and no filter or dimming | `theme/dark-file` `press/opens-the-one-pressed` |
+| BA-12 | with reduced motion, opening, switching and enlarging move nothing over time | `motion/reduced` |
+| BA-12 | closing moves nothing over time | Not graded: no case yet |
+| BA-13 | the part leaves the text of the difference before the pictures | `look/two-side-by-side` |
+| BA-13 | alt text, sizes, words that fit, one full file, no held address anywhere, dark files for both | Not graded: the page’s duty; a person checks it |
 
 ## Running them against an implementation
 

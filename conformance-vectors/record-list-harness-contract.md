@@ -1,8 +1,8 @@
 # Record List, a row's note lines and action, and a tile that opens: how to grade an implementation
 
 Suite: `record-list.vectors.ts`, rules RL-5 and RL-10 to RL-17 of the Record List page, and of the Record Table page RV-16 for what
-is set on a row or tile after it is drawn and RV-18 for the page's own elements. It does not grade the other rules of the
-page. A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
+is set on a row or tile after it is drawn and RV-18 for the page's own elements. What it does not grade of the other rules is
+in "Rules and cases". A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
 never asks for class names or a markup shape.
 
 ## Steps
@@ -1280,9 +1280,8 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 
 Whether the words for an unreadable line and a refused action mean the right thing: a person reads them. Also not
 graded: the size of the title's link (RL-13), as what a group and a list of texts with no record is told (RL-5 names the list and
-the tile set), the name of the action on a row without a title, a link flagged
-`text-names-another-address`, the words for a link object whose address may not be linked, what the
-followed page is told about this one, and that a search leaves the action out.
+the tile set), the words for a link object whose address may not be linked, and what the
+followed page is told about this one.
 
 No case yet: a group on which something is set later, and where the focus goes then (RV-16).
 
@@ -1300,14 +1299,37 @@ it sets the list anew is the page's own work, and whether a sign or a thick edge
 No case either: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
 so a driver that replaced a row here would be grading its own code.
 
-Of the page's own elements in a row, no case yet: an element given again or moved in a redraw, what was typed in a field, one element
-given for two places of a row, and an element of a tag that is not defined yet. That the page answers for its own
-addresses, names, sizes and colours is asked of the page.
-
 ## Rules and cases
 
 | Rule | What it asks | Cases, or why it is not graded |
 |---|---|---|
+| RL-1 | a record list with a record is a list to assistive technology | `list/filled-again` |
+| RL-1 | its name is `label`; a set of tiles with records is a list; each item is read from its own text and given no other name | Not graded: no case yet |
+| RL-3 | a group is named by a visible heading of the level given, holds its rows as a list, and writes its count beside the heading, as shown of count when cut | Not graded: no case yet; only empty groups are built |
+| RL-5 | a list, tile set, group or list of texts with no record says so, also when it empties later | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` |
+| RL-5 | without `empty` a list says words of its own | `list/empty-without-words` |
+| RL-5 | an empty list or tile set is a group named by `label` | `list/empty-from-the-start` `list/emptied-later` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` |
+| RL-5 | without `empty`, a tile set, group or list of texts says words of its own | Not graded: no case yet |
+| RL-6 | every record given, in that order, nothing sorted, filtered or merged | Not graded: no case yet |
+| RL-7 | the texts are listed; the number not listed is said; an unreadable item or `more` is said | Not graded: no case yet |
+| RL-8 | one button, named with the numbers, only when something was cut, outside the list | Not graded: no case yet |
+| RL-9 | a press sends `record-more` | Not graded: no case yet |
+| RL-9 | the host shows the cut records and moves the focus; the opened state is not saved | Not graded: the page’s duty |
+| RL-10 | the lines of `notes`, each its own, after `note` and before the state word, in order, as text | `more-note-lines-in-order` `yes-no-and-zero-note-lines` `note-line-written-as-text` |
+| RL-10 | null and empty draw nothing; what is no text, finite number or boolean is said to be unreadable | `empty-note-lines-draw-nothing` `unreadable-note-line-is-said` `a-number-that-is-not-finite-is-said` |
+| RL-11 | the word, a link named by the word and what it acts on, marked as the action only | `action-named-after-the-record` `action-with-its-own-subject` `the-action-takes-the-elements-words-once` `address-set-later` |
+| RL-11 | `actionLink` comes before `action-refused` before `action-href`; a refused address keeps the word and says so | `action-link-wins-over-action-href` `the-link-object-comes-first-beside-an-element` `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refused-by-attribute-with-no-address` `refusal-set-later` |
+| RL-11 | addresses that may not be linked, and the origin of another one (RV-6 to RV-8) | `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` `a-script-address-keeps-the-word-and-says-so` `an-address-with-a-user-name-is-no-link` `an-address-with-a-password-alone-is-no-link` `user-name-link-object-is-no-link` `password-only-link-object-is-no-link` `an-address-object-shows-its-origin-on-the-same-site` `another-site-shows-its-origin` |
+| RL-11 | no address or no word, no action | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` `no-word-no-action` |
+| RL-11 | a search leaves the action out; the name on a row without a title; a flag `text-names-another-address` on the action | Not graded: no case yet |
+| RL-11 | two rows of one title give `action-of` | Not graded: the page’s duty |
+| RL-12 | two links, neither inside the other; title, elements and action are reached in reading order and nothing else | `title-link-and-action` `the-keyboard-reaches-the-pages-controls` `the-keyboard-reaches-a-field` |
+| RL-12 | a press on the rest of the row follows the title’s link or nothing, is that link, and covers no action and no element | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` |
+| RL-14 | the page’s element stands in place of the text of that name, stays the row’s child, several in their order | `elements-in-the-four-places` `two-elements-for-one-place` `the-pages-end-stays-on-the-title-line` |
+| RL-14 | a hidden title shows no element; the element’s words name the action; a tone is still said beside a state element that says nothing | `a-hidden-title-shows-no-element` `the-action-takes-the-elements-words-once` `words-that-change-are-followed` `only-words-of-a-state-element-keep-the-tone` |
+| RL-14 | a tone beside a state element has its shape or word | Not graded: no case yet |
+| RL-14 | an element given again or moved in a redraw, what was typed in a field, one element for two places, a tag not defined yet | Not graded: no case yet |
+| RL-14 | the addresses, names, sizes and colours of the page’s elements | Not graded: the page’s duty |
 | RL-13 | `end` on the title's line as long as all that stands on that line fits there whole, at every width, when the note wraps and from right to left; below when it doesn't, whole and without sideways scrolling; read and told as RL-2 says | `end-stays-on-the-title-line-when-the-note-wraps` `the-pages-end-stays-on-the-title-line` `an-end-too-long-goes-below-whole` `end-beside-the-title-in-a-wide-row` `end-on-the-title-line-from-right-to-left` |
 | RL-13 | the state word, or the page's element in its place, stands on the title's line between the title and `end`, and counts for what fits there | `state-and-end-stay-on-the-title-line` `an-end-that-does-not-fit-beside-the-state-goes-below` `an-end-that-does-not-fit-beside-the-pages-state-goes-below` |
 | RL-2 | a tile reads label, value, partial count, then note, and `link` comes before `link-refused` before `href` | `tile/partial-count-and-note-stand-outside-the-link` `tile/link-comes-before-link-refused-and-href` `tile/link-refused-comes-before-href` |

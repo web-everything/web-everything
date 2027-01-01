@@ -1097,6 +1097,29 @@ refuses any other field: the list holds no results. A case under an entry is not
 passes it on a part and fails its faulty sample. The test shows only that the sample fails the case on the model. That a
 case tests its clause, and that a part not graded is marked, was judged by reading; the test cannot see it.
 
+## Rules and cases
+
+The tables of faulty samples above name the rules DP-2, DP-4, DP-5, DP-8, DP-9 and DP-12 by their cases, and
+"Coverage" lists every clause. This table gives a row to each of the other rules; its case names stand after
+`detail-panel/`, and `*` is every case of the group.
+
+| Rule | What it asks | Cases, or why it is not graded |
+|---|---|---|
+| DP-1 | the room picks the form; widths from the three custom properties; a pane covers nothing, a drawer and a sheet lie over the list and dim it; a sheet is as tall as its content | `forms/container-and-property-boundaries/*` `forms/coverage-and-sheet-height/*` `api/binding-and-reflected-state/pane` `api/binding-and-reflected-state/drawer` `api/binding-and-reflected-state/sheet` |
+| DP-1 | the part’s own widths, other units, a property changed while open, the height of the strip, another platform | Not graded: no case yet; see DP-1 under "Not graded" |
+| DP-3 | a row is a link to its record’s address, it opens in a new tab, a shared address shows list and record, the record stands in the fragment | `address/new-tab/*` `address/shared-record-opens/*` `address/default-and-custom-prefix/*` |
+| DP-3 | an id that needs encoding, a fragment that names no record, a fragment changed without a step | Not graded: no case yet; see DP-3 under "Not graded" |
+| DP-3 | a page keeps its own addresses in the path or the query | Not graded: the page’s duty |
+| DP-6 | the platform’s Back that arrives as a close request undoes one step; a desktop `Esc` is Close | `closing/platform-back-versus-escape/*` `closing/screen-reader-dismissal/*` |
+| DP-6 | a platform that moves the history itself, a close request while the question is open | Not graded: no case yet; a real device or a screen reader is needed besides, as said under "Not graded" |
+| DP-7 | the part asks before unsaved text is lost, not when nothing changed; `saved()`, `reload()`, and a record the platform already moved comes back | `unsaved/navigation-outcomes/*` `unsaved/change-detection-and-saved/*` `unsaved/reload-preserves-edits/*` `unsaved/restore-before-confirmation/*` `api/methods-and-row-refresh/reload` `api/methods-and-row-refresh/close-asks-first` `api/methods-and-row-refresh/open-asks-first` `api/methods-and-row-refresh/close-asks-then-keeps` `api/methods-and-row-refresh/open-asks-then-keeps` |
+| DP-7 | some ways of closing and kinds of field, the focus around the question | Not graded: no case yet; see DP-7 under "Not graded" |
+| DP-7 | the warning when the reader leaves the page | Not graded: the page’s duty |
+| DP-10 | a pane is a region and a drawer or sheet a modal dialog, named by the title; the row of the shown record is marked; `Close` is named | `accessibility/roles-names-current-row/*` `api/binding-and-reflected-state/list-in-the-same-tree` `api/methods-and-row-refresh/mark-row` |
+| DP-10 | the name for a record that is not there, a link elsewhere in a row, a title that is the page’s own link | Not graded: no case yet; see DP-10 under "Not graded" |
+| DP-11 | a gesture is never the only way; no handle that does nothing; no gesture from the left, right or bottom edge | `unsaved/change-detection-and-saved/untouched` `gestures/control-handle-and-edges/*` |
+| DP-11 | other gestures, a handle’s look and place | Not graded: no case yet; see DP-11 under "Not graded" |
+
 ## On another platform
 
 `addressRecord`, `stepsAdded`, `entriesAdded`, `onPageBefore`, `fragment`, `filterInAddress`, `restKept`, `newTab`, `newTabAddress` and `agrees` are read from the

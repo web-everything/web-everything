@@ -150,10 +150,49 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 
 ## Not graded
 
-What the page writes beside the line (SS-10): the suite builds one part alone. A person checks it. Also not graded:
-whether the part's own words mean what SS-7 to SS-9 say and do not contradict each other or the line. A case checks
-only the counts, numbers and places that it names; a person reads the words. Also not graded: a height set with
-`--record-line-height`, a zone other than `UTC`, and an `until` that cannot be read without `stepped`.
+A passing run says nothing about what the table below marks as not graded. A case checks only the counts, numbers
+and places that it names; a person reads the words.
+
+## Rules and cases
+
+Case names stand after `record-series/`.
+
+| Rule | What it asks | Cases, or why it is not graded |
+|---|---|---|
+| SS-1 | readings are placed and joined by their times, not their places | `small/name/latest-by-time-not-by-place` `small/look/nothing-but-the-line` |
+| SS-1 | `label` and `unit` are in the name; a host wording is used | `small/name/latest-value-and-time` `small/name/host-wording` |
+| SS-1 | an empty text is missing; what is no finite number, or a time that cannot be read, is not drawn | `small/gap/unknown-value-says-why` `small/gap/a-number-that-is-not-finite-breaks` `small/gap/unreadable-value-breaks` `small/left-out/unreadable-time` |
+| SS-1 | a new list draws the line again | `small/redraw/a-new-list-draws-again` |
+| SS-1 | a time without an offset, a zone other than UTC, a wording of the wrong kind | Not graded: no case yet |
+| SS-2 | one line, 56 pixels high; no axis, tick, key or table, nothing to focus, no other words | `small/look/nothing-but-the-line` `small/limit/drawn-and-named` `small/limit/empty-is-no-limit` |
+| SS-2 | more than one series name draws no line and says so | `small/series/more-than-one-draws-no-line` `small/series/one-name-draws-the-line` |
+| SS-2 | a height set with `--record-line-height` | Not graded: no case yet |
+| SS-3 | one image, named with label, latest value, unit, time with date, and the limit only when drawn | `small/look/nothing-but-the-line` `small/name/latest-value-and-time` `small/name/latest-by-time-not-by-place` `small/limit/drawn-and-named` `small/limit/above-three-times-is-said` `small/limit/below-the-start-under-a-domain-max-is-said` |
+| SS-3 | a newest reading without a value is said with its time, then the last value with its own; readings are not listed | `small/name/newest-missing-is-said` `small/name/newest-unreadable-is-said` `small/name/newest-hidden-is-said` `small/name/latest-value-and-time` |
+| SS-3 | a reading after `to` is not named as the latest | Not graded: no case yet |
+| SS-3 | a time of the reader’s present day may go without its date; the lowest and highest may be added | Not graded: it permits; "each called so" has no case |
+| SS-4 | zero is on the scale; `from-lowest` starts at the lowest value and says so | `small/scale/from-zero` `small/scale/all-below-zero-takes-in-zero` `small/scale/from-lowest-and-said` `small/scale/from-lowest-all-equal` |
+| SS-4 | `domain-max` fixes the top; below zero it leaves zero out; values above are at the edge and counted; an unusable one is warned of | `small/scale/a-domain-max-fixes-the-top` `small/scale/a-domain-max-below-zero-leaves-zero-out` `small/scale/above-a-domain-max-is-drawn-at-the-edge-and-said` `small/limit/above-a-domain-max-is-said` `small/scale/a-domain-max-that-cannot-be-read-is-not-used` `small/scale/a-domain-max-not-above-the-start-is-not-used` |
+| SS-5 | the line breaks at a reading without a value and across a longer silence; without `silence`, time breaks nothing | `small/gap/missing-value-breaks` `small/gap/one-of-several-entries-says-hidden` `small/gap/unknown-value-says-why` `small/gap/a-number-that-is-not-finite-breaks` `small/gap/unreadable-value-breaks` `small/gap/long-silence-breaks` `small/gap/no-silence-given-joins` |
+| SS-5 | readings taken at intervals give `silence` | Not graded: the page’s duty |
+| SS-6 | steps are level up to the next reading or `until`, cut at `to`, held no longer than `silence` | `small/steps/level-then-jump` `small/steps/held-until` `small/steps/until-past-the-end-is-cut` `small/steps/early-until-adds-nothing` `small/steps/held-up-to-a-missing-reading` `small/steps/held-no-longer-than-the-silence` `small/steps/silence-ends-the-line-before-until` `small/steps/without-silence-held-to-the-next-reading` |
+| SS-6 | with `stepped`, a reading before `from` is left out and not carried in | Not graded: no case yet |
+| SS-7 | a limit line told apart by more than colour, drawn up to three times the farthest value and not below a raised start | `small/limit/drawn-and-named` `small/limit/three-times-is-drawn` `small/limit/negative-values-three-times-from-zero` `small/limit/above-three-times-is-said` `small/limit/below-a-raised-start-is-said` |
+| SS-7 | under `domain-max` only its place on the scale counts | `small/limit/far-from-the-readings-under-a-domain-max` `small/limit/above-a-domain-max-is-said` `small/limit/below-the-start-under-a-domain-max-is-said` |
+| SS-7 | an unreadable limit is said; an empty one is none | `small/limit/unreadable-is-said` `small/limit/empty-is-no-limit` |
+| SS-7 | a limit of blanks only is none | Not graded: no case yet |
+| SS-7 | the words say that it is not drawn and do not contradict the line | Not graded: a person reads them |
+| SS-8 | no value to draw: no image, and the words of `empty` | `small/empty/no-readings` `small/empty/every-value-missing` |
+| SS-8 | a missing `from` or `to`, a wrong order, or an unreadable `to`, `until` or `silence`: no line, and said | `small/input/no-start` `small/input/no-end` `small/input/unreadable-end` `small/input/start-after-end` `small/input/unreadable-silence` `small/input/silence-of-zero` `small/input/endless-silence` `small/input/unreadable-until` |
+| SS-8 | without `empty` the part says words of its own | Not graded: no case yet |
+| SS-8 | an unreadable `from`, a silence below zero, an unreadable `until` without `stepped` | Not graded: no case yet |
+| SS-9 | readings left out are counted: before `from`, or with a time or value that cannot be read | `small/left-out/outside-the-period` `small/left-out/unreadable-time` `small/gap/unreadable-value-breaks` `small/gap/a-number-that-is-not-finite-breaks` |
+| SS-9 | a reading after `to` is not drawn and is counted | Not graded: no case yet |
+| SS-9 | readings without a value are counted, with their reasons | `small/gap/missing-value-breaks` `small/gap/one-of-several-entries-says-hidden` `small/gap/unknown-value-says-why` `small/empty/every-value-missing` |
+| SS-9 | the reason `none` | Not graded: no case yet |
+| SS-9 | a silence is said; the words stand below the line, whole, and assistive technology reads them | `small/gap/long-silence-breaks` `small/steps/held-no-longer-than-the-silence` `small/steps/silence-ends-the-line-before-until` `small/scale/from-lowest-and-said` `small/limit/above-three-times-is-said` |
+| SS-9 | the words are short and mean what they should | Not graded: a person reads them |
+| SS-10 | what a page writes beside the line, and when it may use the small form | Not graded: the page’s duty; the suite builds one part alone |
 
 ## Running them against an implementation
 

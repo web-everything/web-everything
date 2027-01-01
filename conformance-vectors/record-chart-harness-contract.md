@@ -1,7 +1,7 @@
 # Record Chart, split bars and columns and records that open: how to grade an implementation
 
-Suite: `record-chart.vectors.ts`, rules RC-12 to RC-20 of the Record Chart page. It does not grade the other rules of
-the page. A case asks only for what a reader or a page can observe, and for the `data-` names that the pages give. It
+Suite: `record-chart.vectors.ts`, rules RC-12 to RC-20 of the Record Chart page. What its cases grade of the earlier
+rules is under "The rules before RC-12". A case asks only for what a reader or a page can observe, and for the `data-` names that the pages give. It
 never asks for class names or a markup shape.
 
 ## Steps
@@ -900,8 +900,48 @@ mark comes out under 2 pixels.
 ## Not graded
 
 Whether the words of the sentence, of the notices and beside each count mean the right thing: a person reads them. The
-rules of the page that hold for all charts. The table below says which statements of RC-12 to RC-20 have a case and
-which have none, and why.
+rules of the page that hold for all charts. The table under "Rules and cases" says which statements of RC-12 to RC-20
+have a case and which have none, and why.
+
+## The rules before RC-12
+
+The suite was not written for these rules. The table says what its cases grade of them all the same. Case names
+stand after `record-chart/split/`, or begin with `link/`.
+
+| Rule | What it asks | Cases, or why it is not graded |
+|---|---|---|
+| RC-1 | the lists are matched by position | `an-empty-list-of-part-names-is-none` |
+| RC-1 | a figure named by `label`; `caption-hidden` hides the name from sight only | Not graded: no case yet; the chart’s name is asked only where the focus lands on the chart |
+| RC-1 | a missing label is said to be missing, with its reason | Not graded: no case yet |
+| RC-2 | the drawing is hidden from assistive technology | `columns-one-order-one-key` `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` |
+| RC-2 | label and value of every record as text, in order; columns behind a keyboard control | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-line-ignores-part-names` `parts-ignore-part-names` |
+| RC-2 | parts with over six records, a note or a partial count have a table too | `link/a-record-in-the-rest-is-linked-in-the-table-parts` `link/a-note-gives-a-table-too-parts` `link/a-partial-count-gives-a-table-too-parts` |
+| RC-2 | the table of a line is behind a keyboard control | Not graded: no case yet |
+| RC-2 | a line writes its latest value, with its label when it is not the last record | Not graded: no case yet |
+| RC-3 | split bars and columns are drawn from zero on one scale | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-very-small-part-is-seen-and-signed-or-named` |
+| RC-3 | the same for bars and columns that are not split, for lines and for the target; parts show shares of the whole | Not graded: no case yet |
+| RC-3 | a very small value may get a smallest size | Not graded: it permits |
+| RC-4 | a missing part or record of a split chart has no mark, and the text tells it from zero | `columns-missing-part-is-not-zero` `bars-missing-part-is-not-zero` `whole-record-missing` |
+| RC-4 | where the chart is not split, a missing value is said to be missing | `link/a-missing-or-unreadable-value-keeps-the-link-bars` `a-list-without-a-hidden-item-gives-no-reason` |
+| RC-4 | where the chart is not split, a missing value has no mark | Not graded: no case yet |
+| RC-4 | a line breaks at a gap, and a value between two gaps is still marked | Not graded: no case yet |
+| RC-5 | a part below zero keeps its number and is named as not drawn | `below-zero-part-keeps-its-number` |
+| RC-5 | the same where the chart is not split | Not graded: no case yet |
+| RC-6 | split columns say which records have missing values without opening the table | `columns-missing-part-is-not-zero` `coverage-on-columns-names-the-record` |
+| RC-6 | the partial count stands with the value where the chart is not split | Not graded: no case yet |
+| RC-6 | line, parts and columns that are not split say which records have missing values | Not graded: no case yet |
+| RC-7 | the rest takes in no toned record, is named Other with its number, and gives its partial count | Not graded: no case yet; a hidden name is in the RV-2 rows below |
+| RC-7 | records after the sixth may be drawn as one part | Not graded: it permits |
+| RC-8 | columns and line draw the target of `mark` and write it with `mark-label`; an unusable one is said | Not graded: no case yet; no case gives a `mark` |
+| RC-9 | each part is told apart without colour, and a mark too narrow for its sign is explained beside (split charts) | `toned-parts` `two-parts-of-one-tone` `a-very-small-part-is-seen-and-signed-or-named` `a-part-small-in-three-records-is-signed-or-named` |
+| RC-9 | in the form `parts`, each part and its list item carry one `data-series` and a visible sign | Not graded: no case yet |
+| RC-9 | what the colour of a record’s tone says is visible in words or a shape | Not graded: no case yet; a tone shown by colour alone passes |
+| RC-10 | marks, items, rows and points of a line carry `data-record` | Not graded: no case yet; no key reads it |
+| RC-11 | a host wording replaces the written number | `host-wording` |
+| RC-11 | with no record the chart says its name and the empty text | Not graded: no case yet |
+| RC-11 | a host wording never changes the drawing | Not graded: no case yet |
+| RC-11 | a host wording states the same number | Not graded: the page’s duty |
+| RC-11 | the developer is warned of a wording of the wrong kind, without what stands in it | Not graded: no case yet; no key of this suite reads a warning. The wording itself is in an RC-12 row below |
 
 ## Rules and cases
 
