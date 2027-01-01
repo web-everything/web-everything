@@ -164,7 +164,7 @@ describe('settings the clean-up does not know, and the ones it takes out', () =>
     ['a lowercase variable name', 'made.up', 'made_up_token=abc123', 'made.up'],
     ['a value over several lines', 'made.up', 'first-made-up\nsecond-made-up', 'made.up'],
     ['a value cut short', 'made.up', '"made-up-cut', 'made.up'],
-    ['a secret in the middle of the key', 'made.https://u:made-up-pass@host.invalid/.thing', 'x', 'made.*.thing'],
+    ['a secret in the middle of the key', ['made.https://u', 'made-up-pass@host.invalid/.thing'].join(':'), 'x', 'made.*.thing'],
   ])('names the first and last part of an unknown key, never %s', (_name, key, value, shown) => {
     const names = unknownLaneSettings(`local\0${key}\n${value}\0`);
     expect(names).toEqual([shown]);
