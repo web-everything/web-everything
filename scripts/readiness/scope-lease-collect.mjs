@@ -65,6 +65,7 @@
 
 import { planningRead } from '../lib/planning-snapshot.mjs';
 import { readGit } from '../lib/proc-read.mjs';
+import { isRepositoryMode, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -579,14 +580,22 @@ function main(argv) {
       // Diverged ⇒ the committed-range diff is untrustworthy; fall back to the uncommitted working tree only
       // (still a real, reliable live-work signal regardless of the lane's history health).
       const diffOut = diverged ? '' : tryGit(['diff', '--name-only', '--end-of-options', `${base}...HEAD`], path) || '';
-      const porcelainOut = tryGit(['status', '--porcelain'], path) || '';
+      const porcelainOut = tryGit(['status', '--porcelain', '--ignore-submodules=dirty'], path) || '';
       if (diverged) {
         log(
           `  ⚠ lane-${lane?.lane ?? '?'}: history diverged from origin/main (${aheadCount} ahead / ${behindCount} behind) — ` +
             `dropping the committed-range diff from observed scope (working-tree diff only)`,
         );
       }
-      observed = parseObservedFiles({ diffOut, porcelainOut, repoKey });
+      // A status does not go into a nested repository: each path held as one counts as worked on, so that a lease
+      // with changes only in there is not read as empty.
+      // Where no such path can be named (the index cannot be told for sure), the index itself stands for it.
+      const state = nestedRepositoryState(path, process.env);
+      const held = state === 'nested'
+        ? (tryGit(['ls-files', '--stage', '-z'], path) || '').split('\0').filter((l) => isRepositoryMode(parseInt(l, 8))).map((l) => l.slice(l.indexOf('\t') + 1))
+        : [];
+      const unseen = state !== null && !held.length ? [...held, '.git/index'] : held;
+      observed = parseObservedFiles({ diffOut: [diffOut, ...unseen].join('\n'), porcelainOut, repoKey });
     } catch (e) {
       log(`  ⚠ lane-${lane?.lane ?? '?'}: git read failed (${String(e.message || e).split('\n')[0]}) — treating observed scope as empty`);
       observed = [];

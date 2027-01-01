@@ -4,9 +4,45 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pinDeveloperDir, scrubRiskyLaneConfig, riskyLaneConfig, LANE_CONFIG_LIST_ARGS, GIT_REPO_ENV_KEYS, GIT_REPO_LOCATION_ENV_KEYS, LANE_GIT_CONFIG_PINS, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv } from '../lane-git-hardening.mjs';
+import { pinDeveloperDir, scrubRiskyLaneConfig, riskyLaneConfig, namesLanePrograms, LANE_CONFIG_LIST_ARGS, GIT_REPO_ENV_KEYS, GIT_REPO_LOCATION_ENV_KEYS, LANE_GIT_CONFIG_PINS, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv } from '../lane-git-hardening.mjs';
 
 const dirs = [];
+
+it.each(['local', 'worktree'])('strict cleanup removes a previous holder\'s %s hooks path without a tracked pre-commit', scope => {
+  let listing = `${scope}\0core.hookspath\nprevious-hooks\0`;
+  const run = vi.fn(args => {
+    if (args[0] === 'config' && args.includes('--list')) return listing;
+    expect(args).toEqual(['config', `--${scope}`, '--unset-all', 'core.hookspath']);
+    listing = '';
+    return '';
+  });
+  expect(namesLanePrograms(listing)).toBe(true);
+  expect(scrubRiskyLaneConfig('fixture', { strict: true, run })).toEqual({ removed: ['core.hookspath'], kept: [] });
+  expect(namesLanePrograms(run([...LANE_CONFIG_LIST_ARGS]))).toBe(false);
+});
+
+it.each(['', '/dev/null', '/other/hooks', './.githooks', '.githooks\nother'])('strict cleanup rejects a noncanonical hooks path %j', value => {
+  expect(namesLanePrograms(`local\0core.hookspath\n${value}\0`)).toBe(true);
+});
+
+it('strict cleanup keeps the pool hooks path and ignores account hooks settings', () => {
+  const listing = 'local\0core.hookspath\n.githooks\0global\0core.hookspath\n/account/hooks\0';
+  const run = vi.fn(() => listing);
+  expect(namesLanePrograms(listing)).toBe(false);
+  expect(scrubRiskyLaneConfig('fixture', { strict: true, run })).toEqual({ removed: [], kept: [] });
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it('a failed hooks-path cleanup remains refused', () => {
+  const listing = 'worktree\0core.hookspath\nprevious-hooks\0';
+  const run = args => {
+    if (args.includes('--list')) return listing;
+    throw new Error('write failed');
+  };
+  expect(scrubRiskyLaneConfig('fixture', { strict: true, run })).toEqual({ removed: [], kept: ['core.hookspath (write failed)'] });
+  expect(namesLanePrograms(listing)).toBe(true);
+});
+
 afterEach(() => dirs.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'lane-scrub-'));
@@ -15,6 +51,18 @@ function repo() {
   git(['init', '--quiet']);
   return { dir, git };
 }
+it.each(['local', 'worktree'])('removes the effective %s hooks override in a real checkout with no tracked pre-commit', scope => {
+  const { dir, git } = repo();
+  if (scope === 'worktree') git(['config', 'extensions.worktreeConfig', 'true']);
+  git(['config', `--${scope}`, '--add', 'core.hooksPath', '.githooks']);
+  git(['config', `--${scope}`, '--add', 'core.hooksPath', 'previous-hooks']);
+  expect(git(['ls-files', '.githooks/pre-commit'])).toBe('');
+  expect(scrubRiskyLaneConfig(dir, { strict: true }).removed).toContain('core.hookspath');
+  expect(git([...LANE_CONFIG_LIST_ARGS])).not.toContain('core.hookspath\n');
+  expect(namesLanePrograms(git([...LANE_CONFIG_LIST_ARGS]))).toBe(false);
+  expect(scrubRiskyLaneConfig(dir, { strict: true })).toEqual({ removed: [], kept: [] });
+});
+
 it('removes unsafe remotes and aliases while preserving safe origin', () => {
   const { dir, git } = repo();
   git(['remote', 'add', 'origin', 'https://github.com/x/y.git']);

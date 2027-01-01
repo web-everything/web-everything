@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { GIT_REPO_ENV_KEYS, CREDENTIAL_ROUTING_ENV_RE, LANE_CONFIG_LIST_ARGS, hardenLaneGitArgs, laneGitHardeningEnv,
-  laneFilterDrivers, laneHistoryProofEnv, riskyLaneConfig, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
+  laneFilterDrivers, laneHistoryProofEnv, isRepositoryMode, riskyLaneConfig, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
 /** Preserve the shared live GitHub reader. Every Git read gets the shared lane pins (hooks, ssh, stat trust, ...) and
  *  refuses a checkout whose local config names a command, remote rewrite or filter driver. */
 export function createMqLiveReader(exec = execFileSyncThrottled) {
@@ -67,6 +67,19 @@ const completeLabels =(live, head) => live?.headRefOid === head && Array.isArray
 let mergeGatePromise;
 const loadMergeGate = () => mergeGatePromise ??= import('../merge-gate-check.mjs').catch(() => null);
 
+/** The checkout this program runs from: its commit, its changed paths, and whether anything in it differs from that commit.
+ *  A status does not go into a nested repository, so a checkout that holds one is dirty. */
+export function readSourceTree({ liveExec, env, cwd = dirname(fileURLToPath(import.meta.url)) }) {
+  const root = String(liveExec('git', ['rev-parse', '--show-toplevel'], { ...options, cwd, env })).trim();
+  const head = String(liveExec('git', ['rev-parse', 'HEAD'], { ...options, cwd: root, env })).trim();
+  const paths = String(liveExec('git', ['status', '--porcelain', '--untracked-files=all'], { ...options, cwd: root, env })).trim();
+  const index = String(liveExec('git', ['ls-files', '-v', '--stage'], { ...options, cwd: root, env })).trim();
+  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('source HEAD unreadable');
+  // Each line: `H <mode> <id> <stage>`, a tab, the path; any other letter is an entry git was told to overlook.
+  const asCommitted = line => line.startsWith('H ') && !isRepositoryMode(parseInt(line.slice(2), 8));
+  return { head, paths, dirty: !!paths || !index.split('\n').filter(Boolean).every(asCommitted) };
+}
+
 export function createMqRequeueReader({ exec = execFileSyncThrottled, env = process.env,
   interactive = operatorTerminalPresent } = {}) {
   const liveExec = createMqLiveReader(exec), readJson = jsonReader(liveExec);
@@ -108,13 +121,7 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
       } });
     let source;
     try {
-      const gitEnv = { ...process.env, ...env };
-      const root = String(liveExec('git', ['rev-parse', '--show-toplevel'], { ...options, cwd: dirname(fileURLToPath(import.meta.url)), env: gitEnv })).trim();
-      const head = String(liveExec('git', ['rev-parse', 'HEAD'], { ...options, cwd: root, env: gitEnv })).trim();
-      const paths = String(liveExec('git', ['status', '--porcelain', '--untracked-files=all'], { ...options, cwd: root, env: gitEnv })).trim();
-      const index = String(liveExec('git', ['ls-files', '-v'], { ...options, cwd: root, env: gitEnv })).trim();
-      source = { head, paths, dirty: !!paths || index.split('\n').filter(Boolean).some(line => !line.startsWith('H ')) };
-      if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('source HEAD unreadable');
+      source = readSourceTree({ liveExec, env: { ...process.env, ...env } });
     } catch (e) { source = { error: errorLine(e) }; }
     let read;
     try { read = await landReader({ repo, pr }); }

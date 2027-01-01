@@ -70,10 +70,10 @@ import { resolveBuildPolicy } from './build-policy.mjs';
 
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { laneGitHardeningEnv, hardenLaneGitArgs } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, nestedRepositoryState } from './lane-git-hardening.mjs';
 import { SIBLING_PATHS } from '../readiness/forge-exec-siblings.mjs';
 import { readFileSync, opendirSync, openSync, fstatSync, readSync, closeSync, constants, realpathSync, lstatSync } from 'node:fs';
-import { relative, sep, join, dirname } from 'node:path';
+import { relative, sep, join, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // Absolute path of the wrapper beside this module: a daemon verifies a lane checkout that may not contain it yet.
 const SHARD_RUN_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'verify-shard-run.mjs');
@@ -116,7 +116,9 @@ function policyGit(args, cwd) {
 export function captureVerifierIdentity({ root = TOOLING_ROOT, runGit = policyGit } = {}) {
   try {
     const sha = runGit(['rev-parse', 'HEAD'], root);
-    const scriptsClean = runGit(['-c', 'core.fileMode=true', 'status', '--porcelain', '--untracked-files=all', '--', 'scripts/'], root) === ''
+    // With a nested repository a status does not list all there is, so it cannot say "clean".
+    const scriptsClean = !holdsUnlistedFiles(() => checkoutTop(root))
+      && runGit(['-c', 'core.fileMode=true', 'status', '--porcelain', '--untracked-files=all', '--', 'scripts/'], root) === ''
       && !runGit(['ls-files', '-v', '--', 'scripts/'], root).split('\n').some(line => /^[a-zS] /.test(line));
     return Object.freeze({ sha: /^[0-9a-f]{40}$/.test(sha) ? sha : null, scriptsClean });
   } catch { return Object.freeze({ sha: null, scriptsClean: false }); }
@@ -150,6 +152,8 @@ export function aliasPolicyInputs({ root = TOOLING_ROOT, aliasPaths = Object.val
       const aliasRoot = join(root, path);
       const rel = relative(root, aliasRoot);
       if (rel !== '..' && !rel.startsWith(`..${sep}`)) continue;
+      // A sibling that holds a nested repository may have changes its status does not list: no policy key then.
+      if (holdsUnlistedFiles(() => checkoutTop(aliasRoot))) return null;
       const sha = runGit(['rev-parse', 'HEAD'], aliasRoot);
       if (!/^[0-9a-f]{40}$/.test(sha)
         || runGit(['-c', 'core.fileMode=true', 'status', '--porcelain', '--untracked-files=all'], aliasRoot) !== ''
@@ -441,6 +445,8 @@ export const CARD_ONLY_SKIP_GATE = "echo 'verify-lane: card-only diff - local ga
  */
 export function localDiffIsCardOnly({ base = 'origin/main', runGit }) {
   try {
+    // With a nested repository, what git lists is not all that changed.
+    if (holdsUnlistedFiles(runGit)) return false;
     const mergeBase = pinnedMergeBase({ base, runGit });
     if (!mergeBase) return false;
     const lines = (out) => gitPathLines(out, { trim: true });
@@ -856,9 +862,33 @@ export function capExplicitRelatedGate({ gate, uncapped = false, runGit, readRep
     notice: `explicit related gate capped (${targets.length} → ${selection.tests.length} tests)` };
 }
 
+/** The checkout that `dir` is in: the nearest folder upwards that has a `.git`, or '' when there is none. */
+function checkoutTop(dir) {
+  // Git follows cwd links; inspect that same checkout, including links to a subfolder.
+  for (let at = realpathSync(dir); ; at = dirname(at)) {
+    try { lstatSync(join(at, '.git')); return at; } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (dirname(at) === at) return '';
+  }
+}
+
+/**
+ * A `status` or `diff` here does not go into the files of a repository held inside the checkout, so with one there, or
+ * when that cannot be told, what git lists is not all there is. Only the checkout's own index is read.
+ */
+function holdsUnlistedFiles(runGit) {
+  let top;
+  // Git failed to name the checkout: the calls that follow may work again, so what they list cannot be trusted.
+  try { top = String(runGit(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, ''); } catch { return true; }
+  // Git answers with a full path; anything else is a stand-in with no checkout behind it.
+  return isAbsolute(top) && nestedRepositoryState(top, process.env) !== null;
+}
+
 /**
  * The working-tree changed set against the pinned merge-base: `{changedFiles, deletedFiles, untrackedFiles}`, or `null` when git
- * cannot answer (the caller then runs the full suite). Pure given `runGit`.
+ * cannot answer or the checkout holds a nested repository (the caller then runs the full suite). Pure given `runGit`,
+ * apart from reading the index of the checkout `runGit` names.
  * @param {{base: string, runGit: (args: string[]) => string}} args
  * @returns {{changedFiles: string[], deletedFiles: string[], untrackedFiles: string[]}|null}
  */
@@ -869,6 +899,7 @@ export function localChangedSet({ base = 'origin/main', runGit }) {
   // PR 7008: decode Git's C-quoted form so callers (the privacy producer's lstat/read) get the real filename.
   const lines = (out) => gitPathLines(out);
   try {
+    if (holdsUnlistedFiles(runGit)) return null;
     const tracked = lines(runGit(['diff', '--name-only', mergeBase]));
     const deletedFiles = lines(runGit(['diff', '--name-only', '--diff-filter=D', mergeBase]));
     const untracked = lines(runGit(['ls-files', '--others', '--exclude-standard']));
@@ -908,9 +939,11 @@ export function computeWorkingTreeHash({ base = 'origin/main', runGit, fileMode 
   const mergeBase = pinnedMergeBase({ base, runGit });
   if (!mergeBase) return null;
   try {
+    // With files the diff cannot show, two equal hashes would not mean the same work: unknown.
+    if (holdsUnlistedFiles(runGit)) return null;
     // The tracked diff (staged + unstaged) against the merge-base — the same shape `localChangedSet`'s
     // `tracked` derives, but the full patch text (content), not just names.
-    const trackedDiff = runGit(['diff', mergeBase, '--']);
+    const trackedDiff = runGit(['diff', '--ignore-submodules=dirty', mergeBase, '--']);
     // `-z`: NUL-separated and never C-quoted, so a non-ASCII / newline-bearing path reaches `hash-object` as the
     // real filename instead of a quoted string it cannot find (which used to fail the whole hash closed).
     const untracked = String(runGit(['ls-files', '-z', '--others', '--exclude-standard']))

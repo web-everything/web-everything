@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBuildPolicy, renderBuildRequirements, appendBuildRequirements } from '../build-policy.mjs';
-import { runBuildSelfReview, selfReviewPrompt, renderSelfReviewNotes, reviewBuildDiff, boundedSelfReviewDiff, selfReviewDiffArgs, SELF_REVIEW_EFFORT } from '../build-self-review.mjs';
+import { runBuildSelfReview, selfReviewPrompt, renderSelfReviewNotes, reviewBuildDiff, boundedSelfReviewDiff, wholeSelfReviewDiff, selfReviewDiffArgs, SELF_REVIEW_EFFORT } from '../build-self-review.mjs';
 import * as reviewCore from '../review-core.mjs';
 import { laneGitHardeningEnv } from '../lane-git-hardening.mjs';
 import { FENCED_DATA_RULE } from '../mandate-fence.mjs';
@@ -369,6 +369,38 @@ describe('self-review diff reads', () => {
       expect(existsSync(ran)).toBe(false);
       git(dir, ['diff', `${start}...HEAD`]); // positive control: an unhardened read does run it
       expect(existsSync(ran)).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an edit inside a nested repository makes the self-review incomplete, never clear', async () => {
+    const { dir, start } = plantedRepo();
+    // This fixture's own git calls below are plain: nothing planted may run in them.
+    for (const key of ['core.fsmonitor', 'diff.external']) git(dir, ['config', '--unset', key]);
+    const review = vi.fn(async () => []);
+    const policy = { selfReview: { enabled: true, maxRounds: 1 } };
+    const run = base => runBuildSelfReview({ policy, dir, review, fix: async () => {}, gate: async () => true,
+      readDiff: () => boundedSelfReviewDiff(() => wholeSelfReviewDiff(captureDiff({ dir, startSha: base }))) });
+    try {
+      writeFileSync(join(dir, 'a.txt'), 'change\n');
+      expect(captureDiff({ dir, startSha: start })).not.toHaveProperty('nested');
+      expect(await run(start)).toEqual({ rounds: 0, notes: [], capped: false });
+      const inner = join(dir, 'inner');
+      mkdirSync(inner);
+      git(inner, ['init', '-q']);
+      writeFileSync(join(inner, 'b.txt'), 'kept\n');
+      git(inner, ['add', '.']);
+      commit(inner, 'inner');
+      git(dir, ['-c', 'advice.addEmbeddedRepo=false', 'add', 'inner']);
+      commit(dir, 'hold it');
+      const held = git(dir, ['rev-parse', 'HEAD']).trim();
+      writeFileSync(join(inner, 'b.txt'), 'edited by the builder\n');
+      const captured = captureDiff({ dir, startSha: held });
+      expect(captured).toMatchObject({ diff: '', hasChanges: true, nested: 'nested' });
+      review.mockClear();
+      const result = await run(held);
+      expect(result).toMatchObject({ rounds: 0, incomplete: true });
+      expect(result.notes.join()).toContain('nested repository');
+      expect(review).not.toHaveBeenCalled();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

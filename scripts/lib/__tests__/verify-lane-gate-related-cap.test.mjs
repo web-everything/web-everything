@@ -15,6 +15,7 @@ function fixture({ changed = [hub], files = { [hub]: '', [own]: "import '../hub.
       if (graphThrows) throw new Error('graph unavailable');
       return Object.keys(files).join('\n');
     }
+    if (args.includes('--show-toplevel')) return ''; // no checkout behind this stand-in: nothing unlisted
     throw new Error(args.join(' '));
   };
   return { runGit, readRepoFile: p => files[p] ?? '', env: {}, allowCardOnlySkip: false,

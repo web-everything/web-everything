@@ -27,6 +27,7 @@ function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {} } =
       if (!hits.length) throw new Error('git grep: exit 1 (no match)');
       return hits.join('\n');
     }
+    if (args.includes('--show-toplevel')) return ''; // no checkout behind this stand-in: nothing unlisted
     throw new Error(`unexpected fixture git call: ${args.join(' ')}`);
   };
 }

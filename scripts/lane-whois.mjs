@@ -48,7 +48,7 @@ import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { guardedPoolRoot } from './lib/lane-pool-paths.mjs';
-import { laneGitHardeningEnv, laneEnvWithoutOwnFilters } from './lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters, laneReadArgs } from './lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, isLeaseStale, describeLease, laneHolderSlug, DEFAULT_LEASE_TTL_MINUTES } from './lib/lane-lease.mjs';
 import { readLaneHistory, lastLaneHistoryEntry, readLaneJournal } from './lib/lane-history.mjs';
 import { claudeProjectsRoot, summarizeLaneTouches } from './lib/lane-transcript-attribution.mjs';
@@ -111,7 +111,7 @@ const PR_CACHE_TTL_MS = Number(process.env.WE_LANE_WHOIS_PR_CACHE_TTL_MS) || 60_
 function tryGit(dir, args, opts = {}) {
   try {
     const env = laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
-    return execFileSync('git', args, {
+    return execFileSync('git', laneReadArgs(args), {
       cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
       timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', env: args[0] === 'status' ? laneEnvWithoutOwnFilters(dir, env) : env, ...opts,
     }).replace(/\n+$/, '');
@@ -476,7 +476,7 @@ export function whoisForLane({
   const liveWorker = agentsInLane(agents, dir, leaseSessionIds(lease))
     .some((a) => isRunningAgent(a, nowMs));
 
-  const { trackedModifiedPaths, untrackedPaths } = gitStatusSummary(dir);
+  const { trackedModifiedPaths, untrackedPaths, unread: statusUnread } = gitStatusSummary(dir);
   const dirtyPaths = [...trackedModifiedPaths, ...untrackedPaths];
   const branch = tryGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) || null;
   const headSubject = tryGit(dir, ['log', '-1', '--format=%s']) || '';
@@ -521,6 +521,9 @@ export function whoisForLane({
   const provenFile = lanePreservedFileChecker(dir, branchRef, dirtyPaths);
   const unpreservedFiles = dirtyPaths.filter((p) => !provenFile(p));
   const unpreservedCommits = commits.filter((c) => !commitPreserved.get(c.sha));
+  // An empty list from a read that failed says nothing about the lane, so nothing in it counts as safe.
+  const unread = [statusUnread && 'status', commits.unread && 'commits'].filter(Boolean);
+  for (const what of unread) unpreservedFiles.push(`(the ${what} of the lane cannot be read)`);
   const preserved = unpreservedFiles.length === 0 && unpreservedCommits.length === 0;
 
   let { verdict, reason } = classifyLaneVerdict({
@@ -531,6 +534,10 @@ export function whoisForLane({
     prStates: allPrStates,
     preserved,
   });
+  if (!holderAlive && unread.length) {
+    verdict = 'finished-needs-review';
+    reason = `the ${unread.join(' and the ')} of the lane cannot be read: what it holds is not known`;
+  }
   // A save cannot carry unmerged entries, so such a lane is kept until a person looks at it.
   if (!holderAlive && tryGit(dir, ['ls-files', '-u'])) {
     verdict = 'finished-needs-review';
@@ -570,10 +577,16 @@ export function whoisForLane({
     reason,
     // #4139 — `kept`: does an operator's `keep --lane=N` decision still apply to this lane's CURRENT content?
     // `keptInfo` carries the marker's own record (reason/keptAt/keptBy) when `kept` is true, purely for the
-    // human-facing report — `laneReclaimQueue` (`we:scripts/operations/operator-queue.mjs`) filters on `kept`
-    // alone.
-    kept,
-    keptInfo: kept ? { reason: keepMarker.reason ?? null, keptAt: keepMarker.keptAt ?? null, keptBy: keepMarker.keptBy ?? null } : null,
+    // human-facing report. `laneReclaimQueue` (`we:scripts/operations/operator-queue.mjs`) filters on `kept`, and so
+    // do the reclaim and salvage passes of `we:scripts/conveyor/lane-pool-health-watch.mjs`.
+    // A keep decision was about content that was read; it cannot speak for a lane that could not be.
+    kept: kept && !unread.length,
+    keptInfo: kept && !unread.length ?{ reason: keepMarker.reason ?? null, keptAt: keepMarker.keptAt ?? null, keptBy: keepMarker.keptBy ?? null } : null,
+    // A recorded keep that cannot be compared with the lane right now. The automatic passes of
+    // `lane-pool-health-watch` leave such a lane alone, as they do a kept one.
+    keepUnverified: !!keepMarker && unread.length > 0,
+    // Whether any of the lane could not be read: what it holds is then unknown, not absent.
+    unread: unread.length > 0,
   };
 }
 
@@ -640,9 +653,9 @@ export function lanesNeedingDecision(report) {
   return (report.lanes || [])
     // #4139 — `!row.kept`: an operator's recorded `keep` call (still fresh — its fingerprint matches this
     // lane's CURRENT content) excludes the lane from this list until that content changes again.
-    .filter((row) => row.exists && !row.kept && (row.verdict === 'finished-needs-review' || row.verdict === 'unknown-work'))
+    .filter((row) => row.exists && !row.kept && !row.keepUnverified && (row.verdict === 'finished-needs-review' || row.verdict === 'unknown-work'))
     .map((row) => ({
-      lane: row.lane, path: row.path, verdict: row.verdict, reason: row.reason, preserved: row.preserved,
+      lane: row.lane, path: row.path, verdict: row.verdict, reason: row.reason, preserved: row.preserved, unread: row.unread,
     }));
 }
 

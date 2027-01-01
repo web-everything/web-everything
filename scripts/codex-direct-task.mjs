@@ -109,8 +109,8 @@ import { writeLineSync } from './lib/write-all-sync.mjs';
 import { formatCascadeSourcesLine } from './lib/policy-cascade.mjs';
 import { resolveTranscriptCheckPolicy, transcriptCheckError } from './lib/codex-transcript-policy.mjs';
 import { resolveBuildPolicy, appendBuildRequirements, renderCodexTaskRules } from './lib/build-policy.mjs';
-import { runBuildSelfReview, renderSelfReviewNotes, boundedSelfReviewDiff, assertNoLaneFilterDrivers } from './lib/build-self-review.mjs';
-import { pinDeveloperDir, laneGitConfigArgs, hardenLaneGitArgs, laneGitHardeningEnv, scrubGitRepoEnv } from './lib/lane-git-hardening.mjs';
+import { runBuildSelfReview, renderSelfReviewNotes, boundedSelfReviewDiff, wholeSelfReviewDiff, assertNoLaneFilterDrivers } from './lib/build-self-review.mjs';
+import { pinDeveloperDir, laneGitConfigArgs, hardenLaneGitArgs, isRepositoryMode, laneGitHardeningEnv, nestedRepositoryState, scrubGitRepoEnv } from './lib/lane-git-hardening.mjs';
 import { spawn as nodeSpawn, execFileSync } from 'node:child_process';
 import { readProcStart } from './lib/daemon-jobs-runtime.mjs';
 import {
@@ -716,7 +716,7 @@ export function cleanupScratchClone({ dir, startSha, execFn = defaultExecFn, rmF
     // A submodule is its own repository (its own stashes, branches, reflog, objects under `.git/modules`) that none
     // of the parent reads above can see, so any submodule keeps the clone: a gitlink in the index, or a surviving
     // `.git/modules` directory (a submodule removed from the index leaves its repository behind).
-    if (git('ls-files', '--stage').split('\n').some((l) => l.startsWith('160000 '))) return keep('submodule present');
+    if (git('ls-files', '--stage').split('\n').some((l) => isRepositoryMode(parseInt(l, 8)))) return keep('submodule present');
     if (existsSync(resolve(dir, git('rev-parse', '--git-path', 'modules').trim()))) return keep('submodule present');
     // `git status` cannot see edits to files marked assume-unchanged (lowercase tag) or skip-worktree (`S`).
     if (git('ls-files', '-v').split('\n').some((l) => /^[a-zS] /.test(l))) return keep('files hidden from status (assume-unchanged / skip-worktree)');
@@ -1034,7 +1034,8 @@ function finishScratchClone({
  * @param {string} opts.dir
  * @param {string} opts.startSha
  * @param {Function} [opts.execFn]
- * @returns {{status: string, diff: string, diffStat: string, commits: string[], hasChanges: boolean}}
+ * @returns {{status: string, diff: string, diffStat: string, commits: string[], hasChanges: boolean, nested?: string}}
+ *   `nested` is set when edits inside a repository held here are not in `diff`, or that cannot be told.
  */
 export function captureDiff({ dir, startSha, execFn = defaultExecFn }) {
   if (typeof dir !== 'string' || !dir.trim()) throw new TypeError('codex-direct-task: `dir` must be a non-empty path');
@@ -1054,7 +1055,12 @@ export function captureDiff({ dir, startSha, execFn = defaultExecFn }) {
   const diffStat = git(['diff', '--stat', startSha]);
   const commitsRaw = git(['log', '--oneline', `${startSha}..HEAD`]);
   const commits = commitsRaw.split('\n').map((l) => l.trim()).filter(Boolean);
-  return { status: status.split('\0').filter(Boolean).join('\n'), diff, diffStat, commits, hasChanges: diff.trim().length > 0 || commits.length > 0 };
+  // The pinned reads leave out edits inside a nested repository, so "no changes" would be a guess there.
+  // A clone that git cannot read at all (`broken`) has already failed the reads above.
+  const state = existsSync(dir) ? nestedRepositoryState(dir, process.env) : null;
+  const nested = state === 'broken' ? null : state;
+  return { status: status.split('\0').filter(Boolean).join('\n'), diff, diffStat, commits,
+    hasChanges: diff.trim().length > 0 || commits.length > 0 || nested !== null, ...(nested === null ? {} : { nested }) };
 }
 
 /**
@@ -1603,7 +1609,7 @@ async function runCodexDirectTask({
   try {
     selfReview = !review && run.code === 0 && !run.timedOut && gateResult.pass ? await runBuildSelfReview({
       policy, dir: targetDir, env, ...(selfReviewFn ? { review: selfReviewFn } : {}),
-      readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir: targetDir, startSha, execFn }).diff),
+      readDiff: () => boundedSelfReviewDiff(() => wholeSelfReviewDiff(captureDiff({ dir: targetDir, startSha, execFn }))),
       fix: async prompt => {
         if (!summary.threadId) throw new Error('self-review requires the original builder session');
         await preflight();

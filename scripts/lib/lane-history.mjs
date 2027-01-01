@@ -35,7 +35,7 @@ import { join, basename, dirname, resolve } from 'node:path';
 import { hostname } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { planLitterCleanup } from './lane-litter.mjs';
-import { laneGitHardeningEnv, laneEnvWithoutOwnFilters } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters, laneReadArgs } from './lane-git-hardening.mjs';
 
 /** The ledger's filename, inside `<lane>/.git/`. */
 export const LANE_HISTORY_FILENAME = 'lane-history.jsonl';
@@ -304,7 +304,7 @@ export function destructiveActionVerdict({ unpushed, ownerGone = null, override 
 const snapshotGit = (dir, args) => {
   try {
     const env = laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
-    return execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: args[0] === 'status' ? laneEnvWithoutOwnFilters(dir, env) : env }).trimEnd();
+    return execFileSync('git', laneReadArgs(args), { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: args[0] === 'status' ? laneEnvWithoutOwnFilters(dir, env) : env }).trimEnd();
   } catch { return null; }
 };
 

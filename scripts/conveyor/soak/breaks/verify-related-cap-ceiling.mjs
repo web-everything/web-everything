@@ -15,6 +15,7 @@ export default {
         if (args[0] === 'merge-base') return 'base';
         if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : 'scripts/lib/hub.mjs';
         if (args[0] === 'ls-files') return '';
+        if (args.includes('--show-toplevel')) return ''; // no checkout behind this stand-in: nothing unlisted
         throw new Error('graph unavailable');
       } });
     if (!plan.command.includes("vitest run 'own.test.mjs'") || plan.command.includes('vitest related')) violations.push('unbounded gate');

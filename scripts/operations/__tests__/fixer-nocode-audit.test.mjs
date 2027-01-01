@@ -1,6 +1,6 @@
 import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const fixture = await vi.hoisted(async () => {
@@ -61,10 +61,14 @@ afterAll(() => {
   expect(fixture.external).toEqual([]);
 });
 
+// An index that names no file: the header with no entries, then 20 bytes in the place of its checksum.
+const EMPTY_INDEX = Buffer.concat([Buffer.from('DIRC'), Buffer.from([0, 0, 0, 2, 0, 0, 0, 0]), Buffer.alloc(20)]);
+
 function launcher({ comments = [verdict], message = 'Unable to repair the requested defect', snapshot = {}, readError } = {}) {
   const root = join(fixture.root, 'repo');
   const lane = join(root, 'lanes', 'lane-fixture');
-  mkdirSync(lane, { recursive: true });
+  mkdirSync(join(lane, '.git'), { recursive: true });
+  writeFileSync(join(lane, '.git', 'index'), EMPTY_INDEX);
   const writes = [], calls = [];
   const run = (cmd, args, opts) => {
     calls.push([cmd, args]);

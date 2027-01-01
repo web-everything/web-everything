@@ -53,6 +53,14 @@ function refused(result, sha) {
   expect(readFileSync(marker, 'utf8')).toBe(lease);
   expect(existsSync(laneDir)).toBe(true);
 }
+/** Refused before any read or write in the lane, because its git folder is not wholly its own. */
+function keptForItsGitDir(result) {
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.data.released).toBe(0);
+  expect(result.stderr).toContain('lane git dir redirected');
+  expect(readFileSync(marker, 'utf8')).toBe(lease);
+  expect(existsSync(laneDir)).toBe(true);
+}
 function released(result) {
   expect(result.status, result.stderr).toBe(0);
   expect(result.data.released).toBe(1);
@@ -702,9 +710,14 @@ describe.each(['--lane=1', '--all-pools'])('release unpushed guard %s', selector
     const result = release([], '', '', recovery ? RECOVERY_ON : {});
     expect(git(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/'], laneDir)).toBe(heads);
     expect(result.stderr).toContain(`${link} is a filesystem symlink`);
-    if (recovery) expect(result.stderr).toMatch(/SALVAGE PUSH FAILED: .*filesystem symlink/);
-    refused(result, sha);
+    keptForItsGitDir(result);
     expect(git(['for-each-ref', '--format=%(refname)'], decoy)).toBe('');
+  });
+  it('names what it found on one line, whatever the lane called it', () => {
+    symlinkSync('nowhere', join(laneDir, '.git', 'refs', 'made\nup'));
+    const result = release();
+    expect(result.stderr).toContain('.git/refs/made up is a filesystem symlink');
+    keptForItsGitDir(result);
   });
   // Same write-through class via the fetch's scratch file (PR #6319 self-review): a lane-made `.git/FETCH_HEAD ->
   // refs/heads/work/keep` let the recovery-on salvage fetch overwrite the unpushed branch before the guard looked.
@@ -721,7 +734,8 @@ describe.each(['--lane=1', '--all-pools'])('release unpushed guard %s', selector
     symlinkSync('refs/heads/work/keep', join(laneDir, '.git', 'FETCH_HEAD'));
     const result = release([], '', '', RECOVERY_ON);
     expect(git(['rev-parse', 'refs/heads/work/keep'], laneDir)).toBe(sha);
-    refused(result, sha);
+    expect(result.stderr).toContain('.git/FETCH_HEAD is a filesystem symlink');
+    keptForItsGitDir(result);
   });
   // Defense in depth: whatever the fetch does, a local branch, the stash or HEAD that moved during it refuses the
   // release naming the ref. One named mutation per snapshotted ref kind (PR #6319 referral): the work is an empty

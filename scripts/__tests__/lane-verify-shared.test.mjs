@@ -1,17 +1,17 @@
 import { beforeEach, afterEach, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, statSync, realpathSync, symlinkSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, statSync, realpathSync, symlinkSync, rmSync, readdirSync, lstatSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadVerifySettingsFile, resolveVerifySettings } from '../lib/verify-settings.mjs';
 import { createHash } from 'node:crypto';
 import { resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname, basename, relative, sep } from 'node:path';
+import { join, dirname, basename, relative, sep, isAbsolute } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import * as gate from '../lib/verify-lane-gate.mjs';
 import * as land from '../pr-land.mjs';
 import { shouldRecordGreen, repoSlugFromRemote } from '../lib/lane-verify.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 import { isAllowlistedLitterPath } from '../lib/lane-litter.mjs';
 
 // Unknown WE_* names enter the digest automatically; only exact exceptions need review.
@@ -297,7 +297,12 @@ const policyEnd = policySource.indexOf('/**\n * PR 7008', policyStart);
 function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = resolveBuildPolicy, initialize = true } = {}) {
   expect(policyStart).toBeGreaterThan(-1);
   expect(policyEnd).toBeGreaterThan(policyStart);
-  const functions = policySource.slice(policyStart, policyEnd).replace(/\bexport /g, '').replaceAll('import.meta.url', 'moduleUrl');
+  // The nested-repository question the policy functions ask lives further down the same file.
+  const askStart = policySource.indexOf('function checkoutTop(');
+  const askEnd = policySource.indexOf('/**', policySource.indexOf('function holdsUnlistedFiles('));
+  expect(askStart).toBeGreaterThan(-1);
+  expect(askEnd).toBeGreaterThan(askStart);
+  const functions = `${policySource.slice(policyStart, policyEnd)}\n${policySource.slice(askStart, askEnd)}`.replace(/\bexport /g, '').replaceAll('import.meta.url', 'moduleUrl');
   return runInNewContext(`${functions}\n${initialize ? 'initializeVerifierIdentity();' : ''}\n({verifyPolicyInputs, verifyPolicyKey, initializeVerifierIdentity});`, {
     // Resolve startup identity and sibling aliases exclusively inside the temporary fixture.
     moduleUrl: pathToFileURL(join(laneA, 'scripts/lib/verify-lane-gate.mjs')).href,
@@ -305,6 +310,7 @@ function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = r
     SIBLING_PATHS: { plugs: '../frontierui/plugs', webtheme: '../frontierui/webtheme' },
     execFileSync: (_command, args, options) => runGit(args, options.cwd),
     defaultFileConfig: loadVerifySettingsFile(), resolveVerifySettings, SELECTION_FLAG: 'WE_DIFF_TEST_SELECTION',
+    lstatSync, realpathSync, isAbsolute, nestedRepositoryState,
     process: { env: {} },
   });
 }
@@ -587,6 +593,27 @@ it('F4 unreadable or dirty alias input makes the key unavailable', () => {
   writeFileSync(join(root, 'frontierui', 'code.txt'), 'dirty');
   expect(gate.aliasPolicyInputs(options)).toBeNull();
   expect(key({}, { aliasInputs: null })).toBeNull();
+});
+it.each(['root', 'subfolder'])('F4 linked alias to a %s checks the physical checkout for nested repositories', kind => {
+  const physical = join(root, 'physical');
+  git(root, ['clone', '-q', laneA, physical]);
+  mkdirSync(join(physical, 'plugs'));
+  const alias = join(root, 'frontierui', 'linked');
+  symlinkSync(kind === 'root' ? physical : join(physical, 'plugs'), alias, 'dir');
+  const options = { root: laneA, aliasPaths: ['../frontierui/linked'] };
+  expect(gate.aliasPolicyInputs(options)).toEqual([{ path: '../frontierui/linked', sha }]);
+  expect(gate.captureVerifierIdentity({ root: alias }).scriptsClean).toBe(true);
+  // The nested repository is outside the alias subfolder; its checkout must still refuse reuse.
+  git(physical, ['clone', '-q', laneA, 'held']);
+  git(physical, ['add', 'held']);
+  git(physical, ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'nested repository']);
+  expect(gate.aliasPolicyInputs(options)).toBeNull();
+  expect(gate.verifyPolicyKey({}, { ...options, aliasInputs: gate.aliasPolicyInputs(options), verifier: { sha, scriptsClean: true } })).toBeNull();
+  expect(gate.captureVerifierIdentity({ root: alias }).scriptsClean).toBe(false);
+});
+it('F4 a dangling linked alias refuses policy reuse', () => {
+  symlinkSync(join(root, 'missing-checkout'), join(root, 'frontierui', 'linked'), 'dir');
+  expect(gate.aliasPolicyInputs({ root: laneA, aliasPaths: ['../frontierui/linked'] })).toBeNull();
 });
 it.each(['related', 'selected', 'pr', 'since-last-green', 'capped-fallback', 'shrink'])
   ('F5 complete %s selection cannot publish', mode => {

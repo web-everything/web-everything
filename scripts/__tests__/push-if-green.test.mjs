@@ -15,6 +15,7 @@ const options = (files = ['src/a.ts'], tracked = []) => ({
     if (args[0] === 'merge-base') return 'base-sha';
     if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : files.join('\n');
     if (args[0] === 'ls-files') return args.includes('--cached') ? tracked.join('\n') : '';
+    if (args.includes('--show-toplevel')) return ''; // no checkout behind this stand-in: nothing unlisted
     throw new Error('no matches');
   }),
 });

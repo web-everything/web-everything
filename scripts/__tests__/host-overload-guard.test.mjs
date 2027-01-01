@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { findPrimaryForPool, poolNameFromLanePath } from '../lib/lane-alternates.mjs';
 const dirs = [];
@@ -14,7 +14,7 @@ function poolFunction(name, seams) {
   const source = readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8');
   const body = source.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))?.[0];
   if (!body) throw Error(`missing lane-pool function ${name}`);
-  return runInNewContext(`(${body})`, seams);
+  return runInNewContext(`(${body})`, { isAbsolute, ...seams });
 }
 
 it.each(['absent .git', 'missing HEAD'])('refresh heals %s before configuring gc and continues to the next lane', (damage) => {
@@ -58,16 +58,82 @@ it.each([false, true])('sibling clone disables automatic gc (existing=%s)', (exi
   const refuseLane = poolFunction('refuseLane', { basename });
   poolFunction('ensureOneSibling', {
     refuseLane,
-    join, primarySiblingPath: () => '/primary/fui', lstatSync: () => { if (!existing) throw Error('absent'); return { isSymbolicLink: () => false }; },
+    join, resolve, primarySiblingPath: () => '/primary/fui', lstatSync: () => { if (!existing) throw Error('absent'); return { isSymbolicLink: () => false }; },
     existsSync: () => true, tryGit, gitQuiet, cloneReferenceArgs: () => [], log: () => {},
     NETWORK_GIT_TIMEOUT_MS: 1, laneDirtyOrAhead: () => ({ dirty: true, ahead: 0 }),
     scrubClaimedLaneConfig: scrub,
   })({ poolDir: '/pool' }, 'fui');
   expect([...gitQuiet.mock.calls, ...tryGit.mock.calls]).toContainEqual([['config', '--local', 'gc.auto', '0'], '/pool/fui']);
-  expect(scrub).toHaveBeenCalledWith('/pool/fui', 'before sibling fetch', { refuse: refuseLane, hidden: true });
+  expect(scrub).toHaveBeenCalledWith('/pool/fui', 'before sibling fetch', { refuse: refuseLane, hidden: true, origin: '/primary/fui/origin/main' });
   const fetchIndex = tryGit.mock.calls.findIndex(([args]) => args[0] === 'fetch');
   expect(fetchIndex).toBeGreaterThanOrEqual(0);
   expect(scrub.mock.invocationCallOrder[0]).toBeLessThan(tryGit.mock.invocationCallOrder[fetchIndex]);
+});
+
+it('a sibling clone is neither reset nor built when its fetch fails', () => {
+  const tryGit = vi.fn((args) => (args[0] === 'fetch' ? null : 'origin/main'));
+  const buildSibling = vi.fn(); const broughtByFetch = vi.fn(() => true);
+  poolFunction('ensureOneSibling', {
+    refuseLane: () => {}, join, resolve, primarySiblingPath: () => '/primary/fui', lstatSync: () => ({ isSymbolicLink: () => false }),
+    existsSync: () => true, tryGit, gitQuiet: vi.fn(), cloneReferenceArgs: () => [], log: () => {},
+    NETWORK_GIT_TIMEOUT_MS: 1, laneDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
+    scrubClaimedLaneConfig: () => {}, broughtByFetch, notBrought: () => '', buildSibling,
+  })({ poolDir: '/pool' }, 'fui');
+  expect(tryGit.mock.calls.map(([args]) => args[0])).not.toContain('reset');
+  expect(buildSibling).not.toHaveBeenCalled();
+});
+
+/** One run of the sibling step, with the git calls and the settings reads in the order they were made. */
+function siblingRun({ existsSync = () => true, refuseAt = 0 } = {}) {
+  const events = [];
+  let reads = 0;
+  const buildSibling = vi.fn();
+  poolFunction('ensureOneSibling', {
+    refuseLane: () => {}, join, resolve, primarySiblingPath: () => '/primary/fui', lstatSync: () => ({ isSymbolicLink: () => false }),
+    existsSync, gitQuiet: vi.fn(), cloneReferenceArgs: () => [], log: (line) => events.push(line),
+    tryGit: vi.fn((args) => { events.push(args[0]); return 'origin/main'; }),
+    NETWORK_GIT_TIMEOUT_MS: 1, laneDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
+    scrubClaimedLaneConfig: (_dir, why) => {
+      events.push(why);
+      reads += 1;
+      if (reads === refuseAt) throw Object.assign(Error('refused'), { laneLocalRefusal: true });
+    },
+    broughtByFetch: () => true, notBrought: () => '', buildSibling,
+  })({ poolDir: '/pool' }, 'fui');
+  const wanted = ['before sibling fetch', 'fetch', 'before sibling reset', 'checkout', 'reset', 'clean'];
+  return { events, steps: events.filter((e) => wanted.includes(e)), buildSibling };
+}
+
+it('a sibling clone has its settings read before the fetch, before the checkout and before the reset', () => {
+  expect(siblingRun().steps).toEqual([
+    'before sibling fetch', 'fetch', 'before sibling reset', 'checkout', 'before sibling reset', 'reset', 'clean',
+  ]);
+});
+
+it('a sibling clone is not reset when the read after the checkout refuses it', () => {
+  const run = siblingRun({ refuseAt: 3 });
+  expect(run.steps).toEqual(['before sibling fetch', 'fetch', 'before sibling reset', 'checkout', 'before sibling reset']);
+  expect(run.events.join('\n')).toContain('SKIPPED reset');
+  expect(run.buildSibling).not.toHaveBeenCalled();
+});
+
+it('a sibling clone is left as it is when the pool has no address for it', () => {
+  const run = siblingRun({ existsSync: (path) => path !== '/primary/fui' });
+  expect(run.steps).toEqual([]);
+  expect(run.events.join('\n')).toContain('address in the pool is not known');
+  expect(run.buildSibling).not.toHaveBeenCalled();
+});
+
+it('a sibling clone is not reset to a ref that this fetch did not bring', () => {
+  const tryGit = vi.fn(() => 'origin/main'); const buildSibling = vi.fn();
+  poolFunction('ensureOneSibling', {
+    refuseLane: () => {}, join, resolve, primarySiblingPath: () => '/primary/fui', lstatSync: () => ({ isSymbolicLink: () => false }),
+    existsSync: () => true, tryGit, gitQuiet: vi.fn(), cloneReferenceArgs: () => [], log: () => {},
+    NETWORK_GIT_TIMEOUT_MS: 1, laneDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
+    scrubClaimedLaneConfig: () => {}, broughtByFetch: () => false, notBrought: () => '', buildSibling,
+  })({ poolDir: '/pool' }, 'fui');
+  expect(tryGit.mock.calls.map(([args]) => args[0])).not.toContain('reset');
+  expect(buildSibling).not.toHaveBeenCalled();
 });
 
 it('gc command runs one pass and watch re-resolves policy with interactive bypass disabled', async () => {

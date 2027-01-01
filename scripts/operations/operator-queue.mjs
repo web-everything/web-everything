@@ -448,19 +448,25 @@ export function laneReclaimQueue({ exec = execFileSync, scriptDir = dirname(file
     return (report.lanes || [])
       // #4139 — `!row.kept`: an operator's `lane-pool.mjs keep --lane=N` call (still fresh — its fingerprint
       // matches this lane's CURRENT content, see `we:scripts/lib/lane-whois-core.mjs#keepMarkerApplies`)
-      // excludes the lane from this list until its content changes again.
-      .filter((row) => row.exists && !row.kept && (row.verdict === 'finished-needs-review' || row.verdict === 'unknown-work'))
+      // excludes the lane from this list until its content changes again. A keep that cannot be compared right
+      // now (`keepUnverified`) excludes it too.
+      .filter((row) => row.exists && !row.kept && !row.keepUnverified && (row.verdict === 'finished-needs-review' || row.verdict === 'unknown-work'))
       .map((row) => ({
         lane: row.lane, path: row.path, verdict: row.verdict, reason: row.reason,
         // #4139 — carried through so the CLI print below can offer the RIGHT one-click reclaim command: plain
         // `reclaim` for a lane whose content is already provably preserved (true for some `unknown-work` rows
         // — preservation doesn't gate that verdict), `reclaim --override` only when it's actually needed.
-        preserved: row.preserved,
+        preserved: row.preserved, unread: row.unread,
       }));
   } catch {
     return []; // no pool on this host, no gh/claude available, or the sibling module isn't staged — never fail the PR queue over this
   }
 }
+
+/** The reclaim command the report prints. A lane that could not be read gets none with `--override`: a plain `reclaim`
+ *  reads the lane itself, and names what it cannot prove. */
+export const laneReclaimCommand = ({ lane, preserved, unread }) =>
+  `node scripts/lane-pool.mjs reclaim --lane=${lane}${preserved || unread ? '' : ' --override'} --json`;
 
 /**
  * we:xniq7xs — the live per-repo pr-limit counts, via a CHILD PROCESS to `node scripts/lib/pr-limit.mjs
@@ -895,12 +901,12 @@ export function main(args = process.argv.slice(2), { sleep = blockingSleep, poll
     console.log('LANE RECLAIM — needs your decision (#3383, see `node scripts/lane-whois.mjs`):');
     // #4139 — ONE-CLICK actions, printed ready to paste: this file stays READ-ONLY (per its own header) and
     // never runs either of these itself. `reclaim` needs `--override` only when the lane's content is not
-    // ALREADY provably preserved (`d.preserved` — some `unknown-work` rows are preserved; every
+    // ALREADY provably preserved, and never when the lane could not be read (`d.preserved` — some `unknown-work` rows are preserved; every
     // `finished-needs-review` row, by construction, is not). `keep` records the operator's own call so this
     // lane drops out of this list until its content changes (`we:scripts/lib/lane-whois-core.mjs#keepMarkerApplies`).
     printRows(report.laneDecisions.map((d) => (
       `lane-${d.lane}  [${d.verdict}]  ${d.reason}  ${d.path}\n`
-      + `    reclaim: node scripts/lane-pool.mjs reclaim --lane=${d.lane}${d.preserved ? '' : ' --override'} --json\n`
+      + `    reclaim: ${laneReclaimCommand(d)}\n`
       + '    keep:    node scripts/lane-pool.mjs keep --lane='
       + `${d.lane} --reason='<why>'`
     )).join('\n'));

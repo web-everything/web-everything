@@ -17,6 +17,7 @@ function mainGateArgv() {
       if (args[0] === 'merge-base') return 'deadbeef';
       if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : files.join('\n');
       if (args[0] === 'ls-files') return '';
+      if (args.includes('--show-toplevel')) return ''; // no checkout behind this stand-in: nothing unlisted
       throw Error(`unexpected git invocation: ${args.join(' ')}`);
     },
   });

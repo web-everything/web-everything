@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, realpathSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { userInfo } from 'node:os';
+import { userInfo, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 /** Strip URL credentials from text bound for logs, the lane journal or `--json`: a failed git transport call's
@@ -67,6 +67,12 @@ export const LANE_GIT_CONFIG_PINS = Object.freeze([
   ['core.ignoreStat', 'false'],
   // A fetch stays in the repository it was asked in.
   ['fetch.recurseSubmodules', 'false'],
+  // A reset or checkout never goes into a repository nested in the clone, whatever the clone's settings say.
+  ['submodule.recurse', 'false'],
+  // What a checkout reports afterwards, and any call that lacks the switch of laneReadArgs, stays out of nested files.
+  ['diff.ignoreSubmodules', 'dirty'],
+  // A moved nested entry is shown as its two commit ids; no second diff is run inside the nested repository.
+  ['diff.submodule', 'short'],
 ]);
 
 // Remote proofs use a restricted transport policy. Ordinary hardened callers also fetch/clone
@@ -932,6 +938,138 @@ export function laneFilterDrivers(listOutput) {
   return found;
 }
 
+/** Is anything in the folder of the index entry `entry` (one of `ls-files --stage -z`, read as bytes)? Git goes into a
+ *  nested repository only when there is. What cannot be looked at throws. */
+function heldFolderFilled(dir, entry) {
+  const at = Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(entry.slice(entry.indexOf('\t') + 1), 'latin1')]);
+  try { return readdirSync(at).length > 0; } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
+    throw e;
+  }
+}
+
+/** Is an index entry of this mode a nested repository? Git looks only at the type bits. */
+export const isRepositoryMode = (mode) => (mode & 0o170000) === 0o160000;
+/** Is it a folded folder, which can stand for anything under it? */
+const isFolderMode = (mode) => (mode & 0o170000) === 0o040000;
+
+/** Does this index, read entry by entry as git reads it, name plain files and links only, and carry only extensions git
+ *  may skip (a capital first letter)? Anything that does not read exactly so is a no. */
+function namesOnlyFiles(index) {
+  const end = index.length - 20;
+  if (end < 12 || index.toString('latin1', 0, 4) !== 'DIRC' || ![2, 3].includes(index.readUInt32BE(4))) return false;
+  let at = 12;
+  for (let left = index.readUInt32BE(8); left > 0; left -= 1) {
+    if (at + 64 > end) return false;
+    const mode = index.readUInt32BE(at + 24);
+    if (isRepositoryMode(mode) || isFolderMode(mode)) return false;
+    const flags = index.readUInt16BE(at + 60);
+    const name = at + (flags & 0x4000 ? 64 : 62);
+    const length = flags & 0x0fff;
+    if (length === 0x0fff || index.indexOf(0, name) !== name + length) return false;
+    at += (name - at + length + 8) & ~7;
+  }
+  while (at < end) {
+    if (at + 8 > end || index[at] < 0x41 || index[at] > 0x5a) return false;
+    at += 8 + index.readUInt32BE(at + 4);
+  }
+  return at === end;
+}
+
+/**
+ * True only when the index of the clone at `dir` surely names no nested repository, so no listing is needed. The bytes
+ * only ever say "none": everything else is left to git's own listing. That is a split or sparse index, one packed the
+ * fourth way, a `.git` that is not a folder, no index, one that is not a regular file, or one that changed while read.
+ * @param {string} dir
+ * @param {{read?: (fd: number) => Buffer}} [options]
+ */
+export function surelyHoldsNoRepository(dir, { read = readFileSync } = {}) {
+  try {
+    // Opened without waiting, so that a pipe put in the index's place cannot hold the caller. All is asked of this handle.
+    const fd = openSync(join(dir, '.git', 'index'), constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const before = fstatSync(fd);
+      if (!before.isFile()) return false;
+      const index = read(fd);
+      const after = fstatSync(fd);
+      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || index.length !== before.size) return false;
+      return namesOnlyFiles(index);
+    } finally { closeSync(fd); }
+  } catch { return false; }
+}
+
+/**
+ * Why the index of the clone at `dir` rules out working on it: `nested` when it holds a repository, `unreadable` when
+ * that cannot be told for sure (a folded folder entry, an index that is not a regular file, no answer in time),
+ * `broken` when git itself cannot read the clone (the repair of a damaged clone moves it aside), else `null`. Only the
+ * clone's own index is listed, which runs nothing the clone names.
+ * @param {string} dir
+ * @param {Record<string,string|undefined>} env
+ * @param {{timeoutMs?: number}} [options]
+ * @returns {'nested'|'unreadable'|'broken'|null}
+ */
+export function nestedRepositoryState(dir, env, { timeoutMs = 30000 } = {}) {
+  if (surelyHoldsNoRepository(dir)) return null;
+  const read = {
+    cwd: dir, env: laneGitHardeningEnv(scrubGitLocationEnv(env)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: timeoutMs, killSignal: 'SIGKILL',
+  };
+  try {
+    // The output limit is written at each call, so that a source scan can see it.
+    const index = execFileSync('git', ['rev-parse', '--git-path', 'index'], { ...read, maxBuffer: 1024 * 1024 }).replace(/\n$/, '');
+    // Git would wait for ever on anything else.
+    if (statSync(resolve(dir, index), { throwIfNoEntry: false })?.isFile() === false) return 'unreadable';
+    // `--sparse` lists a folded folder as one entry; without it git would open the folder's tree.
+    const entries = execFileSync('git', ['ls-files', '--stage', '--sparse', '-z'], { ...read, encoding: 'latin1', maxBuffer: 256 * 1024 * 1024 }).split('\0');
+    if (entries.some((entry) => isRepositoryMode(parseInt(entry, 8)) && heldFolderFilled(dir, entry))) return 'nested';
+    return entries.some((entry) => isFolderMode(parseInt(entry, 8))) ? 'unreadable' : null;
+  } catch (e) {
+    return e.code !== 'ETIMEDOUT' && typeof e.status === 'number' ? 'broken' : 'unreadable';
+  }
+}
+
+/** What a caller says about a clone that {@link nestedRepositoryState} rules out, or `null`. */
+export function nestedRepositoryReason(state) {
+  if (state === 'nested') return 'a nested repository is held as a gitlink';
+  return state === 'unreadable' ? 'its index cannot be read for nested repositories' : null;
+}
+
+/**
+ * Do the clone's own settings put its work tree somewhere else than `dir`? A git call there would read and report that
+ * other folder under this lane's name. `listing` is the output of the {@link LANE_CONFIG_LIST_ARGS} call.
+ * Missing settings evidence also refuses the read.
+ * @param {string} dir
+ * @param {string|null|undefined} listing
+ * @param {{run?: typeof execFileSync}} [options]
+ */
+export function workTreeElsewhere(dir, listing, { run = execFileSync } = {}) {
+  if (typeof listing !== 'string') return true;
+  const parts = listing.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] !== 'local' && parts[i] !== 'worktree') continue;
+    const cut = parts[i + 1].indexOf('\n');
+    if (!/^core\.worktree$/i.test(cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut))) continue;
+    try {
+      if (cut < 0) return true;
+      // Let the filesystem follow each component before processing '..', just as Git does.
+      // join/resolve and non-native realpath normalize first and lose that ordering.
+      const value = parts[i + 1].slice(cut + 1);
+      let path = value;
+      if (!isAbsolute(value)) {
+        // A .git pointer file names a separate Git directory, including a linked worktree's private directory.
+        const gitDir = run('git', ['rev-parse', '--absolute-git-dir'], {
+          cwd: dir, env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 1024 * 1024,
+        }).replace(/\n$/, '');
+        if (!isAbsolute(gitDir)) return true;
+        path = `${gitDir}/${value}`;
+      }
+      if (realpathSync.native(path) !== realpathSync.native(dir)) return true;
+    } catch { return true; }
+  }
+  return false;
+}
+
 /**
  * `env` for a git call that reads a lane's work tree files before the lane's settings are cleaned: every filter
  * program that the clone's own settings name is switched off, and no optional index write is made. Line-end
@@ -942,9 +1080,14 @@ export function laneFilterDrivers(listOutput) {
  * @returns {Record<string,string|undefined>}
  */
 export function laneEnvWithoutOwnFilters(dir, env) {
+  // A lane with a nested repository has no status that can be trusted: what is unsaved in there is not listed.
+  const nested = nestedRepositoryReason(nestedRepositoryState(dir, env));
+  if (nested) throw new Error(`the lane is kept: ${nested}`);
   // The words of LANE_CONFIG_LIST_ARGS, written out so that a source scan can read the command.
   const listing = execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'],
     { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+  // Git would read and report another folder under this lane's name.
+  if (workTreeElsewhere(dir, listing)) throw new Error('the lane is kept: its work tree is another folder');
   const drivers = laneFilterDrivers(listing);
   // Settings that cannot be read in full are not trusted, so the read is refused.
   if (drivers.some((key) => key.includes('\uFFFD'))) throw new Error('the filter settings of the lane cannot be read');
@@ -961,6 +1104,42 @@ export function laneEnvWithoutOwnFilters(dir, env) {
   return out;
 }
 
+const WORK_TREE_READS = new Set(['status', 'diff', 'diff-index', 'diff-files']);
+const GIT_OPTIONS_WITH_VALUE = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace']);
+
+/** Switches of `status` and `diff` that are whole in one word: no value of theirs can follow as a word of its own. */
+const VALUELESS_SWITCH_RE = /^(--[\w-]+=.*|--(porcelain|cached|staged|name-only|name-status|quiet|exit-code|stat|numstat|shortstat|raw|binary|text|short|full-index|no-ext-diff|no-textconv|no-renames|no-color|verbose|stage)|-[zpqr])$/s;
+
+/** Options of `diff` that always take the next word as their value, whatever it looks like. */
+const DIFF_VALUE_NEXT_RE = /^(-[GSOIl]|--(output|find-object|line-prefix|src-prefix|dst-prefix|word-diff-regex|diff-filter|anchored|skip-to|rotate-to|inter-hunk-context|diff-algorithm|ws-error-highlight))$/;
+
+/**
+ * The arguments of a git call in a lane, with the switch that keeps a `status` or `diff` from going into the files of a
+ * repository nested in the lane, so that nothing that repository names is run. `dirty` still reports a nested entry that
+ * was added, removed or moved to another commit. The switch on the command line wins over every setting. Other commands
+ * come back unchanged, and a second pass changes nothing. Pure.
+ * @param {string[]} args
+ */
+export function laneReadArgs(args) {
+  let at = 0;
+  while (at < args.length && String(args[at]).startsWith('-')) at += GIT_OPTIONS_WITH_VALUE.has(args[at]) ? 2 : 1;
+  if (!WORK_TREE_READS.has(args[at])) return [...args];
+  const rest = [];
+  let next = at + 1;
+  while (next < args.length && args[next] !== '--') {
+    const word = args[next++];
+    if (!String(word).startsWith('--ignore-submodules')) rest.push(word);
+    // The value of an option stays, also one that reads like the switch or like the end of the options.
+    if (args[at] !== 'status' && DIFF_VALUE_NEXT_RE.test(String(word)) && next < args.length) rest.push(args[next++]);
+  }
+  const tail = args.slice(next);
+  // After the leading switches that take no separate value, so that the call reads as before. Any other word, an
+  // option with its value, `--end-of-options`, a revision or a path, stays behind the switch.
+  let first = rest.findIndex((word) => !VALUELESS_SWITCH_RE.test(String(word)));
+  if (first < 0) first = rest.length;
+  return [...args.slice(0, at + 1), ...rest.slice(0, first), '--ignore-submodules=dirty', ...rest.slice(first), ...tail];
+}
+
 /**
  * The argument rewrites a lane-config driver cannot be neutralized without: a `git diff` never runs `diff.external` or a
  * textconv, and a `git hash-object` never runs a clean filter. Both leave the output of the name/hash forms the gate reads
@@ -969,7 +1148,7 @@ export function laneEnvWithoutOwnFilters(dir, env) {
  * @param {string[]} args
  */
 export function hardenLaneGitArgs(args) {
-  const a = [...args];
+  const a = laneReadArgs(args);
   if (a[0] === 'diff') return ['diff', ...['--no-ext-diff', '--no-textconv'].filter((f) => !a.includes(f)), ...a.slice(1)];
   if (a[0] === 'hash-object') return ['hash-object', ...(a.includes('--no-filters') ? [] : ['--no-filters']), ...a.slice(1)];
   return a;
@@ -1004,9 +1183,161 @@ export function riskyLaneConfig(listOutput) {
 /** Settings a fetch acts on: a program it names, or another address it sends the fetch to. */
 const FETCH_STEERING_KEY_RE = /^((filter|hook)\..*|core\.gitproxy|gc\.recentobjectshook|url\..*\.(insteadof|pushinsteadof))$/is;
 
-/** Does the listing still name a filter, a hook or a setting that steers a fetch in the lane's own settings? Pure. */
+/** What a lane's own settings may hold: what git, gh and the pool tools write into one, with a commit identity, branch
+ *  tracking, submodule addresses and the lane's other remotes. */
+const LANE_OWN_KEY_RE = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath|commitgraph|sparsecheckout|sparsecheckoutcone)|index\.sparse|extensions\.(objectformat|compatobjectformat|worktreeconfig|relativeworktrees|refstorage)|gc\.auto|(fetch|transfer)\.unpacklimit|lfs\.repositoryformatversion|user\..+|branch\..+\.(remote|merge|rebase|description|gh-merge-base|vscode-merge-base)|submodule\.(active|.+\.(url|active))|remote\.(?!origin\.).+\.[^.]+|remote\.origin\.(url|fetch|tagopt|prune|promisor|partialclonefilter|followremotehead|gh-resolved))$/is;
+/** Settings that {@link hidingLaneSettings} judges. They stay in place, so that the lane keeps being refused. */
+const LANE_HIDING_KEY_RE = /^(core\.(worktree|excludesfile)|diff\.ignoresubmodules|submodule\..+\.ignore)$/is;
+
+/** The lane's own entries of a listing, as `{scope, key, value}`. */
+function ownSettings(listOutput) {
+  const parts = String(listOutput ?? '').split('\0');
+  const found = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] !== 'local' && parts[i] !== 'worktree') continue;
+    const cut = parts[i + 1].indexOf('\n');
+    found.push({ scope: parts[i], key: cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut), value: cut < 0 ? '' : parts[i + 1].slice(cut + 1), bare: cut < 0 });
+  }
+  return found;
+}
+
+/** Taken out whatever they say, as are the {@link RISKY_LANE_CONFIG_RE} names: each can run something, send git
+ *  elsewhere, or keep a change or a bad object from being seen. */
+const TAKE_OUT_KEY_RE = /^(core\.(sshcommand|fsmonitor|pager|alternaterefscommand|attributesfile|checkstat|ignorestat|autocrlf|eol)|init\.templatedir|(pager|difftool|mergetool|guitool|browser|man|sendemail|instaweb)\..+|tar\..+\.command|lfs\.(url|pushurl|customtransfer\..+|extension\..+)|diff\.(external|submodule|.+\.(command|textconv))|sequence\.editor|interactive\.difffilter|uploadpack\.packobjectshook|submodule\.(recurse|.+\.update)|extensions\.partialclone|(fetch|transfer)\.bundleuri|fetch\.(recursesubmodules|all)|gc\.repackfilter(to)?|remote\.(pushdefault|origin\.(push|mirror))|checkout\.defaultremote|push\.pushoption|branch\..+\.pushremote|((fetch|receive)\.)?fsck\.skiplist)$/is;
+/** Taken out only when the value loosens a check or a protection. A key without a value reads as `true`. */
+const OFF = /^(false|no|off|0|)$/i;
+const LOOSENING = [
+  [/^((fetch|transfer|receive)\.fsckobjects|core\.(protecthfs|protectntfs|safecrlf|fsyncobjectfiles|warnambiguousrefs|trustctime|checkroundtripencoding)|receive\.(denynonfastforwards|denydeletes|maxinputsize|certnonceseed)|merge\.verifysignatures|extensions\.preciousobjects|gc\.cruftpacks|clean\.requireforce|(pull|merge)\.ff|(commit|tag|push)\.gpgsign|tag\.forcesignannotated|push\.(useforceifincludes|recursesubmodules)|status\.showuntrackedfiles)$/i, OFF],
+  [/^receive\.deny(currentbranch|deletecurrent)$/i, /^(false|no|off|0|ignore|warn|updateinstead)$/i],
+  [/^((fetch|receive)\.)?fsck\.[^.]+$/i, /^ignore$/i],
+  [/^apply\.whitespace$/i, /^nowarn$/i], [/^transfer\.credentialsinurl$/i, /^allow$/i], [/^rebase\.missingcommitscheck$/i, /^ignore$/i],
+  // Only a list that names nothing to keep safe: `none` empties what stands before it, so `none,all` is the strictest.
+  [/^core\.fsync$/i, /^(?!.*(^|[\s,])(?!none($|[\s,]))[a-z])/i], [/^core\.fsyncmethod$/i, /^writeout-only$/i],
+  // Where a plain push goes.
+  [/^push\.default$/i, /^(?!nothing$)/],
+  // What git's clean-up drops: everything now, or a clean-up switched on.
+  [/^gc\.((.+\.)?reflogexpire(unreachable)?|pruneexpire|worktreepruneexpire|rerere(un)?resolved)$/is, /^(now|all|0(\D.*)?)$/i],
+  [/^(maintenance\.auto|fetch\.prune(tags)?)$/i, /^(true|yes|on|[1-9]\d*)$/i],
+];
+/** A branch may track the pool's origin or the lane itself; another remote would be where a plain push goes. */
+const isForeignBranchRemote = ({ key, value }) => /^branch\..+\.remote$/is.test(key) && value !== 'origin' && value !== '.';
+/** The pool installs this relative hooks path; a previous holder's other hooks must not survive hand-out. */
+const isForeignHooksPath = ({ key, value }) => /^core\.hookspath$/i.test(key) && value !== '.githooks';
+
+const isTakenOut = (setting) => {
+  const { key, value, bare } = setting;
+  return isForeignBranchRemote(setting) || isForeignHooksPath(setting) || TAKE_OUT_KEY_RE.test(key) || RISKY_LANE_CONFIG_RE.test(key)
+    || LOOSENING.some(([name, word]) => name.test(key) && word.test(bare ? 'true' : value));
+};
+
+/** The lane's own keys that the strict clean-up takes out (`takeOut`), and those that are on no list (`unknown`),
+ *  which stay as they are. Git takes the last value of a key, so that one is judged. */
+function foreignKeys(listOutput) {
+  const settings = ownSettings(listOutput).filter(({ key }) => !LANE_HIDING_KEY_RE.test(key));
+  const last = [...new Map(settings.map((setting) => [setting.key, setting])).values()];
+  const takeOut = new Set(last.filter(isTakenOut).map(({ key }) => key));
+  return { takeOut, unknown: last.map(({ key }) => key).filter((key) => !takeOut.has(key) && !LANE_OWN_KEY_RE.test(key)) };
+}
+
+/** The unknown keys of a listing, fit for a message: the first and last part of each name, never a value, and not the
+ *  middle of a name, which can hold an address with a password. Pure. */
+export function unknownLaneSettings(listOutput) {
+  return [...new Set(foreignKeys(listOutput).unknown.map((key) => {
+    const parts = key.split('.');
+    return parts.length > 2 ? `${parts[0]}.*.${parts.at(-1)}` : key;
+  }))];
+}
+
+/** A format of the refs that names a place, or that git does not write itself, can put them in another repository. */
+const isForeignRefStore = ({ key, value }) => /^extensions\.refstorage$/i.test(key) && !/^(files|reftable)$/.test(value);
+
+/** Does the listing still name a filter, a hook, a setting that steers a fetch, a ref store elsewhere, or any setting
+ *  that does not belong in a lane's own settings? Pure. */
 export function namesLanePrograms(listOutput) {
-  return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => FETCH_STEERING_KEY_RE.test(key));
+  const { takeOut, unknown } = foreignKeys(listOutput);
+  return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => FETCH_STEERING_KEY_RE.test(key))
+    || takeOut.size > 0 || unknown.length > 0 || ownSettings(listOutput).some(isForeignRefStore);
+}
+
+/** An address in a form two spellings of one repository share. Only on github.com are the https, ssh and
+ *  `user@host:path` forms one repository; elsewhere they can differ (`host:path` starts in the account's own folder,
+ *  `ssh://host/path` at the root), so such an address matches only itself. A local path is resolved against `base`. */
+function repositoryOf(url, base) {
+  // As git holds it: a blank at either end is part of a folder's name.
+  const text = String(url).replace(/\/+$/, '');
+  // A host holds no `?`, `#`, backslash or blank; an address with one of them there matches only itself.
+  const web = /^(https?|ssh|git):\/\/(?:[^@/?#\\\s]*@)?([^/?#\\\s]+)\/+(.*)$/i.exec(text);
+  const short = !web && /^(?:[^@/:]+@)?([^/:]{2,}):(?!\/\/)\/*(.*)$/.exec(text);
+  if (web || short) {
+    const [host, path] = web ? [web[2], web[3]] : [short[1], short[2]];
+    // http and git carry no proof of who answers, so they match only themselves too.
+    const github = host.toLowerCase() === 'github.com' && (!web || /^(https|ssh)$/i.test(web[1]));
+    return github ? `github.com/${path.replace(/\.git$/i, '')}` : `only ${text}`;
+  }
+  // With a host or a `%`, git reads a `file://` address its own way, so it matches only itself. So does `~`.
+  if (/^file:\/\/(?!\/[^%]*$)/i.test(text) || text.startsWith('~')) return text;
+  const local = text.replace(/^file:\/\//i, '');
+  // As the system reads it, which is how git does: `..` after a link goes on from where the link leads.
+  const path = isAbsolute(local) ? local : `${base}/${local}`;
+  try { return realpathSync.native(path); } catch { return path; }
+}
+
+/** A git read in a neutral folder, in the environment of the fetch itself, so the same global settings are read. */
+const neutralGit = (args) => execFileSync('git', laneReadArgs(args), {
+  cwd: tmpdir(), env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, maxBuffer: 1024 * 1024,
+});
+
+/** `url` as git will use it: the account's `insteadOf` rewrites applied, with no transfer. null when git does not say. */
+function rewritten(url) {
+  try { return neutralGit(['ls-remote', '--get-url', '--', url]).replace(/\n$/, '') || url; } catch { return null; }
+}
+
+/** Does a setting of the account rewrite addresses? git ends with 1 when none does; any other failure counts as yes. */
+function accountRewrites() {
+  try { neutralGit(['config', '--get-regexp', '^url\\..*\\.insteadof$']); return true; } catch (e) { return e?.status !== 1; }
+}
+
+/** What the pool's `origin` stands for: `address` is written into a lane, `target` is what git reaches with it. This
+ *  is the one place a relative path of the pool's is resolved, also one that an `insteadOf` rewrite gives: from the
+ *  caller's folder, as the clone reads it, and written out in full. null when git does not say. */
+function poolOrigin(origin) {
+  const effective = rewritten(origin);
+  if (effective === null) return null;
+  if (/^[^/]*:/.test(effective) || isAbsolute(effective)) return { address: origin, target: effective };
+  const path = repositoryOf(effective, process.cwd());
+  return { address: path, target: path };
+}
+
+/** Does a fetch of `url`, set in the lane at `dir`, reach another repository than the pool's `origin`? A fetch reads a
+ *  relative path from the lane, the pool's own is read from the caller's folder. `rewrites` says that a setting rewrites
+ *  addresses; without one, both are read as written. */
+function otherRepository(url, { dir, origin, rewrites }) {
+  const own = rewrites ? rewritten(url) : url;
+  const pool = rewrites ? poolOrigin(origin)?.target : origin;
+  return own === null || pool === undefined || repositoryOf(own, dir) !== repositoryOf(pool, process.cwd());
+}
+
+/**
+ * What of origin the lane at `dir` does not have as the pool wants it. `address` is wrong when the lane has none of its
+ * own, or any that names another repository than `origin`. `mapping` is wrong when its fetch lines are not exactly
+ * `fetchLines`. It asks for what must be there, not only for what must not.
+ */
+export function originDrift(listOutput, { dir, origin, fetchLines }) {
+  const settings = ownSettings(listOutput);
+  // Git lists the section and the last part in lower case; the name between them keeps its case, and `ORIGIN` is another remote.
+  const values = (name) => settings.filter(({ key }) => key === name).map(({ value }) => value);
+  const urls = values('remote.origin.url');
+  const lines = values('remote.origin.fetch');
+  const rewrites = urls.length > 0 && accountRewrites();
+  return {
+    address: !urls.length || urls.some((url) => otherRepository(url, { dir, origin, rewrites })),
+    mapping: lines.length !== fetchLines.length || !fetchLines.every((line) => lines.includes(line)),
+  };
+}
+
+/** The address to write into a lane for the pool's `origin`: as a clone of the pool would have it. */
+export function poolAddress(origin) {
+  return poolOrigin(origin)?.address ?? origin;
 }
 
 /**
@@ -1035,9 +1366,11 @@ export function hidingLaneSettings(listOutput) {
  */
 export function scrubRiskyLaneConfig(dir, {
   // Full env scrub: an inherited GIT_CONFIG would hide the lane's own config from the listing this scrub decides on.
-  run = (args, opts) => execFileSync('git', args, { ...opts, encoding: 'utf8', env: laneGitHardeningEnv(scrubGitRepoEnv(process.env)), timeout: 30000, maxBuffer: 16 * 1024 * 1024 }),
+  run = (args, opts) => execFileSync('git', laneReadArgs(args), { ...opts, encoding: 'utf8', env: laneGitHardeningEnv(scrubGitRepoEnv(process.env)), timeout: 30000, maxBuffer: 16 * 1024 * 1024 }),
   log = () => {},
   onConfig = () => {},
+  // Also take out what a lane must not hold, for a caller about to fetch or hand the lane out.
+  strict = false,
 } = {}) {
   const removed = [], kept = [];
   const opts = { cwd: dir };
@@ -1045,13 +1378,19 @@ export function scrubRiskyLaneConfig(dir, {
     const output = String(run([...LANE_CONFIG_LIST_ARGS], opts));
     onConfig(output);
     const parts = output.split('\0');
-    const sections = new Set();
+    const sections = new Set(), foreign = strict ? foreignKeys(output).takeOut : new Set();
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const scope = parts[i], entry = parts[i + 1];
-      const [key] = riskyLaneConfig(`${scope}\0${entry}\0`);
+      const [risky] = riskyLaneConfig(`${scope}\0${entry}\0`);
+      const [other] = ownSettings(`${scope}\0${entry}\0`).filter(({ key: name }) => foreign.has(name));
+      const key = risky ?? other?.key;
       if (!key) continue;
-      const remote = /^remote\.(.+)\.[^.]+$/is.exec(key);
-      if (remote?.[1] === 'origin') { kept.push(key); continue; }
+      let remote = /^remote\.(.+)\.[^.]+$/is.exec(key);
+      // A single key of `origin` that is to go can go; the section itself always stays.
+      if (remote?.[1] === 'origin') {
+        if (!other) { kept.push(key); continue; }
+        remote = null;
+      }
       try {
         if (remote) {
           const section = `remote.${remote[1]}`, id = `${scope}:${section}`;

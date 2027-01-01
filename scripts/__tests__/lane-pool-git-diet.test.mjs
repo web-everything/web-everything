@@ -6,7 +6,7 @@
  */
 import { it, expect, afterAll } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -484,6 +484,46 @@ function withContainmentLane(check) {
 // reclaim's and salvage-reclaim's direct `reset --hard` / `clean -fd`, or a library's git (status proof, history
 // snapshot, salvage refs) — into another repository. A PATH stub records each call's env; the decoy the inherited
 // env points at must come through untouched.
+// A git stand-in that records each call. One location variable is lane-pool's own: GIT_WORK_TREE on reset, clean and
+// checkout, naming the folder the call runs in. Any other one, or any other value, counts as inherited.
+function recordingGit(realGit, trace) {
+  return `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const { appendFileSync, existsSync, realpathSync } = require('node:fs');
+const args = process.argv.slice(2);
+const commandArgs = args.slice();
+while (commandArgs[0] === '-c') commandArgs.splice(0, 2);
+const tree = process.env.GIT_WORK_TREE;
+const own = ['reset', 'clean', 'checkout'].includes(commandArgs[0]) && tree && existsSync(tree) && realpathSync(tree) === process.cwd();
+const leaked = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_REFERENCE_BACKEND'].filter((k) => k in process.env && !(k === 'GIT_WORK_TREE' && own));
+appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ args: commandArgs, cwd: process.cwd(), leaked, paranoia: process.env.GIT_REF_PARANOIA ?? null }) + '\\n');
+const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`;
+}
+
+it('the recording git counts a work tree as inherited unless it is the call’s own folder', () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'lane-recorder-')));
+  try {
+    const here = join(base, 'here'), other = join(base, 'other'), stub = join(base, 'git'), trace = join(base, 'trace.jsonl');
+    mkdirSync(here);
+    mkdirSync(other);
+    writeFileSync(stub, recordingGit('true', trace));
+    chmodSync(stub, 0o755);
+    const leakedFor = (command, tree) => {
+      writeFileSync(trace, '');
+      execFileSync(stub, [command], { cwd: here, env: { PATH: process.env.PATH, GIT_WORK_TREE: tree } });
+      return JSON.parse(readFileSync(trace, 'utf8')).leaked;
+    };
+    expect(leakedFor('reset', here)).toEqual([]);
+    expect(leakedFor('reset', other)).toEqual(['GIT_WORK_TREE']);
+    expect(leakedFor('clean', '/no/such/lane')).toEqual(['GIT_WORK_TREE']);
+    expect(leakedFor('status', here)).toEqual(['GIT_WORK_TREE']);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 function withRedirectingEnv({ base, git }, check) {
   const decoy = join(base, 'decoy');
   git(['init', '--quiet', '--initial-branch=decoy', decoy]);
@@ -500,17 +540,7 @@ function withRedirectingEnv({ base, git }, check) {
   mkdirSync(bin);
   writeFileSync(trace, '');
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
-const { spawnSync } = require('node:child_process');
-const { appendFileSync } = require('node:fs');
-const args = process.argv.slice(2);
-const commandArgs = args.slice();
-while (commandArgs[0] === '-c') commandArgs.splice(0, 2);
-const leaked = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_REFERENCE_BACKEND'].filter((k) => k in process.env);
-appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ args: commandArgs, cwd: process.cwd(), leaked, paranoia: process.env.GIT_REF_PARANOIA ?? null }) + '\\n');
-const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });
-process.exit(result.status ?? 1);
-`);
+  writeFileSync(join(bin, 'git'), recordingGit(realGit, trace));
   for (const [name, source] of [['claude', '#!/bin/sh\necho "[]"\n'], ['lsof', '#!/bin/sh\nexit 0\n']]) writeFileSync(join(bin, name), source);
   for (const name of ['git', 'claude', 'lsof']) chmodSync(join(bin, name), 0o755);
   const hostile = {

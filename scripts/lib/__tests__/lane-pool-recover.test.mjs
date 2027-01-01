@@ -456,6 +456,25 @@ describe('real recovery backup Git hardening', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('refuses a lane whose own settings put its work tree elsewhere, before reading content', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'recover-elsewhere-'));
+    try {
+      const repo = { poolDir: join(root, 'pool'), name: 'fixture' };
+      const dir = join(repo.poolDir, 'lane-1'), other = join(root, 'other');
+      mkdirSync(dir, { recursive: true });
+      mkdirSync(other);
+      writeFileSync(join(other, 'theirs.txt'), 'another folder\n');
+      const git = args => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: laneGitHardeningEnv(scrubGitRepoEnv(process.env)) });
+      git(['init', '-q']);
+      git(['config', 'core.worktree', other]);
+      const commands = [];
+      const io = realRecoverIo({ repo, backupRoot: root, isLeased: () => false,
+        runGit: (command, args, options) => { commands.push(args); return execFileSync(command, args, options); } });
+      expect(await io.backup(1)).toMatchObject({ ok: false, error: expect.stringMatching(/work tree is another folder/) });
+      expect(commands.every(args => args[0] === 'config')).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('fails closed when config cannot be read, without running status or stash', async () => {
     const root = mkdtempSync(join(tmpdir(), 'recover-config-'));
     try {
@@ -512,7 +531,7 @@ describe('real recovery backup Git hardening', () => {
       expect(backup).toMatchObject({ ok: true, stashes: 1 });
       expect(runGit.mock.calls.map(([, args]) => args)).toEqual([
         [...LANE_CONFIG_LIST_ARGS],
-        ['status', '--porcelain', '--untracked-files=all', '-z'],
+        ['status', '--porcelain', '--untracked-files=all', '-z', '--ignore-submodules=dirty'],
         [...LANE_CONFIG_LIST_ARGS], ['stash', 'list', '--format=%gd'],
         [...LANE_CONFIG_LIST_ARGS], ['stash', 'show', '--no-ext-diff', '--no-textconv', '-p', 'stash@{0}'],
         [...LANE_CONFIG_LIST_ARGS], ['rev-parse', '--verify', 'stash@{0}^{commit}'],

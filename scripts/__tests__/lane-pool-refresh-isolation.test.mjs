@@ -130,6 +130,7 @@ describe('lane-pool refresh isolation (3725 defect 2)', () => {
   ])('%s logs a broken origin, continues later lanes, and exits non-zero', (_name, args) => {
     const next = commit('next\n');
     git(['remote', 'set-url', 'origin', join(base, 'missing-origin')], lane(2));
+    writeFileSync(join(lane(2), '.git', 'config.lock'), ''); // so the pool cannot write its own address back
     const r = runPool(args);
     expect(r.code).not.toBe(0);
     expect(r.err).toContain('lane-2: FAILED (');
