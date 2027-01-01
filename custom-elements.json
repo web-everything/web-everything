@@ -8667,6 +8667,351 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-plan/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordPlan",
+          "description": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, the kinds of action in each step, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-plan",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the plan. Required."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "Start of the window, a date and time with an offset."
+            },
+            {
+              "name": "to",
+              "type": {
+                "text": "string"
+              },
+              "description": "End of the window."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "The IANA time zone in which times are written. Without it the reader's zone."
+            },
+            {
+              "name": "now",
+              "type": {
+                "text": "string"
+              },
+              "description": "The present moment, as the page gives it. The part never reads the clock."
+            },
+            {
+              "name": "earliest",
+              "type": {
+                "text": "string"
+              },
+              "description": "The earliest time the plan may be done."
+            },
+            {
+              "name": "latest",
+              "type": {
+                "text": "string"
+              },
+              "description": "The latest time the plan may be done."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no step. Without it the part uses its own words."
+            },
+            {
+              "name": "outside",
+              "type": {
+                "text": "number"
+              },
+              "description": "Steps the host left out as outside the window."
+            },
+            {
+              "name": "unreadable",
+              "type": {
+                "text": "number"
+              },
+              "description": "Steps the host could not read."
+            },
+            {
+              "name": "hidden-count",
+              "type": {
+                "text": "number"
+              },
+              "description": "Steps hidden from this reader."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The name of each step, in the order shown."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A second text per step."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each step, to name it in needs and to find it again after a redraw. Never shown."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The link of each step, carried by its name."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why the name of a step is missing."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "neutral, info, success, warning or error."
+            },
+            {
+              "kind": "field",
+              "name": "starts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The planned start of each step."
+            },
+            {
+              "kind": "field",
+              "name": "ends",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The planned end of each step."
+            },
+            {
+              "kind": "field",
+              "name": "works",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The time somebody works on a step, such as PT3H30M."
+            },
+            {
+              "kind": "field",
+              "name": "workFrom",
+              "privacy": "public",
+              "type": {
+                "text": "readonly ('estimated' | 'measured' | 'earlier' | null)[]"
+              },
+              "description": "Where the hours of work come from."
+            },
+            {
+              "kind": "field",
+              "name": "waitsFor",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "What the step waits for, in the page's words."
+            },
+            {
+              "kind": "field",
+              "name": "needs",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (readonly unknown[] | null)[]"
+              },
+              "description": "Per step, the keys of the steps that must be finished first."
+            },
+            {
+              "kind": "field",
+              "name": "realStarts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "When each step really started."
+            },
+            {
+              "kind": "field",
+              "name": "realEnds",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "When each step really ended."
+            },
+            {
+              "kind": "field",
+              "name": "rounds",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "How many rounds a step took, from 1."
+            },
+            {
+              "kind": "field",
+              "name": "firstEnds",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The planned end as it was first."
+            },
+            {
+              "kind": "field",
+              "name": "dropped",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (boolean | null)[]"
+              },
+              "description": "true when a step was dropped."
+            },
+            {
+              "kind": "field",
+              "name": "parents",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Per step, the key of the step that it stands in. Needs keys."
+            },
+            {
+              "kind": "field",
+              "name": "opened",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The keys of the steps that are open. The page can set it; a new list after the reader opens or closes a step."
+            },
+            {
+              "kind": "field",
+              "name": "kinds",
+              "privacy": "public",
+              "type": {
+                "text": "readonly ({ kind: string; label: string | null; waiting?: boolean; sign?: string; absence?: unknown } | null)[]"
+              },
+              "description": "The kinds of action of the whole plan; the place in the list gives the colour and the second sign."
+            },
+            {
+              "kind": "field",
+              "name": "actions",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (readonly { kind: string; time?: string; from?: 'estimated' | 'measured' | 'earlier'; text?: string }[] | null)[]"
+              },
+              "description": "Per step, what is done in it, in the page's order."
+            },
+            {
+              "kind": "field",
+              "name": "doneWhen",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "What done means for the step, in the page's words; shown when the step is open."
+            },
+            {
+              "kind": "field",
+              "name": "risks",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "What could make the step longer, in the page's words; shown when the step is open."
+            }
+          ],
+          "events": [
+            {
+              "name": "record-plan-toggle",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The reader opened or closed a step that has a key; `detail.key` is its key and `detail.open` the new state. It bubbles. The page setting `opened` sends none."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "nonTextContent": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+                "usage": "The drawing is hidden from assistive technology and everything it shows is written in the words of each step",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              },
+              "reflow": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.4.10 Reflow",
+                "usage": "In a narrow box the name stands above its bar and nothing scrolls sideways",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordPlan",
+          "declaration": {
+            "name": "RecordPlan",
+            "module": "@frontierui/blocks/record-plan/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/record-range/index.ts",
       "declarations": [
         {

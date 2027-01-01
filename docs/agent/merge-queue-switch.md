@@ -5,6 +5,38 @@ ready PRs on GitHub's native merge queue (GraphQL `enqueuePullRequest`); GitHub 
 while the drain's merge-time gates run in the required `merge-gate` CI check. Both pieces must be in place:
 the ruleset (GitHub side) and the `mergeDelivery` repo setting (drain side).
 
+## Ask a command before every merge (the merge owner command)
+
+Off by default: with nothing set, no command is run. Set it on the host, never in this repository.
+
+Put the setting in `~/.claude/conveyor/merge-owner.json` (the account's home folder, not `$HOME`). Every merge pass
+and every merge call finds it there, however it was started. A variable reaches only the processes that carry it.
+In `report` mode each line names the repository and request number. A merge call that was asked about has a time limit
+(direct merge 30 s, merge queue 60 s), and the limit, or a stop of the service, ends everything the call started. After
+the limit a queue call is not counted as failed: the next pass reads the request's state from GitHub first. The
+operator's local git fallback is not held, and prints the answer.
+
+Right before every merge or enqueue call, the command is run without a shell (5 s, 1 KB of output; only `PATH`,
+`HOME` and `TMPDIR` from the environment). A call for a repository that is not in the list is not asked; a call
+with no known repository is. The pass goes on with other repositories after a hold. The operator's own commands
+are not bound: another answer is printed and the call is sent. It answers in one line the name of the service that may merge now. Only the exact own name lets
+the call go; no answer, an error, a timeout, more than one line or any other name does not. The pass then ends
+its merge steps and the next pass asks again.
+
+| Environment variable | Key in the host's settings file | Meaning |
+| --- | --- | --- |
+| `WE_MERGE_OWNER_COMMAND` | `command` | JSON list: program with its full path, then arguments. |
+| `WE_MERGE_OWNER_NAME` | `ownName` | This service's own name. Default `drain`. Never `nobody`. |
+| `WE_MERGE_OWNER_MODE` | `mode` | `hold` (default), or `report`: print what would be held, then merge. |
+| `WE_MERGE_OWNER_REQUIRED` | `required` | `1` / `true`: a start without the setting is reported loudly. |
+| `WE_MERGE_OWNER_REPOS` | `repos` | JSON list of owner/name the command speaks for (case ignored). Not set: all. |
+| `WE_MERGE_OWNER_SETTINGS_FILE` | (names the file) | Another JSON file instead of the one above. A variable wins over its key. |
+
+A setting that is there but cannot be used holds, unless the mode can be told to be `report`. That includes a file with
+no command, a `required` that is not true or false (`1` and `0` count), and a variable that is there but blank.
+A broken setting holds a repository that is not in the list too. A name in the list that is not a repository this
+service knows makes the setting broken. To switch it off, remove the file and the variables and restart the service.
+
 ## Files
 
 - `we:scripts/rulesets/main-required-checks.merge-queue.json` — PUT body for ruleset `24883772`

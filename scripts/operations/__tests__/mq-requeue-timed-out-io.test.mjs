@@ -301,6 +301,18 @@ async function refused(f, action) {
   await expect(Promise.resolve().then(action)).rejects.toThrow();
   expect(f.calls.filter(isWrite)).toEqual([]);
 }
+describe('the merge owner command', () => {
+  it('the operator\'s own command goes on when this service is not confirmed, and says so', async () => {
+    const f = fixture(), { read, verdict } = await planned(f);
+    // An unusable setting is "not this service" without starting a program (this suite forbids real subprocesses).
+    const env = { ...process.env, WE_MERGE_OWNER_COMMAND: 'not a list' };
+    await sink(f, read, { env })({ verdict });
+    expect(f.calls.filter(isWrite).length).toBeGreaterThan(0);
+    const printed = f.out.write.mock.calls.map(c => c[0]).join('');
+    expect(printed).toContain('another service may merge now; this is the operator\'s own command, so it goes on');
+    expect(printed).not.toMatch(/merge held/);
+  });
+});
 function exitCode(verdict, result, finish) {
   const run = { id: 'mq-s2', op: MQ_REQUEUE_OP, findings: {}, verdict,
     effects: [{ type: MQ_REQUEUE_EFFECT, step: 'write', status: 'applied', result }] };

@@ -1,7 +1,8 @@
 // What router-example.spec.ts and its page (router-example.html) need from a router. This one is for the example on the
 // Router page. For another router, give a file with the same exports and put its path in ROUTER_ADAPTER. The spec reads
 // it in Node and the page reads it in the browser, so it may import other .mjs or .js files only by a relative path.
-// Both readers await module evaluation, including top-level await in this file or its dependencies.
+// The page gets those of its project (the nearest folder above it with a package.json), or of its own folder where there
+// is none. Both readers await module evaluation, including top-level await in this file or its dependencies.
 const EXAMPLE = '/src/_includes/block-descriptions/router-example';
 
 /** The module files the page loads, by their address on the test server. */
@@ -24,6 +25,15 @@ export const limits = {
   freshFor: 30_000, // milliseconds that a result fetched ahead stays fresh; 0 means visits never reuse or wait for it
   kept: 20, // results and running fetches that are kept for visits to come
   inARow: 20, // redirects and restarts in one visit; the page allows at most 20
+};
+
+/**
+ * An order that the page leaves open. A visit waits for a fetch, and a new prefetch of the same address drops that fetch:
+ * does the visit's own loader start before the one of the new prefetch? With `freshFor: 0` no visit waits, and this is
+ * not read.
+ */
+export const order = {
+  ownLoaderFirst: false,
 };
 
 /** What a router has that the example leaves out. A test of it is skipped where the word is false. */

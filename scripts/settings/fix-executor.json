@@ -27,6 +27,7 @@
       "scripts/conveyor/advisory-fix-mark.mjs", "scripts/lib/dispatch-contracts.mjs", "scripts/lib/dispatch-thresholds.mjs", "scripts/lib/dispatch-routing-policy**",
       "scripts/review-runner**", "scripts/lib/review-label-provider.mjs", "scripts/lib/review-loop-policy.mjs", "scripts/lib/review-skill-guard.mjs",
       "scripts/lane-drain.mjs", "scripts/converge-daemon-pass.mjs", "scripts/converge-daemon-install.mjs", "scripts/lib/pr-merge-gate.mjs",
+      "scripts/lib/merge-owner-check.mjs", "scripts/lib/merge-queue-enqueue.mjs", "scripts/lib/run-in-group.mjs",
       "scripts/lib/required-status-checks.mjs", "scripts/lib/verify-lane-gate.mjs", "scripts/lib/github-app-**", "scripts/lib/forge-land-provider.mjs",
       "scripts/operations/land-advance**", "scripts/operations/pr-land-reasons.mjs", "scripts/lib/ai-pr-authorship.mjs", "scripts/lib/marker-authorship.mjs",
       "scripts/lib/verdict-totality.mjs", "scripts/lib/trust-chain-tier.mjs", "scripts/conveyor/hiccup-approve.mjs", "scripts/lib/agy-confined-**",

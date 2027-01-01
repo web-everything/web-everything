@@ -175,6 +175,71 @@ describe('real drain pre-stage path', () => {
     const summaries = readFileSync(join(coord, 'drain-async-shadow', 'summary.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     expect(summaries.at(-1).reasons).toEqual({'mq-same-head-failed':1});
   }));
+  // The merge owner command, run by the whole pass. `merge-owner` is a fake program; this local repo's rows carry no slug.
+  it.each([false, true])('the merge owner command: another name leaves the request untouched, its own name lets it go (green event: %s)', green => world(async ({pr,run,slug}) => {
+    if (green) expect((await run()).stderr).toContain('eligible=true');
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    let answer = 'other', asked = 0;
+    prestagePorts['merge-owner'] = () => { asked++; return { status: 0, stdout: answer + '\n', stderr: '' }; };
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
+    vi.stubEnv('WE_MERGE_OWNER_REPOS', JSON.stringify([slug.toUpperCase()]));
+    const sent = next => next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')));
+    try {
+      const held = await run(green);
+      expect([sent(held), asked > 0]).toEqual([false, true]);
+      expect(held.report.failed ?? []).toEqual([]);
+      expect(JSON.stringify(held.report.enqueueOutcomes ?? [])).not.toContain('not-enqueued');
+      expect(held.stderr).toContain('merge held');
+      answer = 'drain';
+      expect(sent(await run(green))).toBe(true);
+    } finally { delete prestagePorts['merge-owner']; vi.unstubAllEnvs(); }
+  }));
+  // The answer changes between the question before the pre-landing writes and the one at the call itself.
+  it.each(['github-merge-queue', 'drain-direct'])('the merge owner command refuses at the call: nothing is recorded against the request (%s)', strategy => world(async ({pr,run,dir}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    let asked = 0;
+    prestagePorts['merge-owner'] = () => ({ status: 0, stdout: asked++ ? 'other\n' : 'drain\n', stderr: '' });
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
+    try {
+      const next = await run();
+      expect(asked, next.stderr).toBe(2);
+      expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')) || (a.includes('pr') && a.includes('merge')))).toBe(false);
+      expect(next.report.failed ?? []).toEqual([]);
+      expect(JSON.stringify(next.report.enqueueOutcomes ?? [])).not.toContain('not-enqueued');
+      expect(next.stderr).toContain('merge held');
+    } finally { delete prestagePorts['merge-owner']; vi.unstubAllEnvs(); }
+  }));
+  // The settings are only in the env handed to `main`: the question at the call must read that one.
+  it.each(['github-merge-queue', 'drain-direct'])('the merge owner setting given to main alone is asked at the call too (%s)', strategy => world(async ({pr,run,dir}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    let asked = 0;
+    prestagePorts['merge-owner'] = () => ({ status: 0, stdout: asked++ ? 'other\n' : 'drain\n', stderr: '' });
+    try {
+      const next = await run(false, { mainOnlyEnv: { WE_MERGE_OWNER_COMMAND: '["/x/merge-owner"]' } });
+      expect(asked, next.stderr).toBe(2);
+      expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')) || (a.includes('pr') && a.includes('merge')))).toBe(false);
+    } finally { delete prestagePorts['merge-owner']; }
+  }));
+  it('a pass that merges nothing still reports a required and missing merge owner command', () => world(async ({run}) => {
+    vi.stubEnv('WE_MERGE_OWNER_REQUIRED', '1');
+    try { expect((await run()).stderr).toContain('MERGE OWNER CHECK IS NOT SET'); }
+    finally { vi.unstubAllEnvs(); }
+  }));
+  it('the merge owner command is not run for a repository it does not speak for', () => world(async ({pr,run}) => {
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    let asked = 0;
+    prestagePorts['merge-owner'] = () => { asked++; return { status: 0, stdout: 'other\n', stderr: '' }; };
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
+    vi.stubEnv('WE_MERGE_OWNER_REPOS', '["frontier-ui/frontierui"]');
+    try {
+      const next = await run();
+      expect([next.calls.some(a => a.some(x => x.includes('enqueuePullRequest'))), asked]).toEqual([true, 0]);
+    } finally { delete prestagePorts['merge-owner']; vi.unstubAllEnvs(); }
+  }));
   it('both enqueue sites use one local helper that guards before the only mergeStrategy.enqueue call', () => {
     // The local helper is not exported; pin its wiring here and exercise each caller below.
     const source = readFileSync(script, 'utf8');

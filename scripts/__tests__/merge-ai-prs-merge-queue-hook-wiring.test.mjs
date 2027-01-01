@@ -428,7 +428,7 @@ process.exit(0);
 const COUPLE_RUN_TIMEOUT_MS = 240_000 * TIMEOUT_SCALE;
 const COUPLE_TEST_TIMEOUT_MS = 300_000 * TIMEOUT_SCALE;
 
-function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, env: extraEnv = {} }) {
+function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, coupled = true, secondCouple = false, env: extraEnv = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'drain-mq-couple-'));
   try {
     const cwd = join(dir, 'local');
@@ -454,9 +454,11 @@ function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, e
       files: [{ path: `backlog/leaf-${number}.md`, additions: 1, deletions: 0, changeType: 'ADDED' }], ...extra,
     });
     const fixture = join(dir, 'prs.json');
+    const second = secondCouple ? { body: body.replaceAll('xcarr01', 'xcarr02') } : null;
     writeFileSync(fixture, JSON.stringify({ local: LOCAL, repos: {
-      [LOCAL]: [pr(4001, 'lane/xcarr01-we', carrierPassAges, { body, ...accepted(4001) })],
-      [FUI]: [pr(501, 'lane/xcarr01-fui', implPassAges)],
+      [LOCAL]: [pr(4001, coupled ? 'lane/xcarr01-we' : 'lane/alone-we', carrierPassAges, { ...(coupled ? { body } : {}), ...accepted(4001) }),
+        ...(second ? [pr(4002, 'lane/xcarr02-we', carrierPassAges, { ...second, ...accepted(4002) })] : [])],
+      [FUI]: [pr(501, coupled ? 'lane/xcarr01-fui' : 'lane/alone-fui', implPassAges), ...(second ? [pr(502, 'lane/xcarr02-fui', implPassAges)] : [])],
       ...(secondImplPassAges ? { [PA]: [pr(601, 'lane/xcarr01-pa', secondImplPassAges)] } : {}),
     } }));
     const settings = join(dir, 'merge-queue.json');
@@ -520,6 +522,36 @@ describe('review of #4619 — the WE-carrier pre-check keeps a couple together',
     // wait. A 1 s wait keeps the retry exercised without the wall-clock cost.
     const { attempts } = runCouple({ implPassAges: [5], carrierPassAges: [5], env: { MQ_UNKNOWN_FIRST: '1', WE_DRAIN_UNKNOWN_MERGEABLE_RETRIES: '1', WE_DRAIN_MERGEABLE_UNKNOWN_REPOLL_SEC: '1' } });
     expect(attempts).toEqual([`${FUI}#501`, `${LOCAL}#4001`]);
+  }, COUPLE_TEST_TIMEOUT_MS);
+
+  // The merge owner command answers another name, and speaks for one of the two repositories only.
+  const otherOwner = repo => ({ WE_MERGE_OWNER_COMMAND: JSON.stringify([process.execPath, '-e', 'process.stdout.write("other")']), WE_MERGE_OWNER_REPOS: JSON.stringify([repo]) });
+
+  it('the merge owner holds the carrier\'s repository only: neither half is sent', () => {
+    const { attempts, stdout } = runCouple({ implPassAges: [5], carrierPassAges: [5], env: otherOwner(LOCAL) });
+    expect(attempts).toEqual([]);
+    expect(JSON.parse(stdout.trim().split('\n').at(-1)).coupleHeld.map(h => h.num).sort((x, y) => x - y)).toEqual([501, 4001]);
+  }, COUPLE_TEST_TIMEOUT_MS);
+
+  // The command answers with the next word of the list at each question, then the last one again.
+  const answersInTurn = (repo, answers) => {
+    const counter = join(mkdtempSync(join(tmpdir(), 'drain-owner-turns-')), 'asked');
+    const code = 'const fs=require("fs"),[f,list]=process.argv.slice(1),a=list.split(",");const n=fs.existsSync(f)?fs.statSync(f).size:0;fs.appendFileSync(f,"x");process.stdout.write(a[Math.min(n,a.length-1)])';
+    return { WE_MERGE_OWNER_COMMAND: JSON.stringify([process.execPath, '-e', code, counter, answers.join(',')]), WE_MERGE_OWNER_REPOS: JSON.stringify([repo]) };
+  };
+
+  it('a latched carrier repository holds later couples after ownership changes', () => {
+    // Refused at the first couple's pre-check; every later answer would be this service's own name.
+    const { attempts, stdout } = runCouple({ implPassAges: [5], carrierPassAges: [5], secondCouple: true, env: answersInTurn(LOCAL, ['other', 'drain']) });
+    expect(attempts).toEqual([]);
+    const out = JSON.parse(stdout.trim().split('\n').at(-1));
+    expect([...new Set(out.coupleHeld.map(h => h.num))].sort((x, y) => x - y)).toEqual([501, 502, 4001, 4002]);
+    expect(out.coupleSplit ?? []).toEqual([]);
+  }, COUPLE_TEST_TIMEOUT_MS);
+
+  it('the merge owner holds one repository: the same pass still merges the other one', () => {
+    const { attempts } = runCouple({ implPassAges: [5], carrierPassAges: [5], coupled: false, env: otherOwner(FUI) });
+    expect(attempts).toEqual([`${LOCAL}#4001`]);
   }, COUPLE_TEST_TIMEOUT_MS);
 
   it('with retries off, an UNKNOWN carrier pre-check holds both members', () => {

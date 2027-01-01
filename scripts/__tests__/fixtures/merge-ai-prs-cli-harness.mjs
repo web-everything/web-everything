@@ -27,6 +27,8 @@ function dispatch(file, args = [], options = {}) {
       return { status: error.status || 1, stdout: '', stderr: `${error.stderr ?? ''}${error.message}\n` };
     }
   }
+  // A merge call asked about runs under the group runner: `run-in-group.mjs <limit> <callerPid> <file> [args…]`.
+  if (file === process.execPath && basename(args[0] || '') === 'run-in-group.mjs') return dispatch(args[3], args.slice(4), options);
   const port = active.ports[basename(file)];
   if (!port) {
     const error = new Error(`Unexpected CLI subprocess: ${file} ${args.join(' ')}`);
@@ -81,7 +83,7 @@ export const childProcessMock = {
 childProcessMock.default = childProcessMock;
 
 /** Sequential per file: restore ambient IO even on an exception or an injected exit. */
-export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1 }) {
+export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1, mainOnly }) {
   if (active) throw new Error('Concurrent CLI harness runs are unsupported');
   const savedEnv = process.env;
   const savedArgv = process.argv;
@@ -101,7 +103,7 @@ export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1 }) {
     const { main } = await import('../../merge-ai-prs.mjs');
     for (let call = 0; call < mainCalls; call++) {
       try {
-        await main(argv, { env: process.env, stdout: { write(value) { stdout += value; } },
+        await main(argv, { env: mainOnly ? { ...process.env, ...mainOnly } : process.env, stdout: { write(value) { stdout += value; } },
           exit(code) { status = code; throw stopped; } });
       } catch (error) { if (error !== stopped) throw error; }
     }

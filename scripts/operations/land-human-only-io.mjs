@@ -248,7 +248,7 @@ export function createLandHumanOnlySinks({ exec = execFileSync, credential = () 
       if (!labelNames(live).includes(READY_LABEL)) { gh(['pr', 'edit', String(pr), '--repo', repo, '--add-label', READY_LABEL]); labelled = true; }
       let error = null;
       try {
-        const out = requestOperatorQueueEntry({ nodeId: live.id, headSha: head, bin: cred.bin, env: operatorEnv(cred.token), exec });
+        const out = requestOperatorQueueEntry({ repo, nodeId: live.id, headSha: head, bin: cred.bin, env: operatorEnv(cred.token), exec });
         const errs = Array.isArray(out?.errors) ? out.errors.map((x) => x?.message).join('; ') : '';
         if (errs && !isAlreadyQueuedError(errs)) error = errs;
       } catch (e) { if (!isAlreadyQueuedError(errLine(e))) error = errLine(e); }

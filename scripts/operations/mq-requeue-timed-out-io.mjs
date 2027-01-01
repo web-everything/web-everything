@@ -247,7 +247,7 @@ export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = cr
       } catch (e) { return { hold: true, line: `mq-same-head-failed: ${errorLine(e)}` }; }
     };
     try {
-      const result = enqueuePr({ repo, num: Number(pr), headSha: head, cwd: at.board, exec: operatorExec, sameHeadAdmission: timedOutAdmission });
+      const result = enqueuePr({ repo, num: Number(pr), headSha: head, cwd: at.board, exec: operatorExec, sameHeadAdmission: timedOutAdmission, env, log: out, operator: true });
       if (result?.already) error = 'planned head already queued (not ours)';
       else if (result?.ok !== true) { error = errorLine(result?.error ?? 'enqueue refused'); if (result?.unconfirmed) phase = 'not confirmed'; }
     } catch (e) { error = errorLine(e); }

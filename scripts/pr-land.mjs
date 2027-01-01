@@ -123,6 +123,7 @@ export function buildSizeAdmissionRequest({ ref, pr, remote, base, refSha, body 
 }
 
 import { assertMayMerge, hasNonEmptyBody } from './lib/pr-merge-gate.mjs';
+import { askMergeOwner } from './lib/merge-owner-check.mjs';
 import { soakPrecheckAtOpen, soakPrecheckEnabled, parseSoakNameStatus } from './lib/soak-precheck-at-open.mjs';
 import { isOperatorParked, WITHDRAWN_LABEL, validatePrLabels } from './conveyor/draft-promotion-rule.mjs';
 import { acquireLiveOwnerWatchLock } from './conveyor/pr-live-owner-lock.mjs';
@@ -1894,6 +1895,8 @@ async function runCli() {
       // #2290 — assert this route may write to main BEFORE touching git (blocked unless break-glass, and a
       // break-glass use emits the loud audit line). Capture the pre-merge base sha for the heal's onto-ref.
       assertMayMerge({ caller: 'pr-land', pr: null, repo: REPO });
+      // Only the break-glass operator gets here: not bound by the merge owner command, but told its answer.
+      askMergeOwner({ operator: true });
       const preMergeBaseSha = tryGit(['rev-parse', `${REMOTE}/${BASE}`]) || null;
       tryGit(['fetch', REMOTE, `${REF}`, '--quiet']);
       gitC(['checkout', BASE]);
