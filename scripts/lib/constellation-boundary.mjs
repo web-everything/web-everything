@@ -491,8 +491,8 @@ function importsOf(from, paths, fileSet, gone, resolveRequire, asked) {
   for (const { path, line, call } of paths) {
     const look = (spec) => {
       const { files, manifest: tried } = call === 'require' ? resolveRequire(from, spec) : { files: [] };
-      // A name made from a query or fragment of the source is given on only if such a file is there, or was.
-      const manifest = tried && (!/[?#]/.test(tried) || fileSet.has(tried) || gone.has(tried)) ? tried : undefined;
+      // Check the source before normalization can remove its query or fragment with a ".." segment.
+      const manifest = tried && (!/[?#]/.test(spec) || fileSet.has(tried) || gone.has(tried)) ? tried : undefined;
       if (manifest) asked.add(manifest);
       // A package.json that gave no file still counts: a change in it can be why the file is now found another way.
       return { files: files.length ? files : [resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet)].filter(Boolean), manifest };
@@ -569,7 +569,7 @@ function testCodeInUse(imports, homes) {
  *   deleted but still listed would count as imported. `roots`: the absolute path of the repository, for a package.json whose
  *   `main` is absolute; more than one if a link leads to it. `computed`: a list that gets each import that cannot be followed, each
  *   place that runs a text as code, and each file that cannot be parsed. `asked`: a map that gets, for each file, the package.json files that its `require`s ask, there or not;
- *   one with a "?" or "#" in its name only if it is there or in `gone`, the files that git still lists or main has
+ *   one asked from a path with a "?" or "#" only if it is there or in `gone`, the files that git still lists or main has
  * @returns {{from: string, to: string, pair: string, test: boolean, way: string[], line: number, manifests: string[]}[]}
  *   `way`: for test code that other code imports, the files that lead to it. `manifests`: the package.json files
  *   asked on the way to `to` and to the files that lead to it

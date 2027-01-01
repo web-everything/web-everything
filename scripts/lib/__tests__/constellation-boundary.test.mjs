@@ -836,28 +836,57 @@ describe('collectEdges', () => {
     })).toMatchObject([{ to: 'scripts/b.cjs', test: false, manifests: ['contracts/p#v/package.json', 'contracts/p/package.json'] }]);
   });
 
-  it.each(['#', '?'])('names no package.json that is not there from what follows a "%s" in the source', (mark) => {
+  it.each(['#', '?'].flatMap((mark) => [
+    'made-up-value', 'made-up-value/../ghost', 'made-up-value/a/../../ghost', 'made-up-value/../',
+  ].map((tail) => [mark, tail])))('names no package.json that is not there from what follows a "%s" in the source: %s', (mark, tail) => {
     const run = (files, listed) => {
       const [asked, computed] = [new Map(), []];
       const edges = collectEdges({ tracked: Object.keys(files), readText: (path) => files[path], map: MAP, asked, computed });
       return checkEdges({ edges, computed, asked, pairs: { [PAIR]: listed }, mainPairs: null });
     };
     const there = { 'scripts/p/package.json': '{"main":"a.cjs"}', 'scripts/p/a.cjs': '' };
-    const source = `require('../scripts/p${mark}made-up-value');\n`;
+    const source = `require('../scripts/p${mark}${tail}');\n`;
     const helper = 'contracts/__tests__/t.cjs';
     const found = [
       ...run({ ...there, 'contracts/x.cjs': source }, []),
       // An import that the list still has, and test code on the way.
       ...run({ 'contracts/x.cjs': source }, ['contracts/x.cjs -> scripts/a.js']),
       ...run({
-        'contracts/x.cjs': `require('./p${mark}made-up-value');\n`, 'contracts/p/package.json': '{"main":"../__tests__/t.cjs"}',
+        'contracts/x.cjs': `require('./p${mark}${tail}');\n`, 'contracts/p/package.json': '{"main":"../__tests__/t.cjs"}',
         [helper]: "require('../../scripts/b.cjs');\nimport(name);\n", 'scripts/b.cjs': '',
       }, []),
     ];
     expect(kinds(found)).toEqual(['constellation-boundary-new', 'constellation-boundary-stale', 'constellation-boundary-computed', 'constellation-boundary-new']);
     expect(JSON.stringify(found)).not.toContain('made-up-value');
-    for (const one of found) expect(one.files.some((file) => /\/p\/package\.json$/.test(file)), one.kind).toBe(true);
+    for (const one of found) {
+      expect(one.files.some((file) => /\/p\/package\.json$/.test(file)), one.kind).toBe(true);
+      for (const file of ['scripts/ghost/package.json', 'contracts/ghost/package.json', 'scripts/package.json', 'contracts/package.json']) {
+        expect(one.files, one.kind).not.toContain(file);
+      }
+    }
   });
+
+  it.each(['#', '?'].flatMap((mark) => ['tracked', 'untracked', 'gone'].map((state) => [mark, state])))(
+    'keeps a %s path\'s normalized package.json when it is %s', (mark, state) => {
+      const manifest = 'scripts/ghost/package.json';
+      const files = {
+        'contracts/x.cjs': `require('../scripts/p${mark}value/../ghost');\n`,
+        'scripts/p/package.json': '{"main":"a.cjs"}', 'scripts/p/a.cjs': '',
+        ...(state === 'gone' ? {} : { [manifest]: '{}' }),
+      };
+      const asked = new Map();
+      const untracked = state === 'untracked' ? [manifest] : [];
+      const edges = collectEdges({
+        tracked: Object.keys(files).filter((file) => !untracked.includes(file)), untracked,
+        gone: new Set(state === 'gone' ? [manifest] : []), readText: (path) => files[path], map: MAP, asked,
+      });
+      const manifests = [manifest, 'scripts/p/package.json'];
+      expect(edges).toMatchObject([{ to: 'scripts/p/a.cjs', manifests }]);
+      expect([...asked.get('contracts/x.cjs')]).toEqual(manifests);
+      const findings = checkEdges({ edges, asked, pairs: { [PAIR]: [] }, mainPairs: null });
+      expect(partitionLocal(findings.map((descriptor) => ({ descriptor })), { local: true, fileSet: new Set([manifest]) }).blocking).toHaveLength(1);
+    },
+  );
 });
 
 describe('checkEdges', () => {
