@@ -60,6 +60,32 @@ const standsOn = (rule: string) => rules.filter((one) => one.rule === rule).map(
 const rowsFor = ({ rule, page }: { rule: string; page: string }) => rows
   .filter((row) => row.rules.includes(rule) && (standsOn(rule).length === 1 || row.contract === OWN[page]));
 
+/** The cases of every suite, by id. */
+const cases = async () => new Set((await Promise.all(readdirSync(contracts).filter((name) => name.endsWith('.vectors.ts'))
+  .map(async (name) => Object.values(await import(join(contracts, name)) as Record<string, { vectors?: { id: string }[] } | undefined>)
+    .flatMap((suite) => (Array.isArray(suite?.vectors) ? suite.vectors.map((one) => one.id) : []))))).flat());
+
+/** Names with a hyphen that a row may hold beside its cases: a setting or event of a block, a check by hand, a word of the format. */
+const otherNames = () => {
+  const blocks = join(here, '../../src/_data/blocks');
+  const data = readdirSync(blocks).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(readFileSync(join(blocks, name), 'utf8')) as Record<string, unknown>);
+  const given = data.flatMap((block) => ['attributes', 'properties', 'events'].flatMap((kind) => {
+    const list = block[kind] ?? [];
+    return Array.isArray(list) ? (list as { name?: string }[]).map((one) => one.name) : Object.keys(list);
+  }));
+  const byHand = readdirSync(contracts).filter((name) => name.endsWith('-harness-contract.md'))
+    .flatMap((name) => [...readFileSync(join(contracts, name), 'utf8').matchAll(/^### `([^`]+)`/gm)].map((found) => found[1]));
+  return new Set([...given, ...byHand, 'date-time', 'text-names-another-address']);
+};
+/** The case names in the cells of a row: a case's id or the end of it, with `*` for any rest. */
+const namedIn = (cells: string[]) => cells.flatMap((cell) => [...cell.matchAll(/`([^`]+)`/g)].map((found) => found[1]!))
+  .filter((name) => /^[a-z0-9]+([-/][a-z0-9*]+)+$/.test(name) && !/^(data|aria)-/.test(name));
+const isCase = (name: string, ids: Iterable<string>) => {
+  const end = new RegExp(`(^|/)${name.replaceAll('*', '.*')}$`);
+  for (const id of ids) if (end.test(id)) return true;
+  return false;
+};
+
 describe('the tables from rule to case', () => {
   it('read a rule, a row, and a row for several rules', () => {
     expect(rulesOf('x', '<ol>\n<li id="zz-1"><strong>ZZ-1 One.</strong> It <em>holds</em>\n so.</li><li>no rule</li></ol>'))
@@ -115,6 +141,22 @@ describe('the tables from rule to case', () => {
   it('name no rule that is not there, and give each a case or a reason', () => {
     expect([...new Set(rows.flatMap((row) => row.rules))].filter((rule) => !standsOn(rule).length)).toEqual([]);
     expect(rows.filter((row) => !row.answered).map((row) => `${row.contract} ${row.rules.join(' ')}`)).toEqual([]);
+  });
+
+  it('name only cases that are there', async () => {
+    const ids = await cases();
+    const others = otherNames();
+    const named = rows.flatMap((row) => namedIn(row.cells).map((name) => [name, `${row.contract} ${row.rules.join(' ')}: ${name}`] as const));
+    expect(named.length).toBeGreaterThan(4000);
+    const known = new Map([...new Set(named.map(([name]) => name))].map((name) => [name, others.has(name) || isCase(name, ids)]));
+    expect(named.filter(([name]) => !known.get(name)).map(([, where]) => where)).toEqual([]);
+  });
+
+  it('tell a case from a name that no suite has', () => {
+    const ids = ['list/rows/a-first', 'list/rows/a-first-one'];
+    expect(['a-first', 'rows/a-first', 'rows/*', 'list/rows/a-first-one'].map((name) => isCase(name, ids))).toEqual([true, true, true, true]);
+    expect(['first', 'a-firs', 'other/a-first', 'rows/b-*'].map((name) => isCase(name, ids))).toEqual([false, false, false, false]);
+    expect(namedIn(['`a-first` and `rows/*`', '`value` `data-mark` `RV-1` `a b`'])).toEqual(['a-first', 'rows/*']);
   });
 
   it('are looked at again when the text of a rule changes', async () => {
