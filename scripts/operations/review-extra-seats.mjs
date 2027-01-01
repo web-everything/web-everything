@@ -2,6 +2,7 @@
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
+import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { redTeamRouteByBuilder, readReviewSeatPolicy } from '../lib/review-seat-caps.mjs';
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { renderNoPromptCommandRules } from '../lib/no-prompt-command-rules.mjs';
@@ -19,7 +20,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence, recordedBreak, headRedTeamRows } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -86,6 +87,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { reviewSeatRoutes, reviewSeatKey, REVIEW_SEAT_MODELS, ROUTED_ADVISORY_LENSES, EXTRA_JUROR_MANDATE } from './review-dispatch.mjs';
 import {
@@ -104,7 +106,7 @@ import { resolveBuilder as resolveBuilderShared } from '../lib/review-seat-routi
 import { logDelegationTrial } from '../conveyor/log-delegation-trial.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { withCommentAccounts } from '../lib/comment-accounts.mjs';
-import { RED_TEAM_UNVERIFIABLE_TAG, readRedTeamProbes, RED_TEAM_COMMENT_MARKER, RED_TEAM_CONFIRMED_TAG, RED_TEAM_UNCONFIRMED_TAG, redTeamMarker, redTeamForHead, isRepoPath } from '../lib/red-team-gate.mjs';
+import { RED_TEAM_UNVERIFIABLE_TAG, readRedTeamProbes, RED_TEAM_COMMENT_MARKER, RED_TEAM_CONFIRMED_TAG, RED_TEAM_UNCONFIRMED_TAG, redTeamMarker, redTeamForHead, isRepoPath, postedBreakKeys } from '../lib/red-team-gate.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(THIS_FILE), '..', '..');
@@ -849,7 +851,7 @@ export async function speculateExtraSeats({ pr, repo, lanePath, read, env = proc
 }
 
 /** Finish only evidence from this exact pinned head, comparing it with the real jurors. */
-export async function finishExtraSeats({ loopPayload, pass, env = process.env } = {}, io = createExtraSeatsIo({ env })) {
+export async function finishExtraSeats({ pr, repo, loopPayload, pass, env = process.env } = {}, io = createExtraSeatsIo({ env })) {
   if (pass?.status !== 'speculated') return pass ?? { status: 'error', reason: 'no added seats pass' };
   if (!extraSeatsEnabled(env)) return { status: 'disabled', reason: 'kill switch thrown' };
   const rev = loopPayload?.findings?.read?.netBasis?.rev;
@@ -860,6 +862,11 @@ export async function finishExtraSeats({ loopPayload, pass, env = process.env } 
   if (!Array.isArray(pass.calls) || !pass.calls.length || !pass.calls.every(c => c?.callId && Array.isArray(c.seats) && c.seats.length && c.call?.status && c.parsed && typeof c.parsed === 'object')) {
     return { status: 'discarded', reason: 'incomplete added seats pass' };
   }
+  // Rows carry each saved call's own repository and number: all must be the request that was checked, before any write.
+  const repoId = (name) => repoKeyForSlug(name) ?? String(name ?? '').toLowerCase();
+  const checked = (item) => Number.isInteger(Number(pr)) && repoId(repo) !== '' && Number(item?.pr) === Number(pr) && repoId(item?.repo) === repoId(repo);
+  if (!checked(loopPayload?.findings?.read)) return { status: 'discarded', reason: 'added seats loop input is for another request than the one checked' };
+  if (!pass.calls.every(checked)) return { status: 'discarded', reason: 'an added seats call is for another request than the one checked' };
   let seats;
   try {
     seats = pass.calls.flatMap(call => buildSeatRows({ ...call, claudeFindings: claudeFindingsFromLoop(loopPayload), claudeVerdict: loopPayload?.verdict?.verdict ?? null })
@@ -887,7 +894,8 @@ export function recordDiscardedSeats({ pr, repo, pass, reserved, reason }, io = 
     // and a clean probe must be able to clear it, without publishing a seat verdict.
     // Keep the call observation time: settlement must not let old clean evidence clear a newer hold.
     if (call) {
-      for (const quotaRow of buildSeatRows({ ...call, claudeFindings: null })) {
+      // A saved call never chooses whose request the row is written for.
+      for (const quotaRow of buildSeatRows({ ...call, pr, repo, claudeFindings: null })) {
         try { io.append({ ...quotaRow, discarded: true, seatVerdict: null, findings: [], findingsCount: 0, confirmedCount: 0, scoredAt: call.finishedAt ?? call.startedAt ?? row.scoredAt }); }
         catch (e) { io.log(`added seats: discarded quota evidence NOT written — ${e.message}`); }
       }
@@ -1387,8 +1395,13 @@ export function priorRedTeamRow(records, pr, rev, repo) {
   return wholeRedTeamPass(headRedTeamRows(records, pr, rev, repo));
 }
 
-const headRedTeamRows = (records, pr, rev, repo) => seatRows(records)
-  .filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev);
+export { headRedTeamRows } from '../lib/review-red-team-policy.mjs';
+
+/** The completed row whose result may be published: none while another row of the head records a break with no ruling. */
+export function resumableRedTeamRow(records, pr, rev, repo) {
+  const last = priorRedTeamRow(records, pr, rev, repo);
+  return last && !breakOnAnotherRow(headRedTeamRows(records, pr, rev, repo), last) ? last : null;
+}
 
 export { redTeamBrokePr };
 
@@ -1687,10 +1700,15 @@ async function finishRedTeamEffects({
   const confirmed = findings.filter((f) => f.confirmedByRecheck);
   let rowsWritten = 0;
   let rowErrors = 0;
+  const writtenMissRows = [];
   if (record) {
     const missRows = buildMissRows({ pr, repo, rev, runCallId: callId, redTeamProvider: provider, redTeamModel: model, builder, confirmed, changedFiles });
     for (const r of [...(seatRow ? [seatRow] : []), ...missRows.filter((m) => !missRowRecorded(records, m))]) {
-      try { io.append(r); rowsWritten += 1; } catch (e) { rowErrors += 1; io.log(`red team: evidence row (${r.missRole ?? r.seat}) NOT written — ${e.message}`); }
+      try {
+        const written = io.append(r);
+        rowsWritten += 1;
+        if (r.dispatchKind === RED_TEAM_MISS_DISPATCH_KIND) writtenMissRows.push(JSON.parse(JSON.stringify(written ?? r)));
+      } catch (e) { rowErrors += 1; io.log(`red team: evidence row (${r.missRole ?? r.seat}) NOT written — ${e.message}`); }
     }
   }
 
@@ -1735,9 +1753,12 @@ async function finishRedTeamEffects({
           const status = io.readRedTeamStatus({ repo, pr, head: rev });
           const standingRuling = io.readStandingRuling({ repo, pr: { number: pr, headRefOid: rev, comments } });
           const release = releasedRuledRedTeamResult({ comments, pr, head: rev, sealed: sealedFromStatus(status, rev), repo, standingRuling, env: io.env });
-          const storedRows = seatRows(io.readRecords({ strict: true })).filter(row => row.seat === RED_TEAM_SEAT.seat && row.repo === repo && Number(row.pr) === Number(pr) && row.rev === rev);
-          // Condition (5): the seat guard's stored proof, re-applied to a fresh strict store read inside the lock.
-          if (storedRedTeamSecurity(status, storedRows)) return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
+          const storedRows = headRedTeamRows(io.readRecords({ strict: true }), pr, rev, repo);
+          // Condition (5) rechecks predecessor evidence. This rerun's newly written misses belong to the result
+          // being published, even when it found security. Match the complete persisted row, not just its call ID,
+          // so unrelated or changed evidence arriving before this locked read still refuses publication.
+          const predecessorRows = storedRows.filter(r => !writtenMissRows.some(written => isDeepStrictEqual(r, written)));
+          if (storedRedTeamSecurity(status, predecessorRows)) return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
           if (io.readRecoveryHead({ repo, pr }) !== rev || release?.id !== ruledResult.id || release?.at !== ruledResult.at)
             return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
           io.postComment({ pr, repo, body });
@@ -1773,11 +1794,10 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   if (prior.findings.some(conflictingBreakFlags)) {
     return { status: 'error', reason: 'completed red-team row has conflicting confirmation flags; inspect stored evidence — no call launched' };
   }
-  const confirmedCount = (prior.findings ?? []).filter(f => f?.confirmedByRecheck === true).length;
-  if ((prior.confirmedMissCount !== undefined && (!Number.isSafeInteger(prior.confirmedMissCount)
-    || prior.confirmedMissCount < 0 || prior.confirmedMissCount !== confirmedCount))
-    || (['changes', 'needs-human'].includes(prior.foldedVerdict) && confirmedCount === 0)
-    || (prior.foldedVerdict != null && !['accept', 'changes', 'needs-human'].includes(prior.foldedVerdict))) {
+  // The publisher's check. An older row may name no miss count and no verdict: its list then speaks for both. A verdict
+  // written as null is not a missing one.
+  if (!publishableEvidence({ findings: prior.findings, foldedVerdict: prior.foldedVerdict === undefined ? 'accept' : prior.foldedVerdict,
+    confirmedMissCount: prior.confirmedMissCount === undefined ? prior.findings.filter(recordedBreak).length : prior.confirmedMissCount })) {
     return { status: 'error', reason: 'completed red-team row has incomplete verdict evidence; inspect stored evidence — no call launched' };
   }
   const findings = prior.findings.map((f) => withFileReadEvidence({
@@ -1907,14 +1927,14 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
         ruled = Boolean(release) && (!redTeamAdmission?.ruledResult
           || release.id === redTeamAdmission.ruledResult.id && release.at === redTeamAdmission.ruledResult.at);
       }
-      // Condition (5): the seal keeps confirmed breaks only; the exact-head seat rows keep every stored finding.
-      if (ruled && storedRedTeamSecurity(status, rows)) return refuse('ruled rerun refused: stored evidence holds a security finding or cannot prove none', true);
+      // Condition (5): inspect seat and miss rows, including a miss whose seat write was lost.
+      if (ruled && storedRedTeamSecurity(status, headRedTeamRows(records, pr, head, repo))) return refuse('ruled rerun refused: stored evidence holds a security finding or cannot prove none', true);
     } catch { return refuse('ruled rerun evidence unreadable', true); }
   }
   if (redTeamForHead(comments, pr, head) && !ruled) return refuse('red-team result already on head', true);
   if (redTeamMode === 'fresh') {
     // Asked before the retry is spent.
-    if (!ruled && rowsRecordBreak(rows)) return refuse('a stored row of this head records a break with no ruling on it; not re-run');
+    if (!ruled && rowsRecordBreak(headRedTeamRows(records, pr, head, repo))) return refuse('a stored row of this head records a break with no ruling on it; not re-run');
     const retry = ruled || failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !finishedWholeRedTeamSeat(row)).length,
       completedRecorded: Boolean(wholeRedTeamPass(rows)) });
     // The status reader folds a surviving retry marker into retryCount. Check the admitted record too:
@@ -1939,7 +1959,7 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
     const { priorResult, priorComment } = normalizeRedTeamResult(status?.result);
     if (status?.status !== 'finished' || (!['ran', 'resumed'].includes(priorResult) && status.result !== 'resumed')
       || priorComment === 'posted') return refuse('prior red-team result is not resumable');
-    if (!priorRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
+    if (!resumableRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
   }
   return { records, hadSecurityFinding: hadSecurityFinding(comments),
     ...(ruled ? { ruledResult: { id: release.id, at: release.at }, ruledFindings: release.findings } : {}) };
@@ -1985,6 +2005,9 @@ export async function speculateRedTeam({
     // A speculative pass (`resume: false`) must not finish a prior pass's effects before the verdict is known: it
     // reports the row and the job's sequential pass resumes it if, and only if, the review accepts.
     if (prior && !resume) return { status: 'prior-row', reason: `a completed red-team seat row already exists for #${pr} at ${rev.slice(0, 12)}` };
+    if (prior && breakOnAnotherRow(headRedTeamRows(records, pr, rev, repo), prior)) {
+      return { status: 'error', reason: `another red-team row for #${pr} at ${rev.slice(0, 12)} records a break with no ruling on it that the newest row does not hold; nothing published — inspect stored evidence; this head needs a new commit` };
+    }
     if (prior) return await resumeRedTeam({ pr, repo, rev, title: read.title, prior, records, post, record }, io);
     if (!ruledResult && rowsRecordBreak(headRedTeamRows(records, pr, rev, repo))) {
       return { status: 'error', reason: `a stored red-team row for #${pr} at ${rev.slice(0, 12)} records a break with no ruling on it; inspect stored evidence — no call launched` };
@@ -2235,7 +2258,7 @@ export async function speculateRedTeam({
     }
     return {
       status: 'speculated', rev, readFingerprint: redTeamReadFingerprint(read), title: read.title ?? '', body: read.body ?? '',
-      ...(ruledResult ? { ruledResult } : {}),
+      ...(ruledResult ? { ruledResult, releasedBreakKeys: postedBreakKeys({ findings: ruledFindings }) } : {}),
       changedFiles: read.netChangedFiles ?? null, provider, model, effort, callId, call, parsed, evidence, quota, durationMs, startedAt, finishedAt,
       ...(call.rawAnswerPath ? { rawAnswerPath: call.rawAnswerPath } : {}),
       headMessage, findings, recheckStatus, callsUsedToday: usedByProvider[provider] + 1, dailyCap: caps[provider],
@@ -2282,7 +2305,7 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
 
     const row = {
       ...seatRow,
-      ...(pass.ruledResult ? { ruledResult: pass.ruledResult } : {}),
+      ...(pass.ruledResult ? { ruledResult: pass.ruledResult, releasedBreakKeys: pass.releasedBreakKeys } : {}),
       rev,
       rubricVersion: RED_TEAM_RUBRIC,
       recheckStatus,
@@ -2419,8 +2442,7 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
     status: { repo, pr, head }, statusDir: redTeamStatusDir(env),
     listComments: () => readCompleteComments({ pr, repo }),
     postComment: ({ repo: r, pr: p, body }) => gh(['pr', 'comment', String(p), `--repo=${r}`, '--body-file', '-'], body),
-    readSeatRow: key => priorRedTeamRow(readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records,
-      key.pr, key.head, key.repo),
+    storePath: storePath ?? resolveScorecardStorePath(env),
   }));
   return {
     ...base,
@@ -2647,7 +2669,7 @@ export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seat
   } else if (sub === 'seats-finish' && flag('pr') && flag('repo') && flag('pass') && flag('loop-json')) {
     let pass = null;
     try { pass = JSON.parse(readFileSync(flag('pass'), 'utf8')); } catch { /* incomplete evidence */ }
-    return finishExtraSeats({ loopPayload: readPayload(), pass }, seatsIo).then(result => emit(result, renderSeatSummary));
+    return finishExtraSeats({ pr: Number(flag('pr')), repo: flag('repo'), loopPayload: readPayload(), pass }, seatsIo).then(result => emit(result, renderSeatSummary));
   } else if (sub === 'red-team-finish' && flag('pr') && flag('repo') && flag('pass') && flag('loop-json')) {
     // Card xbizuci — the second half of an ACCEPTED review's speculative pass: seat row, folded verdict, effects.
     let pass = null;

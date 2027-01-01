@@ -198,7 +198,7 @@ describe('operator routing overrides', () => {
         }) } } })),
       };
       const input = { pr: 5, repo: 'test/repo', lanePath: temp(), env, routingPolicy: policy,
-        loopPayload: { findings: { read: { diffText: 'diff --git a/x b/x\n+1\n', netBasis: { rev: 'a'.repeat(40) } } } } };
+        loopPayload: { findings: { read: { pr: 5, repo: 'test/repo', diffText: 'diff --git a/x b/x\n+1\n', netBasis: { rev: 'a'.repeat(40) } } } } };
       const result = await runExtraSeats(input, io);
       expect(result.status).toBe(cap ? 'ran' : 'skipped');
       expect(result.providerUsage['agy-gemini'].cap).toBe(cap);
@@ -350,7 +350,7 @@ describe('operator routing overrides', () => {
       }) } } })),
     };
     const result = await runExtraSeats({ pr: 5, repo: 'test/repo', lanePath: temp(), env: {}, routingPolicy: policy,
-      loopPayload: { findings: { read: { diffText: 'diff --git a/x b/x\n+1\n', netBasis: { rev: 'a'.repeat(40) } } } } }, io);
+      loopPayload: { findings: { read: { pr: 5, repo: 'test/repo', diffText: 'diff --git a/x b/x\n+1\n', netBasis: { rev: 'a'.repeat(40) } } } } }, io);
     expect(result.status).toBe('ran');
     expect(io.reserveCalls).toHaveBeenCalledTimes(1);
     expect(io.reserveCalls).toHaveBeenCalledWith(expect.objectContaining({ provider: 'agy-gemini', want: 1, dailyCap: 300 }));

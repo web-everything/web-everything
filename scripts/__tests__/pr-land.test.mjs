@@ -5,7 +5,7 @@
  *   check-classification that decides merge-vs-wait-vs-abort. The live gh/git driver is the I/O boundary.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { readFileSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, renameSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, renameSync, symlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -90,8 +90,21 @@ describe('ready-on-open acquisition', () => {
 it('open-only runCli labels a failed net-diff read review:human and emits the review label', () => {
   // A scored leaf control is necessary: omitting netDiffScored also fails closed,
   // so the failed-read assertion alone cannot catch that wiring mutation.
-  function run(failDiff) {
-    const dir = mkdtempSync(join(tmpdir(), 'pr-land-net-diff-'));
+  function run(failDiff, { plantedLane = false } = {}) {
+    const base = mkdtempSync(join(tmpdir(), 'pr-land-net-diff-'));
+    const dir = plantedLane ? join(base, 'webeverything', 'lane-1') : base;
+    // A lane behind a link: the folder it really is has no lane's name.
+    const real = plantedLane === 'linked' ? join(base, 'work') : dir;
+    if (plantedLane) mkdirSync(join(real, '.git'), { recursive: true });
+    if (plantedLane === 'linked') {
+      mkdirSync(join(base, 'webeverything'));
+      symlinkSync(real, dir);
+    }
+    if (plantedLane === 'address-file') {
+      mkdirSync(join(dir, '.git', 'remotes'));
+      writeFileSync(join(dir, '.git', 'remotes', 'origin'), 'URL: elsewhere\n');
+    }
+    const settings = plantedLane === 'address' ? 'local\0remote.origin.url\nhttps://example.invalid/x.git\0' : 'local\0hook.x.command\nprogram\0';
     const trace = join(dir, 'effects.jsonl');
     const root = pathToFileURL(resolve('scripts') + '/').href;
     const sha = 'a'.repeat(40);
@@ -133,6 +146,10 @@ it('open-only runCli labels a failed net-diff read review:human and emits the re
         if (cmd === 'node') return ''; // independently tested locus linter
         if (cmd !== 'git') throw new Error('unexpected external effect: ' + cmd);
         while (args[0] === '-c') args = args.slice(2);
+        if (args[0] === '--version') return 'git version 2.50.0\\n';
+        if (${Boolean(plantedLane)} && args[0] === 'config') return ${JSON.stringify(settings)};
+        if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && args.includes('--git-dir')) return ${JSON.stringify(`${join(dir, '.git')}\n${join(dir, '.git')}\n`)};
+        if (${Boolean(plantedLane)} && args[0] === 'ls-files') return '';
         if (args[0] === 'diff' && ${failDiff}) {
           effect(['diff-failed']); throw Object.assign(new Error('net-diff read unavailable'), { status: 128 });
         }
@@ -154,10 +171,24 @@ it('open-only runCli labels a failed net-diff read review:human and emits the re
         cwd: dir, encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
         env: { ...process.env, TMPDIR: dir, WE_COORDINATION_ROOT: dir, WE_POLICY_CASCADE_LOG: '0', WE_REVIEW_LEDGER_MODE: 'off' },
       });
-      expect(child.status, child.stderr + child.stdout).toBe(0);
+      expect(child.status, child.stderr + child.stdout).toBe(plantedLane ? 3 : 0);
       return { result: JSON.parse(child.stdout.trim()),
         effects: readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) };
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  }
+
+  // A lane whose own settings name a program gets no push.
+  const planted = run(false, { plantedLane: true });
+  expect(planted.result).toMatchObject({ reason: 'push-failed', detail: expect.stringMatching(/git settings/) });
+  expect(planted.effects.filter(([cmd, args]) => cmd === 'git' && args?.[0] === 'push')).toEqual([]);
+  // Nor does one reached through a link.
+  const linked = run(false, { plantedLane: 'linked' });
+  expect(linked.result).toMatchObject({ reason: 'push-failed', detail: expect.stringMatching(/git settings/) });
+  // Neither does a lane whose push address is another one, or comes from a file.
+  for (const [kind, why] of [['address', /not the known address/], ['address-file', /remote address file/]]) {
+    const refused = run(false, { plantedLane: kind });
+    expect(refused.result).toMatchObject({ reason: 'push-failed', detail: expect.stringMatching(why) });
+    expect(refused.effects.filter(([cmd, args]) => cmd === 'git' && args?.[0] === 'push')).toEqual([]);
   }
 
   const failed = run(true);

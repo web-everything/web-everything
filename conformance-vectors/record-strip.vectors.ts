@@ -51,8 +51,10 @@ const read = (...of: string[]) => ({ do: 'read', of });
 
 /** The words are there for every reader: the picture is hidden from assistive technology and stays in sight. */
 const hidesIt = { images: 0, cellsDrawn: 3 };
-/** The words are not there for every reader: the strip stays a named picture, and the developer is told. */
-const keepsIt = { images: 1, nameStart: 'Nightly check', warned: true };
+/** What the name of that picture says of the week's cells. */
+const weekItems = [[null, 'passed', 1], [null, 'failed', 1], [null, 'passed', 1]];
+/** The words are not there for every reader: the strip stays a picture with its whole name, and the developer is told. */
+const keepsIt = { images: 1, nameStart: 'Nightly check', nameItems: weekItems, warned: true };
 
 const once = (id: string, steps: PageStep[], expect: Record<string, unknown>) =>
   vector(`said-beside/${id}`, steps as unknown as ConformanceVectorSuite['vectors'][number]['steps'], expect);
@@ -79,7 +81,11 @@ const lost = lostWords({
     page,
     { ...pointing(), ...(dialog ? { dialog } : {}) },
     ...then.map((step) => (step.do === 'read' ? read('images', 'reach') : step)),
-  ], { ...(readings ? { readings: readings.map(state) } : {}), ...state(end), ...told });
+  ], {
+    ...(readings ? { readings: readings.map(state) } : {}), ...state(end), ...told,
+    // Where the strip stays a picture, the picture has its whole name.
+    ...(end[0] ? { nameItems: structuredClone(weekItems) } : {}),
+  });
 });
 
 export const recordStripSuite: ConformanceVectorSuite = {
@@ -271,10 +277,12 @@ export const recordStripSuite: ConformanceVectorSuite = {
     goes('words-hidden-from-assistive-technology-later', beside, { attributes: { 'aria-hidden': 'true' } }),
     goes('words-hidden-around-later', { ...beside, within: {} }, { within: { 'aria-hidden': 'true' } }),
     once('what-the-strip-shows-is-still-told', [
-      beside, render({ texts: steps(16) }, { attributes: { 'said-beside': 'words' } }),
-    ], { images: 0, leftOutSaid: 2, shownAndTold: ['2'] }),
+      { ...beside, text: `Nightly check: two earlier steps left out, then ${steps(16).slice(2).join(', ')}` },
+      render({ texts: steps(16) }, { attributes: { 'said-beside': 'words' } }),
+    ], { images: 0, leftOutSaid: 2, leftOutTold: 2 }),
     once('the-empty-text-is-still-told', [
-      beside, render({ texts: [] }, { attributes: { 'said-beside': 'words', empty: 'No runs yet' } }),
+      { ...beside, text: 'Nightly check: No runs yet' },
+      render({ texts: [] }, { attributes: { 'said-beside': 'words', empty: 'No runs yet' } }),
     ], { images: 0, shownAndTold: ['No runs yet'] }),
     ...lost,
 

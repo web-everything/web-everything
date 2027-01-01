@@ -599,8 +599,8 @@ describe('review.currentLevel interim mandates', () => {
   it('public-preview omits the stanza and preserves both original mandates byte for byte', () => {
     vi.stubEnv('WE_REVIEW_CURRENT_LEVEL', 'public-preview');
     const originalHashes = {
-      security: '0ac63f1577617fa0370090c396d257fbb24e25e86b1d862369cdacd2a5729a9a',
-      correctness: '402e28a43189148deb9b1d7ae76f960e7cc30b6c0a97d3e169a908b0a25765d8',
+      security: '4284772392c45bcf69abb978bbf77b0e8febe5e67e28c8405ca0298bd6a48405',
+      correctness: '3edf71002b9f905c2a1722aab3d2fcf8dc79f613b83bd7197579b71b0bb5f1dd',
     };
     for (const [lens, hash] of Object.entries(originalHashes)) {
       const mandate = buildPanelMandate({ lens });

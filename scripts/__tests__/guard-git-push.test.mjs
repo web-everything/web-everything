@@ -5,8 +5,24 @@
  *   I/O boundary (the hook pipes the ref list on stdin); the pure block/allow decision is unit-tested here.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { mainPushRefs, pushGuardDecision, readPushLease } from '../guard-git-push.mjs';
+
+// What `readSync` was asked for and gave, with short reads when a test sets a `cap`.
+const reading = vi.hoisted(() => ({ calls: [], cap: Infinity }));
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal();
+  const readSync = (fd, buffer, offset, length, position) => {
+    const got = fs.readSync(fd, buffer, offset, Math.min(length, reading.cap), position);
+    reading.calls.push({ offset, length, got });
+    return got;
+  };
+  return { ...fs, default: { ...fs, readSync }, readSync };
+});
 
 // A pre-push stdin line: `<localRef> <localSha> <remoteRef> <remoteSha>`.
 const line = (localRef, remoteRef) => `${localRef} ${'a'.repeat(40)} ${remoteRef} ${'b'.repeat(40)}`;
@@ -63,6 +79,45 @@ describe('pushGuardDecision', () => {
   it('blocks deleting a branch from a pinned runner', () => {
     const payload = `(delete) ${'0'.repeat(40)} refs/heads/lane/target ${'b'.repeat(40)}`;
     expect(pushGuardDecision(payload, { lease: { at: 'c'.repeat(40) } })).toMatch(/pre-push BLOCKED.*pinned/);
+  });
+});
+
+describe('readPushLease on a real marker', () => {
+  const LIMIT = 64 * 1024;
+  const body = (size) => `{"session":"${'a'.repeat(size - 14)}"}`;
+  const withMarker = (make, check) => {
+    const dir = mkdtempSync(join(tmpdir(), 'lease-'));
+    try { const marker = join(dir, '.lane-lease'); make(marker, dir); check(marker); }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const read = (marker) => readPushLease({ exec: () => `${marker}\n` });
+
+  it('reads a plain file up to the size limit', () => {
+    withMarker((m) => writeFileSync(m, body(LIMIT)), (m) => expect(read(m)).toHaveProperty('session'));
+  });
+  it.each([
+    ['a larger file', (m) => writeFileSync(m, body(LIMIT + 1))],
+    ['a link', (m, dir) => { writeFileSync(join(dir, 'other'), '{}'); symlinkSync(join(dir, 'other'), m); }],
+    ['a folder', (m) => mkdirSync(m)],
+  ])('refuses %s', (_label, make) => {
+    withMarker(make, (m) => expect(() => read(m)).toThrow());
+  });
+  it.each([['whole', Infinity], ['short', 1000]])('asks for at most the size limit plus one byte, with %s reads', (_label, cap) => {
+    withMarker((m) => writeFileSync(m, body(LIMIT * 4)), (m) => {
+      Object.assign(reading, { calls: [], cap });
+      try { expect(() => read(m)).toThrow(/too large/); } finally { reading.cap = Infinity; }
+      expect(reading.calls.length).toBeGreaterThan(0);
+      for (const { offset, length } of reading.calls) expect(offset + length).toBeLessThanOrEqual(LIMIT + 1);
+      expect(reading.calls.reduce((sum, { got }) => sum + got, 0)).toBe(LIMIT + 1);
+    });
+  });
+  it('refuses a named pipe without waiting for it', () => {
+    withMarker((m) => execFileSync('mkfifo', [m]), (m) => {
+      const source = pathToFileURL(resolve('scripts/guard-git-push.mjs')).href;
+      const program = `import { readPushLease } from ${JSON.stringify(source)};`
+        + `try { readPushLease({ exec: () => ${JSON.stringify(m)} }); process.stdout.write('read'); } catch { process.stdout.write('refused'); }`;
+      expect(execFileSync(process.execPath, ['--input-type=module', '-e', program], { encoding: 'utf8', timeout: 20_000 })).toBe('refused');
+    });
   });
 });
 

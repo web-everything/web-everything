@@ -18,6 +18,7 @@ function snapshot(dir) {
       : [[e.name, readFileSync(path).toString('base64')]];
   }));
 }
+const ADDRESS = 'https://github.com/web-everything/web-everything.git';
 function fixture({ report, blockerStatus } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'probation-isolation-')));
   const repo = join(root, 'wev-control');
@@ -66,6 +67,8 @@ function fixture({ report, blockerStatus } = {}) {
     execFileSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture']);
     execFileSync('git', ['-C', dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD']);
   }
+  // Before anything pushes from the lane its address is checked, so the lane has the known one.
+  execFileSync('git', ['-C', lane, 'remote', 'add', 'origin', ADDRESS]);
   return { root, repo, lane, scratch };
 }
 function launch(f, extraEnv = {}, setup = '', flags = []) {
@@ -141,12 +144,15 @@ describe('probation build checkout isolation', () => {
       git(['branch', '-M', 'main']);
       const origin = join(f.root, 'origin.git');
       execFileSync('git', ['init', '--bare', '--initial-branch=main', origin], { stdio: 'pipe' });
-      git(['remote', 'add', 'origin', origin]);
-      git(['push', 'origin', 'main']);
+      git(['push', origin, 'main']);
+      // The lane keeps the known address. Only what goes over the wire is sent to the local repository instead.
+      const bin = join(f.root, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *' fetch '*|*' push '*) PATH='${process.env.PATH}' exec git -c 'url.${origin}.insteadOf=${ADDRESS}' "$@";; esac\nPATH='${process.env.PATH}' exec git "$@"\n`, { mode: 0o755 });
       const before = snapshot(f.repo);
       // Preserve the fixture tree: inject only the launcher's captured report, then run real git,
       // real routing/landing, and lane-local backlog/verify/open-pr fixture CLIs.
-      const result = launch(f, {}, `io.runWorker = () => ({ ok: true, lastMessage: ${JSON.stringify(`already exists; all Done-when checks pass. spec already done on main: commit ${sha}`)} });`);
+      const result = launch(f, { PATH: `${bin}:${process.env.PATH}` },`io.runWorker = () => ({ ok: true, lastMessage: ${JSON.stringify(`already exists; all Done-when checks pass. spec already done on main: commit ${sha}`)} });`);
       expect(snapshot(f.repo)).toEqual(before);
       const card = readFileSync(join(f.lane, 'backlog/4291-probe.md'), 'utf8');
       if (delivering) {

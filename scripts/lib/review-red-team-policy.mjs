@@ -4,11 +4,9 @@ import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
 import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
-import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
+import { completedRedTeamSeat, isRepoPath, isSecurityFinding, sealedBreakKeys } from './red-team-shared.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 import { FINDING_CLASSES } from './finding-class-policy.mjs';
-import { isRepoPath } from './red-team-gate.mjs';
-
 const named = value => typeof value === 'string' && value.trim() !== '';
 
 const plainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -148,15 +146,62 @@ export const recordedBreak = f => f?.confirmedByRecheck === true || f?.confirmed
  *  such a finding and nothing replaces it; a person reads the stored evidence. PURE. */
 export const conflictingBreakFlags = f => f?.confirmed === true && f.confirmedByRecheck !== true;
 
+const listed = r => (Array.isArray(r?.findings) ? r.findings : []);
+const isMissRow = r => r?.dispatchKind === RED_TEAM_MISS_DISPATCH_KIND;
+/** Both independently written record kinds can prove a break on this head. Keep their store order for rulings. */
+export const headRedTeamRows = (records, pr, rev, repo) => (Array.isArray(records) ? records : [])
+  .filter(r => (isMissRow(r) || (r?.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && r.seat === 'red-team'))
+    && r.repo === repo && Number(r.pr) === Number(pr) && r.rev === rev);
+// Miss rows carry only these finding fields, with confirmation implicit in their dispatch kind.
+const missFinding = f => ({ summary: f.summary, category: f.category, file: f.file, line: f.line,
+  impactIfUnfixed: f.impactIfUnfixed, confirmedByRecheck: true });
+const unreadableMiss = r => !Array.isArray(r.findings) || !r.findings.length
+  || !r.findings.every(plainObject) || r.missCount !== r.findings.length;
+/** A miss count the row's list does not show in full. PURE. */
+const missCountUnshown = r => r?.confirmedMissCount !== undefined && r.confirmedMissCount !== 0
+  && !(listed(r).every(plainObject) && r.confirmedMissCount === listed(r).filter(recordedBreak).length);
+/** A row whose record of breaks cannot be trusted: a miss count not shown, a confirmation flag that is no boolean, or a
+ *  verdict or outcome that says there is a break where no flag does. Beside a newer row it is read as holding a break,
+ *  never as clean. PURE. */
+const damagedBreakRecord = r => !Array.isArray(r?.findings) || !Array.from(r.findings).every(plainObject)
+  || missCountUnshown(r)
+  || (r?.foldedVerdict === 'changes' && !listed(r).some(recordedBreak))
+  || listed(r).some(f => (f?.recheckOutcome === 'confirmed' && !recordedBreak(f))
+    || [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'));
+
 /** Does any of one head's rows record a break, by either flag? Every row is looked at, not only the newest. Then no new
  *  pass is started there: a person reads the stored evidence, or has ruled on the break (the ruled rerun). PURE. */
-export const rowsRecordBreak = rows => rows.some(r => Array.isArray(r?.findings) && r.findings.some(recordedBreak));
+export const rowsRecordBreak = rows => rows.some(r => isMissRow(r) || listed(r).some(recordedBreak) || missCountUnshown(r));
 
-/** A finished row with no recorded break that does not hold up as it stands: its count and list differ, a finding is not
- *  in the form the writer stores, or its list is empty without saying in full that nothing was found. Nothing is
- *  published from it; the pass is unfinished. A row without a readable list, with a recorded break, of a ruled rerun, or
- *  with a count or verdict that cannot be read as harmless is left to the resume's own checks: they publish nothing from
- *  unreadable evidence and run nothing again. PURE. */
+/** Does another of one head's rows record a break that `last` does not hold? Breaks are compared by the keys the seal
+ *  uses, cut by `shape` when `last` keeps fewer fields, and a damaged row counts. A later ruled rerun releases only
+ *  its recorded break keys; missing release evidence never discards history. `rows` in the order written. PURE. */
+export const breakOnAnotherRow = (rows, last, shape = keys => keys) => {
+  const keys = r => shape(sealedBreakKeys(listed(r)));
+  const held = new Set(keys(last));
+  const heldMisses = new Set(shape(sealedBreakKeys(listed(last).filter(recordedBreak).map(missFinding))));
+  const released = new Set(), releasedMisses = new Set();
+  // Keep impact in the miss projection; these rows omit scenario and classification fields.
+  const missKey = key => JSON.stringify(JSON.parse(key).slice(0, 5));
+  for (const r of [...rows].reverse()) {
+    if (r !== last && (isMissRow(r)
+      ? unreadableMiss(r) || sealedBreakKeys(r.findings.map(missFinding))
+        .filter(key => !releasedMisses.has(missKey(key))).some(key => !heldMisses.has(shape([key])[0]))
+      : damagedBreakRecord(r) || sealedBreakKeys(listed(r))
+        .filter(key => !released.has(key)).some(key => !held.has(shape([key])[0])))) return true;
+    if (!isMissRow(r) && r?.ruledResult != null && Array.isArray(r.releasedBreakKeys)) {
+      for (const key of r.releasedBreakKeys) {
+        try {
+          if (typeof key !== 'string' || !Array.isArray(JSON.parse(key)) || JSON.parse(key).length !== 10) continue;
+          released.add(key);
+          releasedMisses.add(missKey(key));
+        } catch { /* Unreadable release evidence releases nothing. */ }
+      }
+    }
+  }
+  return false;
+};
+
 export const redTeamRowUnfinished = r => Array.isArray(r?.findings)
   && !((r.confirmedMissCount !== undefined && r.confirmedMissCount !== 0) || ![undefined, null, 'accept'].includes(r.foldedVerdict)
     || r.findings.some(recordedBreak) || r.ruledResult != null || !r.findings.every(plainObject))
@@ -170,7 +215,7 @@ export const finishedWholeRedTeamSeat = row => completedRedTeamSeat(row) && !red
 /** The finished and whole pass among one head's red-team rows, or null. The newest finished row decides: an older one
  *  never stands in for it. PURE. */
 export const wholeRedTeamPass = rows => {
-  const last = rows.filter(completedRedTeamSeat).at(-1);
+  const last = rows.filter(r => !isMissRow(r) && completedRedTeamSeat(r)).at(-1);
   return last && finishedWholeRedTeamSeat(last) ? last : null;
 };
 

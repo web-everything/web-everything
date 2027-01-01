@@ -7,6 +7,9 @@ import { parseRedTeamComment, redTeamGateMarker, redTeamResultId } from '../../l
 import { liveCarryFingerprints } from '../../lib/carry-equivalence.mjs';
 import { run as runCarryCli } from '../../conveyor/human-clearance-carry-cli.mjs';
 
+// Which results count (edit history, author) is held by rebase-verdict-carry.test.mjs; here every fixture result counts.
+vi.mock('../../lib/red-team-result-counts.mjs', async original => ({ ...await original(), uncountedRedTeamResult: () => null }));
+
 const fromSha = 'a'.repeat(40), toSha = 'b'.repeat(40), fingerprint = 'c'.repeat(64);
 const job = { pr: 1, repo: 'web-everything/web-everything' };
 const carried = { fromSha, toSha, fingerprint };
@@ -28,6 +31,23 @@ describe('default review job human-clearance CLI hook', () => {
       cwd: planReviewDispatch({ pr: 1, repo: job.repo }).laneRepo,
       env: laneGitHardeningEnv({ TASK_TEST: 'kept' }), timeout: expect.any(Number), maxBuffer: expect.any(Number),
     }));
+  });
+
+  it('the carry evidence names the comments that were never edited', () => {
+    const page = nodes => JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0, nodes,
+      pageInfo: { hasNextPage: false, endCursor: null } } } } } });
+    const exec = vi.fn((file, args) => {
+      if (args[1] === 'view') return JSON.stringify({ headRefOid: toSha, labels: [] });
+      if (args.some(a => String(a).includes('lastEditedAt'))) return page([{ id: 'IC_1', lastEditedAt: null }, { id: 'IC_2', lastEditedAt: '2026-10-10T02:00:00Z' }]);
+      return args.includes('--paginate') ? '' : page([]);
+    });
+    expect(createReviewJobIo({ env: {}, exec }).readCarryEvidence(job)).toMatchObject({ headSha: toSha, unedited: ['IC_1'] });
+    // The edit history is read after the thread: an edit between the two reads then refuses rather than passes.
+    const isHistory = ([, args]) => args.some(a => String(a).includes('lastEditedAt'));
+    const calls = exec.mock.calls, history = calls.findIndex(isHistory);
+    expect(history).toBeGreaterThan(0);
+    expect(calls.slice(history).every(isHistory)).toBe(true);
+    expect(calls.slice(0, history).some(([, args]) => args[1] !== 'view')).toBe(true);
   });
 
   it('preserves the CLI no-carry result', () => {
@@ -229,7 +249,8 @@ describe('review job human-clearance carry across mechanical head moves', () => 
     expect(io.carryHumanClearance).toHaveBeenCalledWith(job);
     expect(io.carryHumanClearance.mock.invocationCallOrder[0])
       .toBeLessThan(io.carryAcrossRebaseSetting.mock.invocationCallOrder[0]);
-    expect(io.readCarryEvidence).toHaveBeenCalledTimes(1);
+    // Once to plan, then again before the restamp, the owed marker and the comment.
+    expect(io.readCarryEvidence).toHaveBeenCalledTimes(4);
     expect(io.readCarryEvidence).toHaveBeenCalledWith(job);
     expect(io.restampVerdict).toHaveBeenCalledTimes(1);
     expect(io.runLoop).not.toHaveBeenCalled();

@@ -61,6 +61,7 @@ function notOwedRunFixture(over = {}) {
 }
 function carryFixture() {
   const f = fixture({ readEvidence: () => evidence({ loopPayload: undefined }) });
+  f.readUnedited = () => [undefined]; // these comments carry no id; none was edited
   f.rawPrs[0].comments = [accept(old),
     trusted(`${redTeamMarker(pr, old)}\nRed team not required on this head: card-only diff`),
     trusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${head} -->\n<!-- numbering-restamp: from=${old} to=${head} -->`)];

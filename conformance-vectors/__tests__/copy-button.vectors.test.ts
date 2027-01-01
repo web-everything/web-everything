@@ -35,7 +35,7 @@ describe('the copy button on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(copyButtonSuite)).not.toThrow();
     expect(conformanceSuites).toContain(copyButtonSuite);
-    expect(cases).toHaveLength(141);
+    expect(cases).toHaveLength(144);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

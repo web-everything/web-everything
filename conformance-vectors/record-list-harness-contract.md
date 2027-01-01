@@ -1268,6 +1268,10 @@ a button that leads nowhere.
 | copies a link or a button of the note into its place | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `elementsKept` |
 | copies a link or a button of the note into its place | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `elementsKept` |
 | builds the links and buttons of the note anew when a tile draws again | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `elementsKept` |
+| keeps a refused address in a tooltip | `an-address-with-a-user-name-is-no-link` | `nowhere` |
+| keeps a refused address in a tooltip | `an-address-with-a-password-alone-is-no-link` | `nowhere` |
+| keeps a refused address in a tooltip | `user-name-link-object-is-no-link` | `nowhere` |
+| keeps a refused address in a tooltip | `password-only-link-object-is-no-link` | `nowhere` |
 
 The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
 `record-list/current/<name>`.

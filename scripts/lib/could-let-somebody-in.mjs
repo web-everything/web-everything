@@ -57,7 +57,7 @@ export const WAY_IN_PATHS = Object.freeze({
     'guards on these': [...GUARD_FLOOR,
       // what escapes a value itself, or writes text as markup
       'blocks/renderers/', 'blocks/adapters/report/', 'blocks/router/', 'src/assets/js/',
-      'scripts/golden-corpus/hook-guard-bash/', 'config/', 'webeverything.config.json', 'scripts/settings/red-team.json', 'scripts/lib/red-team-gate.mjs',
+      'scripts/golden-corpus/hook-guard-bash/', 'config/', 'webeverything.config.json', 'scripts/settings/red-team.json', 'scripts/lib/red-team-gate.mjs', 'scripts/lib/red-team-shared.mjs',
       'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/review-red-team-history.mjs','scripts/lib/settings-safe-direction.mjs'],
   }),
   'plateauapp/plateau-app': repository({

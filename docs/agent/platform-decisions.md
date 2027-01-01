@@ -2616,7 +2616,7 @@ refresh; ~1.2s for FUI). Rejected alternative: keep the symlink + a *separate* p
 insulating a mutable push clone from a stable render source, which guards a **future non-plumbing** drain op the
 "no checkout" design is committed against; **don't add that abstraction until a real requirement forces it** —
 split `siblingCloneDir` (one function) *then*. A plain `plateau-app` clone also un-breaks the lane's Vite
-dev-panel import (`vite.config.mts` → `../plateau-app/…`).
+dev-panel import (`vite.config.mts` → `../plateau-app/…`), which is read only with `WE_DEV_PANEL=1`.
 
 **Lineage:** #2282 (ruling — option a; foundational slice of the #2275 drain-on-lane migration; build carried by
 the successor provisioner-generalization item). Supersedes the #2166 symlink. Coheres with

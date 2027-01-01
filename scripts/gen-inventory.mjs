@@ -9,10 +9,10 @@
  *
  * Run: `npm run gen:inventory`  (writes AGENTS.md)
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { loadBlocks } from './lib/blocks-loader.cjs';
 import { loadIntents } from './lib/intents-loader.cjs';
 import { loadResearch } from './lib/research-loader.cjs';
@@ -81,9 +81,9 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const INVENTORY_AFFECTING_RE = /^src\/_data\/(blocks|plugs|intents|semantics|researchTopics|projects)\/[^/]+\.json$|^AGENTS\.md$/;
 
 /** Git-staged (added/copied/modified/renamed/deleted) files, relative to repo root. */
-function stagedFiles() {
+function stagedFiles(root) {
   const out = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMRD'], {
-    cwd: ROOT,
+    cwd: root,
     encoding: 'utf8',
   });
   return out.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -183,6 +183,23 @@ function loadIndexRegistries(root) {
   return out;
 }
 
+/** Throws unless the index holds `relPath` as an ordinary file and the work tree holds a plain file of its own there. */
+function assertPlainFile(root, relPath) {
+  const entry = execFileSync('git', ['ls-files', '--cached', '-s', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    .split('\0').find((line) => line.slice(line.indexOf('\t') + 1) === relPath) ?? '';
+  let stat = null;
+  try { stat = lstatSync(join(root, relPath)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!entry.startsWith('100644 ') || (stat && (!stat.isFile() || stat.nlink > 1))) {
+    throw new Error(`gen-inventory: ${relPath} is not a plain file of this repository; not writing it`);
+  }
+}
+
+/** Rewrite an existing plain file without following a link. */
+function writePlainFile(path, text) {
+  const fd = openSync(path, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try { writeFileSync(fd, text); } finally { closeSync(fd); }
+}
+
 /**
  * Regenerate AGENTS.md's inventory block against the STAGED baseline (the git index) and write the
  * result directly into the INDEX — never by reading the whole working-tree file and blindly
@@ -219,6 +236,7 @@ export function regenerateStaged({ root = ROOT, agentsPath = 'AGENTS.md', body =
   const after = spliceInventory(before, body);
   if (after === before) return false;
 
+  assertPlainFile(root, agentsPath);
   const hadUnstagedEdit = hasUnstagedEdit(root, agentsPath); // captured BEFORE the index write below —
   // afterward the working tree would almost always differ from the NEW index, which is not the question.
 
@@ -226,7 +244,7 @@ export function regenerateStaged({ root = ROOT, agentsPath = 'AGENTS.md', body =
   execFileSync('git', ['update-index', '--cacheinfo', `100644,${hash},${agentsPath}`], { cwd: root });
 
   if (!hadUnstagedEdit) {
-    writeFileSync(join(root, agentsPath), after);
+    writePlainFile(join(root, agentsPath), after);
   }
   return true;
 }
@@ -244,10 +262,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     // re-introduce the exact bug by re-adding the working-tree copy, unstaged edit and all).
     // `check:standards`'s inventory check (kind:'inventory') remains as a CI backstop for any commit
     // path that bypasses this hook (e.g. `--no-verify`).
-    if (!stagedFiles().some((f) => INVENTORY_AFFECTING_RE.test(f))) {
+    // `--root=<clone>` names the clone whose index is read and written; default: the one this script lives in.
+    const rootFlag = process.argv.find((a) => a.startsWith('--root='));
+    const root = rootFlag ? resolve(rootFlag.slice('--root='.length)) : ROOT;
+    if (!stagedFiles(root).some((f) => INVENTORY_AFFECTING_RE.test(f))) {
       process.exit(0); // nothing staged could move the counts — no-op, don't touch AGENTS.md
     }
-    if (regenerateStaged()) {
+    if (regenerateStaged({ root })) {
       console.log('AGENTS.md inventory regenerated and staged (pre-commit).');
     }
     // else: already up to date — silent, matches lint:locus's quiet-pass convention

@@ -103,6 +103,31 @@ describe('gen:cem', () => {
     expect(main.members.map((m) => [m.name, m.readonly])).toEqual([['route', true], ['open', undefined]]);
   });
 
+  it('says which names the reader changes too, and only of those', () => {
+    const mark = { 'x-webeverything': { changedByUse: true } };
+    const [{ declarations: [main] }] = cemModules({
+      ...coordinator, attributes: [{ name: 'open', changedByUse: true }, { name: 'label' }], properties: [{ name: 'open', changedByUse: true }, { name: 'label' }],
+    });
+    expect(main.attributes).toEqual([{ name: 'open', ...mark }, { name: 'label' }]);
+    expect(main.members.map(({ name, 'x-webeverything': extra }) => [name, extra])).toEqual([['open', mark['x-webeverything']], ['label', undefined]]);
+  });
+
+  it('marks a name that the reader changes on the property and on its attribute alike, and never one that can only be read', () => {
+    const marked = [];
+    for (const block of loadBlocks()) {
+      const [attributes, properties] = ['attributes', 'properties'].map((kind) => (Array.isArray(block[kind]) ? block[kind] : []));
+      for (const p of properties.filter((one) => one.changedByUse)) {
+        marked.push(`${block.id}.${p.name}`);
+        expect([p.readonly, p.kind], `${block.id}.${p.name}`).toEqual([undefined, undefined]);
+      }
+      for (const a of attributes) {
+        const p = properties.find((one) => one.name === (a.fieldName ?? a.name));
+        if (p) expect(a.changedByUse, `${block.id}.${a.name}`).toBe(p.changedByUse);
+      }
+    }
+    expect(marked).toEqual(expect.arrayContaining(['button.pressed', 'button.open', 'dialog.open', 'file-field.value']));
+  });
+
   it('agrees with the text of every block about what can only be read', () => {
     const marked = [];
     for (const block of loadBlocks()) {

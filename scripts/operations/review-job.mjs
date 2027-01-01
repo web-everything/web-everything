@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { standingRulingScope, readUneditedCommentIds } from '../conveyor/standing-ruling-io.mjs';
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
 import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, ABANDONED_REVIEW_AFTER_MS, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
@@ -93,7 +93,7 @@ import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { laneGitHardeningEnv, laneHistoryProofEnv, scrubGitRepoEnv, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
-import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck, mergeOnlyMove, resolveMergeOnlyCarry, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal, isHeadBoundNote } from '../lib/rebase-verdict-carry.mjs';
+import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck, mergeOnlyMove, resolveMergeOnlyCarry, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal, isHeadBoundNote, carryBasis } from '../lib/rebase-verdict-carry.mjs';
 import { readRedTeamCarry } from '../lib/red-team-carry-machine.mjs';
 import { informationalProvenance } from '../lib/carried-provenance.mjs';
 import { laterReviewHold, latestAcceptRecord, isLaterVerdictBody } from '../lib/accept-carry-forward.mjs';
@@ -777,9 +777,11 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       { cwd, env: laneGitHardeningEnv(env), encoding: 'utf8', timeout: 300_000, maxBuffer: READ_MAX_BUFFER }));
     },
     readCarryEvidence: ({ pr, repo }) => {
-      const view = JSON.parse(execRead('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'], { cwd: root, env }));
-      const comments = readCompletePrComments(pr, { repo, exec: (f, a, o) => execRead(f, a, { ...o, cwd: root, env }) });
-      return { headSha: view.headRefOid, comments, labels: view.labels };
+      const view = JSON.parse(exec('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'], { cwd: root, env }));
+      const comments = readCompletePrComments(pr, { repo, exec: (f, a, o) => exec(f, a, { ...o, cwd: root, env }) });
+      // Read after the comments: an edit between the two reads drops the id, so it refuses rather than passes.
+      const unedited = readUneditedCommentIds({ repo, number: pr }, { gh: args => exec('gh', args, { cwd: root, env }) });
+      return { headSha: view.headRefOid, comments, labels: view.labels, unedited };
     },
     contributionPatchId: ({ sha, repo }) => contributionPatchId({ sha,
       exec: (f, a, o) => execRead(f, a, { ...o, cwd: planReviewDispatch({ pr: 1, repo }).laneRepo, env }) }),
@@ -1171,6 +1173,16 @@ export function settleSpeculativeRedTeam({ spec, accepted, out, input }, io) {
         log(`${result.status} (${result.reason ?? ''}) — sequential pass instead; spend ${spend?.status ?? '-'}`);
         return { decision: result.status, reason: result.reason ?? null, spend, ...base, result: null };
       }
+      // The finish wrote nothing (the owner could not be read, or the request is not ours), and the pass is removed
+      // below: its spend is recorded here, or it would be lost.
+      if (result?.status === 'skipped') {
+        // A failed record must not replace the deferral: the queued pass still has to be put back.
+        let spend;
+        try { spend = io.recordDiscardedRedTeam({ pr: out.pr, repo: out.repo, pass, reason: `finish skipped: ${result.reason ?? ''}` }); }
+        catch (e) { spend = { status: 'error', reason: tail(e?.message ?? e, 300) }; }
+        log(`finish skipped (${result.reason ?? ''}); spend ${spend?.status ?? '-'}`);
+        return { decision: 'finish', spend, ...base, result };
+      }
       return { decision: 'finish', ...base, result };
     }
     if (decision === 'failed') {
@@ -1409,7 +1421,8 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
       if (ruledResult && !redTeam?.deferredByGuard && !redTeam?.deferredByCap && status !== 'disabled') {
         const comment = redTeam?.comment ?? { status: 'error', reason: 'ruled rerun did not publish a fresh result; inspect this head' };
         ruledOutcome = { status: status === 'ran' && comment.status === 'posted' ? 'ran' : 'failed',
-          ruledResult, findings: redTeam?.findings, comment, ...(comment.reason ? { reason: comment.reason } : {}) };
+          ruledResult, findings: redTeam?.findings, foldedVerdict: redTeam?.foldedVerdict,
+          confirmedMissCount: redTeam?.confirmedMissCount, comment, ...(comment.reason ? { reason: comment.reason } : {}) };
       }
       // `failed` is execution failure, never an unpublished completion. Persist it below so
       // reviewRedTeamOnSkip can use failedRedTeamRetry's single, cooldown/cap-guarded retry.
@@ -1701,17 +1714,30 @@ function runReviewArc({
             if (move?.ok !== true) throw Error(move?.reason ?? 'merge-only proof unavailable');
           }
           const prior = findCarriableVerdict({ ...evidence, pr: planned.pr, repo: planned.repo, move });
-          const recheck = () => { if (!carryOnly) return;
-            // Apply the source provenance rule used by findCarriableVerdict here too. A bare
-            // card-queued gate is valid carry evidence even though the general approval guard holds it.
-            const live = readLive(), comments = live.comments?.filter(c => !(isTrustedMarkerAuthor(c)
-              && (c.body === ownBody || (!String(c.body ?? '').split('\n').some(isLaterVerdictBody)
-                && informationalProvenance(c.body, prior.sha, planned.pr))))
-              && !isHeadBoundNote(c, { oldHead: prior.sha, pr: planned.pr, repo: planned.repo }));
-            // A restamp is not a new review: holds between source acceptance and restamp still stand.
-            const record = latestAcceptRecord(comments, live.reviews, { sha: prior.sha });
-            if (live.headSha !== expectedHead || !Array.isArray(live.comments) || !mergeOnlyCarryAllowed(live) || laterReviewHold(live.reviews)
-              || !record || record.sha !== prior.sha || record.laterVerdict || record.laterBodyDerivedHold) throw Error('live carry evidence changed or holding');
+          // Read before any write, so the job's own restamp and envelope can be told apart from later records.
+          const plannedBodies = new Set(evidence.comments.map(c => c?.body));
+          const basis = carryBasis({ ...evidence, pr: planned.pr, repo: planned.repo, move });
+          const ownWrite = c => isTrustedMarkerAuthor(c) && (c.body === ownBody || (!plannedBodies.has(c.body)
+            && /^📌 review — acceptance re-stamped after a rebase \(no new review\)/.test(c.body ?? '') && latestAcceptRecord([c])?.sha === evidence.headSha));
+          // Right before each write: read everything again and ask the function that planned the carry.
+          const recheck = () => {
+            const live = readLive(), changed = () => { throw Error('live carry evidence changed or holding'); };
+            if (!Array.isArray(live.comments)) changed();
+            if (carryOnly) {
+              // Apply the source provenance rule used by findCarriableVerdict here too. A bare
+              // card-queued gate is valid carry evidence even though the general approval guard holds it.
+              const comments = live.comments.filter(c => !(isTrustedMarkerAuthor(c)
+                && (c.body === ownBody || (!String(c.body ?? '').split('\n').some(isLaterVerdictBody)
+                  && informationalProvenance(c.body, prior.sha, planned.pr))))
+                && !isHeadBoundNote(c, { oldHead: prior.sha, pr: planned.pr, repo: planned.repo }));
+              // A restamp is not a new review: holds between source acceptance and restamp still stand.
+              const record = latestAcceptRecord(comments, live.reviews, { sha: prior.sha });
+              if (!mergeOnlyCarryAllowed(live) || !record || record.sha !== prior.sha || record.laterVerdict || record.laterBodyDerivedHold) changed();
+              if (laterReviewHold(live.reviews)) changed();
+            } else if (typeof io.readCarryReviews === 'function' && (!Array.isArray(live.reviews) || laterReviewHold(live.reviews))) changed();
+            const now = carryBasis({ comments: live.comments.filter(c => !ownWrite(c)), headSha: live.headSha,
+              pr: planned.pr, repo: planned.repo, move, unedited: live.unedited });
+            if (live.headSha !== evidence.headSha || basis === null || now !== basis) changed();
           };
           if (prior) {
             const priorPatchId = io.contributionPatchId({ sha: prior.sha, repo: planned.repo });
@@ -1746,7 +1772,8 @@ function runReviewArc({
               if (carryOnly) carryRestamp.ownBody = body;
               const posted = io.postCarryComment({ pr: planned.pr, repo: planned.repo, body });
               if (carryOnly && posted?.ok === false) throw Error('carry comment refused');
-              recheck();
+              // Only the merge-only carry can take its comment back; the check publisher reads the thread itself.
+              if (carryOnly) recheck();
               let checkPublished = false;
               try {
                 const published = io.publishCarriedCheck({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha });

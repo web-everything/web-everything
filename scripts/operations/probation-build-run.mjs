@@ -89,6 +89,8 @@ import { parseCard } from '../lib/priority-order.mjs';
 import { appendScorecard as appendScorecardRow, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../lib/constellation-repos.mjs';
 import { hookSurfaceChanged, resetHookSurface, snapshotHookSurface, withHooksDisabled } from '../lib/git-hook-surface.mjs';
+import { keepCallerRestrictions, laneGitHardeningEnv, launcherPushEnv, scrubInheritedGitEnv } from '../lib/lane-git-hardening.mjs';
+import { launcherPush } from '../lib/launcher-push-guard.mjs';
 import { AGY_CLAUDE_MODEL_BY_TIER, PROBATION_ROSTER, PROBATION_WORKERS, PROVEN_TASK_ENVELOPES, probationWorkerForRoute, isStatuteTierPath } from '../lib/provider-routing.mjs';
 import { resolveBuildArgonModel } from '../lib/build-argon-settings.mjs';
 import { isDocScopePath } from '../lib/dispatch-task-type.mjs';
@@ -102,7 +104,7 @@ import { HOLD_SESSION_ENV, HOLD_DISPATCH_KIND_ENV, HOLD_RUN_ID_ENV } from '../re
 import { daemonCloneRoots, isDaemonCloneRealpath } from '../lib/daemon-clone-registry.mjs';
 import { placeBuildDispatchHold } from '../conveyor/build-dispatch-claim.mjs';
 import { planHoldRouting, reserveHoldRoute } from '../conveyor/build-dispatch-hold-router.mjs';
-import { clearScopeAndAppendFinding, sanitizeHoldReason, landRoute } from './build-dispatch-hold-route-land.mjs';
+import { clearScopeAndAppendFinding, sanitizeHoldReason, landRoute, refFor } from './build-dispatch-hold-route-land.mjs';
 import { classifyPrepareReport, deriveScopeFromCard, isSafeRepoRelativePath, needsYouReason, replaceCardScope, scopeIsDefective } from '../conveyor/prepare-outcome.mjs';
 import { extractSubmitResult } from './open-pr.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
@@ -906,7 +908,12 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
   // A Codex start hands on a short list only; the worker's own test runs need the hold identity too.
   const passOn = [...String(env.WE_CODEX_PASS_ENV ?? '').split(','), ...Object.keys(identity)].map((name) => name.trim()).filter(Boolean);
   const workerEnv = { ...runEnv, ...(passOn.length ? { WE_CODEX_PASS_ENV: [...new Set(passOn)].join(',') } : {}) };
-  const laneEnv = withHooksDisabled(runEnv);
+  // Of the caller's git settings only what makes git stricter is kept.
+  const laneEnv = withHooksDisabled(keepCallerRestrictions(laneGitHardeningEnv(scrubInheritedGitEnv(runEnv)), runEnv));
+  // A setting the push could not carry on stops the run here, before anything is paid for.
+  launcherPushEnv(runEnv);
+  // What pushes is checked first, as `launcherPush` does it, and signs in only the way it hands out.
+  const pushFrom = (dir, branch) => launcherPush({ laneDir: dir, branch, env: runEnv, remote: 'origin' });
   // cwd alone is insufficient: backlog/operation tools derive their roots from import.meta.url.
   // Daemon clones are allowed as read-only launch sources; every writer uses the lane's script copy.
   const node = (script, args, opts) => trySh(process.execPath, [join(opts.cwd, script), ...args], opts);
@@ -1043,9 +1050,16 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
     landAlreadyDone: (entry, dir, { citation = 'strict' } = {}) => landRoute({ ...entry, citation }, {
       // Reuse the runner's acquired lane; keep every mutation in it and hooks disabled.
       acquireFn: () => ({ path: dir }), releaseFn: () => {},
-      runFn: (bin, argv, cwd, { timeoutMs = resolveChildTimeoutMs() } = {}) => sh(bin, argv, {
-        cwd, env: laneEnv, timeout: timeoutMs, killSignal: 'SIGKILL',
-      }),
+      runFn: (bin, argv, cwd, { timeoutMs = resolveChildTimeoutMs() } = {}) => {
+        let env = laneEnv;
+        // The route's push and its open-pr child: asked again each time, since the gate runs between them.
+        if ((bin === 'git' && argv[0] === 'push') || (bin === 'node' && argv.includes('open-pr'))) {
+          const push = pushFrom(dir, refFor(entry.num));
+          if (push.refusal) throw new Error(`push-refused: ${push.refusal}`);
+          env = push.env;
+        }
+        return sh(bin, argv, { cwd, env, timeout: timeoutMs, killSignal: 'SIGKILL' });
+      },
     }),
     readCommittedCard: (dir, path) => sh('git', ['-C', dir, 'show', `HEAD:${path}`], { cwd: dir, env: laneEnv }),
     readPrepareBrief: (dir) => applyTestsFirstPolicy(readFileSync(join(dir, 'skills-src/conveyor/prepare-item-worker-brief.md'), 'utf8')),
@@ -1091,7 +1105,7 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
     },
     addedPaths: (dir, base) => sh('git', ['-C', dir, 'diff', '--no-renames', '--diff-filter=A', '--name-only', base], { cwd: dir, env: laneEnv }).split('\n').filter(Boolean),
     prepareScopeDiff: (dir, sha, base, paths) => sh('git', ['-C', dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', `${sha}..${base}`, '--', ...paths], { cwd: dir, env: laneEnv }),
-    diffText: (dir, base, paths = []) => sh('git', ['-C', dir, 'diff', '--no-renames', base, ...(paths.length ? ['--', ...paths] : [])], { cwd: dir, env: laneEnv }),
+    diffText: (dir, base, paths = []) => sh('git', ['-C', dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', base,...(paths.length ? ['--', ...paths] : [])], { cwd: dir, env: laneEnv }),
     untracked: (dir) => sh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: laneEnv }).split('\n').filter(Boolean),
     diffNumstat: (dir, base, exclude = []) => {
       const created = newUntrackedPaths(exclude, sh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: laneEnv }).split('\n').filter(Boolean));
@@ -1105,7 +1119,7 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
       // not by design. Forcing rename detection off makes a rename report as a plain delete + add — two
       // ordinary paths the allowlist checks exactly like any other change — so the safety no longer depends on
       // arithmetic on an opaque `a => b` string ever failing to match.
-      return sh('git', ['-C', dir, 'diff', '--no-renames', '--numstat', base], { cwd: dir, env: laneEnv });
+      return sh('git', ['-C', dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', base], { cwd: dir, env: laneEnv });
     },
     // Undo ALL of this run's own changes back to `base` (the claim's stamp, any uncommitted diff, and a commit
     // already made alike — see the file docblock for why this, not `backlog.mjs release`, is the one undo this
@@ -1176,7 +1190,11 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
       return bodyFile;
     },
     openPr: ({ lanePath: dir, num: n, slug, attemptTag, bodyFile, taskType, preparedIds = [] }) => {
-      const r = node('scripts/operations/run.mjs', openPrArgv({ num: n, attemptTag, slug, bodyFile, taskType, preparedIds }), { cwd: dir, env: laneEnv });
+      // This child pushes: the lane is checked first, and the account's own helper signs in.
+      const argv = openPrArgv({ num: n, attemptTag, slug, bodyFile, taskType, preparedIds });
+      const push = pushFrom(dir, argv[1].slice('--ref='.length));
+      if (push.refusal) return { ok: false, blockedOnInfra: false, reason: `push-refused: ${push.refusal}` };
+      const r = node('scripts/operations/run.mjs', argv, { cwd: dir, env: push.env });
       // Detect before truncating the operation dump.
       const marker = taskType === 'prepare' && /is not the tip of/.test(r.out) ? 'push-rejected-stale-tip: ' : '';
       let submit;

@@ -33,13 +33,13 @@ import {
 import { emptyBaselineState, recordBaseline, getBaseline, diffBaseline } from './review-baseline-state.mjs';
 import { extractManifestFromBody } from '../readiness/lane-manifest.mjs';
 import { classifyPr, buildDrainVerdicts, drainGateInputs, isCodeQLFailed } from '../merge-ai-prs.mjs';
-import { formatPrResult, RED_TEAM_WAITING } from './merge-gate-verdict.mjs';
+import { formatPrResult, RED_TEAM_UNREAD, RED_TEAM_RULE_VERSION } from './merge-gate-verdict.mjs';
 export { formatPrResult } from './merge-gate-verdict.mjs';
 import { DRAIN_GATES } from './merge-gate-inventory.mjs';
 import { placementOf, PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
 import { workflowEditHold } from './merge-queue-enqueue.mjs';
 import { proveHumanClearanceCarry } from './human-clearance-carry.mjs';
-import { readDeclaredSettings } from './settings-files.mjs';
+import { readDeclaredSettingsStrict, hasRepeatedKey } from './settings-files.mjs';
 import { readFileSync, appendFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -133,15 +133,20 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
     const mode = redTeamInQueue?.value === 'count' ? 'count' : 'hold';
     const fact = facts.redTeamThread;
     const known = typeof fact?.ok === 'boolean';
-    const why = known ? String(fact.reason) : `${RED_TEAM_WAITING}: red-team thread fact missing`;
+    const why = known ? String(fact.reason) : `${RED_TEAM_UNREAD}: red-team thread fact missing`;
     // Printed outside the verdict table, which job-log readers require to hold rows only.
-    write(`red-team (${mode}): would ${known && fact.ok ? 'pass' : 'hold'}: ${why.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')} (#${num} at ${String(facts.pinnedHead?.sha ?? 'unpinned').slice(0, 9)})\n`);
+    write(`red-team (${mode}, v${RED_TEAM_RULE_VERSION}): would ${known && fact.ok ? 'pass' : 'hold'}: ${why.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')} (#${num} at ${String(facts.pinnedHead?.sha ?? 'unpinned').slice(0, 9)})\n`);
+    if (redTeamInQueue?.liftsHold) write(`::warning title=Red-team hold lifted::The settings say hold, but ${RED_TEAM_IN_QUEUE_ENV}=count: the red-team thread row holds nothing (#${num})\n`);
     const ownRunOnly = mergeEvent === 'pull_request' && policy?.strategy !== 'drain-direct';
     if (mode === 'hold' && !ownRunOnly && !(known && fact.ok)) {
       // Never handed to the drain by placement: under drain-direct this run is the only check of this rule.
       kept.add('red-team');
       if (out.get('red-team').status === 'pass') set('red-team', known ? 'hold' : 'fail-closed', why);
     }
+  } else if (mergeEvent === 'merge_group') {
+    // A queue run that was not told the setting must not skip the rule in silence.
+    kept.add('red-team');
+    if (out.get('red-team').status === 'pass') set('red-team', 'fail-closed', 'mergeGate.redTeamInQueue was not handed to the evaluator');
   }
   const pinnedSha = facts.pinnedHead?.sha;
   let clearanceCarry = facts.clearanceCarry;
@@ -473,8 +478,12 @@ export const RED_TEAM_IN_QUEUE_ENV = 'MERGE_GATE_RED_TEAM_IN_QUEUE';
 export function resolveRedTeamInQueue(layers = {}) {
   const wrong = ['platform', 'repo'].filter(name => layers[name] === null || layers[name] === '')
     .map(name => `${name}=${JSON.stringify(layers[name])}`);
-  return resolveGateSetting({ ...layers, readErrors: [...(layers.readErrors ?? []), ...wrong],
+  const resolve = (from) => resolveGateSetting({ ...from, readErrors: [...(layers.readErrors ?? []), ...wrong],
     allowed: ['count', 'hold'], standard: 'count', failClosedValue: 'hold' });
+  const out = resolve(layers);
+  // The repository variable says `count` over settings that say `hold`: allowed (the way back), and said out loud.
+  return out.value === 'count' && out.source === 'env' && resolve({ ...layers, env: undefined }).value === 'hold'
+    ? { ...out, liftsHold: true } : out;
 }
 
 /** IO: read the three layers and resolve. Never throws. */
@@ -487,7 +496,7 @@ export function loadCarryApproval(options = {}) {
   return resolveCarryApproval(loadGateSetting('carryApproval', CARRY_APPROVAL_ENV, options));
 }
 
-function loadGateSetting(key, envName, { env = process.env, platformPath = PLATFORM_PREFERENCES_PATH, readFile = readFileSync, readDeclared = readDeclaredSettings } = {}) {
+function loadGateSetting(key, envName, { env = process.env, platformPath = PLATFORM_PREFERENCES_PATH, readFile = readFileSync, readDeclared = readDeclaredSettingsStrict, settingsAt } = {}) {
   const readErrors = [];
   const valueOf = (block, name) => {
     if (block === undefined) return undefined;
@@ -495,11 +504,15 @@ function loadGateSetting(key, envName, { env = process.env, platformPath = PLATF
     return block[key];
   };
   let platform;
-  try { platform = valueOf(JSON.parse(readFile(platformPath, 'utf8'))?.mergeGate, 'platform'); }
+  try {
+    const text = String(readFile(platformPath, 'utf8'));
+    platform = valueOf(JSON.parse(text)?.mergeGate, 'platform');
+    if (hasRepeatedKey(text)) readErrors.push('platform file writes a key twice');
+  }
   catch (e) { if (e?.code !== 'ENOENT') readErrors.push(`platform file unreadable: ${String(e?.message ?? e).split('\n')[0]}`); }
   let repo;
   try {
-    const { settings, errors, duplicates } = readDeclared();
+    const { settings, errors, duplicates } = readDeclared(settingsAt);
     if (errors?.length) readErrors.push(`repo settings unreadable: ${errors.map((x) => `${x.source}: ${x.error}`).join('; ')}`);
     const dup = (duplicates || []).find((d) => /^mergeGate(\.|$)/.test(String(d?.path)));
     if (dup) readErrors.push(`mergeGate set by more than one settings file (${(dup.sources || []).join(', ')})`);

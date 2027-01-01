@@ -1,7 +1,11 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import { decideMqSameHead, mqSameHeadGuard } from '../drain-queue-safety.mjs';
 import * as policyCascade from '../policy-cascade.mjs';
 import { UNIT_GROUPS } from '../../ci/mq-result-reuse.mjs';
+import { evaluateGroup, evaluatePrGates } from '../merge-gate-ci.mjs';
+import { formatPrResult } from '../merge-gate-verdict.mjs';
+import { readRedTeamThreadFact } from '../../merge-gate-check.mjs';
 
 const repo = 'fixture/drain', pr = 6665;
 const head = 'a'.repeat(40), mergeCommit = 'b'.repeat(40);
@@ -42,14 +46,24 @@ const redAtRemoval = [run(2, 'success', '2026-11-11T21:30:00Z', '2026-11-11T21:4
 const greenAtRemoval = [run(2, 'success', '2026-11-11T21:30:00Z', '2026-11-11T21:40:00Z'),
   run(1, 'success', '2026-11-11T20:50:00Z', '2026-11-11T21:05:00Z')];
 
-function fixture(checks, mainRuns = redAtRemoval) {
+const endpoint0 = args => args.find(arg => arg.startsWith(`repos/${repo}/`));
+let aggregateMeta = null, aggregateJobs = [];
+
+function fixture(checks, mainRuns = redAtRemoval, views = [], removals = 1) {
   const log = vi.fn();
+  let viewed = 0;
   const exec = vi.fn((command, args) => {
     if (args.some(arg => arg.includes('isInMergeQueue')))
       return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: false, headRefOid: head } } } });
     if (args.some(arg => arg.includes('timelineItems')))
-      return JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: [removal()], pageInfo: { hasPreviousPage: false } } } } } });
-    if (args.includes('mergeStateStatus,headRefOid')) return JSON.stringify({ headRefOid: head, mergeStateStatus: 'CLEAN' });
+      return JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: Array.isArray(removals) ? removals : Array.from({ length: removals }, removal), pageInfo: { hasPreviousPage: false } } } } } });
+    if (args.includes('mergeStateStatus,headRefOid'))
+      return JSON.stringify({ headRefOid: head, mergeStateStatus: 'CLEAN', ...views[Math.min(viewed++, views.length - 1)] });
+    if (endpoint0(args) === `repos/${repo}/actions/jobs/60`) return JSON.stringify(aggregateMeta);
+    if (endpoint0(args) === `repos/${repo}/actions/runs/9`)
+      return JSON.stringify({ id: 9, path: '.github/workflows/ci.yml', event: 'merge_group', head_sha: mergeCommit });
+    if (endpoint0(args)?.startsWith(`repos/${repo}/actions/runs/9/attempts/1/jobs?`))
+      return JSON.stringify({ total_count: aggregateJobs.length, jobs: aggregateJobs });
     const endpoint = args.find(arg => arg.startsWith(`repos/${repo}/`));
     if (endpoint?.startsWith(`repos/${repo}/commits/${mergeCommit}/check-runs?`))
       return JSON.stringify({ total_count: checks.length, check_runs: checks });
@@ -718,5 +732,221 @@ describe('budget', () => {
     expect(f.guard().hold).toBe(false);
     expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 2/2');
     holdPending(s => { s.events.push(add, { ...add, createdAt: '2026-11-11T21:13:00Z' }); });
+  });
+});
+
+describe('a queue run that merge-gate held only while waiting for the red team lets the same head enter again', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); jobMeta = goodJob(); runMeta = goodRun(); freezeState = { frozen: false }; });
+  afterEach(() => vi.useRealTimers());
+  const passRow = `${TS}   pass              ${'red-main-freeze'.padEnd(22)} no freeze`;
+  const redRow = (reason, status = 'hold') => `${TS}   ${status.padEnd(17)} ${'red-team'.padEnd(22)} ${reason}`;
+  const NO_RESULT = 'waiting for the red team: no result yet on this head';
+  const waitLog = (reason = NO_RESULT, rows = {}, status) =>
+    fullLog({ rows: { 'red-main-freeze': passRow, 'red-team': redRow(reason, status), ...rows } });
+
+  const times = { head_sha: mergeCommit, started_at: '2026-11-11T21:01:00Z', completed_at: '2026-11-11T21:02:30Z' };
+  const redGate = log => ({ ...gate(log), ...times });
+  const mainRed = [run(2, 'failure', '2026-11-11T21:30:00Z', '2026-11-11T21:40:00Z'), greenAtRemoval[1]];
+  const aggregate = { id: 60, name: 'ci / test', status: 'completed', conclusion: 'failure', ...times,
+    details_url: `https://github.com/${repo}/actions/runs/9/job/60` };
+  const bound = { run_id: 9, run_attempt: 1, head_sha: mergeCommit, status: 'completed' };
+  const summaryJob = (...more) => ({ ...bound, id: 60, name: 'ci / test', conclusion: 'failure',
+    steps: [{ name: 'Set up job', conclusion: 'success' }, { name: 'Gate on shard results', conclusion: 'failure' }, ...more] });
+  // The summary's own run: its dependencies, the first shard with the given conclusion.
+  const aggregateRun = (summary, firstShard = 'cancelled') => {
+    aggregateMeta = summary;
+    aggregateJobs = [summary, ...['changes', 'integration', 'standards', 'coverage-merge', 'host-paths', 'spec-tests',
+      ...Array.from({ length: UNIT_GROUPS }, (_, i) => `test-shard (${i + 1})`)].map((name, i) => ({ ...bound, id: 600 + i, name,
+      conclusion: name === 'spec-tests' ? 'skipped' : name === 'test-shard (1)' ? firstShard : 'success' }))];
+  };
+  const holds = (checks, mainRuns = greenAtRemoval, views, removals) => fixture(checks, mainRuns, views, removals).guard().hold;
+
+  it.each(['hold', 'fail-closed'])('releases the head with no rerun and no operator (%s row)', status => {
+    const f = fixture([redGate(waitLog(undefined, {}, status))], greenAtRemoval);
+    expect(f.guard().hold).toBe(false);
+    expect(f.retried()).toBe(true);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('red-team wait retry 1/2');
+  });
+  // The log as the gate itself writes it: its own thread read, rows and printer, nothing hand-made.
+  const printedLog = (readComments) => {
+    const redTeamThread = readRedTeamThreadFact({ repo, num: pr, head, labels: [], readComments, readHold: () => ({ ok: true }) });
+    const doc = 'diff --git a/docs/a.md b/docs/a.md\n@@ -0,0 +1 @@\n+doc\n';
+    const result = evaluatePrGates({ repo, num: pr, defaultBranch: 'main',
+      pr: { number: pr, title: 't', body: 'A real body', baseRefName: 'main', headRefName: 'lane/x', headRefOid: head,
+        isCrossRepository: false, labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }],
+        commits: [{ oid: head, messageHeadline: 'x', messageBody: 'Co-Authored-By: Claude <noreply@anthropic.com>' }], statusCheckRollup: [] },
+      manifest: { live: null },
+      netSignals: { scored: true, changedFiles: ['docs/a.md'], diffLines: 2, humanBasisFiles: ['docs/a.md'], cumulativeDiffLines: 2,
+        basisNarrowed: true, netDiffText: { text: doc, scored: true, rev: head }, diffHunks: '' },
+      acceptance: { headSha: head, acceptedSha: head, acceptedDiff: null, acceptedContribution: null, operatorClearance: null,
+        humanClearedSha: null, headDiff: null, headContribution: null, headReadFailed: false },
+      bodyHistory: { bodies: ['A real body'], complete: true }, duplicateIds: { main: [], group: [] },
+      redMain: { source: 'freeze board', frozen: false }, enqueueClearance: null,
+      redTeamCheck: { ok: true, reason: 'red-team check run succeeded on head' }, redTeamThread,
+      ledger: { authority: 'labels', folded: null, derived: null }, pinnedHead: { sha: head }, gatePaths: { files: ['docs/a.md'] },
+    }, { mergeEvent: 'merge_group', redTeamInQueue: { value: 'hold' }, write: () => {} });
+    const verdict = evaluateGroup([result], { complete: true, reasons: [] });
+    return `${formatPrResult(result)}\nmerge-gate: HOLD — ${verdict.reason}`.split('\n').map((line) => `${TS} ${line}`).join('\n');
+  };
+  it('releases on the log the gate prints for a head with no result yet', () => {
+    expect(holds([redGate(printedLog(() => []))])).toBe(false);
+  });
+  it('holds on the log the gate prints for an unreadable thread', () => {
+    expect(holds([redGate(printedLog(() => { throw new Error('HTTP 502'); }))])).toBe(true);
+  });
+  it('releases beside cancelled runs, and beside an aggregate that failed at its summary step only', () => {
+    expect(holds([redGate(waitLog()), shard(1)])).toBe(false);
+    aggregateRun(summaryJob());
+    expect(holds([redGate(waitLog()), shard(1), aggregate])).toBe(false);
+  });
+  it('keeps the hold when the cancelled check is not a dependency that failed the aggregate', () => {
+    aggregateRun(summaryJob(), 'success');
+    const unrelated = { id: 130, name: 'ci / lint', status: 'completed', conclusion: 'cancelled' };
+    expect(holds([redGate(waitLog()), unrelated, aggregate])).toBe(true);
+  });
+  it.each([
+    ['an older log whose thread was unreadable', 'waiting for the red team: comment thread unreadable or incomplete after 3 tries'],
+    ['an older log whose result was not published', 'waiting for the red team: a result for this head is not published yet, or that hold is unreadable'],
+    ['an older log with no recorded result', 'waiting for the red team: post-accept red team has no recorded result on the live head'],
+    ['an older log with an unsealed result','waiting for the red team: post-accept red team result is not published yet (stored evidence not sealed); hold until the sweep publishes it'],
+    ['a not-published result', 'red-team evidence unread: post-accept red team result is not published yet (stored evidence not sealed)'],
+  ])('keeps the hold for %s', (_name, reason) => {
+    expect(holds([redGate(waitLog(reason))])).toBe(true);
+  });
+  const evidence = { infra: 'red-team-wait', mainGreen: true, mergeState: 'CLEAN' };
+  const added = { __typename: 'AddedToMergeQueueEvent', createdAt: '2026-11-11T21:12:00Z' };
+  const decide = nodes => decideMqSameHead({ pr, head, mergeState: 'CLEAN', retryEvidence: evidence,
+    timeline: { nodes, hasPreviousPage: false } });
+  it('releases one removal on red-team-wait evidence', () => expect(decide([removal()]).hold).toBe(false));
+  it('still holds a third removal', () => expect(decide([removal(), removal(), removal()]).hold).toBe(true));
+  it('still holds when the second re-entry is spent', () => {
+    expect(decide([removal(), added, removal(), added]).hold).toBe(true);
+  });
+  // The same two caps through the whole guard, with a real wait log.
+  it.each([['a third removal', 3], ['a spent second re-entry', [removal(), added, removal(), added]]])(
+    'the guard holds %s', (_name, removals) => {
+      expect(holds([redGate(waitLog())], greenAtRemoval, [], removals)).toBe(true);
+    });
+  // One open rerun elsewhere must not carry a job whose own rerun ended without a verdict.
+  const rerunOf = (check, id, conclusion) => ({ ...check, id, conclusion, started_at: '2026-11-11T21:03:00Z',
+    completed_at: '2026-11-11T21:04:00Z', details_url: check.details_url.replace(/[0-9]+$/, String(id)) });
+  it.each(['cancelled', 'timed_out'])('keeps the hold for an aggregate whose rerun was %s beside a gate with none', conclusion => {
+    aggregateRun(summaryJob());
+    expect(holds([redGate(waitLog()), shard(1), aggregate, rerunOf(aggregate, 61, conclusion)])).toBe(true);
+  });
+  it.each(['cancelled', 'timed_out'])('keeps the hold for a gate whose rerun was %s beside an aggregate with none', conclusion => {
+    aggregateRun(summaryJob());
+    const red = { ...redGate(waitLog()), head_sha: mergeCommit };
+    expect(holds([red, shard(1), aggregate, rerunOf(red, 52, conclusion)])).toBe(true);
+  });
+  const otherViews = [
+    ['UNSTABLE', { mergeStateStatus: 'UNSTABLE' }],
+    ['BLOCKED', { mergeStateStatus: 'BLOCKED' }],
+    ['unknown', { mergeStateStatus: null }],
+    ['on a moved head', { headRefOid: 'e'.repeat(40) }],
+  ];
+  it.each(otherViews)('keeps the hold when the PR is %s', (_name, view) => {
+    expect(holds([redGate(waitLog())], greenAtRemoval, [view])).toBe(true);
+  });
+  // After a second removal the state is read once more, last: the first read is CLEAN, only that one sees the change.
+  it('releases after a second removal when the last read is still CLEAN', () => {
+    expect(holds([redGate(waitLog())], greenAtRemoval, [], 2)).toBe(false);
+  });
+  it.each(otherViews)('keeps the hold when the PR is %s only at the last read', (_name, later) => {
+    expect(holds([redGate(waitLog())], greenAtRemoval, [{}, later], 2)).toBe(true);
+  });
+  it('keeps the hold while main CI is red', () => {
+    expect(holds([redGate(waitLog())], mainRed)).toBe(true);
+  });
+  it('keeps the hold while another check is still running', () => {
+    expect(holds([redGate(waitLog()), { id: 120, name: 'ci / lint', status: 'in_progress', conclusion: null }])).toBe(true);
+  });
+  it('keeps the hold for an aggregate that failed by itself', () => {
+    aggregateRun(summaryJob({ name: 'Enforce coverage thresholds', conclusion: 'failure' }));
+    expect(holds([redGate(waitLog()), shard(1), aggregate])).toBe(true);
+  });
+  it('keeps the hold after a second failed merge-gate attempt', () => {
+    const second = { ...redGate(waitLog()), id: 51, started_at: '2026-11-11T21:03:00Z', completed_at: '2026-11-11T21:04:00Z',
+      details_url: `https://github.com/${repo}/actions/runs/1/job/51` };
+    expect(holds([redGate(waitLog()), second])).toBe(true);
+  });
+  it.each([
+    ['workflow', { path: '.github/workflows/other.yml' }],
+    ['event', { event: 'pull_request' }],
+    ['commit', { head_sha: 'e'.repeat(40) }],
+  ])('keeps the hold when the run has the wrong %s', (_name, over) => {
+    runMeta = { ...goodRun(), ...over };
+    expect(holds([redGate(waitLog())])).toBe(true);
+  });
+  it.each([['name', { name: 'other' }], ['workflow name', { workflow_name: 'CI' }], ['commit', { head_sha: 'e'.repeat(40) }]])(
+    'keeps the hold when the job has the wrong %s', (_name, over) => {
+      jobMeta = { ...goodJob(), ...over };
+      expect(holds([redGate(waitLog())])).toBe(true);
+    });
+  it.each([
+    ['after the footer', `${waitLog()}\n${TS}   hold              ${'codeql'.padEnd(22)} late`],
+    ['before the tables', `${TS}   fail-closed       ${'codeql'.padEnd(22)} early\n${waitLog()}`],
+  ])('keeps the hold for a blocking row %s', (_name, log) => {
+    expect(holds([redGate(log)])).toBe(true);
+  });
+  it.each([
+    ['an open confirmed break', waitLog('post-accept red team confirmed a break requiring send-back')],
+    ['the blocked label', waitLog('state is red-team:blocked')],
+    ['unread or unpublished evidence', waitLog('red-team evidence unread: comment thread unreadable')],
+    ['a second blocking row', waitLog(undefined, { codeql: `${TS}   hold              ${'codeql'.padEnd(22)} CodeQL check failed` })],
+    ['a truncated table', fullLog({ rows: { 'red-team': redRow('waiting for the red team: x') }, final: false })],
+  ])('keeps the hold for %s', (_name, log) => {
+    expect(holds([redGate(log)])).toBe(true);
+  });
+  const groupLog = (other, mine = null) => {
+    const table = (num, red) => fullLog({ pr: num, final: false, rows: { 'red-main-freeze': passRow, ...(red ? { 'red-team': redRow(red) } : {}) } })
+      .replace(`#${num}: HOLD`, `#${num}: ${red ? 'HOLD' : 'PASS'}`);
+    const held = [mine && `#${pr}`, other && '#77'].filter(Boolean).join(', ');
+    return `${table(pr, mine)}\n${table(77, other)}\n${TS} merge-gate: HOLD — held: ${held}`;
+  };
+  it('releases a good companion of a group that failed only on another member waiting', () => {
+    expect(holds([redGate(groupLog(NO_RESULT))])).toBe(false);
+    expect(holds([redGate(groupLog(NO_RESULT, NO_RESULT))])).toBe(false);
+  });
+  it('keeps a companion with its own blocking row missing from the final held list', () => {
+    const log = groupLog(NO_RESULT, NO_RESULT).replace(`held: #${pr}, #77`, 'held: #77');
+    expect(holds([redGate(log)])).toBe(true);
+  });
+  it('keeps the hold for a log with two final HOLD lines', () => {
+    const log = `${waitLog()}\n${TS} merge-gate: HOLD — held: #${pr}`;
+    expect(holds([redGate(log)])).toBe(true);
+  });
+  it('keeps a companion held when another member has an open break', () => {
+    expect(holds([redGate(groupLog('post-accept red team confirmed a break requiring send-back'))])).toBe(true);
+  });
+  it('keeps the hold next to a real failing check', () => {
+    expect(holds([redGate(waitLog()), shard(1, 'failure')])).toBe(true);
+  });
+  it('keeps the hold when the job URL names another run than the job belongs to', () => {
+    const gateCheck = redGate(waitLog());
+    expect(holds([{ ...gateCheck, details_url: gateCheck.details_url.replace('/runs/1/', '/runs/2/') }])).toBe(true);
+  });
+  it('releases beside more than ten cancelled shards, and not when one of them really failed', () => {
+    const shards = Array.from({ length: 14 }, (_, i) => shard(i + 1));
+    expect(holds([redGate(waitLog()), ...shards])).toBe(false);
+    expect(holds([redGate(waitLog()), ...shards, shard(15, 'failure')])).toBe(true);
+  });
+  it('releases beside more than ten cancelled shards and a proven failed aggregate, not an unproven one', () => {
+    const checks = () => [redGate(waitLog()), ...Array.from({ length: 14 }, (_, i) => shard(i + 1)), aggregate];
+    aggregateRun(summaryJob());
+    expect(holds(checks())).toBe(false);
+    aggregateRun(summaryJob({ name: 'Enforce coverage thresholds', conclusion: 'failure' }));
+    expect(holds(checks())).toBe(true);
+    aggregateRun(summaryJob(), 'success');
+    expect(holds(checks())).toBe(true);
+  });
+  // The reason and the freeze row are both acceptable here: only the missing piece can hold these.
+  it.each([
+    ['with one gate row missing', { drop: ['codeql'] }],
+    ['without its final line', { final: false }],
+  ])('keeps the hold for a wait log %s', (_name, cut) => {
+    const rows = { 'red-main-freeze': passRow, 'red-team': redRow(NO_RESULT) };
+    expect(holds([redGate(fullLog({ rows }))])).toBe(false);
+    expect(holds([redGate(fullLog({ rows, ...cut }))])).toBe(true);
   });
 });

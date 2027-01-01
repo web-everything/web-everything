@@ -198,7 +198,7 @@ in the expected order, the entries for which the key holds.
 | `values` | what the page reads as `value` of each field, in their order |
 | `wrongFields` | the places (1, 2) of the fields that are told to be wrong |
 | `limits` | for each field in order, the `min` and the `max` that its input has; `null`: none |
-| `numberProperties` | for a slider, what the page reads from its properties `min`, `max` and `step`, under those names, each as the kind of value it is given (a number, a text or `null`); where the case also asks `limits`, `value` or `thumbAt`, those are read from what is drawn, not from these |
+| `numberProperties` | for a slider, what the page reads from its properties `min`, `max` and `step`, under those names, each as the kind of value it is given (a number, a text or `null`); where the case also asks `value`, `limits` or `thumbAt`, none of them is worked out from these: `value` stays what the page reads as `value`, and `limits` and `thumbAt` are read from what is drawn |
 | `answers` | for each `call` of `checkValidity` or `reportValidity`, in order, what it returned: `true` or `false`; `null`: the field has no such method or it returned neither |
 | `invalidEvents` | how many `invalid` events the page has heard on the field, or on anything inside it, since the start of the case. **Web only** |
 | `group` | the `name`, which is the accessible name of the group that holds the inputs, and `inputs`, the accessible names of the inputs inside that group, in order; `null`: the page made no group |
@@ -2049,6 +2049,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | sends events when the page sets the value | `slider-max-property-then-value-in-one-turn` | `events` |
 | sends events when the page sets the value | `slider-value-then-min-property-in-one-turn` | `events` |
 | sends events when the page sets the value | `slider-value-then-step-property-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-fractions-set-as-properties` | `events` |
 | does not show the value the page sets | `date-year-0000-as-property` | `warned` |
 | does not show the value the page sets | `datetime-year-0000-as-property` | `warned` |
 | does not show the value the page sets | `date-in-year-99` | `value` `typed` |
@@ -2056,6 +2057,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | does not show the value the page sets | `slider-max-property-then-value-in-one-turn` | `value` `thumbAt` |
 | does not show the value the page sets | `slider-value-then-min-property-in-one-turn` | `value` `thumbAt` |
 | does not show the value the page sets | `slider-value-then-step-property-in-one-turn` | `value` `thumbAt` |
+| does not show the value the page sets | `slider-fractions-set-as-properties` | `value` `thumbAt` |
 | builds the input anew when words change | `slider-min-set-as-a-property` | `value` `thumbAt` |
 | builds the input anew when words change | `slider-max-set-as-a-property` | `value` `thumbAt` |
 | builds the input anew when words change | `slider-step-set-as-a-property` | `value` `thumbAt` |
@@ -2085,6 +2087,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | does not take a limit that the page changes | `slider-value-then-max-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
 | does not take a limit that the page changes | `slider-max-property-then-value-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
 | does not take a limit that the page changes | `slider-value-then-min-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-fractions-set-as-properties` | `numberProperties` `thumbAt` `limits` |
 | draws the thumb away from the value | `slider-min-set-as-a-property` | `thumbAt` |
 | draws the thumb away from the value | `slider-max-set-as-a-property` | `thumbAt` |
 | draws the thumb away from the value | `slider-step-set-as-a-property` | `thumbAt` |
@@ -2092,6 +2095,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | draws the thumb away from the value | `slider-max-property-then-value-in-one-turn` | `thumbAt` |
 | draws the thumb away from the value | `slider-value-then-min-property-in-one-turn` | `thumbAt` |
 | draws the thumb away from the value | `slider-value-then-step-property-in-one-turn` | `thumbAt` |
+| draws the thumb away from the value | `slider-fractions-set-as-properties` | `thumbAt` |
 | reads the value of a slider as text | `slider-number-properties-without-settings` | `value` |
 | reads the value of a slider as text | `slider-min-set-as-a-property` | `readings` `value` |
 | reads the value of a slider as text | `slider-max-set-as-a-property` | `readings` `value` |
@@ -2100,6 +2104,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | reads the value of a slider as text | `slider-max-property-then-value-in-one-turn` | `readings` `value` |
 | reads the value of a slider as text | `slider-value-then-min-property-in-one-turn` | `readings` `value` |
 | reads the value of a slider as text | `slider-value-then-step-property-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-fractions-set-as-properties` | `value` |
 | starts a slider without a value at its min | `slider-number-properties-without-settings` | `value` |
 | keeps a value outside the limits | `slider-min-set-as-a-property` | `value` |
 | keeps a value outside the limits | `slider-max-set-as-a-property` | `value` |
@@ -2113,6 +2118,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | sends events when the page changes a limit | `slider-value-then-max-property-in-one-turn` | `events` |
 | sends events when the page changes a limit | `slider-max-property-then-value-in-one-turn` | `events` |
 | sends events when the page changes a limit | `slider-value-then-min-property-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-fractions-set-as-properties` | `events` |
 | moves the value to the end when max grows | `slider-value-then-max-property-in-one-turn` | `value` `thumbAt` |
 | keeps a value above a max that falls | `slider-max-set-as-a-property` | `value` |
 | starts in the middle again when a limit changes | `slider-min-set-as-a-property` | `value` `thumbAt` |
@@ -2143,11 +2149,14 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | takes year 0000 for a year in a date and time | `datetime-max-in-year-0000` | `invalid` `valid` `checkPasses` |
 | does not take min set as a property | `slider-min-set-as-a-property` | `numberProperties` `value` `thumbAt` `limits` |
 | does not take min set as a property | `slider-value-then-min-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take min set as a property | `slider-fractions-set-as-properties` | `numberProperties` `limits` |
 | does not take max set as a property | `slider-max-set-as-a-property` | `numberProperties` `value` `thumbAt` `limits` |
 | does not take max set as a property | `slider-value-then-max-property-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
 | does not take max set as a property | `slider-max-property-then-value-in-one-turn` | `numberProperties` `value` `thumbAt` `limits` |
+| does not take max set as a property | `slider-fractions-set-as-properties` | `numberProperties` `thumbAt` `limits` |
 | does not take step set as a property | `slider-step-set-as-a-property` | `numberProperties` `value` |
 | does not take step set as a property | `slider-value-then-step-property-in-one-turn` | `numberProperties` `value` |
+| does not take step set as a property | `slider-fractions-set-as-properties` | `numberProperties` `value` |
 | gives no default where a number property has no setting | `slider-number-properties-without-settings` | `numberProperties` |
 | gives no default where a number property has no setting | `slider-min-set-as-a-property` | `readings` `numberProperties` |
 | gives no default where a number property has no setting | `slider-max-set-as-a-property` | `readings` `numberProperties` |
@@ -2164,6 +2173,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | gives a number property as text | `slider-max-property-then-value-in-one-turn` | `numberProperties` |
 | gives a number property as text | `slider-value-then-min-property-in-one-turn` | `numberProperties` |
 | gives a number property as text | `slider-value-then-step-property-in-one-turn` | `numberProperties` |
+| gives a number property as text | `slider-fractions-set-as-properties` | `numberProperties` |
 | keeps what a number property gave first | `slider-number-properties-give-the-settings` | `readings` `numberProperties` |
 | keeps what a number property gave first | `slider-min-set-as-a-property` | `numberProperties` |
 | keeps what a number property gave first | `slider-max-set-as-a-property` | `numberProperties` |
@@ -2172,6 +2182,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | keeps what a number property gave first | `slider-max-property-then-value-in-one-turn` | `numberProperties` |
 | keeps what a number property gave first | `slider-value-then-min-property-in-one-turn` | `numberProperties` |
 | keeps what a number property gave first | `slider-value-then-step-property-in-one-turn` | `numberProperties` |
+| keeps what a number property gave first | `slider-fractions-set-as-properties` | `numberProperties` |
 | sends events when a number property is set | `slider-min-set-as-a-property` | `events` |
 | sends events when a number property is set | `slider-max-set-as-a-property` | `events` |
 | sends events when a number property is set | `slider-step-set-as-a-property` | `events` |
@@ -2179,6 +2190,9 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | sends events when a number property is set | `slider-max-property-then-value-in-one-turn` | `events` |
 | sends events when a number property is set | `slider-value-then-min-property-in-one-turn` | `events` |
 | sends events when a number property is set | `slider-value-then-step-property-in-one-turn` | `events` |
+| sends events when a number property is set | `slider-fractions-set-as-properties` | `events` |
+| cuts a number property set by script to a whole number | `slider-fractions-set-as-properties` | `numberProperties` `value` `thumbAt` `limits` |
+| gives a number property without its fraction | `slider-fractions-set-as-properties` | `numberProperties` |
 
 ## Running them against an implementation
 
@@ -2220,7 +2234,7 @@ need a real browser; elsewhere report those cases as not run.
 | SE-7 | `select-long-choice-in-a-narrow-place` `select-long-label-in-a-narrow-place` | how the cut off words look, and that the platform's open list shows them whole on the screen: a person looks; PP-3 to PP-5: a person looks |
 
 | SL-1 | `slider-label-seen-and-pressed` `slider-label-hidden` `slider-label-missing` `slider-moved-and-sent` `slider-help-and-error-told` `slider-error-comes-and-goes` `slider-disabled-later` `slider-words-change-while-in-field` `slider-required-warns` `slider-read-only-warns` `slider-reset-goes-back-to-the-start` `slider-reset-goes-back-to-the-middle` `slider-given-outside-its-limits-is-valid` `slider-error-of-the-page-is-not-its-validity` `slider-label-help-and-error-markup-stays-words` | what the warning says; autofill; what `validity`, `checkValidity` and `reportValidity` say of a slider that is not valid: a range input always is, and no setting of the slider makes it otherwise |
-| SL-2 | `slider-with-decimals-reaches-its-end` `slider-max-then-value-setting-in-one-turn` `slider-value-setting-before-max-in-one-turn` `slider-value-setting-in-a-later-turn` `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` `slider-number-properties-without-settings` `slider-number-properties-give-the-settings` `slider-value-then-max-property-in-one-turn` `slider-max-property-then-value-in-one-turn` `slider-value-then-min-property-in-one-turn` `slider-value-then-step-property-in-one-turn` | a `max` below `min`, and a step that is no number above 0: the platform's own; what a reset goes back to after the page has changed the `value` setting |
+| SL-2 | `slider-with-decimals-reaches-its-end` `slider-max-then-value-setting-in-one-turn` `slider-value-setting-before-max-in-one-turn` `slider-value-setting-in-a-later-turn` `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` `slider-number-properties-without-settings` `slider-number-properties-give-the-settings` `slider-value-then-max-property-in-one-turn` `slider-max-property-then-value-in-one-turn` `slider-value-then-min-property-in-one-turn` `slider-value-then-step-property-in-one-turn` `slider-fractions-set-as-properties` | a `max` below `min`, and a step that is no number above 0: the platform's own; what a reset goes back to after the page has changed the `value` setting |
 | SL-3 | `slider-words-function-that-throws` `slider-words-function-that-gives-nothing` `slider-words-function-that-gives-no-text` `slider-words-from-a-function` `slider-words-as-a-plain-text` `slider-words-hidden-from-sight` `slider-number-without-words` `slider-words-taken-away` `slider-words-after-a-key` `slider-words-after-a-pull` `slider-words-after-a-set` `slider-words-heard-with-a-key` `slider-words-heard-during-a-pull` `slider-same-function-asked-anew` `slider-another-plain-text` `slider-function-gets-a-number` `slider-words-with-markup-stay-words` `slider-seen-words-are-not-announced` `slider-words-after-a-max-cuts-the-value` `slider-words-after-a-min-raises-the-value` `slider-words-after-a-step-moves-the-value` `slider-plain-words-with-markup-stay-words` `slider-words-stay-hidden-after-a-key` | that the function uses nothing but the number: the page's duty |
 | SL-4 | `slider-arrow-keys` `slider-pull` `slider-key-at-the-upper-end` `slider-key-at-the-lower-end` `slider-script-sends-no-events` | the keys Home, End, Page Up and Page Down, and a press on the line: the platform's own; a pull by touch |
 | SL-5 | `slider-second-finger-during-a-pull` `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` `slider-min-falls-below-the-value` `slider-min-rises-during-a-pull` `slider-min-set-as-a-property` `slider-max-set-as-a-property` `slider-step-set-as-a-property` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |

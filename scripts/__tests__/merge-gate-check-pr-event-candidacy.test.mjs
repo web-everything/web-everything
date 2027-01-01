@@ -30,7 +30,7 @@ it('prints a parseable PASS for #5011 candidacy alone, with merge-group and off 
   facts.pr.commits = [{ oid: HEAD, messageHeadline: 'x', messageBody: '' }];
   facts.duplicateIds.group = [];
   for (const [mergeEvent, setting, ok] of [['pull_request', 'on', true], ['pull_request', 'off', false], ['merge_group', 'on', false]]) {
-    const original = evaluatePrGates(facts, { mergeEvent });
+    const original = evaluatePrGates(facts, { mergeEvent, redTeamInQueue: { value: 'count' }, write: () => {} });
     expect(original.blocking.map(r => r.id).sort()).toEqual(['candidate-label', 'producer-certified', 'review-hold-labels', 'review-acceptance', 'ledger'].sort());
     const out = deferCandidacyHoldsOnPrEvent(original, { mergeEvent, setting });
     expect(out.ok).toBe(ok);

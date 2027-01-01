@@ -344,6 +344,11 @@ export const recordTableSuite: ConformanceVectorSuite = {
       ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
       { keys: ['a', 'c'], records: ['Build', 'Release'], links: ['/builds', '/releases'] },
       { focusOn: 'part', focusName: 'Reviews' }),
+    // The key of the record with the focus comes to stand on two records, whose names and links still tell them apart.
+    redraw('a-key-that-occurs-twice-leaves-the-focus-on-the-part', ['a', 'b'],
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { keys: ['b', 'b'], records: ['Build', 'Deploy'], links: ['/builds', '/deploys'] },
+      { focusOn: 'part' }),
     redraw('two-alike-without-keys-leave-the-focus-on-the-part', undefined,
       ['Build', 'Build'], ['/builds', '/builds'], 1,
       { records: ['Build', 'Build'], links: ['/builds', '/builds'] },

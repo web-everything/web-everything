@@ -8,6 +8,7 @@ import { settingsFromRoutingPolicy, loadReviewSeatSettings } from '../review-sea
 import { reviewSeatRoutes, REVIEW_SEAT_MODELS } from '../../operations/review-dispatch.mjs';
 import { readRoutingPolicy } from '../dispatch-routing-policy-io.mjs';
 import { runExtraSeats } from '../../operations/review-extra-seats.mjs';
+import { addedSeatsOn } from './helpers/added-seats-on.mjs';
 
 vi.mock('../ai-routing.mjs', async importOriginal => {
   const actual = await importOriginal();
@@ -20,7 +21,8 @@ const resolved = (coordinator) => actual.resolveAiRouting({
   env: {}, tool: coordinator === undefined ? {} : { review: { coordinator } },
   platform: {}, log: false, accountMap: { accounts: {} },
 });
-const policy = DEFAULT_ROUTING_POLICY;
+// The committed policy has the added seats off; these sites are about how an added seat that is on gets its model.
+const policy = validateRoutingPolicy(addedSeatsOn(DEFAULT_ROUTING_POLICY));
 const safeguards = { value: { shadowEnabled: false, minNonClaudeSeats: 0 } };
 const settingsOptions = { policy, operatorKeys: [], shadowModel: null, safeguards, log: () => {} };
 const codex = { provider: 'codex', model: 'gpt-6-astra', effort: 'high' };
@@ -79,7 +81,7 @@ describe('review aiRouting sites', () => {
     const runSeat = vi.fn(async () => ({ exitCode: 1 }));
     const result = await runExtraSeats({ pr: 6956, repo: 'web-everything/web-everything', lanePath: '/lane',
       routingPolicy: policy, env: {}, loopPayload: { findings: { read: {
-        diffText: 'diff --git a/x b/x\n+1\n', netChangedFiles: ['x'], netBasis: { rev: 'a'.repeat(40) },
+        pr: 6956, repo: 'web-everything/web-everything', diffText: 'diff --git a/x b/x\n+1\n', netChangedFiles: ['x'], netBasis: { rev: 'a'.repeat(40) },
       } } },
     }, {
       now: () => Date.parse('2026-11-17T00:00:00Z'), readRecords: () => [], log: () => {},

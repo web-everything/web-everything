@@ -403,7 +403,7 @@ line. The case names are short for `copy-button/part/<name>`.
 | writes twice for one press | `the-focus-moved-before-the-refusal-stays` | `field` `saidSeen` `saidToAt` |
 | writes twice for one press | `taken-out-before-the-answer` | `writes` |
 | writes twice for one press | `no-field-taken-away-after-the-press-still-counts` | `saidSeen` `events` |
-| writes twice for one press | `no-field-set-after-the-press-counts` | `saidSeen` `saidToAt` |
+| writes twice for one press | `no-field-set-after-the-press-counts` | `saidSeen` `saidToAt` `events` |
 | writes twice for one press | `a-field-made-a-password-field-after-the-press` | `writes` `saidSeen` `events` |
 | writes twice for one press | `a-password-field-at-the-press-counts-after-it-changes` | `saidSeen` `events` |
 | keeps the old words at the next press | `the-words-go-at-the-next-press` | `saidSeen` |
@@ -561,6 +561,7 @@ line. The case names are short for `copy-button/part/<name>`.
 | leaves the focus nowhere when no-field takes the field | `no-field-set-while-the-field-stands-takes-it` | `focused` |
 | takes the focus from elsewhere when no-field takes the field | `no-field-set-while-the-focus-is-elsewhere-leaves-it-there` | `focused` |
 | does not copy a password | `a-password-field-is-copied` | `clipboard` |
+| does not copy a password | `a-password-field-made-another-field-and-then-copied` | `clipboard` |
 | takes a password field for any field | `a-refused-password-shows-no-field` | `saidSeen` `fields` `noText` `notSaid` |
 | takes a password field for any field | `a-field-made-a-password-field-after-the-press` | `saidSeen` `fields` `noText` `notSaid` |
 | takes a password field for any field | `a-password-field-at-the-press-counts-after-it-changes` | `saidSeen` `fields` `noText` `notSaid` |
@@ -933,6 +934,8 @@ line. The case names are short for `copy-button/part/<name>`.
 | shows no words to sight | `the-words-told-follow-the-language` | `saidSeen` |
 | shows no words to sight | `words-with-markup-of-nothing-to-copy` | `saidSeen` |
 | shows no words to sight | `words-with-markup-after-a-refusal-without-a-field` | `saidSeen` |
+| shows no words to sight | `a-field-made-a-password-field-and-then-copied` | `saidSeen` |
+| shows no words to sight | `a-password-field-made-another-field-and-then-copied` | `saidSeen` |
 | names the button after what happened | `the-button-keeps-its-name-after-a-refusal` | `name` |
 | names the button after what happened | `the-button-keeps-its-name-after-an-empty-press` | `name` |
 | draws a button with a mark only | `label-set-by-script` | `buttonText` |
@@ -1015,10 +1018,13 @@ line. The case names are short for `copy-button/part/<name>`.
 | reads failed-label as markup without a field | `words-with-markup-after-a-refusal-without-a-field` | `saidSeen` `noElement` |
 | puts the text into the event | `a-password-field-is-copied` | `events` |
 | puts a password into the event of a copy that worked | `a-password-field-is-copied` | `events` |
+| puts a password into the event of a copy that worked | `a-password-field-made-another-field-and-then-copied` | `events` |
 | sends the event before the attempt | `a-field-made-a-password-field-after-the-press` | `events` |
 | sends the event before the attempt | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
 | puts the text into the event | `a-field-made-a-password-field-after-the-press` | `events` |
 | puts the text into the event | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
+| puts the text into the event | `a-field-made-a-password-field-and-then-copied` | `events` |
+| puts the text into the event | `a-password-field-made-another-field-and-then-copied` | `events` |
 | says ok when the copy failed | `a-field-made-a-password-field-after-the-press` | `events` |
 | says ok when the copy failed | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
 | sends the event on the document itself, also once the part is out of the page | `the-page-is-told-of-a-copy` | `eventBubbles` |
@@ -1027,8 +1033,12 @@ line. The case names are short for `copy-button/part/<name>`.
 | sends the event on the document itself, also once the part is out of the page | `taken-out-before-a-refusal` | `events` |
 | puts the text into the event after the field changed its kind | `a-field-made-a-password-field-after-the-press` | `events` |
 | puts the text into the event after the field changed its kind | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
+| puts the text into the event after the field changed its kind | `a-field-made-a-password-field-and-then-copied` | `events` |
+| puts the text into the event after the field changed its kind | `a-password-field-made-another-field-and-then-copied` | `events` |
 | writes twice for one press | `put-back-before-the-answer` | `writes` `clipboard` |
 | writes twice for one press | `put-back-before-a-refusal` | `writes` |
+| writes twice for one press | `a-field-made-a-password-field-and-then-copied` | `clipboard` `saidSeen` `events` |
+| writes twice for one press | `a-password-field-made-another-field-and-then-copied` | `clipboard` `saidSeen` `events` |
 | says copied before the answer | `put-back-before-the-answer` | `announced` |
 | says copied before the answer | `put-back-before-a-refusal` | `announced` |
 | sends the event before the attempt | `put-back-before-the-answer` | `events` |
@@ -1049,6 +1059,24 @@ line. The case names are short for `copy-button/part/<name>`.
 | puts the text into a property of the event | `a-refused-password-shows-no-field` | `notOnEvent` |
 | puts the text into a property of the event | `a-field-made-a-password-field-after-the-press` | `notOnEvent` |
 | puts the text into a property of the event | `a-password-field-at-the-press-counts-after-it-changes` | `notOnEvent` |
+| puts the text into a property of the event | `a-field-made-a-password-field-and-then-copied` | `notOnEvent` |
+| puts the text into a property of the event | `a-password-field-made-another-field-and-then-copied` | `notOnEvent` |
+| puts the text into the event of a copy that worked after the field changed its kind | `a-field-made-a-password-field-and-then-copied` | `events` |
+| puts the text into the event of a copy that worked after the field changed its kind | `a-password-field-made-another-field-and-then-copied` | `events` |
+| says nothing after a copy | `no-field-copy-that-works-tells-no-text` | `saidSeen` |
+| shows no words to sight | `no-field-copy-that-works-tells-no-text` | `saidSeen` |
+| sends the event before the attempt | `no-field-set-after-the-press-counts` | `events` |
+| puts the text into the event | `no-field-set-after-the-press-counts` | `events` |
+| puts the text into the event | `no-field-copy-that-works-tells-no-text` | `events` |
+| says ok when the copy failed | `no-field-set-after-the-press-counts` | `events` |
+| puts the text into a property of the event | `no-field-refused-says-only-that` | `notOnEvent` |
+| puts the text into a property of the event | `no-field-taken-away-after-the-press-still-counts` | `notOnEvent` |
+| puts the text into a property of the event | `no-field-set-after-the-press-counts` | `notOnEvent` |
+| puts the text into a property of the event | `no-field-copy-that-works-tells-no-text` | `notOnEvent` |
+| puts the text into a property of the event only where no-field is set | `no-field-refused-says-only-that` | `notOnEvent` |
+| puts the text into a property of the event only where no-field is set | `no-field-taken-away-after-the-press-still-counts` | `notOnEvent` |
+| puts the text into a property of the event only where no-field is set | `no-field-set-after-the-press-counts` | `notOnEvent` |
+| puts the text into a property of the event only where no-field is set | `no-field-copy-that-works-tells-no-text` | `notOnEvent` |
 
 ## Running them against an implementation
 
@@ -1066,7 +1094,7 @@ clipboard and what is seen need a real browser; elsewhere report those cases as 
 | CB-3 | `copied-and-said` `pressed-with-a-pointer` `pressed-with-space` `said-again-the-second-time` `the-words-go-at-the-next-press` `the-words-go-when-the-focus-leaves` `the-words-go-at-a-press-elsewhere` `no-clock-takes-the-words` `nothing-says-copied-before-the-answer` `copied-once-the-clipboard-answers` `the-older-answer-comes-last-and-is-a-refusal` `the-older-answer-comes-last-and-is-a-yes` `the-older-answer-comes-first` `an-older-refusal-shows-nothing-while-the-newer-is-out` `an-older-yes-leaves-the-standing-field` `the-words-go-when-the-value-attribute-changes` `the-field-goes-when-the-value-attribute-changes` `the-focus-stays-elsewhere-when-the-value-attribute-changes` `the-words-go-when-the-value-set-by-script-changes` `the-field-goes-when-the-value-set-by-script-changes` `the-focus-stays-elsewhere-when-the-value-set-by-script-changes` `the-words-go-when-from-changes` `the-field-goes-when-from-changes` `the-focus-stays-elsewhere-when-from-changes` `the-words-go-when-label-changes` `the-field-goes-when-label-changes` `the-focus-stays-elsewhere-when-label-changes` `the-same-value-set-again-keeps-the-words` `the-same-value-set-again-keeps-the-field` `the-same-from-and-label-set-again-keep-the-field` `a-yes-after-a-change-shows-nothing` `a-refusal-after-a-change-shows-nothing` `a-rewritten-element-leaves-the-words` `a-rewritten-element-leaves-the-field` `a-yes-after-a-value-set-by-script-shows-nothing` `a-refusal-after-from-changes-shows-nothing` `from-set-by-script` `label-set-by-script` `the-button-keeps-its-name-after-a-refusal` `the-button-keeps-its-name-after-an-empty-press` `no-clock-takes-the-field-or-its-words` | what the words mean; how urgently the words are said; a `value` attribute changed while a value set by script holds |
 | CB-4 | `refused-shows-the-text-in-a-field` `no-clipboard-shows-the-field` `refused-for-an-element-shows-the-field` `a-long-text-scrolls-inside-the-field` `refused-with-the-focus-nowhere` `the-focus-moved-before-the-refusal-stays` `a-second-refusal-puts-the-new-text-in-the-field` `a-later-press-that-works-takes-the-field-away` `a-later-press-without-focus-gives-the-focus-back` `the-failed-words-stay-while-the-field-stands` `the-failed-words-stay-at-a-press-elsewhere` `escape-takes-the-field` `escape-on-the-button-takes-the-field` `a-dialog-does-not-hear-escape` `a-popover-does-not-hear-escape` `a-drawer-does-not-hear-escape` `a-held-escape-counts-once` `a-second-escape-closes-the-dialog` `escape-without-a-field-is-left-alone` `an-empty-press-takes-the-field` `an-empty-press-without-focus-gives-the-focus-back` `escape-from-elsewhere-leaves-the-field` | a lone carriage return in the field, which may become a line break |
 | CB-5 | `the-page-is-told-of-a-copy` `the-page-is-told-of-a-refusal` `taken-out-before-the-answer` `taken-out-before-a-refusal` `put-back-before-the-answer` `put-back-before-a-refusal` | text that the event gives only when one of its methods is called, or through an element that it points to: no key follows those |
-| CB-6 | `no-field-refused-says-only-that` `no-field-words-go-when-the-focus-leaves` `the-text-is-nowhere-before-a-press` `the-text-is-nowhere-after-a-copy` `the-text-is-nowhere-while-the-answer-is-out` `no-field-taken-away-after-the-press-still-counts` `no-field-set-after-the-press-counts` `no-field-set-while-the-field-stands-takes-it` `no-field-set-while-the-focus-is-elsewhere-leaves-it-there` `a-password-field-is-copied` `a-refused-password-shows-no-field` `a-field-made-a-password-field-after-the-press` `a-password-field-at-the-press-counts-after-it-changes` `no-field-set-by-script` | that the page does not call `no-field` protection: it is a text of the page, and a person reads it; whether the words are said again when `no-field` takes a standing field; a field made a password field while the part's field stands; the event of a copy that works after a field changes its kind (the cases that change the kind end in a refusal); `value` together with a `from` that names a password field |
+| CB-6 | `no-field-refused-says-only-that` `no-field-words-go-when-the-focus-leaves` `the-text-is-nowhere-before-a-press` `the-text-is-nowhere-after-a-copy` `the-text-is-nowhere-while-the-answer-is-out` `no-field-taken-away-after-the-press-still-counts` `no-field-set-after-the-press-counts` `no-field-copy-that-works-tells-no-text` `no-field-set-while-the-field-stands-takes-it` `no-field-set-while-the-focus-is-elsewhere-leaves-it-there` `a-password-field-is-copied` `a-refused-password-shows-no-field` `a-field-made-a-password-field-after-the-press` `a-password-field-at-the-press-counts-after-it-changes` `no-field-set-by-script` `a-field-made-a-password-field-and-then-copied` `a-password-field-made-another-field-and-then-copied` | that the page does not call `no-field` protection: it is a text of the page, and a person reads it; whether the words are said again when `no-field` takes a standing field; a field made a password field while the part's field stands; `value` together with a `from` that names a password field |
 | CB-7 | `own-words-in-german` `own-words-of-a-refusal-in-german` `own-words-of-a-refusal-without-a-field-in-german` `own-words-of-nothing-to-copy-in-german` `copied-label-set` `failed-label-set` `failed-label-set-without-a-field` `empty-label-set` `field-label-set` `label-names-the-button` `label-changed-later` `label-taken-away` `the-language-changes-while-the-words-stand` `the-language-changes-while-the-field-stands` `set-words-stay-when-the-language-changes` `words-with-markup-on-the-button` `words-with-markup-after-a-copy` `words-with-markup-after-a-refusal` `copied-label-set-by-script` `failed-label-and-field-label-set-by-script` `empty-label-set-by-script` `the-words-told-follow-the-language` `words-with-markup-of-nothing-to-copy` `words-with-markup-after-a-refusal-without-a-field` | other languages than `en` and `de` |
 | CB-8 | `without-script-nothing-is-drawn` | that the text the page shows is still there to select: it is the page's own element |
 | PP-3 | `long-words-on-the-button` `long-words-after-a-press` `a-long-word-in-the-field` | that a page hides no word of the part: it is asked of the page |

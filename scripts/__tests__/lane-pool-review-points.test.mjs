@@ -97,7 +97,11 @@ describe('settings the clean-up does not know, and the ones it takes out', () =>
   const ruled = [['commit.gpgSign', 'true'], ['tag.gpgSign', 'true'], ['push.gpgSign', 'true'], ['push.gpgSign', 'if-asked'],
     ['receive.hideRefs', 'refs/heads/held'], ['uploadpack.hideRefs', 'refs/heads/held'], ['transfer.hideRefs', 'refs/heads/held'],
     ['gc.reflogExpire', '400.days'], ['gc.pruneExpire', '90.days.ago'], ['gc.rerereResolved', '365'],
-    ['push.recurseSubmodules', 'on-demand'], ['receive.certNonceSeed', 'made-up-seed'], ['gc.packRefs', 'never'], ['made.up', 'x']];
+    ['push.recurseSubmodules', 'on-demand'], ['receive.certNonceSeed', 'made-up-seed'], ['gc.packRefs', 'never'], ['made.up', 'x'],
+    // What these say may be stricter than git's default, so they aren't taken out either.
+    ['branch.main.mergeOptions', '--ff-only'], ['receive.procReceiveRefs', 'refs/for'], ['core.sharedRepository', '0600'],
+    ['fsck.extraHeaderEntry', 'warn'], ['fetch.fsck.extraHeaderEntry', 'warn'], ['receive.fsck.extraHeaderEntry', 'warn'],
+    ['core.fsync', 'none,all'], ['core.fsync', 'none, committed'], ['core.fsync', 'all,-reference']];
   it.each([...kept, ...ruled])('%s = %s is still there afterwards', (key, value) => {
     const dir = lane();
     git(['config', key, value], dir);
@@ -112,21 +116,22 @@ describe('settings the clean-up does not know, and the ones it takes out', () =>
     scrubRiskyLaneConfig(dir, { strict: true });
     expect(valuesOf(dir, 'receive.hideRefs')).toBe('refs/heads/one\nrefs/heads/two');
   });
-  it('takes out a hidden-ref list that shows a ref again, wherever the entry stands', () => {
+  it('keeps a hidden-ref list whole when one entry shows a ref again', () => {
     const dir = lane();
     for (const value of ['!refs/heads/held', 'refs/heads/two']) git(['config', '--add', 'uploadpack.hideRefs', value], dir);
     scrubRiskyLaneConfig(dir, { strict: true });
-    expect(valuesOf(dir, 'uploadpack.hideRefs')).toBe('');
+    expect(valuesOf(dir, 'uploadpack.hideRefs')).toBe('!refs/heads/held\nrefs/heads/two');
+    expect(namesLanePrograms(listing(dir))).toBe(true);
   });
   it.each(['core.sshCommand', 'core.fsmonitor', 'core.pager', 'core.alternateRefsCommand', 'core.attributesFile', 'core.checkStat',
-    'core.ignoreStat', 'core.autocrlf', 'core.eol', 'core.sharedRepository', 'core.editor', 'core.askPass', 'core.gitProxy', 'init.templateDir',
+    'core.ignoreStat', 'core.autocrlf', 'core.eol', 'core.editor', 'core.askPass', 'core.gitProxy', 'init.templateDir',
     'pager.log', 'difftool.x.cmd', 'mergetool.x.cmd', 'guitool.x.cmd', 'browser.x.cmd', 'man.x.cmd', 'sendemail.sendmailCmd', 'instaweb.httpd',
     'tar.zip.command', 'lfs.url', 'lfs.pushurl', 'lfs.customtransfer.x.path', 'lfs.extension.x.clean', 'diff.external', 'diff.submodule',
-    'diff.x.command', 'diff.x.textconv', 'sequence.editor', 'interactive.diffFilter', 'uploadpack.packObjectsHook', 'receive.procReceiveRefs',
+    'diff.x.command', 'diff.x.textconv', 'sequence.editor', 'interactive.diffFilter', 'uploadpack.packObjectsHook',
     'receive.certNonceSlop', 'submodule.recurse', 'submodule.x.update', 'extensions.partialClone', 'fetch.bundleURI', 'transfer.bundleURI',
     'fetch.recurseSubmodules', 'fetch.all', 'gc.repackFilter', 'gc.repackFilterTo', 'remote.pushDefault', 'remote.origin.push',
     'remote.origin.mirror', 'remote.origin.pushurl', 'remote.origin.proxy', 'checkout.defaultRemote', 'push.pushOption', 'branch.main.pushRemote',
-    'branch.main.mergeOptions', 'fsck.skipList', 'receive.fsck.skipList', 'credential.helper', 'merge.x.driver', 'gpg.program',
+    'fsck.skipList', 'receive.fsck.skipList', 'credential.helper', 'merge.x.driver', 'gpg.program',
     'trailer.x.command', 'gc.recentObjectsHook', 'http.proxy', 'url.x.insteadOf', 'protocol.allow', 'include.path', 'includeIf.x.path',
     'filter.x.clean', 'alias.x', 'hook.x.command'])('%s is taken out', (key) => {
     const dir = lane();
@@ -186,7 +191,7 @@ describe('settings the clean-up does not know, and the ones it takes out', () =>
     expect(listing(dir)).toBe(before);
   });
   it.each([...[...new Set(kept.map(([key]) => key))].map((key) => [key, weaker[key] ?? (/fsck\./.test(key) ? 'ignore' : 'false')]),
-    ['fetch.fsck.skipList', 'error'], ['core.fsync', 'all,-reference'], ['commit.gpgSign', 'false'], ['tag.gpgSign', 'false'],
+    ['fetch.fsck.skipList', 'error'], ['core.fsync', '-reference'], ['core.fsync', 'none,-all'], ['core.fsync', ''], ['commit.gpgSign', 'false'], ['tag.gpgSign', 'false'],
     ['push.gpgSign', 'false'], ['core.trustctime', 'false'], ['status.showUntrackedFiles', 'no'], ['receive.certNonceSeed', ''],
     ['receive.denyCurrentBranch', 'updateInstead']])('%s = %s goes', (key, value) => {
     const dir = lane();

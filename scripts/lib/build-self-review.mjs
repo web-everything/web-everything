@@ -5,7 +5,9 @@ import { laneGitConfigArgs, hardenLaneGitArgs, laneFilterDrivers, LANE_CONFIG_LI
 export const SELF_REVIEW_MAX_DIFF_BYTES = 512 * 1024;
 export const SELF_REVIEW_EFFORT = 'medium';
 const TOO_LARGE = 'Self-review incomplete: net diff exceeds the 512 KiB limit. No review verdict was obtained for this diff; human review of the full diff is required.';
-class SelfReviewDiffTooLargeError extends Error {}
+const NESTED = 'Self-review incomplete: the checkout holds a nested repository, or its index cannot be read for one, and the net diff leaves out edits inside it. No review verdict was obtained; human review of that folder is required.';
+/** The diff cannot be reviewed whole: a note for the independent review, never a clear. */
+class SelfReviewIncompleteError extends Error {}
 
 /**
  * git argv for reading a builder's diff in the caller's own process (run it with `laneGitHardeningEnv()`). The builder
@@ -26,9 +28,15 @@ export function assertNoLaneFilterDrivers(listConfig) {
 export function boundedSelfReviewDiff(read) {
   try { return read(); }
   catch (error) {
-    if (error?.code === 'ENOBUFS') throw new SelfReviewDiffTooLargeError(TOO_LARGE);
+    if (error?.code === 'ENOBUFS') throw new SelfReviewIncompleteError(TOO_LARGE);
     throw error;
   }
+}
+
+/** The diff text of a captured report, or the incomplete outcome when edits in a nested repository are left out of it. */
+export function wholeSelfReviewDiff({ diff, nested }) {
+  if (nested) throw new SelfReviewIncompleteError(NESTED);
+  return diff;
 }
 
 export async function selfReviewPrompt(diff) {
@@ -88,7 +96,7 @@ export function parseSelfReviewVerdict(message) {
 
 export async function reviewBuildDiff({ dir, diff, env = process.env }) {
   if (typeof diff !== 'string') throw new Error('self-review net diff is unavailable');
-  if (Buffer.byteLength(diff) > SELF_REVIEW_MAX_DIFF_BYTES) throw new SelfReviewDiffTooLargeError(TOO_LARGE);
+  if (Buffer.byteLength(diff) > SELF_REVIEW_MAX_DIFF_BYTES) throw new SelfReviewIncompleteError(TOO_LARGE);
   if (!diff.trim()) return [];
   const { codexDirectTask } = await import('../codex-direct-task.mjs');
   const report = await codexDirectTask({ dir, task: await selfReviewPrompt(diff), review: true, gate: 'none',
@@ -113,7 +121,7 @@ export async function runBuildSelfReview({ policy, readDiff, review = reviewBuil
     catch (error) {
       // A known input bound hands the full diff to independent review with an explicit note.
       // Do not ask the builder to "repair" the size or silently treat a partial review as clear.
-      if (error instanceof SelfReviewDiffTooLargeError) return { rounds, notes: [error.message], incomplete: true };
+      if (error instanceof SelfReviewIncompleteError) return { rounds, notes: [error.message], incomplete: true };
       throw new Error('self-review unavailable: review failed or returned invalid findings');
     }
     if (!Array.isArray(notes) || notes.some(n => typeof n !== 'string')) throw new Error('invalid self-review notes');

@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 // Git effects are recorded instead of executed. No real Git, forge, card filing or operator state.
 function run({ check = true, fail = false, override = '', count = 15, exempt = false,
   body = 'Description', earlyPr = false, labelOnGreen = false, headEvidence = 'matching',
-  realSoak = false, diffFailure = false, rawDiff, title = 'fix: admission' } = {}) {
+  realSoak = false, diffFailure = false, fetchFailure = false, rawDiff, title = 'fix: admission' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pr-land-preflight-'));
   const trace = join(dir, 'effects.jsonl');
   const root = resolve('scripts');
@@ -70,6 +70,7 @@ function run({ check = true, fail = false, override = '', count = 15, exempt = f
         return args.includes('--name-status') ? ${JSON.stringify(rawDiff ?? (realSoak ? `A\0${soakTest}\0` : 'M\0blocks/example.ts\0'))} : ${JSON.stringify(exempt ? 'scripts/conveyor/worker.mjs' : 'blocks/example.ts')};
       }
       if (args[0] === 'push') return '';
+      if (args[0] === 'fetch' && ${fetchFailure}) throw new Error('fetch failed');
       if (args[0] === 'show') {
         throw new Error('missing at ref');
       }
@@ -86,6 +87,23 @@ function run({ check = true, fail = false, override = '', count = 15, exempt = f
       effects: readFileSync(trace, 'utf8').trim().split('\n').map(s => JSON.parse(s)) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+describe('pr-land reads the base from the remote before it compares with it', () => {
+  it('fetches the base ahead of the comparison for the open-request limit', () => {
+    const { effects } = run({ exempt: true });
+    const at = match => effects.findIndex(([cmd, args]) => cmd === 'git' && match(args));
+    const fetched = at(args => args[0] === 'fetch' && args.includes('+refs/heads/main:refs/remotes/origin/main'));
+    expect(fetched).toBeGreaterThanOrEqual(0);
+    expect(fetched).toBeLessThan(at(args => args[0] === 'diff' && args.includes('--name-only')));
+  });
+
+  it('exempts nothing from the limit when the base cannot be read', () => {
+    expect(run({ exempt: true }).status).toBe(0);
+    const { status, result } = run({ exempt: true, fetchFailure: true });
+    expect(status).toBe(3);
+    expect(result.blockers).toMatchObject([{ reason: 'pr-limit' }]);
+  });
+});
 
 describe('pr-land pre-push checkpoint', () => {
   it.each([true, false])('refuses a failed diff before push/create, check=%s', check => {

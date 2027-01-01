@@ -898,6 +898,15 @@ it.each([true, false, undefined, 'throws'].flatMap(alive => ['same', 'different'
   expect(f.decide().mode).toBe(dead ? 'fresh' : 'skip');
 });
 
+it.each([['an empty entry', rows => [...rows, null]], ['an entry that is no record', rows => [...rows, 'x']], ['a list as an entry', rows => [...rows, []]], ['no list', () => null]])(
+  'readRecoveryWitness builds on no stored records with %s', (_name, damage) => {
+    const seat = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok' };
+    const f = fixture({ seats: [seat] });
+    const read = rows => evidence.readRecoveryWitness({ ...f.key, runsDir: f.env.WE_SHARED_RUNS_DIR, env: f.env, now: Date.now(), readScorecards: () => rows });
+    expect(read([seat]).seats).toEqual([seat]);
+    expect(() => read(damage([seat]))).toThrow('stored review records unreadable');
+  });
+
 it('readRecoveryWitness excludes unrelated repo, PR and head evidence', () => {
   const seat = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok' };
   const f = fixture({ seats: [seat] });

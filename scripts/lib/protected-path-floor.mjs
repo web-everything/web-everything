@@ -81,7 +81,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   // It writes a part of the security seat's mandate.
   'scripts/lib/let-in-answer.mjs',
   // The modules that decide which findings may become follow-ups and whether a red team is owed.
-  'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/could-let-somebody-in.mjs',
+  'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/could-let-somebody-in.mjs', 'scripts/lib/red-team-shared.mjs',
   'scripts/lib/review-red-team-history.mjs', 'scripts/lib/red-team-skip-outcome.mjs',
   'scripts/lib/operator-send-backs.mjs', 'scripts/lib/restack-equivalence.mjs', 'scripts/lib/fix-handoff.mjs',
   'scripts/lib/main-staleness.mjs', 'scripts/lib/pr-liveness.mjs', 'scripts/lib/prevention-landing-job.mjs',
@@ -121,7 +121,9 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   // Direct import of the same io: the card-only judgement of a standing ruling reads the net diff through it.
   'scripts/lib/human-surface-net-diff.mjs',
   // The follow-up filings owed: written by the review loop before it publishes an accept.
-  'scripts/lib/follow-up-outbox.mjs', 'scripts/lib/pid-alive.mjs']);
+  'scripts/lib/follow-up-outbox.mjs', 'scripts/lib/pid-alive.mjs',
+  // Which red-team result comments count for a head: the merge gate and the verdict carry both decide with it.
+  'scripts/lib/red-team-result-counts.mjs']);
 /**
  * JSON files the floor modules decide with (PR #6381 self-review: red-team.json was read by red-team-gate.mjs but
  * unprotected). A test reads every floor module and pins each tracked scripts/ JSON file whose NAME it quotes, in any

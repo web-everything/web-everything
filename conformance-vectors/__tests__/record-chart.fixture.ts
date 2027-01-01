@@ -57,20 +57,19 @@ export const samples = [
   'says the value away from its link', 'gives each record the address of the next', 'repeats the last address for the records past the list',
   'writes the addresses past the records into the chart', 'drops the link of a refused address without a word',
   'links a refused address', 'links a script address', 'links an address with a user name',
-  'takes an absent link for a refused one', 'leaves out where the link of a record leads',
+  'takes an absent link for a refused one', 'leaves out where the link of a record leads', "writes this page's origin as well beside a link to another site",
   'does not warn that the link of a record names another address', 'drops the link of a missing value',
   'drops the link of an unreadable value', 'keeps the link of a hidden value', 'writes the address of a record with no link into the chart',
   'keeps the link of a hidden name', 'keeps the link of a record with no name',
   'puts the link in the list only', 'puts the link in the table only', 'links the part drawn as the rest',
   'drops the link of a record drawn in the rest', 'gives each part of a split record a link of its own',
   'drops the link of a split record with a missing part',
-  'drops the link of a split record with one hidden part', 'keeps the link of a split record whose parts are all hidden', 'says the same at every control, records or none',
+  'drops the link of a split record with one hidden part', 'keeps the link of a split record whose parts are all hidden', 'says nothing of opening, whatever words it adds for records with links',
   'says that records open at every control once one chart of the page has links', 'says that records open where no link is drawn',
   'keeps the words at the control once the links go', 'keeps its first links when something is set later',
   'sends a press on a mark to the next record', 'follows a refused address from a mark',
   'draws no mark for a record with a link', 'stops the keyboard on a mark', 'tells the marks to assistive technology',
-  'keeps the keyboard off the links of the table', 'finds the record by its place', 'loses the focus when the chart draws again',
-  'loses the focus to the top of the page when a link goes', 'moves the focus to another link when a link goes',
+  'keeps the keyboard off the links of the table', 'finds the record by its place', 'loses the focus when the chart draws again',  'loses the focus to the top of the page when a link goes', 'moves the focus to another link when a link goes',
   'leaves the focused link out of sight when records come in above it',
   'reads a record name as markup', 'makes a link where no address is given',
   'keeps the tone of a record with a hidden name',
@@ -82,12 +81,20 @@ export const samples = [
   'writes a hidden name into an attribute', 'writes the address of a record with a hidden name into an attribute',
   'finds a record without a key by its place', 'finds a record without a key by its name alone',
   'finds a record without a key by its address alone', 'gives no table for a partial count',
+  'loses a renamed record', 'takes the first of two alike records', 'counts alike records only as they are now',
+  'takes an address that two records had', 'takes an address that two records have now',
+  'takes the first record of a key that occurs twice',
+  'trusts the address of a link object', 'gives the opened page a handle on this one',
+  'sends the whole address of this page along', 'opens a press on a mark with nothing held back',
+  'asks for a linked address before any press', 'writes the key of a record into an attribute',
+  'keeps the old address of a link that stays', 'knows a hidden name by its reason alone',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 /** A right part that is built another way. It must pass every case too. */
 export const rightKinds = [
   'marks on whole pixels', 'compact patterns', 'a taller plot', 'number signs on a low plot', 'a gap between marks',
+  'the origin beside every link',
 ] as const;
 export type RightKind = (typeof rightKinds)[number];
 
@@ -152,9 +159,12 @@ type LinkInputs = Omit<Inputs, 'labels'> & {
   labels: (string | null)[]; links?: Link[]; labelAbsences?: Absence[]; keys?: string[]; notes?: (string | null)[];
 };
 const saysHiddenHere = (entry: Absence | undefined) => entry?.hidden === true || entry?.reason === 'hidden';
+/** Whether the part takes the name of a record for hidden (RV-1: either spelling). */
+const nameIsHidden = (entry: Absence | undefined, fault?: Sample) =>
+  (fault === 'knows a hidden name by its reason alone' ? entry?.reason === 'hidden' : saysHiddenHere(entry));
 
 /** Where each record's link stands in a right chart, or one with a named fault, and what a press or the keys find. */
-function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
+function drawLinks(p: LinkInputs, form: string, fault?: Sample, kind?: RightKind) {
   const is = (sample: Sample) => fault === sample;
   const page = new URL('https://app.example/list');
   const split = (form === 'bars' || form === 'columns') && p.partLabels.length > 0;
@@ -178,7 +188,7 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
     const missingPart = Boolean(parts?.some((one) => typeof one !== 'number'));
     const missing = !split && (value === null || value === undefined);
     const unreadable = !split && !missing && typeof value !== 'number';
-    const nameHidden = saysHiddenHere(p.labelAbsences?.[i]);
+    const nameHidden = nameIsHidden(p.labelAbsences?.[i], fault);
     const nameMissing = !nameHidden && (label === null || label === undefined);
 
     const link = given[at] as Link | undefined;
@@ -206,7 +216,9 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
       facts = {
         origin: web ? url.origin : '',
         away: web && (url.origin !== page.origin || object),
-        linkable: (web || is('links a script address')) && (!user || is('links an address with a user name')),
+        linkable: ((web || is('links a script address')) && (!user || is('links an address with a user name')))
+          // A resolved object is no promise that its address may be linked (RV-6).
+          || (typeof link === 'object' && is('trusts the address of a link object')),
       };
     }
     const allowed = !(nameHidden && !is('keeps the link of a hidden name'))
@@ -229,7 +241,7 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
         && !saysHiddenHere((Array.isArray(entry) ? entry[part] : entry) as Absence)).length
       : typeof value === 'number' && value > 0 ? 1 : 0;
     return {
-      i, address, facts, linked, name, label, marks, parts, flag,
+      i, address, facts, linked, name, label, marks, parts, flag, object,
       refusedSaid: allowed && (barred || unfit) && !is('drops the link of a refused address without a word'),
       barred: barred || unfit,
     };
@@ -256,7 +268,7 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
   const written = records.flatMap((r, i) => {
     const link = given[i];
     const address = typeof link === 'string' ? link : link && typeof link === 'object' ? link.href : undefined;
-    const nameHidden = saysHiddenHere(p.labelAbsences?.[i]);
+    const nameHidden = nameIsHidden(p.labelAbsences?.[i], fault);
     // A link holds its record's name. A right part has none where the name is hidden.
     const name = nameHidden && (r.linked || is('writes a hidden name into an attribute')) ? [r.label ?? ''] : [];
     const kept = r.linked || is('writes the address of a record with no link into the chart')
@@ -268,9 +280,13 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
     written.push(...given.slice(records.length).filter((one): one is string => typeof one === 'string'));
   }
 
+  if (is('writes the key of a record into an attribute')) {
+    written.push(...(p.keys ?? []));
+  }
+
   const hasControl = hasTable;
-  // Words that are the same with and without links tell a driver nothing, whether they speak of opening or not.
-  const saysOpens = is('says the same at every control, records or none') ? false
+  // Only words that say that records can be opened count; other words that come with the links, a count say, do not.
+  const saysOpens = is('says nothing of opening, whatever words it adds for records with links') ? false
     : is('says that records open where no link is drawn') ? hasControl && given.length > 0
       : hasControl && tableLinks.length > 0;
   const anyMark = records.reduce((sum, r) => sum + (r.linked && is('draws no mark for a record with a link') ? 0 : r.marks), 0);
@@ -291,8 +307,12 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
       ].map((r) => r.i))],
       otherLinked: tooLong && is('links the part drawn as the rest'),
       rowRefused: records.filter((r) => r.refusedSaid).map((r) => r.i),
-      rowOrigins: byRecord(openable.filter((r) => r.facts?.away && !is('leaves out where the link of a record leads')),
-        (r) => r.facts!.origin),
+      // A driver leaves out the page's own origin beside a link to this very origin that is no address object: RV-7 permits it there.
+      rowOrigins: byRecord(openable
+        .filter((r) => (r.facts?.away || kind === 'the origin beside every link')
+          && !is('leaves out where the link of a record leads'))
+        .filter((r) => r.object || r.facts!.origin !== page.origin),
+        (r) => (is("writes this page's origin as well beside a link to another site") && r.facts!.origin !== page.origin ? `${page.origin} ` : '') + r.facts!.origin),
       rowWarnings: openable.filter((r) => r.flag && !is('does not warn that the link of a record names another address'))
         .map((r) => r.i),
       marksDrawn: anyMark,
@@ -300,23 +320,31 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
         || (is('follows a refused address from a mark') && records.some((r) => r.barred))),
       drawingStops: is('stops the keyboard on a mark') ? anyMark : 0,
       drawingTold: is('tells the marks to assistive technology'),
+      // What following a link, from the text or from a mark, gives away (RV-6).
+      noHandle: !((is('gives the opened page a handle on this one') && linked.length > 0)
+        || (is('opens a press on a mark with nothing held back') && anyMark > 0)),
+      originOnly: !((is('sends the whole address of this page along') && linked.length > 0)
+        || (is('opens a press on a mark with nothing held back') && anyMark > 0)),
+      askedFor: is('asks for a linked address before any press') && linked.length > 0,
       linksInItem: byRecord(openable, (r) => (is('gives each part of a split record a link of its own') && r.parts ? r.marks : 1)),
     },
   };
 }
 
 /** The keys of a case on records that open. */
-function runLinks(vector: ConformanceVector, base: Record<string, unknown>, fault?: Sample): Record<string, unknown> {
+function runLinks(
+  vector: ConformanceVector, base: Record<string, unknown>, fault?: Sample, kind?: RightKind,
+): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   type LinkStep = {
     do: string; record?: number; attributes?: { form: string }; properties: LinkInputs; beside?: Partial<LinkInputs>;
   };
   const [first, ...later] = vector.steps as unknown as [LinkStep, ...LinkStep[]];
   const { form } = first.attributes!;
-  const before = drawLinks(first.properties, form, fault);
+  const before = drawLinks(first.properties, form, fault, kind);
   const p = is('keeps its first links when something is set later') ? first.properties : later
     .filter((one) => one.do === 'set').reduce((all, one) => ({ ...all, ...one.properties }), first.properties);
-  const now = drawLinks(p, form, fault);
+  const now = drawLinks(p, form, fault, kind);
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
 
@@ -328,14 +356,39 @@ function runLinks(vector: ConformanceVector, base: Record<string, unknown>, faul
 
   const focused = later.find((one) => one.do === 'focus')?.record ?? 0;
   const key = first.properties.keys?.[focused];
-  // Without a key the record is the one with the same address and the same name (RV-16), never the one at its place.
   const was = before.records[focused];
-  const same = (one: (typeof now.records)[number]) =>
-    (is('finds a record without a key by its name alone') || one.address === was?.address)
-    && (is('finds a record without a key by its address alone') || one.label === was?.label);
+  type Drawn = (typeof now.records)[number];
+  // With a key, the one record with that key (RV-16).
+  const byKey = () => {
+    const places = (keys: string[]) => keys.flatMap((one, at) => (one === key ? [at] : []));
+    const hits = places(p.keys ?? []);
+    if (is('takes the first record of a key that occurs twice')) return hits[0] ?? -1;
+    return hits.length === 1 && places(first.properties.keys ?? []).length === 1 ? (hits[0] ?? -1) : -1;
+  };
+  // Without one, the record with the same address and name, else the address alone when only one record had it
+  // before and only one has it now. Never the record at its place.
+  const byFacts = () => {
+    if (is('finds a record without a key by its place')) return focused;
+    if (is('finds a record without a key by its name alone')) return now.records.findIndex((r) => r.label === was?.label);
+    if (is('finds a record without a key by its address alone')) {
+      return now.records.findIndex((r) => r.address === was?.address);
+    }
+    const address = (r: Drawn) => r.address === was?.address;
+    const both = (r: Drawn) => address(r) && r.label === was?.label;
+    const alike = now.records.filter(both);
+    if (alike.length) {
+      const sure = alike.length === 1
+        && (before.records.filter(both).length === 1 || is('counts alike records only as they are now'));
+      return sure || is('takes the first of two alike records') ? (alike[0]?.i ?? -1) : -1;
+    }
+    if (is('loses a renamed record')) return -1;
+    const there = now.records.filter(address);
+    const had = before.records.filter(address).length === 1 || is('takes an address that two records had');
+    const has = there.length === 1 || is('takes an address that two records have now');
+    return had && has ? (there[0]?.i ?? -1) : -1;
+  };
   const found = is('finds the record by its place') ? focused
-    : key !== undefined && p.keys ? p.keys.indexOf(key)
-      : is('finds a record without a key by its place') ? focused : now.records.findIndex(same);
+    : key !== undefined && key !== '' && p.keys ? byKey() : byFacts();
   const stays = now.records[found]?.linked === true;
   const other = now.records.find((r) => r.linked)?.i ?? 0;
   const set = later.some((one) => one.do === 'set');
@@ -346,6 +399,11 @@ function runLinks(vector: ConformanceVector, base: Record<string, unknown>, faul
   return {
     ...base,
     ...now.keys,
+    // A part that draws again keeps each anchor and its old address, and writes the new name into it.
+    linkTargets: is('keeps the old address of a link that stays')
+      ? Object.fromEntries(Object.entries(now.keys.linkTargets)
+        .map(([at, href]) => [at, (before.keys.linkTargets as Record<string, string>)[at] ?? href]))
+      : now.keys.linkTargets,
     saysOpens: is('keeps the words at the control once the links go') ? before.saysOpens || now.saysOpens : opens(now),
     saysOpensBefore: opens(before),
     saysOpensBeside: beside ? opens(beside) : false,
@@ -368,7 +426,7 @@ function recordTones(p: LinkInputs, form: string, fault?: Sample) {
   const is = (sample: Sample) => fault === sample;
   const words = ['neutral', 'info', 'success', 'warning', 'error'];
   const records = p.labels.map((label, i) => {
-    const hidden = saysHiddenHere(p.labelAbsences?.[i]);
+    const hidden = nameIsHidden(p.labelAbsences?.[i], fault);
     const given = p.tones?.[i];
     const known = given !== undefined && words.includes(given) ? given : null;
     let tone = hidden && !is('keeps the tone of a record with a hidden name') ? null : known;
@@ -402,7 +460,7 @@ export function runVector(
   const properties = later.filter((one) => one.do === 'set').reduce((all, one) => ({ ...all, ...one.properties }), first.properties);
   const base = runDrawing({ ...vector, steps: [{ ...first, properties }, ...later] } as ConformanceVector, fault, kind, drawing);
   const toned = recordTones(properties as LinkInputs, (first.attributes as { form: string }).form, fault);
-  const observed = runLinks(vector, base, fault);
+  const observed = runLinks(vector, base, fault, kind);
   // A text is nowhere only when neither the drawing, the links nor what is written of the tones holds it.
   const nowhere = (observed.nowhere as string[]).filter((text) => !toned.wrote.includes(text));
   return { ...observed, ...toned.keys, nowhere };
@@ -424,7 +482,7 @@ function runDrawing(
   if (unsplit) {
     const rows = p.labels.map((given, i) => {
       // A hidden name is written nowhere.
-      const label = saysHiddenHere(p.labelAbsences?.[i]) ? null : given;
+      const label = nameIsHidden(p.labelAbsences?.[i], fault) ? null : given;
       const value = p.values[i];
       const said = p.absences?.[i];
       const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
@@ -471,7 +529,7 @@ function runDrawing(
 
   const records = p.labels.map((host, i) => {
     // A hidden name is written nowhere.
-    const label = saysHiddenHere(p.labelAbsences?.[i]) ? null as unknown as string : host;
+    const label = nameIsHidden(p.labelAbsences?.[i], fault) ? null as unknown as string : host;
     let entry = p.values[i] as unknown[] | null | undefined;
     if (typeof p.values[i] === 'number') entry = is('reads a single number as the first part') ? [p.values[i]] : [];
     const all = p.absences?.[i];

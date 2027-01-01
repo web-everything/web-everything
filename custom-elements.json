@@ -1333,7 +1333,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "Makes it a switch: \"false\" is off, anything else is on."
+              "description": "Makes it a switch: \"false\" is off, anything else is on.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "controls",
@@ -1347,7 +1350,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "With controls: whether that element is open. \"false\" or not given is closed."
+              "description": "With controls: whether that element is open. \"false\" or not given is closed.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "name": "disabled",
@@ -1386,7 +1392,10 @@
               "type": {
                 "text": "boolean | null"
               },
-              "description": "The state of a switch; null: it is no switch. Setting it sends no event."
+              "description": "The state of a switch; null: it is no switch. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -1395,7 +1404,10 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The state of a control that shows and hides. Setting it sends no event."
+              "description": "The state of a control that shows and hides. Setting it sends no event.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "slots": [
@@ -2680,7 +2692,7 @@
               "type": {
                 "text": "'warning' | 'error'"
               },
-              "description": "A stronger tone for the line, never a weaker one. Its word is that of why."
+              "description": "A stronger tone for the line, never a weaker one. Its word is that of why. Without why, where the tone makes the line stronger, assistive technology is also told warning or error, in the line's language, before the line's words; that word is not seen, and it goes when the tone goes, why comes, or the line warns as strongly by itself."
             },
             {
               "name": "for",
@@ -2719,18 +2731,18 @@
               "name": "used",
               "privacy": "public",
               "type": {
-                "text": "number | null"
+                "text": "number | null | undefined"
               },
-              "description": "The attribute used. Set to undefined or null, it takes the attribute away."
+              "description": "The attribute used; it reads as a number or null. Set to undefined or null, it takes the attribute away."
             },
             {
               "kind": "field",
               "name": "of",
               "privacy": "public",
               "type": {
-                "text": "number | null"
+                "text": "number | null | undefined"
               },
-              "description": "The attribute of. Set to undefined or null, it takes the attribute away."
+              "description": "The attribute of; it reads as a number or null. Set to undefined or null, it takes the attribute away."
             },
             {
               "kind": "field",
@@ -3397,7 +3409,10 @@
               },
               "description": "Whether the surface is shown; reflects the native `<dialog>` open state (top-layer mount).",
               "default": "false",
-              "fieldName": "open"
+              "fieldName": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             }
           ],
           "members": [
@@ -3410,7 +3425,10 @@
               },
               "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6).",
               "reflects": true,
-              "attribute": "open"
+              "attribute": "open",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -4700,7 +4718,10 @@
               "type": {
                 "text": "string"
               },
-              "description": "The name of the first chosen file, or empty. Only an empty text can be set, and it takes the files away."
+              "description": "The name of the first chosen file, or empty. Only an empty text can be set, and it takes the files away.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -8671,7 +8692,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RecordPlan",
+          "name": "RecordPlanElement",
           "description": "A read-only plan on a time line: one row for each step, with planned and real times, work and waiting, the kinds of action in each step, what a step needs, steps inside steps that the reader opens, and the room up to a latest day. Everything it draws can also be read as text. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-record-plan",
@@ -9002,9 +9023,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RecordPlan",
+          "name": "RecordPlanElement",
           "declaration": {
-            "name": "RecordPlan",
+            "name": "RecordPlanElement",
+            "module": "@frontierui/blocks/record-plan/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordPlan",
+          "declaration": {
+            "name": "registerRecordPlan",
             "module": "@frontierui/blocks/record-plan/index.ts"
           }
         }

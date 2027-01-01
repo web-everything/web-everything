@@ -1161,12 +1161,20 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       readings: [{ numberProperties: numbers(0, 100), value: 37 }], numberProperties: numbers(0, 100, 10), value: 40,
       thumbAt: 0.4, limits: between('0', '100'), events: [],
     }),
-    field('slider-value-then-max-property-in-one-turn', past(together(setNumber(150), setProperty('max', 200))), {
-      readings: [{ value: 50 }], numberProperties: numbers(0, 200), value: 150, thumbAt: 0.8,
+    // The number properties take fractions.
+    field('slider-fractions-set-as-properties', [
+      bounded({ value: '30' }), together(setProperty('min', 0.5), setProperty('max', 10.5), setProperty('step', 0.25)),
+      setNumber(7.25),
+    ], {
+      numberProperties: numbers(0.5, 10.5, 0.25), value: 7.25, thumbAt: 0.7, limits: between('0.5', '10.5'), events: [],
+    }),
+    // In the next cases no thumb stands halfway between two tenths, where a pixel would decide the rounding.
+    field('slider-value-then-max-property-in-one-turn', past(together(setNumber(160), setProperty('max', 200))), {
+      readings: [{ value: 50 }], numberProperties: numbers(0, 200), value: 160, thumbAt: 0.8,
       limits: between('0', '200'), events: [],
     }),
-    field('slider-max-property-then-value-in-one-turn', past(together(setProperty('max', 200), setNumber(150))), {
-      readings: [{ value: 50 }], numberProperties: numbers(0, 200), value: 150, thumbAt: 0.8,
+    field('slider-max-property-then-value-in-one-turn', past(together(setProperty('max', 200), setNumber(160))), {
+      readings: [{ value: 50 }], numberProperties: numbers(0, 200), value: 160, thumbAt: 0.8,
       limits: between('0', '200'), events: [],
     }),
     field('slider-value-then-min-property-in-one-turn', past(together(setNumber(-20), setProperty('min', -50))), {
@@ -1174,9 +1182,9 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       limits: between('-50', '100'), events: [],
     }),
     field('slider-value-then-step-property-in-one-turn', [
-      bounded({ step: '10', value: '20' }), read('value'), together(setNumber(25), setProperty('step', 5)),
+      bounded({ step: '10', value: '20' }), read('value'), together(setNumber(28), setProperty('step', 4)),
     ], {
-      readings: [{ value: 20 }], numberProperties: numbers(0, 100, 5), value: 25, thumbAt: 0.3, events: [],
+      readings: [{ value: 20 }], numberProperties: numbers(0, 100, 4), value: 28, thumbAt: 0.3, events: [],
     }),
 
     // SL-3: what the value means

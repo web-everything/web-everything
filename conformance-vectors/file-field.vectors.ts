@@ -270,7 +270,7 @@ export const fileFieldSuite: ConformanceVectorSuite = {
       render({ accept: 'audio/mp4' }), choose(file('memo.m4a', 'audio/x-m4a', 10)), submit,
     ], { invalid: false, valid: true, submits: [{ attachment: ['memo.m4a'] }] }),
     field('another-name-of-a-kind-with-another-ending', [
-      render({ accept: 'audio/mp4' }), choose(file('memo.txt', 'audio/x-m4a', 10)),
+      render({ accept: 'audio/mp4' }), choose(file('memo.txt', 'audio/x-no-such-kind', 10)),
     ], { invalid: true, wrongWords: ['memo.txt'] }),
     field('a-known-wrong-kind-with-a-fitting-ending', [
       render({ accept: 'application/pdf' }), choose(file('scan.pdf', 'text/plain', 10)),

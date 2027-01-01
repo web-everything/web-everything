@@ -303,7 +303,8 @@ function serializeStore(store) {
  * On the first real read of the DEFAULT store in a process (no `path`, no injected `read`), the one-time
  * {@link migrateLegacyStore} runs first, so no reader ever sees the history the old tracked file held go
  * missing. An explicit `path` or injected IO reads exactly what it is given.
- * `strict` preserves read/parse failures for admission checks; absence remains an empty store.
+ * `strict` preserves read/parse failures for admission checks, an entry that is no record among them; absence
+ * remains an empty store.
  */
 export function readStore({ path, read, exists, strict = false } = {}) {
   ensureMigrated({ path, read, exists });
@@ -312,7 +313,8 @@ export function readStore({ path, read, exists, strict = false } = {}) {
   try {
     if ((!strict || exists) && !(exists ?? existsSync)(target)) return { version: 1, records: [] };
     const parsed = parseStoreText(doRead(target));
-    if (!parsed && strict) throw new Error('scorecard store malformed');
+    // An entry that is no record cannot be told from one that matters: a strict reader gets none of the list.
+    if (strict && !parsed?.records.every(r => r !== null && typeof r === 'object' && !Array.isArray(r))) throw new Error('scorecard store malformed');
     return parsed ?? { version: 1, records: [] };
   } catch (error) {
     if (strict && error.code !== 'ENOENT') throw error;
