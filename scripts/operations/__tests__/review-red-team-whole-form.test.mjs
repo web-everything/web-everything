@@ -15,10 +15,11 @@ import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.
 import { readSealedStatus, sealedFromStatus } from '../../lib/red-team-sealed-status.mjs';
 import { readRecoveryWitness, recordRedTeamStatus } from '../../lib/drain-red-team-evidence.mjs';
 import { resolveScorecardStorePath } from '../../conveyor/run-scorecard-store.mjs';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = 'web-everything/web-everything', PR = 5, REV = 'a'.repeat(40);
 const found = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x',
@@ -1029,6 +1030,175 @@ describe('a break on another row of the same head stops a clean row', () => {
     const w = world({ records: [ruled, row()] });
     expect((await w.run()).status).toBe('error');
     expect(w.posted).toEqual([]);
+  });
+
+  const ruling = { id: 7, at: '2026-12-30T00:00:00Z' };
+  const releasing = over => row({ ruledResult: ruling, releasedBreakKeys: sealedBreakKeys([broken]), callId: 'r', ...over });
+  const misclassified = () => {
+    const key = JSON.parse(sealedBreakKeys([broken])[0]);
+    key[6] = 'no-such-class';
+    return [JSON.stringify(key)];
+  };
+  it.each([
+    ['a ruling that is `false`', { ruledResult: false }],
+    ['a ruling with no identity', { ruledResult: {} }],
+    ['a ruling with no time', { ruledResult: { id: 7 } }],
+    ['a rerun that did not complete', { status: 'error' }],
+    ['a key with an unknown class', { releasedBreakKeys: misclassified() }],
+    ['one unreadable key beside a good one', { releasedBreakKeys: [...sealedBreakKeys([broken]), 'unreadable'] }],
+  ])('%s releases nothing', async (_name, over) => {
+    const w = world({ records: [...misses(), releasing(over), row()] });
+    expect((await w.run()).status).toBe('error');
+    expect(w.posted).toEqual([]);
+  });
+
+  const proof = over => ({ dispatchKind: 'red-team-release', repo: REPO, pr: PR, rev: REV, redTeamCallId: 'r',
+    ruledResult: ruling, releasedBreakKeys: sealedBreakKeys([broken]), ...over });
+  it.each([
+    ['no publication proof', [], 'error'],
+    ['the proof of another call', [proof({ redTeamCallId: 'x' })], 'error'],
+    ['the proof of another ruling', [proof({ ruledResult: { ...ruling, id: 8 } })], 'error'],
+    ['its publication proof', [proof()], 'resumed'],
+  ])('a ruled row that awaits publication, with %s', async (_name, proofs, status) => {
+    const w = world({ records: [broke(), releasing({ releaseAwaitsPublication: true }), row(), ...proofs] });
+    expect((await w.run()).status).toBe(status);
+    expect(w.posted).toHaveLength(status === 'resumed' ? 1 : 0);
+  });
+
+  const another = { ...broken, summary: 'another break', line: 9 };
+  it.each([
+    ['a proof wider than the row', sealedBreakKeys([another])],
+    ['no released keys on the row', undefined],
+    ['unreadable released keys on the row', ['unreadable']],
+  ])('a publication proof releases nothing the row does not name: %s', async (_name, releasedBreakKeys) => {
+    const w = world({ records: [broke(), releasing({ releaseAwaitsPublication: true, releasedBreakKeys }), row(),
+      proof({ releasedBreakKeys: sealedBreakKeys([broken, another]) })] });
+    expect((await w.run()).status).toBe('error');
+    expect(w.posted).toEqual([]);
+  });
+
+  it.each([undefined, 0])('a failed seat saying "confirmed" with no flag (count %s) starts no fresh pass', async confirmedMissCount => {
+    const failed = row({ status: 'error', confirmedMissCount, foldedVerdict: undefined,
+      findings: [{ ...stored, recheckOutcome: 'confirmed', confirmedByRecheck: undefined }] });
+    const w = world({ records: [failed] });
+    expect((await w.run()).status).toBe('error');
+    expect(w.asked).not.toHaveBeenCalled();
+    expect(w.plan().mode).toBe('skip');
+  });
+
+  const sameBreak = { ...broken, impactIfUnfixed: 'broken', securityReachableToday: true, couldBeSecurity: true };
+  const withResult = finding => object('withheld', { foldedVerdict: 'changes', confirmedMissCount: 1, findings: [finding] });
+  it.each([['a milder impact', { impactIfUnfixed: 'cosmetic' }], ['a "no" about security', { couldBeSecurity: false }]])(
+    'a status with %s than its seat row is held', (_name, weaker) => {
+      const out = attempt({ result: withResult({ ...kept, ...weaker }), rows: () => [broke({ findings: [sameBreak] })] });
+      expect(out.status).toBe('held');
+      expect(out.held).toBe(true);
+      expect(out.posted).not.toHaveBeenCalled();
+    });
+
+  it('what a status leaves out is published from the seat row', () => {
+    const out = attempt({ result: withResult(kept), rows: () => [broke({ findings: [sameBreak] })] });
+    expect(out.status).toBe('posted');
+    expect(out.posted.mock.calls[0][0].body).toContain('Security class: security-reachable-today');
+    expect(out.posted.mock.calls[0][0].body).toContain('broken');
+  });
+
+  it.each(resumes)('a break that lands after admission stops the post, %s', async (_way, extra) => {
+    const w = world({ records: [row()] });
+    let locked = false;
+    const readUnder = [];
+    w.io.withRedTeamPublicationLock = (_key, fn) => { locked = true; try { return fn(); } finally { locked = false; } };
+    w.io.listComments = () => { readUnder.push(locked); w.records.push(broke()); return []; };
+    const out = await w.run(extra);
+    expect(w.posted).toEqual([]);
+    expect(out).toMatchObject({ status: 'resumed', comment: { status: 'error' } });
+    expect(readUnder).toEqual([true]);
+  });
+
+  it('a lock that cannot be taken posts nothing', async () => {
+    const w = world({ records: [row()] });
+    w.io.withRedTeamPublicationLock = () => ({ ok: false, reason: 'red-team check lock failed' });
+    expect(await w.run()).toMatchObject({ status: 'resumed', comment: { status: 'error', reason: 'red-team check lock failed' } });
+    expect(w.posted).toEqual([]);
+  });
+
+  it('a stored result is not published from a store that cannot be read whole', async () => {
+    const w = world({ records: [row()] });
+    w.io.readRecords = options => { if (options?.strict) throw Error('EIO'); return [...w.records]; };
+    expect(await w.run()).toMatchObject({ status: 'skipped', deferredByGuard: true });
+    expect(w.posted).toEqual([]);
+    expect(w.asked).not.toHaveBeenCalled();
+  });
+
+  it.each([['taken', true], ['not taken', false]])('evidence rows are written with the lock %s', async (_name, taken) => {
+    const w = world({ records: [] });
+    const inside = [];
+    let locked = false;
+    w.io.append = r => { inside.push(locked); w.records.push(r); };
+    w.io.withRedTeamEvidenceLock = (_key, fn) => {
+      if (!taken) return { ok: false, reason: 'red-team check lock failed' };
+      locked = true;
+      try { return fn(); } finally { locked = false; }
+    };
+    expect((await w.run()).status).toBe('ran');
+    expect(inside).toEqual([taken]);
+  });
+});
+
+describe('evidence and publication share one real lock', () => {
+  const key = { repo: REPO, pr: PR, head: REV };
+  // Another process holds the publication lock until the evidence write asks for it, then a little longer.
+  const holder = `
+    import { existsSync, writeFileSync } from 'node:fs';
+    const [source, lockDir, dir, key] = process.argv.slice(1);
+    const { createRedTeamIo } = await import(source);
+    const io = createRedTeamIo({ env: { WE_RED_TEAM_CHECK_LOCK_DIR: lockDir } });
+    const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    io.withRedTeamPublicationLock(JSON.parse(key), () => {
+      writeFileSync(dir + '/held', '');
+      for (let i = 0; i < 3000 && !existsSync(dir + '/asked'); i += 1) sleep(10);
+      sleep(500);
+      writeFileSync(dir + '/published', '');
+    });
+  `;
+
+  it('an evidence write waits for a publication in flight on the same head', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'red-team-lock-'));
+    let child;
+    try {
+      const lockDir = join(dir, 'locks');
+      child = spawn(process.execPath, ['--input-type=module', '-e', holder,
+        pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'review-extra-seats.mjs')).href, lockDir, dir, JSON.stringify(key)], { stdio: 'inherit' });
+      await vi.waitFor(() => expect(existsSync(join(dir, 'held'))).toBe(true), { timeout: 30_000, interval: 20 });
+      const real = createRedTeamIo({ env: { WE_RED_TEAM_CHECK_LOCK_DIR: lockDir } });
+      const w = world({ records: [] });
+      const published = [];
+      w.io.append = r => { published.push(existsSync(join(dir, 'published'))); w.records.push(r); };
+      w.io.withRedTeamEvidenceLock = (id, fn) => { writeFileSync(join(dir, 'asked'), ''); return real.withRedTeamEvidenceLock(id, fn); };
+      expect((await w.run()).status).toBe('ran');
+      expect(published).toEqual([true]);
+    } finally {
+      child?.kill();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('evidence is still written when the lock cannot be taken', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'red-team-lock-'));
+    try {
+      // A file where the lock folder belongs: no lock can be made there.
+      const lockDir = join(dir, 'locks');
+      writeFileSync(lockDir, '');
+      const real = createRedTeamIo({ env: { WE_RED_TEAM_CHECK_LOCK_DIR: lockDir } });
+      const w = world({ records: [] });
+      let refused;
+      w.io.withRedTeamEvidenceLock = (id, fn) => (refused = real.withRedTeamEvidenceLock(id, fn));
+      expect((await w.run()).status).toBe('ran');
+      expect(refused).toMatchObject({ ok: false });
+      expect(w.records).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

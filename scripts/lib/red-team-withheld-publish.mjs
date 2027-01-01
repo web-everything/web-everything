@@ -5,8 +5,8 @@ import { writeJsonAtomic, withFileLock } from './atomic-json-file.mjs';
 import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
 import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow, headRedTeamRows } from '../operations/review-extra-seats.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
-import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, projectedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
-import { conflictingBreakFlags, publishableEvidence, breakOnAnotherRow, wholeRedTeamPass, rowsRecordBreak } from './review-red-team-policy.mjs';
+import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
+import { conflictingBreakFlags, publishableEvidence, breakOnAnotherRow, wholeRedTeamPass, rowsRecordBreak, recordedBreak } from './review-red-team-policy.mjs';
 import { scrubPublish } from './secret-scrub.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -14,6 +14,38 @@ import { publishAttention } from '../operations/needs-you-feed.mjs';
 export function needsPublish(status) {
   return status?.status === 'finished' && (status.result === 'ran'
     || (status.result?.status === 'ran' && ['withheld', 'error'].includes(status.result.comment)));
+}
+
+/** The fields of a finding that a status may leave out. */
+const DETAIL_FIELDS = ['impactIfUnfixed', 'failure_scenario', 'findingClass', 'classBasis', 'alsoClasses',
+  'securityReachableToday', 'reportedSecurityClass', 'couldBeSecurity'];
+const written = v => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length);
+const keyOf = f => sealedBreakKeys([{ ...f, confirmedByRecheck: true }])[0];
+const placeOf = f => { const [category, , file, line, summary] = JSON.parse(keyOf(f)); return JSON.stringify([category, file, line, summary]); };
+const agrees = (shown, stored) => DETAIL_FIELDS.every(name => {
+  if (!written(shown[name]) || !written(stored[name])) return true;
+  if (name === 'couldBeSecurity') return !(shown[name] === false && stored[name] !== false);
+  if (name === 'reportedSecurityClass') return shown[name] === stored[name];
+  return keyOf({ ...stored, [name]: shown[name] }) === keyOf(stored);
+});
+
+/** A status's findings with the fields they lack read back from the seat row's finding at the same place. A field both
+ *  have must say the same; null when none of that place does. PURE. */
+function completeFromSeat(findings, seatFindings) {
+  const unused = [...seatFindings];
+  const out = [];
+  for (const shown of findings) {
+    const place = placeOf(shown);
+    const here = unused.filter(s => recordedBreak(s) === recordedBreak(shown) && placeOf(s) === place);
+    if (!here.length) { out.push(shown); continue; }
+    const stored = here.find(s => agrees(shown, s));
+    if (!stored) return null;
+    unused.splice(unused.indexOf(stored), 1);
+    const added = DETAIL_FIELDS.filter(name => !written(shown[name]) && written(stored[name])
+      && !(name === 'couldBeSecurity' && stored[name] === false));
+    out.push({ ...shown, ...Object.fromEntries(added.map(name => [name, stored[name]])) });
+  }
+  return out;
 }
 
 /** Only fixed text plus scrubbed, single-line category/location fields; keep the gate's exact grammar. */
@@ -86,14 +118,14 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       return { status: 'held' };
     };
     // THE question for the whole head, asked on every way out that seals, posts or skips. `shown` is the result about to
-    // be sealed or passed over, or null when none could be read. A result in a status keeps only some fields of a
-    // finding, so it is compared on those; the rows are compared with each other in full. Rows that cannot be read hold.
+    // be sealed or passed over, or null when none could be read. It is compared in full, like the rows with each other.
+    // Rows that cannot be read hold.
     const heldForHead = shown => {
       try {
         const all = rows(), own = wholeRedTeamPass(all);
         if (own && breakOnAnotherRow(all, own)) return true;
         if (!shown && all.length < 2 && !rowsRecordBreak(all)) return false;
-        return breakOnAnotherRow(all, shown, projectedBreakKeys);
+        return breakOnAnotherRow(all, shown);
       } catch { return true; }
     };
     // Sealed as unreadable and written before the alert, so a failing alert write leaves the hold in place.
@@ -135,6 +167,17 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       }
       return status.publishAttempts >= 2 ? escalate() : { status: 'retry' };
     };
+    // A status may keep only some fields of a finding: the rest is read back from the newest finished seat row before
+    // anything is compared, sealed or rendered. A status that says something else than that row holds the head.
+    if (!legacy && isFindingList(result?.findings)) {
+      let seat = null;
+      try { seat = wholeRedTeamPass(rows()); } catch { /* unreadable rows hold in heldForHead */ }
+      if (seat && isFindingList(seat.findings)) {
+        const findings = completeFromSeat(result.findings, seat.findings);
+        if (!findings) return holdHead();
+        result = { ...result, findings };
+      }
+    }
     const provider = (!listComments || !postComment) ? createGhProvider() : null;
     let conflict = false, headHeld = false;
     try {
