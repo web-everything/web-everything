@@ -37,6 +37,7 @@ export const samples = [
   // BH-8
   'does its work at the next frame', 'makes objects only at the next frame', 'disconnects only at the next frame',
   // BH-9
+  'skips the others on an element that comes when a constructor throws',
   'stops all work after a throw', 'skips the others on an element after a throw', 'swallows what a behaviour throws',
   'reports a throw twice', 'tries a failed constructor again', 'calls a behaviour whose constructor threw',
   'stops calling a behaviour that threw', 'skips the next attribute when one is removed',
@@ -49,7 +50,7 @@ export const samples = [
   'loads at the definition', 'loads for a name on an element that is away', 'loads once for each element',
   'gives what was loaded to the first element only', 'misses an element that comes after the load',
   'tries a failed load again', 'tells nothing of a failed load', 'tells of a failed load at each element',
-  'stops the neighbours at a failed load', 'lets a late loader take the place of a class',
+  'starts a loaded behaviour a frame late', 'stops the neighbours at a failed load', 'lets a late loader take the place of a class',
 ] as const;
 export type Sample = (typeof samples)[number];
 export type Build = 'batched' | 'eager';
@@ -60,7 +61,7 @@ type Act = { throws?: true; set?: Pair; remove?: string; takeOut?: true };
 type Behaviour = Partial<Record<string, Act[]>>;
 type Step = {
   do: string; page?: Element; away?: Element[]; behaviours?: Record<string, Behaviour>; name?: string; as?: string;
-  given?: string; with?: string; element?: string; into?: string; value?: string; steps?: Step[];
+  given?: string; with?: string; ends?: string; element?: string; into?: string; value?: string; steps?: Step[];
 };
 type Node = { element: string; attributes: Pair[]; children: Node[]; parent: Node | null };
 type Entry = { loader: boolean; as: string; asked: Set<string>; failed: boolean };
@@ -90,6 +91,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
   let root: Node = { element: 'page', attributes: [], children: [], parent: null };
   let stopped = false;
   let broken = false;
+  let coming = false;
+  const nextFrame = new Set<string>();
   let goNow = 0;
   let inGo = false;
 
@@ -219,6 +222,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     history.delete(key(node, name));
     made[obj.as] = (made[obj.as] ?? 0) + 1;
     if (!act(obj, 'construction')) {
+      if (coming && is('skips the others on an element that comes when a constructor throws')) {
+        for (const [other] of node.attributes) if (other !== name) ignored.add(key(node, other));
+      }
       if (!is('calls a behaviour whose constructor threw')) { obj.dead = true; return true; }
     }
     obj.told = value;
@@ -272,7 +278,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
       const told = obj.told;
       disconnect(obj, true);
       if (is('disconnects twice at a removal')) call(obj, 'disconnected', undefined, undefined, true);
-      if (is('tells of a removal after it disconnected')) call(obj, 'changed', told, null, true);
+      if (is('tells of a removal after it disconnected') && inPage(obj.node)) call(obj, 'changed', told, null, true);
       if (is('keeps calling a removed behaviour')) obj.removed = true;
       else forget(obj);
     }
@@ -289,7 +295,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
 
   const visit = (node: Node, name: string, atFrame: boolean): boolean => {
     const entry = registry.get(name);
-    if (!entry || ignored.has(key(node, name))) return false;
+    if (!entry || ignored.has(key(node, name)) || nextFrame.has(name)) return false;
     if (entry.loader) return ask(node, name, entry);
     const obj = objectOf(node, name);
     if (obj) return update(obj, atFrame);
@@ -414,9 +420,12 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
       changedPage();
     } else if (step.do === 'answer') {
       answer(step);
-      work(true);
+      // Without a frame in the step, a build that starts at the next frame has not started when the keys are read.
+      if (step.ends === 'next-task' && is('starts a loaded behaviour a frame late')) nextFrame.add(name);
+      work(step.ends !== 'next-task');
     } else if (step.do === 'wait') {
       work();
+      coming = false;
     } else if (step.do === 'go') {
       goNow += 1;
       inGo = true;
@@ -453,6 +462,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
           for (const obj of [...objects]) if (subtree(node).includes(obj.node)) forget(obj);
         }
       }
+      coming = step.do === 'insert';
       changedPage();
     } else if (step.do === 'move' || step.do === 'move-before') {
       const node = found(step.element ?? '');

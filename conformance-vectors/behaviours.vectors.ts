@@ -20,6 +20,7 @@ const page = (behaviours: Record<string, Behaviour>, children: Element[], away: 
 const define = (name: string, as: string): ConformanceStep => ({ do: 'define', name, as, given: 'class' });
 const loader = (name: string, as: string): ConformanceStep => ({ do: 'define', name, as, given: 'loader' });
 const answer = (name: string, outcome: 'class' | 'failure'): ConformanceStep => ({ do: 'answer', name, with: outcome });
+const answerSoon = (name: string): ConformanceStep => ({ do: 'answer', name, with: 'class', ends: 'next-task' });
 const wait: ConformanceStep = { do: 'wait' };
 const insert = (element: string, into = 'page'): ConformanceStep => ({ do: 'insert', element, into });
 const takeOut = (element: string): ConformanceStep => ({ do: 'take-out', element });
@@ -194,6 +195,14 @@ export const behavioursSuite: ConformanceVectorSuite = {
         made: { T: 1, N: 1 }, reported: { T: 1 },
         calls: { 'N@e1/1': [...start('e1', 'x-n', '2'), disconnected(at('e1', 'x-n', '2')), connected(at('e1', 'x-n', '2'))] },
       }),
+    vector('bh-9/a-constructor-throws-in-an-element-that-comes',
+      [page({ T: { construction: [{ throws: true }] }, N: {} }, [], [
+        node('box', [], [node('e1', [['x-t', '1'], ['x-n', '2']]), node('e2', [['x-n', '4']])])]),
+      define('x-t', 'T'), define('x-n', 'N'), wait, insert('box'), wait],
+      {
+        made: { T: 1, N: 2 }, reported: { T: 1 },
+        calls: { 'N@e1/1': start('e1', 'x-n', '2'), 'N@e2/1': start('e2', 'x-n', '4') },
+      }),
     throwsIn('changed-first', 1),
     throwsIn('changed-later', 1),
     throwsIn('connected', 2),
@@ -292,6 +301,9 @@ export const behavioursSuite: ConformanceVectorSuite = {
         asked: { 'x-a': 1 }, made: { A: 3 },
         calls: { 'A@e1/1': start('e1', 'x-a', '1'), 'A@e2/1': start('e2', 'x-a', '2'), 'A@e3/1': start('e3', 'x-a', '3') },
       }),
+    vector('bh-11/starts-before-the-next-frame',
+      [page(A, [node('e1', [['x-a', '1']])]), loader('x-a', 'A'), wait, answerSoon('x-a'), wait],
+      { made: { A: 1 }, calls: { 'A@e1/1': start('e1', 'x-a', '1') } }),
     vector('bh-11/an-element-that-comes-after-the-load',
       [page(A, [node('e1', [['x-a', '1']])], [node('e2', [['x-a', '2']])]), loader('x-a', 'A'), wait,
         answer('x-a', 'class'), wait, insert('e2'), wait],

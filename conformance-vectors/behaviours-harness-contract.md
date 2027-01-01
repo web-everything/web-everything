@@ -45,7 +45,7 @@ that is one more change: BH-8 counts one wait from there, so such a case waits t
 | --- | --- |
 | `page` | Builds the page and keeps the elements of `away` aside. Always first. |
 | `define` | Defines the name `name` for the behaviour `as`. With `given: class`, the class itself. With `given: loader`, a loader that does not answer until the case says so. What `define` throws is kept (the key `threw`). |
-| `answer` | The loader of `name` answers: with the class of its behaviour (`with: class`), or with a failure of its own (`failure`). The step ends after the next frame has passed. |
+| `answer` | The loader of `name` answers: with the class of its behaviour (`with: class`), or with a failure of its own (`failure`). The step ends after the next frame has passed; with `ends: next-task` it ends in the next task and waits for no frame: the driver makes sure that none passes in between, for example by starting the step right after a frame. |
 | `wait` | One wait. |
 | `insert` | Puts the element `element`, which was never in the page, at the end of `into`. |
 | `take-out` | Removes the element from the page. |
@@ -134,6 +134,7 @@ which it has no line.
 | makes one object for all elements of a name | `bh-10/the-same-name-twice` | `made` |
 | makes one object for all elements of a name | `bh-11/once-for-three-elements` | `made` `calls` |
 | makes one object for all elements of a name | `bh-11/an-element-that-comes-after-the-load` | `made` `calls` |
+| makes one object for all elements of a name | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `calls` |
 | gives an element one behaviour only | `bh-1/two-names-on-one-element` | `made` `calls` |
 | gives an element one behaviour only | `bh-7/removed-while-away` | `calls` |
 | gives an element one behaviour only | `bh-9/a-constructor-throws-on-the-first-pass` | `made` `calls` |
@@ -147,6 +148,7 @@ which it has no line.
 | gives an element one behaviour only | `bh-9/removes-an-attribute-that-stands-before-it` | `made` `calls` |
 | gives an element one behaviour only | `bh-9/takes-its-element-out` | `made` `calls` |
 | gives an element one behaviour only | `bh-10/the-same-class-twice` | `made` |
+| gives an element one behaviour only | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `calls` |
 | misses what was there before the definition | `bh-1/one-object-over-several-changes` | `made` `calls` |
 | misses what was there before the definition | `bh-1/two-names-on-one-element` | `made` `calls` |
 | misses what was there before the definition | `bh-1/the-same-name-on-two-elements` | `made` `calls` |
@@ -184,6 +186,7 @@ which it has no line.
 | misses what was there before the definition | `bh-11/an-element-that-comes-after-the-load` | `asked` `made` `calls` |
 | misses what was there before the definition | `bh-11/a-failed-load-is-told-once` | `asked` `made` `calls` |
 | misses what was there before the definition | `bh-11/a-class-given-while-the-loader-waits` | `asked` `made` `calls` |
+| misses what was there before the definition | `bh-11/starts-before-the-next-frame` | `made` `calls` |
 | misses what comes after the definition | `bh-2/definition-first` | `made` `calls` |
 | misses what comes after the definition | `bh-2/an-element-with-children-comes-later` | `made` `calls` |
 | misses what comes after the definition | `bh-9/the-first-value-call-throws` | `reported` `calls` |
@@ -196,12 +199,14 @@ which it has no line.
 | misses what comes after the definition | `bh-10/the-same-name-twice` | `made` |
 | misses what comes after the definition | `bh-10/a-class-takes-the-place-of-a-loader` | `made` |
 | misses what comes after the definition | `bh-11/an-element-that-comes-after-the-load` | `made` `calls` |
+| misses what comes after the definition | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `reported` `calls` |
 | does not look inside an element that comes | `bh-2/an-element-with-children-comes-later` | `made` `calls` |
 | does not look inside an element that comes | `bh-9/the-first-value-call-throws` | `reported` `calls` |
 | does not look inside an element that comes | `bh-9/a-later-value-call-throws` | `reported` `calls` |
 | does not look inside an element that comes | `bh-9/connected-throws` | `reported` `calls` |
 | does not look inside an element that comes | `bh-9/disconnected-throws` | `reported` `calls` |
 | does not look inside an element that comes | `bh-9/removes-its-own-attribute` | `made` `calls` |
+| does not look inside an element that comes | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `reported` `calls` |
 | does not notice an attribute set later | `bh-2/an-attribute-set-later` | `made` `calls` |
 | does not notice an attribute set later | `bh-5/removed-and-set-again` | `made` `calls` |
 | does not notice an attribute set later | `bh-9/removes-a-neighbour-that-is-on` | `made` `calls` |
@@ -272,6 +277,8 @@ which it has no line.
 | gives no element in the first call | `bh-11/an-element-that-comes-after-the-load` | `calls` |
 | gives no element in the first call | `bh-11/a-failed-load-is-told-once` | `calls` |
 | gives no element in the first call | `bh-11/a-class-given-while-the-loader-waits` | `calls` |
+| gives no element in the first call | `bh-9/a-constructor-throws-in-an-element-that-comes` | `calls` |
+| gives no element in the first call | `bh-11/starts-before-the-next-frame` | `calls` |
 | gives no name | `bh-1/one-object-over-several-changes` | `calls` |
 | gives no name | `bh-1/two-names-on-one-element` | `calls` |
 | gives no name | `bh-1/the-same-name-on-two-elements` | `calls` |
@@ -307,6 +314,8 @@ which it has no line.
 | gives no name | `bh-11/an-element-that-comes-after-the-load` | `calls` |
 | gives no name | `bh-11/a-failed-load-is-told-once` | `calls` |
 | gives no name | `bh-11/a-class-given-while-the-loader-waits` | `calls` |
+| gives no name | `bh-9/a-constructor-throws-in-an-element-that-comes` | `calls` |
+| gives no name | `bh-11/starts-before-the-next-frame` | `calls` |
 | never disconnects when an element leaves | `bh-3/while-disconnected` | `calls` |
 | never disconnects when an element leaves | `bh-4/in-out-in-and-out-again` | `calls` |
 | never disconnects when an element leaves | `bh-5/kept-after-out-and-in` | `calls` |
@@ -393,6 +402,8 @@ which it has no line.
 | connects before it tells the first value | `bh-11/an-element-that-comes-after-the-load` | `calls` |
 | connects before it tells the first value | `bh-11/a-failed-load-is-told-once` | `calls` |
 | connects before it tells the first value | `bh-11/a-class-given-while-the-loader-waits` | `calls` |
+| connects before it tells the first value | `bh-9/a-constructor-throws-in-an-element-that-comes` | `calls` |
+| connects before it tells the first value | `bh-11/starts-before-the-next-frame` | `calls` |
 | hears only the leaving of one go | `bh-4/out-and-back-in-one-go` | `state` |
 | makes a new object when an element returns | `bh-4/in-out-in-and-out-again` | `calls` |
 | makes a new object when an element returns | `bh-4/out-and-back-in-one-go` | `state` `made` `net` |
@@ -449,6 +460,8 @@ which it has no line.
 | tells no first value | `bh-11/an-element-that-comes-after-the-load` | `calls` |
 | tells no first value | `bh-11/a-failed-load-is-told-once` | `calls` |
 | tells no first value | `bh-11/a-class-given-while-the-loader-waits` | `calls` |
+| tells no first value | `bh-9/a-constructor-throws-in-an-element-that-comes` | `calls` |
+| tells no first value | `bh-11/starts-before-the-next-frame` | `calls` |
 | tells the value as the old one at the start | `bh-1/one-object-over-several-changes` | `calls` |
 | tells the value as the old one at the start | `bh-1/two-names-on-one-element` | `calls` |
 | tells the value as the old one at the start | `bh-1/the-same-name-on-two-elements` | `calls` |
@@ -484,6 +497,8 @@ which it has no line.
 | tells the value as the old one at the start | `bh-11/an-element-that-comes-after-the-load` | `calls` |
 | tells the value as the old one at the start | `bh-11/a-failed-load-is-told-once` | `calls` |
 | tells the value as the old one at the start | `bh-11/a-class-given-while-the-loader-waits` | `calls` |
+| tells the value as the old one at the start | `bh-9/a-constructor-throws-in-an-element-that-comes` | `calls` |
+| tells the value as the old one at the start | `bh-11/starts-before-the-next-frame` | `calls` |
 | tells no change | `bh-1/one-object-over-several-changes` | `calls` |
 | tells no change | `bh-4/out-and-back-in-one-go` | `net` |
 | tells no change | `bh-5/kept-after-out-and-in` | `calls` |
@@ -551,7 +566,6 @@ which it has no line.
 | keeps calling a removed behaviour | `bh-9/removes-a-neighbour-that-is-on` | `calls` |
 | tells of a removal after it disconnected | `bh-5/removed-and-set-again` | `calls` |
 | tells of a removal after it disconnected | `bh-7/removed-then-silence` | `calls` |
-| tells of a removal after it disconnected | `bh-7/removed-while-away` | `calls` |
 | tells of a removal after it disconnected | `bh-8/a-removal-after-one-wait` | `calls` |
 | tells of a removal after it disconnected | `bh-9/disconnected-throws-at-a-removal` | `calls` |
 | tells of a removal after it disconnected | `bh-9/removes-its-own-attribute` | `calls` |
@@ -604,6 +618,8 @@ which it has no line.
 | does its work at the next frame | `bh-11/an-element-that-comes-after-the-load` | `asked` `made` `calls` |
 | does its work at the next frame | `bh-11/a-failed-load-is-told-once` | `asked` `calls` |
 | does its work at the next frame | `bh-11/a-class-given-while-the-loader-waits` | `asked` |
+| does its work at the next frame | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `reported` `calls` |
+| does its work at the next frame | `bh-11/starts-before-the-next-frame` | `made` `calls` |
 | makes objects only at the next frame | `bh-1/one-object-over-several-changes` | `made` `calls` |
 | makes objects only at the next frame | `bh-1/two-names-on-one-element` | `made` `calls` |
 | makes objects only at the next frame | `bh-1/the-same-name-on-two-elements` | `made` `calls` |
@@ -648,6 +664,8 @@ which it has no line.
 | makes objects only at the next frame | `bh-10/a-name-with-a-colon` | `made` `calls` |
 | makes objects only at the next frame | `bh-10/a-class-takes-the-place-of-a-loader` | `made` |
 | makes objects only at the next frame | `bh-11/an-element-that-comes-after-the-load` | `made` `calls` |
+| makes objects only at the next frame | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `reported` `calls` |
+| makes objects only at the next frame | `bh-11/starts-before-the-next-frame` | `made` `calls` |
 | disconnects only at the next frame | `bh-3/while-disconnected` | `calls` |
 | disconnects only at the next frame | `bh-4/in-out-in-and-out-again` | `calls` |
 | disconnects only at the next frame | `bh-5/kept-after-out-and-in` | `calls` |
@@ -672,6 +690,7 @@ which it has no line.
 | stops all work after a throw | `bh-9/connected-throws` | `reported` `calls` |
 | stops all work after a throw | `bh-9/disconnected-throws` | `calls` |
 | stops all work after a throw | `bh-9/disconnected-throws-at-a-removal` | `calls` |
+| stops all work after a throw | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `calls` |
 | skips the others on an element after a throw | `bh-9/a-constructor-throws-on-the-first-pass` | `made` `calls` |
 | skips the others on an element after a throw | `bh-9/a-constructor-that-threw-is-not-tried-again` | `made` `calls` |
 | skips the others on an element after a throw | `bh-9/the-first-value-call-throws` | `calls` |
@@ -679,6 +698,7 @@ which it has no line.
 | skips the others on an element after a throw | `bh-9/connected-throws` | `calls` |
 | skips the others on an element after a throw | `bh-9/disconnected-throws` | `calls` |
 | skips the others on an element after a throw | `bh-9/disconnected-throws-at-a-removal` | `calls` |
+| skips the others on an element after a throw | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `calls` |
 | swallows what a behaviour throws | `bh-9/a-constructor-throws-on-the-first-pass` | `reported` |
 | swallows what a behaviour throws | `bh-9/a-constructor-that-threw-is-not-tried-again` | `reported` |
 | swallows what a behaviour throws | `bh-9/the-first-value-call-throws` | `reported` |
@@ -686,6 +706,7 @@ which it has no line.
 | swallows what a behaviour throws | `bh-9/connected-throws` | `reported` |
 | swallows what a behaviour throws | `bh-9/disconnected-throws` | `reported` |
 | swallows what a behaviour throws | `bh-9/disconnected-throws-at-a-removal` | `reported` |
+| swallows what a behaviour throws | `bh-9/a-constructor-throws-in-an-element-that-comes` | `reported` |
 | reports a throw twice | `bh-9/a-constructor-throws-on-the-first-pass` | `reported` |
 | reports a throw twice | `bh-9/a-constructor-that-threw-is-not-tried-again` | `reported` |
 | reports a throw twice | `bh-9/the-first-value-call-throws` | `reported` |
@@ -693,9 +714,11 @@ which it has no line.
 | reports a throw twice | `bh-9/connected-throws` | `reported` |
 | reports a throw twice | `bh-9/disconnected-throws` | `reported` |
 | reports a throw twice | `bh-9/disconnected-throws-at-a-removal` | `reported` |
+| reports a throw twice | `bh-9/a-constructor-throws-in-an-element-that-comes` | `reported` |
 | tries a failed constructor again | `bh-9/a-constructor-that-threw-is-not-tried-again` | `made` `reported` |
 | calls a behaviour whose constructor threw | `bh-9/a-constructor-throws-on-the-first-pass` | `calls` |
 | calls a behaviour whose constructor threw | `bh-9/a-constructor-that-threw-is-not-tried-again` | `calls` |
+| calls a behaviour whose constructor threw | `bh-9/a-constructor-throws-in-an-element-that-comes` | `calls` |
 | stops calling a behaviour that threw | `bh-9/the-first-value-call-throws` | `calls` |
 | stops calling a behaviour that threw | `bh-9/a-later-value-call-throws` | `calls` |
 | stops calling a behaviour that threw | `bh-9/connected-throws` | `reported` `calls` |
@@ -734,6 +757,8 @@ which it has no line.
 | tells of a failed load at each element | `bh-11/a-failed-load-is-told-once` | `told` |
 | stops the neighbours at a failed load | `bh-11/a-failed-load-is-told-once` | `calls` |
 | lets a late loader take the place of a class | `bh-11/a-class-given-while-the-loader-waits` | `made` `calls` |
+| skips the others on an element that comes when a constructor throws | `bh-9/a-constructor-throws-in-an-element-that-comes` | `made` `calls` |
+| starts a loaded behaviour a frame late | `bh-11/starts-before-the-next-frame` | `made` `calls` |
 
 ## Running them
 
@@ -751,7 +776,7 @@ right builds: one that does its work when the script waits, and one that does it
 | BH-5 | `bh-5/kept-after-out-and-in` `bh-5/kept-after-a-move` `bh-5/kept-after-move-before` `bh-5/removed-and-set-again` | |
 | BH-6 | `bh-6/a-change-tells-old-and-new` `bh-6/several-changes-in-one-go` `bh-6/changed-while-away` `bh-6/two-changes-while-away-in-one-go` `bh-6/an-empty-value-is-a-value` | the same value written again: no behaviour may rely on it |
 | BH-7 | `bh-7/removed-then-silence` `bh-7/removed-while-away` | |
-| BH-8 | `bh-8/a-removal-after-one-wait` `bh-2/element-first` `bh-2/definition-first` `bh-6/a-change-tells-old-and-new` `bh-3/while-disconnected` | how long a load takes |
-| BH-9 | `bh-9/a-constructor-throws-on-the-first-pass` `bh-9/a-constructor-that-threw-is-not-tried-again` `bh-9/the-first-value-call-throws` `bh-9/a-later-value-call-throws` `bh-9/connected-throws` `bh-9/disconnected-throws` `bh-9/disconnected-throws-at-a-removal` `bh-9/removes-its-own-attribute` `bh-9/adds-another-attribute` `bh-9/removes-a-neighbour-that-is-on` `bh-9/removes-an-attribute-that-stands-before-it` `bh-9/takes-its-element-out` | |
+| BH-8 | `bh-8/a-removal-after-one-wait` `bh-11/starts-before-the-next-frame` `bh-2/element-first` `bh-2/definition-first` `bh-6/a-change-tells-old-and-new` `bh-3/while-disconnected` | how long a load takes |
+| BH-9 | `bh-9/a-constructor-throws-on-the-first-pass` `bh-9/a-constructor-throws-in-an-element-that-comes` `bh-9/a-constructor-that-threw-is-not-tried-again` `bh-9/the-first-value-call-throws` `bh-9/a-later-value-call-throws` `bh-9/connected-throws` `bh-9/disconnected-throws` `bh-9/disconnected-throws-at-a-removal` `bh-9/removes-its-own-attribute` `bh-9/adds-another-attribute` `bh-9/removes-a-neighbour-that-is-on` `bh-9/removes-an-attribute-that-stands-before-it` `bh-9/takes-its-element-out` | |
 | BH-10 | `bh-10/a-name-with-neither-hyphen-nor-colon` `bh-10/a-capital-letter` `bh-10/an-empty-name` `bh-10/the-same-name-twice` `bh-10/the-same-class-twice` `bh-10/a-name-with-a-colon` `bh-10/a-class-takes-the-place-of-a-loader` | the SHOULD on hyphens: it is advice to whoever picks a name |
-| BH-11 | `bh-11/asked-only-for-a-name-in-the-page` `bh-11/once-for-three-elements` `bh-11/an-element-that-comes-after-the-load` `bh-11/a-failed-load-is-told-once` `bh-11/a-class-given-while-the-loader-waits` | |
+| BH-11 | `bh-11/asked-only-for-a-name-in-the-page` `bh-11/once-for-three-elements` `bh-11/starts-before-the-next-frame` `bh-11/an-element-that-comes-after-the-load` `bh-11/a-failed-load-is-told-once` `bh-11/a-class-given-while-the-loader-waits` | |
