@@ -349,6 +349,8 @@ export const MISS_BACKOFF_HOLD_ELIGIBILITY = Object.freeze({
   'merge-owner': false,
   // The queue call ended at its time limit and may have arrived: the next pass reads GitHub first, so it must not wait.
   'enqueue-unknown': false,
+  // The sensitive list or the labels could not be read right before the merge: that can change with no new head.
+  'owed-review-recheck': false,
   conflict: false,
   unconfirmed: false,
   'enqueue-error': false,

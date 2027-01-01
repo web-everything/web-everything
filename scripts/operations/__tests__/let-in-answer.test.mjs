@@ -138,8 +138,9 @@ describe('nothing depends on the answer', () => {
       expect(other.status).toBe(base.status);
       expect(without(other.run.verdict)).toEqual(without(base.run.verdict));
       // The one effect a yes adds: the label, ahead of the rest, naming the request and nothing else.
-      const added = letIn?.answer === 'yes' ? [{ type: REVIEW_EFFECTS.LET_IN_LABEL, payload: { pr: 1, repo: 'web-everything/web-everything' } }] : [];
-      expect(other.effects).toEqual([...added, ...base.effects]);
+      const added = letIn?.answer === 'no' && !letIn.way ? [] : [{ type: REVIEW_EFFECTS.LET_IN_LABEL, payload: { pr: 1, repo: 'web-everything/web-everything' } }];
+      // `base` has no answer, so it carries the label itself.
+      expect(other.effects).toEqual([...added, ...base.effects.filter((e) => e.type !== REVIEW_EFFECTS.LET_IN_LABEL)]);
       // Every public comment body and label reason is in the effect payloads; none holds the way.
       const published = JSON.stringify([other.effects, other.run.findings.stageVerdict ?? null]);
       expect(published).not.toContain(MARKER);
@@ -159,12 +160,15 @@ describe('the label a yes puts on the request', () => {
   const sinkWith = (labelProvider, lines) => createReviewPrSinks({ labelProvider, out: (line) => lines.push(line), env: {} })[REVIEW_EFFECTS.LET_IN_LABEL];
   const payload = { pr: 1, repo: 'web-everything/web-everything' };
 
-  it('is declared for a yes or a named way, and for nothing else', async () => {
+  it('is declared for everything but a clear no', async () => {
     expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } }))).toBe(1);
     expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'yes', way: '' } }))).toBe(1);
     expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }))).toBe(1);
     expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'no', way: '' } }))).toBe(0);
-    expect(labelled(await drive(CLEAN))).toBe(0);
+    // No answer, an empty one and unreadable ones.
+    for (const letIn of [undefined, null, '', 'no idea', { answer: 'not sure', way: '' }, { answer: 'no, unless the flag is on', way: '' }]) {
+      expect(labelled(await drive({ ...CLEAN, letIn })), JSON.stringify(letIn)).toBe(1);
+    }
   });
 
   it('is created and added, never removed', async () => {

@@ -10,7 +10,8 @@ import {
 import { hasUnclearedReviewLabel } from '../review-escalation.mjs';
 import { scoreEscalation, decideReviewGate } from '../review-escalation.mjs';
 import { evaluatePrGates } from '../merge-gate-ci.mjs';
-import { resolveProducerReviewLabel } from '../../pr-land.mjs';
+import { resolveProducerReviewLabel, laneChangeKindInput } from '../../pr-land.mjs';
+import { deferCandidacyHoldsOnPrEvent } from '../merge-gate-hold-class.mjs';
 import { buildMergeTraceReason } from '../../merge-ai-prs.mjs';
 import { GUARD_FLOOR } from '../protected-path-floor.mjs';
 import { matchesSome } from '../audit-path.mjs';
@@ -62,10 +63,28 @@ describe('changeKind', () => {
 
   it('a missing line or a "no" line does not make it B', () => {
     for (const body of ['could-let-somebody-in: no, styles only', '- **could-let-somebody-in:** no', '`could-let-somebody-in: no`',
-      'text\r\ncould-let-somebody-in: No.\r\nmore', 'could-let-somebody-in: no (styles)']) {
+      'text\r\ncould-let-somebody-in: No.\r\n\r\nmore', 'could-let-somebody-in: no (styles)',
+      'could-let-somebody-in: no\n \t\nA separate paragraph.']) {
       expect(changeKind(facts({ body })).kind, body).toBe('A');
     }
     expect(changeKind(facts({ body: '' })).kind).toBe('A');
+  });
+
+  it.each([
+    'no, unless the token is printed', 'no - but it changes who can read', 'no, except the admin page', 'no, not sure',
+    'no (maybe)', 'no, I think', 'no. Only if the flag stays off', 'no, probably', 'no, cannot tell', 'no, should be fine',
+    'no, safe?', 'no \u2014 unclear', 'no, not checked', 'no, don\u2019t know',
+    'no, as long as the flag stays off', 'no, provided the flag stays off', 'no, until the flag is on',
+    'no, only when the flag is on', 'no, once the key is rotated', 'no, hopefully', 'no, I guess',
+    'no, not tested', 'no, pending a check', 'no, not really', 'no; actually it can',
+    'no, the token stays inside\nunless the flag is on',
+    'no\r\nprovided the flag stays off', 'no\ronce the key is rotated', 'no\u2028hopefully',
+    'no, styles only\nexcept the admin page', 'no, styles only; actually it can',
+    'no, a reason that has not been admitted',
+    'No.\r\nmore', 'no\u2029pending a check', 'no\n> unless the flag is on',
+    'no`\nunless the flag is on', 'no, styles only\n\tactually it can', 'no, styles only\u200b',
+  ])('a no that is not clear is kind B: "%s"', (answer) => {
+    expect(changeKind(facts({ body: `could-let-somebody-in: ${answer}` })).kind).toBe('B');
   });
 
   it('reads the author and the text from the request record', () => {
@@ -172,10 +191,18 @@ describe('the setting', () => {
         return loadReviewAfterMerge({ env: {}, platformPath: join(dir, 'platform.json'), settingsAt: { dir: join(dir, 'settings'), legacyPath: join(dir, 'none.json') } }).value;
       };
       expect(read({})).toBe('on');
-      for (const over of [{ repo: twice }, { platform: twice }, { repo: null }, { platform: null }, { repo: '{' }, { platform: '{' }]) {
+      const noObject = ['null', '[]', '7', '"on"'];
+      for (const over of [{ repo: twice }, { platform: twice }, { repo: null }, { platform: null }, { repo: '{' }, { platform: '{' },
+        ...noObject.map((platform) => ({ platform })), ...noObject.map((repo) => ({ repo }))]) {
         expect(read(over), JSON.stringify(over)).toBe('off');
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('a settings reader that answers with no object gives off', () => {
+    for (const settings of [null, [], 7]) {
+      expect(loadReviewAfterMerge({ env: {}, readFile: () => '{"mergeGate":{"reviewAfterMerge":"on"}}', readDeclared: () => ({ settings, errors: [] }) }).value).toBe('off');
+    }
   });
 
   it('this repository is on report', () => {
@@ -201,7 +228,7 @@ describe('the merge gate', async () => {
   const ours = { __typename: OUR_ACCOUNTS[0].type, databaseId: OUR_ACCOUNTS[0].id };
   const run = (mode, over = {}, mergeEvent = 'pull_request') => {
     const lines = [];
-    const res = evaluatePrGates(gateFacts({ author: ours, ...over }), { mergeEvent, reviewAfterMerge: { value: mode }, write: (l) => lines.push(l) });
+    const res = evaluatePrGates(gateFacts({ author: ours, ...over }), { mergeEvent, policy: { strategy: 'github-merge-queue' }, reviewAfterMerge: { value: mode }, write: (l) => lines.push(l) });
     return { res, lines: lines.join(''), status: (id) => res.results.find((r) => r.id === id).status };
   };
 
@@ -211,10 +238,58 @@ describe('the merge gate', async () => {
     expect(out.lines).toContain(REVIEW_OWED_AFTER_MERGE);
   });
 
+  it.each(['no, provided the flag stays off', 'no, styles only\nunless the flag is on'])
+    ('on retains review before merging a qualified answer: %s', answer => {
+      const pr = { ...gateFacts().pr, author: ours, body: `could-let-somebody-in: ${answer}` };
+      const out = run('on', { pr });
+      expect(out.status('review-acceptance')).toBe('hold');
+      expect(out.lines).toContain('kind B');
+      expect(out.lines).not.toContain(REVIEW_OWED_AFTER_MERGE);
+    });
+
   it.each(['merge_group', null])('on, in a run that is the last before a merge (%s), the owed review has to stand on the request', (event) => {
     const review = (labels) => run('on', { labels: ['ready-to-merge', ...labels] }, event).res.results.find((r) => r.id === 'review-acceptance');
     expect(review([])).toMatchObject({ status: 'hold', reason: expect.stringContaining(REVIEW_OWED_LABEL) });
     expect(review([REVIEW_OWED_LABEL]).status).toBe('pass');
+  });
+
+  // The run on the request itself, per merge strategy: only the queue has a later run that looks again.
+  it.each([
+    ['github-merge-queue', undefined, true],
+    ['drain-direct', undefined, false],
+    ['drain-direct', { 'review-acceptance': 'drain' }, false],
+    ['something-new', undefined, false],
+    [undefined, undefined, false],
+  ])('on, on a request\'s own run, strategy %s (placement %o) lets an unmarked owed review pass: %s', (strategy, gatePlacement, passes) => {
+    const lines = [];
+    const res = evaluatePrGates(gateFacts({ author: ours }), { mergeEvent: 'pull_request', policy: strategy ? { strategy, gatePlacement } : null,
+      reviewAfterMerge: { value: 'on' }, write: (l) => lines.push(l) });
+    const deferred = deferCandidacyHoldsOnPrEvent(res, { mergeEvent: 'pull_request', setting: 'on' });
+    const row = deferred.results.find((r) => r.id === 'review-acceptance');
+    expect(row.status).toBe(passes ? 'pass' : 'fail-closed');
+    const marked = evaluatePrGates(gateFacts({ author: ours, labels: ['ready-to-merge', REVIEW_OWED_LABEL] }), { mergeEvent: 'pull_request',
+      policy: strategy ? { strategy, gatePlacement } : null, reviewAfterMerge: { value: 'on' }, write: () => {} });
+    expect(['pass', 'skipped-by-policy']).toContain(marked.results.find((r) => r.id === 'review-acceptance').status);
+  });
+
+  // The pinned change list (`--no-renames`) is what the rule reads, not the shorter scoring list.
+  it('a sensitive file among ordinary ones in the pinned change list is kind B', () => {
+    const out = run('on', { gatePaths: { files: ['src/css/card.css', 'package.json', 'src/css/other.css'] } });
+    expect(out.lines).toContain('kind B — keys and secrets: package.json');
+    expect(out.status('review-acceptance')).toBe('hold');
+  });
+
+  it('a pinned change list that is at the most GitHub lists is kind B', () => {
+    const out = run('on', { gatePaths: { files: Array.from({ length: GITHUB_FILE_LIMIT }, (_, i) => `src/css/${i}.css`) } });
+    expect(out.lines).toContain('kind B — file list at the limit GitHub returns');
+    expect(out.lines).not.toContain(REVIEW_OWED_AFTER_MERGE);
+  });
+
+  // The change-list check ahead of the kind stops this one first.
+  it('a partial pinned list that carries an error owes nothing and does not pass', () => {
+    const out = run('on', { gatePaths: { files: PLAIN, error: 'cut off' } });
+    expect(out.status('review-acceptance')).toBe('fail-closed');
+    expect(out.lines).not.toContain(REVIEW_OWED_AFTER_MERGE);
   });
 
   it('an accepted change owes no review after the merge', () => {
@@ -279,7 +354,8 @@ describe('the merge gate', async () => {
   });
 });
 
-describe('the producer', () => {
+describe('the producer', async () => {
+  const { OUR_ACCOUNTS } = await import('../github-app-identity.mjs');
   const base = { changedFiles: PLAIN, diffLines: 900, netDiffScored: true, diffHunks: '' };
   const withMode = (mode, over) => resolveProducerReviewLabel({ ...base, changeKindInput: { mode, num: 3, readFacts: () => facts(over) } });
 
@@ -298,6 +374,24 @@ describe('the producer', () => {
     expect(withMode('report').label).toBe('review:pending');
     expect(withMode('report').changeKindLine).toContain('#3 kind A');
     expect(withMode('on', { body: 'could-let-somebody-in: yes' }).label).toBe('review:pending');
+  });
+
+  // The input `runCli` builds: the file list comes from git at the lane's head.
+  const laneLabel = (git) => resolveProducerReviewLabel({ ...base, changeKindInput: laneChangeKindInput({
+    mode: 'on', num: 3, slug: WE, headSha: 'a'.repeat(40), base: 'main', cwd: '/x',
+    exec: (_, args) => (args[0] === 'diff' ? git() : 'b'.repeat(40)),
+    gh: () => ({ user: { type: OUR_ACCOUNTS[0].type, id: OUR_ACCOUNTS[0].id }, head: { repo: { full_name: WE } }, base: { repo: { full_name: WE } }, body: 'A change.', labels: [] }),
+  }) });
+
+  it('the lane\'s real change list reaches the rule', () => {
+    const plain = laneLabel(() => 'src/css/card.css\0');
+    expect(plain.changeKindLine).toContain('kind A');
+    const mixed = laneLabel(() => 'src/css/card.css\0package.json\0src/css/other.css\0');
+    expect(mixed.changeKindLine).toContain('kind B — keys and secrets: package.json');
+    expect(mixed.label).toBe('review:pending');
+    const unread = laneLabel(() => { throw new Error('diff cut off'); });
+    expect(unread.changeKindLine).toContain('kind B — file list missing or cut off');
+    expect(unread.label).toBe('review:pending');
   });
 
   it('an unread diff still asks for a person', () => {
@@ -323,6 +417,29 @@ describe('credentials a change adds', async () => {
     expect(Object.keys(hits[0])).toEqual(['pattern', 'line']);
   });
 
+  const [end, body] = [['-----END ', 'PRIVATE KEY-----'].join(''), 'QUJD'.repeat(16)];
+  it.each([
+    ['a whole block', text => `${pem}\n${text}\n${end}`],
+    ['a block cut short', text => `${pem}\n${text}\n`],
+    ['a block cut short beyond 8 KiB', text => `${pem}\n${(body + '\n').repeat(200)}${text}\n`],
+    ['an escaped block cut short beyond 8 KiB', text => `const k = "${pem}\\n${(body + '\\n').repeat(200)}${text}\\n";`],
+    ['a block in one string', text => `const k = "${pem}\\n${text}\\n${end}";`],
+  ])('another body under a header the base already holds is new: %s', (_, block) => {
+    expect(introducedCredentials(block(body), block(body))).toEqual([]);
+    expect(introducedCredentials(`${block(body)}\nmore words`, block(body))).toEqual([]);
+    expect(introducedCredentials(block('REVG'.repeat(16)), block(body))).toMatchObject([{ line: 1 }]);
+    expect(introducedCredentials(block(body), pem)).toMatchObject([{ line: 1 }]);
+  });
+  // Every shape: the part that is secret, another one in the same place, is a new value.
+  it.each([
+    ['sk', value => `sk-${value}`], ['ghp', value => `ghp_${value}`], ['github pat', value => ['github', '_pat_', value].join('')],
+    ['slack', value => ['xox', 'b-', value].join('')], ['url', value => ['https://app:', value, '@example.com/x'].join('')],
+  ])('another value of the same shape is new: %s', (_, write) => {
+    const [one, two] = ['a1B2c3D4'.repeat(6), 'z9Y8x7W6'.repeat(6)].map(write);
+    expect(introducedCredentials(one, one)).toEqual([]);
+    expect(introducedCredentials(two, one).length).toBeGreaterThan(0);
+  });
+
   it('a value the base already holds is not new; a copy of it is', () => {
     expect(introducedCredentials(`a ${token}`, `b ${token}`)).toEqual([]);
     expect(introducedCredentials(`a ${token}\n${token}`, `b ${token}`)).toMatchObject([{ line: 2 }]);
@@ -340,17 +457,17 @@ describe('credentials a change adds', async () => {
     ['workflow prefix', 'app', `\${{ secrets.S }}${word}`],
     ['workflow default', 'app', `\${{ secrets.PW || '${word}' }}`],
     ['object argument', 'app', `\${env('P', { d: '${word}' })}`],
-    ['lone quote in regex', 'app', `\${pw.replace(/'/g, '') || '${word}'}`, 2],
-    ['brace in regex', 'app', `\${pw.replace(/}/g, '') || '${word}'}`, 2],
-    ['brace in comment', 'app', `\${pw /* } */ || '${word}'}`, 2],
-    ['unfinished nested expression', '${{ secrets.USER ', word, 2],
-    ['unfinished quoted expression', 'app', `\${pw || '${word}`, 2],
-  ])('refuses a template URL with %s', (_, user, password, repeatedLine = 3) => {
+    ['lone quote in regex', 'app', `\${pw.replace(/'/g, '') || '${word}'}`, [2, 3]],
+    ['brace in regex', 'app', `\${pw.replace(/}/g, '') || '${word}'}`, [2, 3]],
+    ['brace in comment', 'app', `\${pw /* } */ || '${word}'}`, [2, 3]],
+    ['unfinished nested expression', '${{ secrets.USER ', word, [2, 3]],
+    ['unfinished quoted expression', 'app', `\${pw || '${word}`, [2, 3]],
+  ])('refuses a template URL with %s', (_, user, password, lines = [3]) => {
     const url = [`postgres://${user}`, `${password}@db.example/x`].join(':');
     expect(introducedCredentials(url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
     expect(introducedCredentials(url, url)).toEqual([]);
-    // An unreadable first occurrence includes the following text in its baseline value; the last is unchanged.
-    expect(introducedCredentials(`prefix\n${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: repeatedLine }]);
+    // An unreadable occurrence includes the text around it in its baseline value, so neither of the two is the known one.
+    expect(introducedCredentials(`prefix\n${url}\n${url}`, url)).toEqual(lines.map((line) => ({ pattern: 'url-inline-cred', line })));
   });
 
   it.each([
@@ -372,6 +489,25 @@ describe('credentials a change adds', async () => {
     const password = `\${${newline}// don't log${newline}pw || '${word}'${newline}}`;
     const url = ['postgres://app', `${password}@db.example/x`].join(':');
     expect(introducedCredentials(url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+  });
+
+  it.each([
+    ['a word behind a placeholder', '${token}'],
+    ['a word behind another word', 'first'],
+    ['a word behind two signs', '${token}@${part}'],
+    ['a word behind a leading sign', ''],
+  ])('reads a login up to the last @ of the address: %s', (_, before) => {
+    const url = (word) => [`https://${'app'}`, `${before}@${word}@db.example/x`].join(':');
+    const word = 'made-up-example-value';
+    expect(introducedCredentials(url(word), url(word))).toEqual([]);
+    expect(introducedCredentials(url(word), url('another-example-value'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(introducedCredentials(url(word), ['https://app', `${before}@db.example/x`].join(':')).length).toBe(1);
+    // A name that holds an @ itself.
+    expect(introducedCredentials(['https://name@place', `${word}@db.example/x`].join(':'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    // An @ that belongs to the text after the address is no part of it.
+    for (const after of ['?m=a@b', '#a@b', "', 'c@d'", ' a@b', '`, c@d']) {
+      expect(introducedCredentials(['https://app', '${token}@db.example' + after].join(':')), after).toEqual([]);
+    }
   });
 
   it('reports an unfinished expression even without a recognizable login delimiter', () => {
@@ -411,8 +547,8 @@ describe('credentials a change adds', async () => {
     const user = `\${{ secrets.USER ${' '.repeat(9000)}`;
     const url = [`postgres://${user}`, `${word}@db.example/x`].join(':');
     expect(introducedCredentials(url, url)).toEqual([]);
-    // The first bounded range changes when a second occurrence is appended; the final occurrence is unchanged.
-    expect(introducedCredentials(`${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    // What is compared changes for both when a second occurrence is appended.
+    expect(introducedCredentials(`${url}\n${url}`, url)).toEqual([1, 2].map((line) => ({ pattern: 'url-inline-cred', line })));
   });
 
   it.each([
@@ -466,7 +602,7 @@ describe('credentials a change adds', async () => {
 
   it('the required standards check runs it over every changed file', () => {
     const text = readFileSync(new URL('../../check-standards.mjs', import.meta.url), 'utf8');
-    expect(text).toContain('introducedCredentials(content.toString(');
+    expect(text).toContain('views.flatMap((view, index) => introducedCredentials(view, baseViews[index]))');
     const ci = readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8');
     expect(ci).toContain('needs.standards.result');
   });
