@@ -1089,6 +1089,41 @@ describe('both ways: the same meaning, or as it was with a word on it', () => {
     expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['resource-suspends-on-read']);
   });
 
+  it('lower preserves map nesting beyond its limit with a diagnostic instead of overflowing', () => {
+    const source = '{xs.map(x => <p>'.repeat(2_400) + 'x' + '</p>)}'.repeat(2_400);
+    const out = lower(source);
+    expect(out.code).toBe('<template is="for-each" items="xs" item="x"><p>'.repeat(100)
+      + '{xs.map(x => <p>'.repeat(2_300) + 'x' + '</p>)}'.repeat(2_300)
+      + '</p></template>'.repeat(100));
+    expect(out.lossy).toBe(true);
+    expect(out.diagnostics).toContainEqual({
+      rule: 'nested-too-deep',
+      message: expect.stringContaining('100'),
+      fragment: expect.any(String),
+    });
+  });
+
+  it.each([99, 100, 101])('lower handles %i map levels at the nesting boundary and resets depth for siblings', (levels) => {
+    const nested = (depth: number) => '{xs.map(($x) => (<p key={$x.id}>'.repeat(depth) + 'x' + '</p>))}'.repeat(depth);
+    const converted = Math.min(levels, 100);
+    const expected = '<template is="for-each" items="xs" item="$x" key="id"><p>'.repeat(converted)
+      + nested(levels - converted) + '</p></template>'.repeat(converted);
+    const out = lower(nested(levels) + nested(levels));
+    expect(out.code).toBe(expected + expected);
+    expect(out.lossy).toBe(levels > 100);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(levels > 100 ? ['nested-too-deep', 'nested-too-deep'] : []);
+  });
+
+  it.each(['and', 'ternary'])('lower bounds maps exposed by a %s condition and preserves fragments', (kind) => {
+    const nested = (depth: number) => '{xs.map((x) => (<>'.repeat(depth) + 'x' + '</>))}'.repeat(depth);
+    const source = kind === 'and' ? `{ok && <p>${nested(101)}</p>}` : `{ok ? <p>${nested(101)}</p> : null}`;
+    const out = lower(source);
+    expect(out.code).toBe('<template is="if" condition="ok"><p>'
+      + '<template is="for-each" items="xs" item="x"><>'.repeat(99)
+      + nested(2) + '</></template>'.repeat(99) + '</p></template>');
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['nested-too-deep', 'braces-in-javascript']);
+  });
+
   // Each level that is read twice doubles the work, so a few levels are enough to see it.
   it('lower reads nested callbacks that it leaves once at each level', () => {
     const start = performance.now();

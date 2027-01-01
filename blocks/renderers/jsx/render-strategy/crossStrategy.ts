@@ -32,6 +32,7 @@
  *  - `{COND && BODY}` shows a COND that is `0` or `NaN`, which the directive doesn't. Both spellings are the correspondence above.
  *  - `.map` / `&&` bodies are single elements (possibly nested); comma/await/complex expressions
  *    in the iterable or condition are out of scope.
+ *  - Recursive lowering stops after 100 levels; deeper control flow stays with a `nested-too-deep` diagnostic.
  *  - Interpolation is converted in TEXT position (`>{x}<`); attribute expressions (`class={x}`)
  *    are out of scope (kept verbatim; `title="{{x}}"` is kept with a diagnostic).
  *  - The explicit `item="A"` alias on the declarative side is this compiler's reversible canonical;
@@ -450,8 +451,17 @@ function isOneElement(text: string): boolean {
   return first?.kind === 'open' && first.at === 0 && first.partner !== undefined && pieces[first.partner].end === named.length;
 }
 
+/** Bound both the call stack and repeated scans of nested bodies. Siblings do not spend each other's depth. */
+const DEEPEST_LOWER = 100;
+
+function lowerTooDeep(depth: number, whole: string, diags: Diagnostic[]): boolean {
+  if (depth < DEEPEST_LOWER) return false;
+  diags.push({ rule: 'nested-too-deep', message: `lowering reaches ${DEEPEST_LOWER} recursive levels; this control flow is left as it is.`, fragment: whole.slice(0, 80) });
+  return true;
+}
+
 /** Lower each `{EXPR.map(A => BODY)}` whose BODY is one element to a for-each template. */
-function lowerMaps(src: string, diags: Diagnostic[]): string {
+function lowerMaps(src: string, diags: Diagnostic[], depth = 0): string {
   const head = /\{\s*([\w.$]+)\.map\(\s*(?:\(\s*([\w$]+)\s*\)|([\w$]+))\s*=>/g;
   const ends = endsIn(src);
   // A condition may expose a skipped map later. Leave diagnostics for skipped braces to the final passes.
@@ -469,7 +479,11 @@ function lowerMaps(src: string, diags: Diagnostic[]): string {
     // Without parentheses, a brace begins the body of a function, and one without `return` gives nothing.
     if (call.startsWith('{') && own(found.index)) diags.push({ rule: 'callback-without-value', message: 'the function has a body in braces, which no template says; the loop is left as it is.', fragment: src.slice(found.index, found.index + 80) });
     // Only what begins with "<" can be one element, so no other body is read to its end here.
-    if (!body.startsWith('<') || !isOneElement(body) || !own(found.index)) continue;
+    if (!body.startsWith('<') || !own(found.index) || !isOneElement(body)) continue;
+    if (lowerTooDeep(depth, src.slice(found.index, end), diags)) {
+      head.lastIndex = end;
+      continue;
+    }
     // Pull an optional `key={alias.K}` off the body's root element → key="K".
     let keyAttr = '';
     const [root] = piecesOf(body, endsIn(body));
@@ -484,7 +498,7 @@ function lowerMaps(src: string, diags: Diagnostic[]): string {
       body = tag + body.slice(root.end);
     }
     const open = `<template is="for-each" items="${items}" item="${alias}"${keyAttr}>`;
-    out += `${src.slice(done, found.index)}${open}${lowerMaps(body, diags)}</template>`;
+    out += `${src.slice(done, found.index)}${open}${lowerMaps(body, diags, depth + 1)}</template>`;
     done = head.lastIndex = end;
   }
   return out + src.slice(done);
@@ -526,14 +540,14 @@ function nextOf(src: string, pattern: RegExp): (from: number) => number | undefi
 }
 
 /** Lower `{COND && BODY}` and `{COND ? BODY : null}` to an if template. */
-function lowerConditionals(src: string, diags: Diagnostic[]): string {
+function lowerConditionals(src: string, diags: Diagnostic[], depth = 0): string {
   /** Leaves all of it. Without braces in it, `lowerInterpolation` says so. */
   const leave = (whole: string): string => {
     if (/[{}]/.test(whole.slice(1, -1)) && /<[A-Za-z/>]/.test(whole)) diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; its own braces are left as they are, and what stands in it may be converted.', fragment: whole });
     return whole;
   };
-  const template = (cond: string, body: string): string =>
-    `<template is="if" condition="${lowerExpression(cond)}">${lowerConditionals(lowerMaps(body, diags), diags)}</template>`;
+  const template = (cond: string, body: string, whole: string): string => lowerTooDeep(depth, whole, diags) ? whole
+    : `<template is="if" condition="${lowerExpression(cond)}">${lowerConditionals(lowerMaps(body, diags, depth + 1), diags, depth + 1)}</template>`;
   // logical-and form: up to the first end tag with a brace after it, else the first tag with one
   let own = ownBraces(src);
   const endTag = nextOf(src, /<\/[\w-]+>\s*\}/g);
@@ -553,7 +567,7 @@ function lowerConditionals(src: string, diags: Diagnostic[]): string {
     out += src.slice(done, found.index);
     // In `a || b && <x/>` the `&&` belongs to `b` alone, and no template says that.
     if (readsAs(cond)?.loose !== false || !isOneElement(body)) out += leave(whole);
-    else out += own(found.index) ? template(cond, body) : whole;
+    else out += own(found.index) ? template(cond, body, whole) : whole;
     done = head.lastIndex = end;
   }
   src = out + src.slice(done);
@@ -566,7 +580,7 @@ function lowerConditionals(src: string, diags: Diagnostic[]): string {
       const element = unwrapParens(body);
       // A function is always true, and its `?` is its own.
       if (readsAs(cond) === null || /^(?:[\w$]+|\([^()]*\))\s*=>/.test(cond) || !isOneElement(element)) return leave(whole);
-      return own(offset) ? template(cond, element) : whole;
+      return own(offset) ? template(cond, element, whole) : whole;
     }
   );
   return src;
