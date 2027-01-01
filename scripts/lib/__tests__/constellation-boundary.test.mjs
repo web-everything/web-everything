@@ -819,6 +819,22 @@ describe('collectEdges', () => {
     }
     for (const path of ['a/tests/b.mjs', 'a/test.mjs', 'contracts/x.ts']) expect(isTestCode(path), path).toBe(false);
   });
+
+  it('keeps both package.json files when `require` finds nothing with the "#" and a folder without it', () => {
+    const files = {
+      'scripts/p#v/package.json': '{"main":"gone.js"}', 'scripts/p/package.json': '{"main":"a.cjs"}', 'scripts/p/a.cjs': '',
+    };
+    const both = ['scripts/p#v/package.json', 'scripts/p/package.json'];
+    const direct = { ...files, 'contracts/x.cjs': "require('../scripts/p#v');" };
+    expect(collect(direct)).toMatchObject([{ from: 'contracts/x.cjs', to: 'scripts/p/a.cjs', manifests: both }]);
+    // A run limited to the package.json of the first look fails too.
+    expect(checkEdges({ edges: collect(direct), pairs: { [PAIR]: [] }, mainPairs: null })[0].files).toEqual(expect.arrayContaining(both));
+    // The same when test code is on the way.
+    expect(collect({
+      'contracts/x.cjs': "require('./p#v');", 'contracts/p#v/package.json': '{"main":"gone.js"}',
+      'contracts/p/package.json': '{"main":"../__tests__/t.cjs"}', 'contracts/__tests__/t.cjs': "require('../../scripts/b.cjs');", 'scripts/b.cjs': '',
+    })).toMatchObject([{ to: 'scripts/b.cjs', test: false, manifests: ['contracts/p#v/package.json', 'contracts/p/package.json'] }]);
+  });
 });
 
 describe('checkEdges', () => {
