@@ -52,7 +52,12 @@
     { "name": "shown", "on": ["we-record-group"], "type": "number", "description": "On we-record-group. Records shown when a limit cut the group." },
     { "name": "value", "on": ["we-record-tile"], "type": "string", "description": "On we-record-tile. The count, as written by the host." },
     { "name": "of", "on": ["we-record-more"], "type": "string", "description": "On we-record-more. Which list or group the control belongs to." },
-    { "name": "more", "on": ["we-record-items"], "type": "number", "description": "On we-record-items. How many texts are not listed." }
+    { "name": "more", "on": ["we-record-items"], "type": "number", "description": "On we-record-items. How many texts are not listed." },
+    { "name": "bound", "on": ["we-record-row", "we-record-tile"], "type": "'at-least' | 'at-most'", "description": "On row and tile: whether the figure is a lower or an upper bound (RL-18)." },
+    { "name": "over", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile: the span that the figure covers, as an ISO 8601 length of one unit or two days (RL-18)." },
+    { "name": "as-of", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile: the moment of the count, a date and time with its zone (RL-18)." },
+    { "name": "full", "on": ["we-record-row", "we-record-tile"], "type": "boolean", "description": "On row and tile: say also the exact time of as-of (RL-18)." },
+    { "name": "basis", "on": ["we-record-row", "we-record-tile"], "type": "'estimated' | 'assumed' | 'median' | 'mean'", "description": "On row and tile: what kind of figure it is, where it was not simply counted (RL-18)." }
   ],
   "properties": [
     { "name": "current", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. Whether the row is the current one (RL-17), written back to the attribute, which is taken away when false." },
@@ -61,7 +66,8 @@
     { "name": "notes", "on": ["we-record-row"], "type": "readonly (string | number | boolean | null)[]", "description": "On we-record-row. More note lines." },
     { "name": "absence", "on": ["we-record-row", "we-record-tile", "we-record-group"], "type": "object", "description": "On row, tile and group. Why the title, value or heading is missing." },
     { "name": "coverage", "on": ["we-record-tile"], "type": "object", "description": "On we-record-tile. The used, of and missing counts of a figure." },
-    { "name": "items", "on": ["we-record-items"], "type": "readonly string[]", "description": "On we-record-items. The texts." }
+    { "name": "items", "on": ["we-record-items"], "type": "readonly string[]", "description": "On we-record-items. The texts." },
+    { "name": "forecast", "on": ["we-record-row", "we-record-tile"], "type": "object", "description": "On row and tile: a forecast of the figure, with likely, from, to and made (RL-18)." }
   ],
   "events": {
     "record-more": {
