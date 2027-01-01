@@ -74,6 +74,7 @@ export const samples = [
   'drops the word of an address it will not link', 'links an address with a user name',
   'links an address with a password alone',
   'keeps a refused address in a tooltip', 'keeps the user name or password of a refused address in a tooltip',
+  'keeps a group heading hidden once it was', 'shows a group heading that is hidden from the start',
   'leaves a group without a name', 'draws and tells the records last first',
   'shows no origin for an address object on the same site',
   // A tile that opens, and the page's element in its note (RL-15, RL-16).
@@ -274,12 +275,12 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
       if (!is('lets nothing be typed in a field of the page')) typed.set(step.element!, step.words!);
       if (!is('lets no field of the page keep the focus')) inFocus = step.element!;
     }
-    if (step.do === 'set' && typed.size && !is('keeps its first drawing when something is set later')) {
+    if (step.do === 'set' && !is('keeps its first drawing when something is set later')) {
       for (const { element, slot } of (step as { give?: { element: string; slot: Element['slot'] }[] }).give ?? []) {
         const moves = given.some((one) => one.id === element && one.slot !== slot);
         if (moves && is('leaves a moved element where it was')) continue;
         given = given.map((one) => (one.id === element ? { ...one, slot } : one));
-        if (is(moves ? 'empties a field that moves to another place' : 'empties a field that is given again for its place')) {
+        if (typed.has(element) && is(moves ? 'empties a field that moves to another place' : 'empties a field that is given again for its place')) {
           typed.set(element, '');
         }
         if (moves && inFocus === element && is('loses the focus of a field that moves')) inFocus = null;
@@ -492,8 +493,11 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   // What the page sets on a group after it is drawn, and where it had put the focus (RV-16).
   const later = (is('keeps its first drawing when something is set later') ? [] : steps.filter((one) => one.do === 'set-list'));
   const attributes = later.reduce((all, one) => ({ ...all, ...one.attributes }), givenAttributes);
-  const absence = later.map((one) => (one as { properties?: { absence?: Absence } }).properties?.absence).find(Boolean);
-  const hidden = hides(absence, is('hides a title only where the reason is the word hidden'));
+  // The last one that was set counts, also when it is set back to nothing.
+  const absence = [steps[0]!, ...later].map((one) => (one as { properties?: { absence?: Absence } }).properties ?? {})
+    .filter((one) => 'absence' in one).at(-1)?.absence;
+  const hidden = (is('keeps a group heading hidden once it was') && later.some((one) => hides((one as { properties?: { absence?: Absence } }).properties?.absence)))
+    || (!(is('shows a group heading that is hidden from the start') && !later.length) && hides(absence, is('hides a title only where the reason is the word hidden')));
   const focused = (steps.find((one) => one.do === 'focus-row') as { row?: number } | undefined)?.row;
   const more = attributes.more;
   const notListed = Number(more ?? 0);
@@ -593,6 +597,8 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     noText: wanted('noText').filter((part) => !seen.includes(part)),
     headingName: heading,
     groupName: is('leaves a group without a name') ? null : heading || null,
+    groupNamedAsHeading: heading !== '' && !is('leaves a group without a name'),
+    nowhere: wanted('nowhere').filter((part) => !seen.includes(part)),
     headingLevel,
     rowsToldAs: records > 0 && !is('holds the rows of a group in no list') ? 'list' : null,
     countShown,
@@ -606,12 +612,12 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     const toGroup = redrawn && is('gives the focus to the group when it draws again');
     const lost = anew || (redrawn && is('loses the focus when a group draws again'));
     const stood = focused === undefined || is('lets no row of a group keep the focus') ? 'page' : ['link', focused];
-    const asFirstDrawn = () => runList({
-      ...vector, expect: {}, steps: vector.steps.filter((one) => (one as { do: string }).do !== 'set-list'),
+    const beforeTheLast = () => runList({
+      ...vector, expect: {}, steps: vector.steps.slice(0, vector.steps.findLastIndex((one) => (one as { do: string }).do === 'set-list')),
     } as ConformanceVector, fault);
     return {
       // Only where a case asks for it: reading it draws the group once more.
-      ...('headingNameBefore' in expected ? { headingNameBefore: asFirstDrawn().headingName } : {}),
+      ...('headingNameBefore' in expected ? { headingNameBefore: beforeTheLast().headingName } : {}),
       focusBefore: stood,
       focusOn: stood === 'page' ? 'page' : toGroup ? 'part' : lost ? 'page' : stood,
       nodesKept: !anew,

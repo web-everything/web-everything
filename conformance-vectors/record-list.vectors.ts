@@ -104,11 +104,11 @@ const holding = (id: string, list: 'list' | 'tiles' | 'group' | 'items', counts:
  */
 const full = (
   id: string, list: 'list' | 'tiles' | 'group' | 'items', attributes: Record<string, string>, entries: unknown[],
-  expect: Record<string, unknown>,
+  expect: Record<string, unknown>, properties?: Record<string, unknown>,
 ) => ({
   id: `record-list/list/${id}`,
   contract,
-  steps: [{ do: 'render-list', width: 800, list, records: entries.length, entries, attributes }],
+  steps: [{ do: 'render-list', width: 800, list, records: entries.length, entries, attributes, ...(properties ? { properties } : {}) }],
   expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect)
     .filter((key) => Array.isArray(expect[key])).map((key) => [key, 'deep-equal' as const])) },
   observeVia: Object.keys(expect),
@@ -147,6 +147,12 @@ const recordVectors = [
   full('a-group-with-every-record', 'group', { heading: 'Open tasks', count: '2', shown: '2' }, twoRows, {
     headingName: 'Open tasks', groupName: 'Open tasks', headingLevel: 3, rowsToldAs: 'list', countShown: '2',
   }),
+  ...([['by-a-reason', { reason: 'hidden' }], ['by-hidden-true', { hidden: true }]] as const).map(([how, absence]) => full(
+    `a-group-heading-hidden-from-the-start-${how}`, 'group', { heading: 'Open tasks', count: '2', shown: '2' }, twoRows, {
+      noText: ['Open tasks'], notTold: ['Open tasks'], nowhere: ['Open tasks'], saysHidden: true, groupNamedAsHeading: true, rowsToldAs: 'list',
+      countShown: '2', recordsShown: ['Zed clinic', 'Alpha ward'],
+    }, { absence },
+  )),
   full('texts-and-how-many-more', 'items', { ...named, more: '3' }, someTexts(), {
     recordsShown: someTexts(), recordsTold: someTexts(), saidAfter: ['3'], emptyTimes: 0,
   }),
@@ -917,7 +923,7 @@ const heldVectors = [
 
 /** A group of two rows with links, the focus on the second one's, and then what the page sets on the group (RV-16). */
 const groupSetLater = (
-  id: string, change: { attributes?: Record<string, string>; properties?: Record<string, unknown> },
+  id: string, changes: { attributes?: Record<string, string>; properties?: Record<string, unknown> }[],
   expect: Record<string, unknown>,
 ) => ({
   id: `record-list/list/${id}`,
@@ -929,7 +935,7 @@ const groupSetLater = (
       entries: [{ title: 'Zed clinic', href: '/items/1' }, { title: 'Alpha ward', href: '/items/2' }],
     },
     focusRow(1),
-    { do: 'set-list', attributes: change.attributes ?? {}, properties: change.properties ?? {} },
+    ...changes.map((change) => ({ do: 'set-list', attributes: change.attributes ?? {}, properties: change.properties ?? {} })),
   ],
   expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect)
     .filter((key) => Array.isArray(expect[key])).map((key) => [key, 'deep-equal' as const])) },
@@ -938,14 +944,20 @@ const groupSetLater = (
 const staysOnTheRow = { focusBefore: ['link', 1], focusOn: ['link', 1], nodesKept: true };
 
 const groupVectors = [
-  groupSetLater('a-group-drawn-anew-keeps-the-focus-on-its-row', { attributes: { heading: 'Late tasks', count: '12' } }, {
+  groupSetLater('a-group-drawn-anew-keeps-the-focus-on-its-row', [{ attributes: { heading: 'Late tasks', count: '12' } }], {
     headingName: 'Late tasks', groupName: 'Late tasks', countShown: '2 of 12', recordsShown: ['Zed clinic', 'Alpha ward'],
     ...staysOnTheRow, said: [],
   }),
-  groupSetLater('a-group-heading-hidden-later-goes-at-once', { properties: { absence: { reason: 'hidden' } } }, {
-    headingNameBefore: 'Open tasks', noText: ['Open tasks'], notTold: ['Open tasks'], saysHidden: true,
-    recordsShown: ['Zed clinic', 'Alpha ward'],
+  groupSetLater('a-group-heading-hidden-later-goes-at-once', [{ properties: { absence: { reason: 'hidden' } } }], {
+    headingNameBefore: 'Open tasks', noText: ['Open tasks'], notTold: ['Open tasks'], nowhere: ['Open tasks'], saysHidden: true,
+    groupNamedAsHeading: true, recordsShown: ['Zed clinic', 'Alpha ward'], said: [],
     ...staysOnTheRow,
+  }),
+  groupSetLater('a-group-heading-hidden-and-then-shown-again', [
+    { properties: { absence: { hidden: true } } }, { properties: { absence: null } },
+  ], { headingName: 'Open tasks', groupName: 'Open tasks', saysHidden: false, ...staysOnTheRow, said: [] }),
+  groupSetLater('a-group-heading-set-twice', [{ attributes: { heading: 'Late tasks' } }, { attributes: { heading: 'Old tasks' } }], {
+    headingNameBefore: 'Late tasks', headingName: 'Old tasks', groupName: 'Old tasks', ...staysOnTheRow,
   }),
 ];
 
@@ -972,6 +984,12 @@ const typedVectors = [
     ...stillTyped, elementsKept: ['s', 'f'], tabStopsBefore: ['Price rounding', 'Reason', 'Second try'],
     tabStops: ['Price rounding', 'Second try', 'Reason'],
   }),
+  withElements('a-link-given-another-place-moves-without-a-field', { title, href: '/items/7' }, [
+    el('n', 'note', 'link', { words: 'First try', href: '/tries/1' }), el('s', 'state', 'link', { words: 'Second try', href: '/tries/2' }),
+  ], {
+    tabStopsBefore: ['Price rounding', 'First try', 'Second try'], tabStops: ['Price rounding', 'Second try', 'First try'],
+    elementsKept: ['s', 'n'],
+  }, [{ do: 'set', attributes: {}, properties: {}, give: [{ element: 'n', slot: 'end' }] }]),
 ];
 
 /** A record list whose rows are given a tone, and what each row then shows and tells of it (RV-2, RL-4). */
