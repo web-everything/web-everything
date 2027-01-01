@@ -43,6 +43,11 @@ const camel = (s) => {
 };
 /** DOM event name → React-style handler prop, e.g. `change` → `onChange`. */
 const eventHandlerName = (name) => 'on' + pascal(name);
+/**
+ * The one way in which a text of a manifest is written into a wrapper: as a JavaScript string of exactly that text.
+ * What could end a script of a page, or a line, is written as an escape. Every other name in a wrapper is a checked identifier.
+ */
+const quoted = (text) => JSON.stringify(text).replace(/<(?=[/!])|[\u2028\u2029]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 // ── CEM declaration projections ──────────────────────────────────────────────────────────
 /** Reactive properties = public field members that can be set (CEM `members` with kind 'field'). */
@@ -290,12 +295,16 @@ const attributesOf = (decl) => {
   const fields = new Map((decl.members || []).filter((m) => m.kind === 'field' && m.static !== true).map((m) => [m.name, m]));
   const settable = new Set(propertyMembers(decl).map((m) => m.name));
   const seen = new Map();
-  return (decl.attributes || []).flatMap(({ loose: _, byProperty: __, ...given }) => { // these two are ours, not the manifest's
-    if (!isAttributeName(given.name)) throw new Error(`genWrapper: <${decl.tagName}> has an attribute name that not every browser can set: ${JSON.stringify(given.name)}`);
+  return (decl.attributes || []).flatMap(({ loose: _, byProperty: __, ...given }, index) => { // the first two are ours, not the manifest's
+    const place = `attributes[${index}]`;
+    if (!isAttributeName(given.name)) throw new Error(`genWrapper: <${decl.tagName}> has an attribute name that not every browser can set, at ${place}.name`);
     const same = seen.get(folded(given.name));
     if (same !== undefined) throw new Error(`genWrapper: <${decl.tagName}> has two attributes that are one in HTML: ${JSON.stringify(same)} and ${JSON.stringify(given.name)}`);
     seen.set(folded(given.name), given.name);
-    if (given.fieldName && !isVariable(given.fieldName)) throw new Error(`genWrapper: <${decl.tagName}> has a field name that the wrapper cannot use: ${JSON.stringify(given.fieldName)}`);
+    // `__proto__` is a name of JavaScript, but as the key of an object it replaces the prototype.
+    if (given.fieldName && (typeof given.fieldName !== 'string' || given.fieldName === '__proto__' || !isVariable(given.fieldName))) {
+      throw new Error(`genWrapper: <${decl.tagName}> has a field name that the wrapper cannot use, at ${place}.fieldName`);
+    }
     if (isHandler(given.name)) throw new Error(`genWrapper: attribute "${given.name}" of <${decl.tagName}> may be an event handler of HTML, which no wrapper writes; choose another name or one with a hyphen, or declare an event`);
     const a = withFieldType(decl, given, fields, settable);
     const type = readType(a.type);
@@ -314,22 +323,33 @@ const attributesOf = (decl) => {
     throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", which no attribute can hold, and no property of that name can be set`);
   });
 };
-/** No two of them may be one, or one of the two is lost, or the file does not parse. Each is `[name in the manifest, name made of it]`. */
+/** Where a member or an event stands in the manifest, for a message that must not repeat its text. */
+const placeOf = (decl, list, { name }) => `${list}[${(decl[list] || []).findIndex((entry) => entry.name === name)}].name`;
+/** A property is set on the element under its name, so `__proto__` would replace the element's prototype. An event may have it. */
+const assertMemberNames = (decl) => {
+  for (const [list, entries, refused] of [['members', propertyMembers(decl), '__proto__'], ['events', eventsOf(decl), '']]) {
+    for (const entry of entries) {
+      if (typeof entry.name !== 'string' || !entry.name || entry.name === refused) throw new Error(`genWrapper: <${decl.tagName}> has a name that no wrapper can write, at ${placeOf(decl, list, entry)}`);
+    }
+  }
+};
+/** No two of them may be one, or one of the two is lost, or the file does not parse. Each is `[name in the manifest, name made of it, its list, its entry]`. */
 const assertNames = (decl, names) => {
   const seen = new Map();
-  for (const [name, made] of names) {
-    if (!isVariable(made)) throw new Error(`genWrapper: <${decl.tagName}> has a name that no prop name can be made of: ${JSON.stringify(name)}`);
+  for (const [name, made, list, entry] of names) {
+    if (!isVariable(made)) throw new Error(`genWrapper: <${decl.tagName}> has a name that no prop name can be made of, at ${placeOf(decl, list, entry)}`);
     if (seen.has(made)) throw new Error(`genWrapper: <${decl.tagName}> has two names that become one, ${JSON.stringify(made)}: ${JSON.stringify(seen.get(made))} and ${JSON.stringify(name)}`);
     seen.set(made, name);
   }
 };
 /** The names that must differ. An attribute that is left to its property counts under both: the field's name, which a second attribute for it would have, and the prop's, which is written. */
 const propNames = (attrs, props) => [
-  ...attrs.flatMap((a) => [...new Set([attrFieldName(a), ...(a.byProperty ? [propName(fieldOf(a))] : [])])].map((made) => [a.name, made])),
-  ...props.map((p) => [p.name, propName(p.name)]),
+  ...attrs.flatMap((a) => [...new Set([attrFieldName(a), ...(a.byProperty ? [propName(fieldOf(a))] : [])])].map((made) => [a.name, made, 'attributes', a])),
+  ...props.map((p) => [p.name, propName(p.name), 'members', p]),
 ];
 /** What a wrapper writes: attributes, and properties that no attribute stands for. Its names are those of all that is given, also of the attributes that are `left` to their property. */
 const givenOf = (decl) => {
+  assertMemberNames(decl);
   const all = attributesOf(decl);
   const without = (attributes) => {
     const covered = new Set(attributes.map((a) => fieldOf(a)));
@@ -343,6 +363,8 @@ const TAKEN = new Set(('arguments await break case catch class const continue de
   'implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield ' +
   'undefined Map Object React Set String reportError useLayoutEffect useRef').split(' '));
 const local = (name) => (TAKEN.has(name) ? `$${name}` : name);
+/** Values that a wrapper of this target reads by their name: a component of that name would hide them. */
+const HIDDEN = { react: ['Map', 'Object', 'React', 'Set', 'String'], vue: [] };
 const eventsOf = (decl) => decl.events || [];
 const slotsOf = (decl) => decl.slots || [];
 /** Property name an attribute reflects to (CEM `fieldName`), used to avoid double-emitting. */
@@ -350,6 +372,10 @@ const fieldOf = (a) => a.fieldName || camel(a.name);
 /** React and Vue keep `key` and `ref` for themselves: a wrapper never receives them, so its props have other names. */
 const propName = (name) => new Map([['key', 'elementKey'], ['ref', 'elementRef']]).get(camel(name)) ?? camel(name);
 const attrFieldName = (a) => (['key', 'ref'].includes(fieldOf(a)) ? propName(fieldOf(a)) : fieldOf(a));
+
+/** A name that a custom element can have: these letters, with a hyphen, and none of the names that SVG and MathML took before. */
+const isTag = (name) => /^[a-z][-.\d_a-z\xB7\xC0-\xD6\xD8-\xF6\xF8-\u037D\u037F-\u1FFF\u200C\u200D\u203F\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{EFFFF}]*$/u.test(name) &&
+  name.includes('-') && !/^(?:annotation-xml|color-profile|font-face(?:-(?:src|uri|format|name))?|missing-glyph)$/.test(name);
 
 function assertCustomElement(decl) {
   if (!decl || !decl.customElement || !decl.tagName) {
@@ -359,7 +385,11 @@ function assertCustomElement(decl) {
         `(flag, don't fake)`,
     );
   }
+  if (typeof decl.tagName !== 'string' || !isTag(decl.tagName)) throw new Error('genWrapper: the tagName of a declaration is not a name that a custom element can have');
 }
+
+/** A name as it can stand in a comment of the wrapper. */
+const asNote = (name) => name.replaceAll('*/', '* /');
 
 /** The type of an attribute, a property or an event, as it is written into a wrapper. Every type text of a manifest comes through here. */
 const tsType = (decl, kind, { name, type }, missing = 'unknown') => {
@@ -406,7 +436,7 @@ const reactAttribute = (decl, name, members) => {
   if (members.has(key)) {
     throw new Error(`genWrapper: <${decl.tagName}> has a property ${JSON.stringify(key)}, the spelling under which React would write the attribute ${JSON.stringify(name)}`);
   }
-  return JSON.stringify(key);
+  return quoted(key);
 };
 /** What a wrapper with loose attributes brings along to write them. */
 const looseText = (decl, attrs) => (attrs.some((a) => a.loose) ? `
@@ -414,14 +444,14 @@ const looseText = (decl, attrs) => (attrs.some((a) => a.loose) ? `
 const $text = (name: string, value: unknown, word = false) => {
   if (value === null || value === undefined) return undefined;
   if (typeof value === 'object' || typeof value === 'function') {
-    console.error(${JSON.stringify(`<${decl.tagName}>: a list, an object or a function can't be written as the attribute`)}, name);
+    console.error(${quoted(`<${decl.tagName}>: a list, an object or a function can't be written as the attribute`)}, name);
     return undefined;
   }
   if (word || typeof value !== 'boolean') return String(value);
   return value ? '' : undefined;
 };
 ` : '');
-const written = (a, value) => `$text(${JSON.stringify(a.name)}, ${value}${isWord(a.name) ? ', true' : ''})`;
+const written = (a, value) => `$text(${quoted(a.name)}, ${value}${isWord(a.name) ? ', true' : ''})`;
 
 /** What React writes there; nothing for null and undefined. */
 const reactValue = (a) => {
@@ -438,7 +468,7 @@ function reactWrapper(decl) {
   // Their types are checked although they are not written.
   for (const a of left) tsType(decl, 'attribute', a);
   const evs = eventsOf(decl);
-  const handlers = evs.map((e) => [e.name, eventHandlerName(e.name)]);
+  const handlers = evs.map((e) => [e.name, eventHandlerName(e.name), 'events', e]);
   assertNames(decl, [['children', 'children'], ...names, ...handlers]);
 
   const propTypeLines = [
@@ -461,7 +491,7 @@ function reactWrapper(decl) {
   const propEffects = props
     .map(
       (p) =>
-        `      [${JSON.stringify(p.name)}, ${local(propName(p.name))}],`,
+        `      [${quoted(p.name)}, ${local(propName(p.name))}],`,
     )
     .join('\n');
 
@@ -470,8 +500,8 @@ function reactWrapper(decl) {
     .map(
       (e) => `    if (${eventHandlerName(e.name)}) {
       const h = (event: Event) => ${eventHandlerName(e.name)}!(event as ${tsType(decl, 'event', e, 'Event')});
-      $el.addEventListener(${JSON.stringify(e.name)}, h);
-      $cleanups.push(() => $el.removeEventListener(${JSON.stringify(e.name)}, h));
+      $el.addEventListener(${quoted(e.name)}, h);
+      $cleanups.push(() => $el.removeEventListener(${quoted(e.name)}, h));
     }`,
     )
     .join('\n');
@@ -487,7 +517,7 @@ ${propTypeLines.join('\n')}
 }
 ${looseText(decl, attrs)}
 /**
- * Consume-mode React wrapper for <${tag.replaceAll('*/', '* /')}> — GENERATED from its CEM by #821 (do not edit).
+ * Consume-mode React wrapper for <${asNote(tag)}> — GENERATED from its CEM by #821 (do not edit).
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
  * Made for React 19.
  */
@@ -568,7 +598,7 @@ ${propEffects}
 ` : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => $cleanups.forEach((c) => c());
   });
 
-  return React.createElement(${JSON.stringify(tag)}, { ref: $ref${attrProps ? ', ' + attrProps : ''} }, children);
+  return React.createElement(${quoted(tag)}, { ref: $ref${attrProps ? ', ' + attrProps : ''} }, children);
 }
 
 export default ${comp};
@@ -585,6 +615,20 @@ const vueAttribute = (a) => {
   return readType(a.type).others.some((kind) => /boolean/.test(kind)) ? `${value} === true ? '' : ${value} === false ? null : ${value}` : value;
 };
 
+/**
+ * The key under which Vue listens to an event of an element. From `onRowSelect` it makes `row-select`; a name that doesn't come
+ * out of that as it is written stands after `on:`. An ending that Vue reads as an option of the listener can't be written.
+ */
+const vueListener = (decl, event) => {
+  const key = eventHandlerName(event.name);
+  // Also `click-once`: a page's `@click-once` is `onClickOnce`, with which Vue listens once to `click`.
+  if (/(?:Once|Passive|Capture)$/.test(key)) throw new Error(`genWrapper: <${decl.tagName}> has an event whose last word Vue takes for an option of the listener, at ${placeOf(decl, 'events', event)}`);
+  // Vue calls such a listener as a hook of its own: with a node of its tree and not with an event, or never.
+  if (key.startsWith('onVnode')) throw new Error(`genWrapper: <${decl.tagName}> has an event that Vue takes for a hook of its own, at ${placeOf(decl, 'events', event)}`);
+  const heard = key.slice(2).replace(/\B([A-Z])/g, '-$1').toLowerCase();
+  return heard === event.name ? `'${key}'` : quoted(`on:${event.name}`);
+};
+
 // ── Vue emitter ──────────────────────────────────────────────────────────────────────────
 function vueWrapper(decl) {
   const tag = decl.tagName;
@@ -595,7 +639,7 @@ function vueWrapper(decl) {
   // An event may not take the name of the two hooks that set the properties: Vue would run only one of them.
   assertNames(decl, [
     ...['onVnodeBeforeMount', 'onVnodeUpdated'].map((hook) => [`Vue's own ${hook}`, hook]),
-    ...evs.map((e) => [e.name, eventHandlerName(e.name)]),
+    ...evs.map((e) => [e.name, eventHandlerName(e.name), 'events', e]),
   ]);
 
   const propDefs = [
@@ -603,25 +647,25 @@ function vueWrapper(decl) {
     ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type), vuePropCtor(p.type) === 'Boolean')),
   ].join('\n');
 
-  const emits = evs.map((e) => JSON.stringify(e.name)).join(', ');
+  const emits = evs.map((e) => quoted(e.name)).join(', ');
 
   // Attributes are passed with `^`, Vue's sign for an attribute and not a property; a boolean one is there or not.
   // Assign properties in vnode hooks: Vue's .prop patcher coerces null
   // to false, '' or 0 based on the current value, losing custom-element states.
   // events via `onXxx` listeners that re-emit through Vue's emit.
   const renderBindings = [
-    ...attrs.map((a) => `        ${JSON.stringify(`^${a.name}`)}: ${vueAttribute(a)},`),
+    ...attrs.map((a) => `        ${quoted(`^${a.name}`)}: ${vueAttribute(a)},`),
     ...(props.length ? [
       `        onVnodeBeforeMount: $setProperties,`,
       `        onVnodeUpdated: $setProperties,`,
     ] : []),
-    ...evs.map((e) => `        '${eventHandlerName(e.name)}': (event: Event) => emit(${JSON.stringify(e.name)}, event),`),
+    ...evs.map((e) => `        ${vueListener(decl, e)}: (event: Event) => emit(${quoted(e.name)}, event),`),
   ].join('\n');
 
   return `import { defineComponent, h } from 'vue';
 ${looseText(decl, attrs)}
 /**
- * Consume-mode Vue wrapper for <${tag.replaceAll('*/', '* /')}> — GENERATED from its CEM by #821 (do not edit).
+ * Consume-mode Vue wrapper for <${asNote(tag)}> — GENERATED from its CEM by #821 (do not edit).
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
  * Server rendering with this wrapper needs Vue 3.5.27 or later.
  */
@@ -638,7 +682,7 @@ ${props.length ? `    let $last: unknown;
     let $looked = false;
 ` : ''}    return () => {
 ${props.length ? `      const $given = new Map<string, unknown>([
-${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)}],`).join('\n')}
+${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).join('\n')}
       ]);
       // Both run when the element has its new attributes: a property may depend on one. Mount runs before insertion.
       const $setProperties = ($node: { el: unknown }) => {
@@ -652,28 +696,26 @@ ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)
           for (const name of $given.keys()) try { $first.set(name, $element[name]); } catch { $first.set(name, undefined); }
         }
         // What is left out again goes back first, so that it can't replace what is given.
-        const $failed: unknown[] = [];
-        let $restoring = false;
-        for (const [name, value] of $given) {
-          if (value !== undefined || !$previous.has(name)) continue;
-          $restoring = true; // Even a setter that throws can change another property.
-          try {
-            $element[name] = $first.get(name);
-            $previous.delete(name); // after the write: one that fails is tried again
-          } catch (error) { $failed.push(error); } // told below, when what is given has been written
+        // Twice, as one may be cut by a limit that goes back after it: the second time only what does not read as at first.
+        const $back = [...$given.keys()].filter((name) => $given.get(name) === undefined && $previous.has(name));
+        const $failed = new Map<string, unknown>();
+        for (const again of [false, true]) for (const name of $back) {
+          if (again) try { if (Object.is($element[name], $first.get(name))) continue; } catch { continue; } // it can't be read
+          try { $element[name] = $first.get(name); } catch (error) { if (!$failed.has(name)) $failed.set(name, error); } // told below
         }
+        for (const name of $back) if (!$failed.has(name)) $previous.delete(name); // one that failed is tried again
         for (const [name, value] of $given) {
           if (value === undefined) continue;
-          // Restoring another property can change this one even when its prop is unchanged.
-          if ($restoring || !$previous.has(name) || !Object.is($previous.get(name), value)) {
+          // Restoring another property, also by a setter that throws, can change this one even when its prop is unchanged.
+          if ($back.length || !$previous.has(name) || !Object.is($previous.get(name), value)) {
             $element[name] = value;
             $previous.set(name, value);
           }
         }
-        if ($failed.length) throw $failed[0];
+        for (const error of $failed.values()) throw error; // the first one, when what is given has been written
       };
 ` : ''}      return h(
-        ${JSON.stringify(tag)},
+        ${quoted(tag)},
         {
 ${renderBindings}
         },
@@ -707,6 +749,8 @@ export function generateWrapper(declaration, target) {
   if (typeof declaration.name !== 'string' || !declaration.name) throw new Error(`genWrapper: the declaration of <${declaration.tagName}> has no name`);
   const emit = EMITTERS[target];
   if (!emit) throw new Error(`genWrapper: unknown target "${target}" (supported: ${TARGETS.join(', ')})`);
+  // A small letter first, as in `$mount`, would hide a function or a variable of the wrapper or of the browser.
+  if (/^\p{Ll}/u.test(pascal(declaration.name)) || HIDDEN[target].includes(pascal(declaration.name))) throw new Error(`genWrapper: the name of the declaration of <${declaration.tagName}> would hide what its ${target} wrapper itself needs; choose another name`);
   const source = emit(declaration);
   // Whatever a manifest holds, the file is the one that is meant: it can be read, and nothing stands in it beside the wrapper.
   const file = readFile(source, wrapperExtension(target));
