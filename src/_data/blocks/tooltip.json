@@ -14,7 +14,7 @@
     },
     {
       "name": "placement",
-      "type": "string",
+      "type": "'top' | 'bottom' | 'start' | 'end'",
       "default": "top",
       "description": "The side of the control: `top`, `bottom`, `start` or `end`. It turns to the other side when there is no room."
     }

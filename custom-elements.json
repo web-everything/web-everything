@@ -164,7 +164,7 @@
             {
               "name": "nav-place",
               "type": {
-                "text": "string"
+                "text": "'side' | 'header'"
               },
               "description": "Where the navigation stands when wide: `side` or `header`. Another word counts as `side`, and the developer is warned (AS-3).",
               "default": "side"
@@ -959,7 +959,7 @@
             {
               "name": "tone",
               "type": {
-                "text": "string"
+                "text": "'neutral' | 'info' | 'success' | 'warning' | 'error'"
               },
               "description": "neutral (default), info, success, warning or error."
             },
@@ -7111,7 +7111,7 @@
             {
               "name": "row",
               "type": {
-                "text": "string"
+                "text": "'' | 'always'"
               },
               "description": "The area is the whole row. With no value only where the device's main pointer is coarse (touch); `always` for every pointer."
             }
@@ -7131,7 +7131,7 @@
               "name": "row",
               "privacy": "public",
               "type": {
-                "text": "string | null"
+                "text": "'' | 'always' | null"
               },
               "description": "As the attribute: nothing for no row, an empty text for a row only where the device's main pointer is coarse (touch), `always` for every pointer."
             }
@@ -7542,7 +7542,7 @@
             {
               "name": "form",
               "type": {
-                "text": "string"
+                "text": "'bars' | 'columns' | 'line' | 'parts'"
               },
               "description": "bars (default), columns, line or parts."
             },
@@ -7556,7 +7556,7 @@
             {
               "name": "duration",
               "type": {
-                "text": "string"
+                "text": "'largest' | 'two' | 'clock'"
               },
               "description": "Values are seconds, written as largest, two or clock."
             },
@@ -8219,7 +8219,7 @@
             {
               "name": "tone",
               "type": {
-                "text": "string"
+                "text": "'neutral' | 'info' | 'success' | 'warning' | 'error'"
               },
               "description": "On row and tile: neutral, info, success, warning or error."
             },
@@ -8485,7 +8485,7 @@
             {
               "name": "tone",
               "type": {
-                "text": "string"
+                "text": "'neutral' | 'info' | 'success' | 'warning' | 'error'"
               },
               "description": "On row and tile: neutral, info, success, warning or error."
             },
@@ -9060,7 +9060,7 @@
             {
               "name": "kind",
               "type": {
-                "text": "string"
+                "text": "'number' | 'date' | 'time'"
               },
               "description": "number (default), date or time."
             },
@@ -9074,7 +9074,7 @@
             {
               "name": "duration",
               "type": {
-                "text": "string"
+                "text": "'largest' | 'two' | 'clock'"
               },
               "description": "Values are seconds, written as largest, two or clock."
             },
@@ -9626,7 +9626,7 @@
             {
               "name": "shape",
               "type": {
-                "text": "string"
+                "text": "'equal' | 'share'"
               },
               "description": "equal (the default) or share."
             },
@@ -9876,14 +9876,14 @@
             {
               "name": "format",
               "type": {
-                "text": "string"
+                "text": "'text' | 'number' | 'date-time' | 'status'"
               },
               "description": "On we-record-column. text (default), number, date-time or status."
             },
             {
               "name": "duration",
               "type": {
-                "text": "string"
+                "text": "'' | 'largest' | 'two' | 'clock'"
               },
               "description": "On we-record-column. Numbers are whole or part seconds, written as largest (default when the attribute is empty), two or clock."
             },
@@ -10253,7 +10253,7 @@
             {
               "name": "format",
               "type": {
-                "text": "string"
+                "text": "'number' | 'largest' | 'two' | 'clock'"
               },
               "description": "number (the default), or largest, two or clock for readings that are seconds."
             },
@@ -13375,7 +13375,7 @@
             {
               "name": "placement",
               "type": {
-                "text": "string"
+                "text": "'top' | 'bottom' | 'start' | 'end'"
               },
               "description": "The side of the control: `top`, `bottom`, `start` or `end`. It turns to the other side when there is no room.",
               "default": "top"
