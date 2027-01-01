@@ -101,4 +101,25 @@ describe('the files the dev server serves', () => {
     expect(await allowed('1')).toContain(panel);
     for (const asked of ['', '0', 'true']) expect(await allowed(asked), asked).not.toContain(panel);
   });
+
+  it('does not start without the dev panel when the panel is asked for and its folder is missing', async () => {
+    vi.doMock('node:fs', async (original) => {
+      const fs = await original();
+      return { ...fs, existsSync: (path) => !String(path).includes('plateau-app') && fs.existsSync(path) };
+    });
+    const start = async (asked) => {
+      vi.resetModules();
+      vi.stubEnv('WE_DEV_PANEL', asked);
+      const { default: fresh } = await import('../../../vite.config.mts');
+      return fresh({ command: 'serve', mode: 'development' });
+    };
+    try {
+      await expect(start('1')).rejects.toThrow('WE_DEV_PANEL=1 asks for the dev panel');
+      expect((await start('')).plugins.length).toBeGreaterThan(0);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
 });

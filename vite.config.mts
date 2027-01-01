@@ -29,16 +29,15 @@ const PANEL = process.env.WE_DEV_PANEL === '1';
 
 async function devPanelPlugins(env: { command: 'build' | 'serve'; mode: string }): Promise<PluginOption[]> {
   if (!PANEL || env.command !== 'serve') return [];
-  if (!existsSync(panelFolder)) {
-    console.log('[webeverything] Dev panel skipped: plateau-app/tools/dev-panel is absent.');
-    return [];
-  }
+  if (!existsSync(panelFolder)) throw new Error('WE_DEV_PANEL=1 asks for the dev panel, but ../plateau-app/tools/dev-panel is not there.');
   // The plugin is TypeScript in another checkout, so Vite's own loader reads it, through a small config file.
   const folder = mkdtempSync(join(tmpdir(), 'we-dev-panel-'));
   try {
     const file = join(folder, 'vite.config.mts');
     writeFileSync(file, `import { devPanel } from ${JSON.stringify(join(panelFolder, 'vite-plugin'))};\nexport default { plugins: [devPanel()] };\n`);
-    return (await loadConfigFromFile(env, file))?.config.plugins ?? [];
+    const loaded = await loadConfigFromFile(env, file);
+    if (!loaded?.config.plugins?.length) throw new Error('The dev panel of ../plateau-app could not be loaded.');
+    return loaded.config.plugins;
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
