@@ -123,6 +123,7 @@ const leaving = (kind: 'row' | 'condition' | 'box') => {
 const subscribed = () => render(page(words('words')), [note()]);
 const link1 = 'https://example.com/a';
 const link2 = 'https://example.com/b';
+const repeatedScriptAddress = ' \tJaVa\nScRi\rPt:void(0)';
 const address = (value: string) => render(page(link), [note({ link: value })]);
 const asking = () => render(
   page(box('near', { boxes: [box('here')] })),
@@ -365,6 +366,26 @@ export const contextsSuite: ConformanceVectorSuite = {
       attributes: { tag: '<b>Bold</b>', 'tip@1': '<i>Row</i>' },
       there: ['page', 'words', 'tag', 'rows', 'title@1', 'tip@1'],
     }),
+    ...(['keyed-row', 'positional-row', 'condition'] as const).map((kind) => {
+      const inRow = kind !== 'condition';
+      const tree = inRow
+        ? box('holder', { list: { path: 'note.rows', ...(kind === 'keyed-row' ? { key: 'id' } : {}),
+          row: [words('text', 'item.text')] } })
+        : box('holder', { when: { path: 'note.open', boxes: [words('text')] } });
+      const value = (text: string, open = true) => inRow
+        ? { rows: open ? [{ id: 'a', text }] : [] }
+        : { text, open };
+      const name = inRow ? 'text@1' : 'text';
+      return one('cx-8', `markup-stays-text-in-a-${kind}`, [
+        render(page(tree), [note(value('<b>First</b>'))]), read('seen'),
+        assign(give('n', value('<i>Next</i>'))), read('seen'),
+        assign(give('n', value('', false))), read('seen'),
+        assign(give('n', value('<u>Again</u>'))),
+      ], {
+        readings: [{ seen: { [name]: '<b>First</b>' } }, { seen: { [name]: '<i>Next</i>' } }, { seen: {} }],
+        seen: { [name]: '<u>Again</u>' },
+      });
+    }),
     one('cx-8', 'a-script-address-is-refused-on-first-drawing', [address('javascript:alert(1)')], {
       attributes: { go: null },
     }),
@@ -397,6 +418,29 @@ export const contextsSuite: ConformanceVectorSuite = {
     ], {
       readings: [{ attributes: { go: null } }, { attributes: { go: link1 } }], attributes: { go: null },
     })),
+    one('cx-8', 'a-script-address-with-repeated-characters-is-refused', [
+      render(page(link, box('rows', {
+        list: { path: 'note.rows', row: [box('row-link', { attribute: { name: 'href', path: 'item.link' } })] },
+      })), [note({ link: repeatedScriptAddress, rows: [{ link: repeatedScriptAddress }] })]),
+      read('attributes'),
+      assign(give('n', { link: link1, rows: [{ link: link1 }] })), read('attributes'),
+      assign(give('n', { link: repeatedScriptAddress, rows: [{ link: repeatedScriptAddress }] })),
+    ], {
+      readings: [{ attributes: { go: null, 'row-link@1': null } }, { attributes: { go: link1, 'row-link@1': link1 } }],
+      attributes: { go: null, 'row-link@1': null },
+    }),
+    one('cx-8', 'a-script-address-in-a-condition-is-refused', [
+      render(page(box('gate', { when: { path: 'note.open', boxes: [link] } })),
+        [note({ open: true, link: repeatedScriptAddress })]), read('attributes'),
+      assign(give('n', { open: true, link: link1 })), read('attributes'),
+      assign(give('n', { open: true, link: repeatedScriptAddress })), read('attributes'),
+      assign(give('n', { open: false, link: repeatedScriptAddress })), read('attributes'),
+      assign(give('n', { open: true, link: repeatedScriptAddress })),
+    ], {
+      readings: [{ attributes: { go: null } }, { attributes: { go: link1 } },
+        { attributes: { go: null } }, { attributes: {} }],
+      attributes: { go: null },
+    }),
     one('cx-8', 'a-good-address-passes', [address(link1), read('attributes'), assign(give('n', { link: link2 }))], {
       readings: [{ attributes: { go: link1 } }], attributes: { go: link2 } }),
 

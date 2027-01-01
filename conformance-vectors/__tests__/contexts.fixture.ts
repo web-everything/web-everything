@@ -37,6 +37,10 @@ export const samples = [
   'reads a text as markup', 'lets any address pass', 'knows a script address only as written in small letters',
   'reads the first text as markup', 'only trims a script address', 'checks addresses only after the first drawing',
   'checks no address in a row',
+  'reads the first row text as markup', 'reads an updated row text as markup',
+  'reads the first conditional text as markup', 'reads an updated conditional text as markup',
+  'removes only the first address control character',
+  'checks no address on first conditional drawing', 'checks no address on conditional update',
   'refuses every address', 'keeps the old address when it refuses one',
   // CX-9: letting go
   'still tells the script of a row that went', 'still tells the script of a condition that went',
@@ -171,6 +175,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
 
   // Drawing.
+  const inBranch = (at: Drawn, kind: 'row' | 'condition'): boolean => {
+    const parent = at.parent;
+    if (!parent) return false;
+    return (kind === 'row' ? parent.rows.some((row) => row.nodes.includes(at)) : Boolean(parent.held?.includes(at)))
+      || inBranch(parent, kind);
+  };
   const setText = (at: Drawn, words: string) => {
     if (words !== at.text) {
       at.text = words;
@@ -190,7 +200,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (got.none && is('keeps the last text with none left')) return;
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     const words = shown(got, path) ?? '';
-    setText(at, is('reads a text as markup') || (!at.drawn && is('reads the first text as markup')) ? plain(words) : words);
+    const markup = is('reads a text as markup') || (!at.drawn && is('reads the first text as markup'))
+      || (inBranch(at, 'row') && (at.drawn ? is('reads an updated row text as markup') : is('reads the first row text as markup')))
+      || (inBranch(at, 'condition') && (at.drawn ? is('reads an updated conditional text as markup') : is('reads the first conditional text as markup')));
+    setText(at, markup ? plain(words) : words);
   };
   const drawAttribute = (at: Drawn) => {
     const { name, path } = at.spec.attribute!;
@@ -201,10 +214,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     let value = shown(got, path);
     const unchecked = is('lets any address pass') || (!at.drawn && is('checks addresses only after the first drawing'))
-      || (path.startsWith('item.') && is('checks no address in a row'));
+      || (path.startsWith('item.') && is('checks no address in a row'))
+      || (inBranch(at, 'condition') && (at.drawn
+        ? is('checks no address on conditional update') : is('checks no address on first conditional drawing')));
     if (value !== null && name === 'href' && !unchecked) {
       const small = is('knows a script address only as written in small letters');
       const seen = small ? value : is('only trims a script address') ? value.trim().toLowerCase()
+        : is('removes only the first address control character') ? value.replace(/[\u0000-\u0020]/, '').toLowerCase()
         : value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
       if (is('refuses every address')) value = null;
       else if (seen.startsWith('javascript:')) {

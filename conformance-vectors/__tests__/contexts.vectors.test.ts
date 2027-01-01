@@ -35,7 +35,7 @@ describe('contexts on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(contextsSuite)).not.toThrow();
     expect(conformanceSuites).toContain(contextsSuite);
-    expect(cases).toHaveLength(71);
+    expect(cases).toHaveLength(76);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right build passes %s', (_, v) => {
@@ -43,8 +43,24 @@ describe('contexts on the model', () => {
   });
 
   it.each([
+    'markup-stays-text-in-a-keyed-row',
+    'markup-stays-text-in-a-positional-row',
+    'markup-stays-text-in-a-condition',
+    'a-script-address-with-repeated-characters-is-refused',
+    'a-script-address-in-a-condition-is-refused',
+  ])('CX-8 covers %s', (name) => {
+    const vector = cases.find((v) => short(v.id) === `cx-8/${name}`);
+    expect(vector).toBeDefined();
+    expect(broken(vector!, runVector(vector!))).toEqual([]);
+  });
+
+  it.each([
     'reads the first text as markup', 'only trims a script address',
     'checks addresses only after the first drawing', 'checks no address in a row',
+    'reads the first row text as markup', 'reads an updated row text as markup',
+    'reads the first conditional text as markup', 'reads an updated conditional text as markup',
+    'removes only the first address control character',
+    'checks no address on first conditional drawing', 'checks no address on conditional update',
   ] as const)('CX-8 distinguishes %s from a right build', (fault) => {
     expect(cases.filter((v) => broken(v, runVector(v, fault)).length > 0).map((v) => short(v.id))).not.toEqual([]);
   });

@@ -375,9 +375,66 @@ which it has no line.
 | keeps the old address when it refuses one | `cx-8/a-script-address-with-carriage-return-is-refused` | `attributes` |
 | keeps the old address when it refuses one | `cx-8/a-script-address-with-leading-control-character-is-refused` | `attributes` |
 
+| draws nothing after assign | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
+| draws nothing after assign | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
+| draws nothing after assign | `cx-8/markup-stays-text-in-a-condition` | `readings` `seen` |
+| draws nothing after assign | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| draws nothing after assign | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
+| never draws an attribute again | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| never draws an attribute again | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
+| never looks at a condition again | `cx-8/markup-stays-text-in-a-condition` | `readings` |
+| never looks at a condition again | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
+| never looks at a list again | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
+| never looks at a list again | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
+| never looks at a list again | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| leaves a changed item of a kept row as it was | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` |
+| leaves a changed item of a kept row as it was | `cx-8/markup-stays-text-in-a-positional-row` | `readings` |
+| leaves a changed item of a kept row as it was | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| keeps a row whose key is gone | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` |
+| adds no row after the first drawing | `cx-8/markup-stays-text-in-a-keyed-row` | `seen` |
+| adds no row after the first drawing | `cx-8/markup-stays-text-in-a-positional-row` | `seen` |
+| reads a text as markup | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
+| reads a text as markup | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
+| reads a text as markup | `cx-8/markup-stays-text-in-a-condition` | `readings` `seen` |
+| lets any address pass | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
+| lets any address pass | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
+| knows a script address only as written in small letters | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
+| knows a script address only as written in small letters | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
+| reads the first text as markup | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
+| reads the first text as markup | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
+| reads the first text as markup | `cx-8/markup-stays-text-in-a-condition` | `readings` `seen` |
+| only trims a script address | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
+| only trims a script address | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
+| checks addresses only after the first drawing | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| checks addresses only after the first drawing | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
+| checks no address in a row | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
+| reads the first row text as markup | `cx-8/markup-is-text-on-first-drawing` | `seen` |
+| reads the first row text as markup | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` `seen` |
+| reads the first row text as markup | `cx-8/markup-stays-text-in-a-positional-row` | `readings` `seen` |
+| reads an updated row text as markup | `cx-8/markup-stays-text-in-a-keyed-row` | `readings` |
+| reads an updated row text as markup | `cx-8/markup-stays-text-in-a-positional-row` | `readings` |
+| reads the first conditional text as markup | `cx-8/markup-stays-text-in-a-condition` | `readings` `seen` |
+| reads an updated conditional text as markup | `cx-8/markup-stays-text-in-a-condition` | `readings` |
+| removes only the first address control character | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` `attributes` |
+| removes only the first address control character | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
+| checks no address on first conditional drawing | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` `attributes` |
+| checks no address on conditional update | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
+| refuses every address | `cx-8/a-script-address-with-repeated-characters-is-refused` | `readings` |
+| refuses every address | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
+| keeps the old address when it refuses one | `cx-8/a-script-address-with-repeated-characters-is-refused` | `attributes` |
+| keeps the old address when it refuses one | `cx-8/a-script-address-in-a-condition-is-refused` | `readings` |
+
 ## Running them
 
 `__tests__/contexts.vectors.test.ts` runs the cases on a small model and on each faulty sample.
+
+CX-8 observes literal markup on first drawing, on an update to a retained row or condition,
+and after removal and recreation. Both keyed and positional rows are covered. Address cases
+observe refusal on first drawing and after a good address, including addresses in rows and
+conditions. The repeated-character cases combine blanks, tabs, line feeds, carriage returns
+and mixed case so that removing only one character cannot satisfy the cases. Conditional
+addresses are also checked after the condition closes and opens again. These are inert data
+in the logic model; it does not execute markup or addresses.
 
 ## Rules, their cases and what is not graded
 
@@ -390,6 +447,6 @@ which it has no line.
 | CX-5 | `cx-5/the-same-key-with-a-new-item` `cx-5/moved-and-new-at-once` `cx-5/a-new-key-is-a-new-row` `cx-5/an-added-key-adds-a-row` `cx-5/a-key-that-is-gone-takes-its-row` `cx-5/with-no-key-a-row-belongs-to-its-place` `cx-5/with-no-key-the-last-place-goes` | two items with one key: the rules say nothing of it |
 | CX-6 | `cx-6/moved-under-another-provider` `cx-6/after-a-move-the-one-before-reaches-nobody` `cx-6/after-a-move-the-new-one-reaches-the-reader` `cx-6/a-provider-put-between` `cx-6/after-one-was-put-between-the-outer-one-reaches-nobody` `cx-6/a-provider-replaced-on-the-same-box` `cx-6/the-replaced-one-reaches-nobody` `cx-6/taken-away-with-one-further-out` `cx-6/the-one-taken-away-reaches-nobody` `cx-6/none-left-empties-a-text` `cx-6/none-left-empties-an-attribute` `cx-6/none-left-makes-a-condition-false` `cx-6/none-left-takes-the-rows` `cx-6/with-none-left-the-old-one-reaches-nobody` | |
 | CX-7 | `cx-7/a-member-called-value` `cx-7/a-missing-member-shows-nothing` `cx-7/a-missing-member-is-told-once` `cx-7/a-missing-deeper-member-is-not-told` | |
-| CX-8 | `cx-8/markup-is-text` `cx-8/markup-is-text-on-first-drawing` `cx-8/a-script-address-is-refused-on-first-drawing` `cx-8/a-script-address-in-a-row-is-refused` `cx-8/a-script-address-is-refused` `cx-8/a-script-address-written-another-way-is-refused` `cx-8/a-script-address-with-tab-is-refused` `cx-8/a-script-address-with-newline-is-refused` `cx-8/a-script-address-with-carriage-return-is-refused` `cx-8/a-script-address-with-leading-control-character-is-refused` `cx-8/a-good-address-passes` | the other address rules, which stand with the addresses |
+| CX-8 | `cx-8/markup-is-text` `cx-8/markup-is-text-on-first-drawing` `cx-8/markup-stays-text-in-a-keyed-row` `cx-8/markup-stays-text-in-a-positional-row` `cx-8/markup-stays-text-in-a-condition` `cx-8/a-script-address-is-refused-on-first-drawing` `cx-8/a-script-address-in-a-row-is-refused` `cx-8/a-script-address-is-refused` `cx-8/a-script-address-written-another-way-is-refused` `cx-8/a-script-address-with-tab-is-refused` `cx-8/a-script-address-with-newline-is-refused` `cx-8/a-script-address-with-carriage-return-is-refused` `cx-8/a-script-address-with-leading-control-character-is-refused` `cx-8/a-script-address-with-repeated-characters-is-refused` `cx-8/a-script-address-in-a-condition-is-refused` `cx-8/a-good-address-passes` | the other address rules, which stand with the addresses |
 | CX-9 | `cx-9/a-row-that-went-hears-no-more` `cx-9/a-condition-that-went-hears-no-more` `cx-9/a-box-taken-out-hears-no-more` `cx-9/stop-ends-the-calls-of-that-one-only` `cx-9/one-that-stops-itself-while-told` `cx-9/one-that-stops-another-while-told` | |
 | CX-10 | `cx-10/a-script-gets-the-nearest` `cx-10/asked-from-inside-a-closed-shadow-root` `cx-10/loaded-once-for-two-that-ask` `cx-10/nobody-has-it` | |
