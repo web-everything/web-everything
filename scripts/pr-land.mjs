@@ -168,6 +168,7 @@ import { deferredToCiDecision, readDeferredForSha, appendDeferredDisclosure, syn
 import { verifyGateDecision, readVerifyMarker, resolveVerifyOptions, readCiCheckRuns, readCiWorkflowRuns, repoSlugFromRemote } from './lib/lane-verify.mjs'; // #2833 — the lane-verification finish-guard: refuse to land a HEAD whose synchronous suite run never finished (or, under --require-verified, was never recorded green). readVerifyMarker/resolveVerifyOptions are the SHARED marker reader + option resolver (findings 2/5) both this gate and verify-lane use, so the two can never drift (readVerifyMarker owns the VERIFY_FILENAME path — no bare JSON.parse of the marker here).
 import { resolveHandoffSettings } from './lib/handoff-settings.mjs'; // the stuck-queued ci.yml window (ciMissingAfterPushMin) for the CI verification source
 import { readApprovalRecord } from './lib/approval-record.mjs'; // AUTH-BOUND-APPROVAL — the head-bound operator approval record replaces the forgeable body line
+import { main as identityGuard } from './guard-git-identity.mjs';
 import { MAIN_CI_RED_DEFAULTS } from './conveyor/main-ci-red-core.mjs'; // card xu1nixv — a red-main fix PR never opens as a draft
 
 import { laneRelevantChangeSinceForRecord } from './lib/verify-lane-gate.mjs'; // #4296 — keys the finish-guard's marker match to what LANE-RELEVANT files changed since the marker's recorded sha, not the exact commit (a no-op merge of BASE that conflicts only outside the lane's own touch-set must not force a fresh full re-verify).
@@ -911,8 +912,11 @@ async function runCli() {
   // The read of BASE that the checks compare with, by its destination.
   const baseRefspec = `+refs/heads/${BASE}:refs/remotes/${REMOTE}/${BASE}`;
   // Set once the lane check has refused, and once the local merge has reached main; `refusedAs` is the reason a
-  // refusal is told with. The result says all three.
+  // refusal is told with. After the merge a refusal is thrown: each step that is left tells it as its own warning, and
+  // the check for duplicate ids still runs.
   let laneRefused = false, landed = false, refusedAs = 'push-failed';
+  // While the numbering lock is held a refusal is thrown, and ends the run once the lock has been given back.
+  let numberingLockHeld = false;
   const gitC = (args) => {
     // Local reads can fetch missing promisor objects too, so every call uses the checked settings.
     const env = pushEnv(REF);
@@ -935,9 +939,10 @@ async function runCli() {
     // git call that failed and go on.
     if (push.refusal) {
       laneRefused = true;
+      if (numberingLockHeld || landed) throw new Error(redactPushStderr(push.refusal));
       let open = null;
       try { open = prNum; } catch { /* refused before a request was looked for */ }
-      emit({ repo: REPO, merged: landed, reason: refusedAs, ref: REF, ...(open ? { pr: Number(open) } : {}),
+      emit({ repo: REPO, merged: false, reason: refusedAs, ref: REF, ...(open ? { pr: Number(open) } : {}),
         detail: redactPushStderr(push.refusal) }, 3);
     }
     return push.env;
@@ -954,7 +959,18 @@ async function runCli() {
   };
   const gitPushMain = (args) => execFileSync('git', ['push', ...args], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...pushEnv(BASE, { override: true }), MAIN_PUSH_OK: '1' } }).toString().trim();
   const tryGit = (args) => { try { return gitC(args); } catch { return null; } };
-  const repoSlug = () => originSlugOf(REPO, { env: pushEnv(REF) });
+  // A lane's own hooks are off, so what they check before a commit is asked here, by this checkout's copies.
+  const commitInLane = (message) => {
+    if (inLane()) {
+      if (identityGuard({ cwd: REPO, env: pushEnv(REF) }) !== 0) throw new Error('the git identity of this lane was refused');
+      execFileSync('node', [LOCUS_LINT, '--staged', `--root=${REPO}`], { cwd: REPO, env: pushEnv(REF), stdio: ['ignore', 'inherit', 'inherit'] });
+    }
+    gitC(['commit', '-m', message]);
+  };
+  // Read under the check once, before a request is opened or held: what needs the name later must not be stopped by a
+  // refusal between an open request and its hold.
+  let slugRead;
+  const repoSlug = () => (slugRead ??= { slug: originSlugOf(REPO, { env: pushEnv(REF) }) }).slug;
   const blockers = [];
   const collect = (gate, reason, detail, sha) => blockers.push(blocker(gate, reason, detail, sha));
   const forge = createGhLandProvider({ cwd: REPO });
@@ -973,8 +989,11 @@ async function runCli() {
   // drain's own land/park narration surfaces under /pr.
   const triggerSingleCoupleDrain = (prNum) => {
     if (!LABEL) return { triggered: false, reason: 'no label (nothing for the drain to collect)' };
+    // The drain commits and signs in by the caller's own settings and hooks. A lane is used without them, so from a lane
+    // the standalone drain lands the request.
+    if (inLane()) return { triggered: false, reason: 'the standalone drain lands a request made from a lane' };
     try {
-      execFileSync('node', [DRAIN_SCRIPT, `--only=${prNum}`, `--label=${LABEL}`, '--this-repo'], { cwd: REPO, env: pushEnv(REF), stdio: ['ignore', 'inherit', 'inherit'] });
+      execFileSync('node', [DRAIN_SCRIPT, `--only=${prNum}`, `--label=${LABEL}`, '--this-repo'], { cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'] });
       return { triggered: true };
     } catch (e) {
       if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · single-couple drain for #${prNum} did not land it (${String(e.message || e).split('\n')[0]}) — it stays labelled ${LABEL}; the standalone drain lands it later\n`);
@@ -1467,6 +1486,7 @@ async function runCli() {
     if (prNum == null) draftHeadAdmission();
   }
   else try { prNum = forge.listOpenByHead(REF)?.[0]?.number ?? null; } catch { /* gh may be absent */ }
+  repoSlug(); // from here on the name is known
   let sizeBody = CREATE_BODY;
   let sizeBodyRead = false;
   if (prNum != null) {
@@ -1890,13 +1910,18 @@ async function runCli() {
     const deferredRefusal = deferredLabelRefusal({ forge, prNum, sha: refSha, deferred: DEFERRED_TO_CI });
     if (deferredRefusal) emit({ repo: REPO, merged: false, ...deferredRefusal }, 3);
     assertPrHeadMatches();
-    applyLabel();
   }
 
   // #2307 — and the deterministic review-escalation label (review:human / review:pending), alongside
   // ready-to-merge — a green producer PR IS ready; the review label is the *landing gate*, which the drain
   // already honours (a couple with a human-required half withholds via the existing blockedBy/crossRepo path).
+  // The hold comes first: scoring reads the lane, and a refusal there ends the run. The request then has neither label,
+  // never the go-ahead without its hold.
   const reviewVerdict = PLAN.labelWhenGreen ? applyReviewEscalationLabel() : { label: null, apply: false, reasons: [], humanRequired: false };
+  if (PLAN.labelWhenGreen && !held) {
+    assertPrHeadMatches();
+    applyLabel();
+  }
 
   // #2290 — pr-land NEVER merges: the drain is the SOLE writer to main. In the DEFAULT (land) mode, trigger a
   // single-couple FAST DRAIN so /pr still feels instant — the drain lands THIS labelled PR immediately. Then
@@ -1923,7 +1948,7 @@ async function runCli() {
     ...(primarySynced !== null ? { primarySynced } : {}),
     detail: `PR #${prNum} (${REF}) required checks green${labelApplied ? ` — labelled ${LABEL}` : ''}`
       + (reviewVerdict.label ? `${reviewVerdict.apply ? ' — labelled' : ' — already labelled'} ${reviewVerdict.label} (${reviewVerdict.reasons.join('; ')})` : '')
-      + (PLAN.triggerDrain ? '; triggered a single-couple drain (the drain lands it — pr-land never merges)' : '; left for the drain to land'),
+      + (drainTrigger?.triggered ? '; triggered a single-couple drain (the drain lands it — pr-land never merges)' : '; left for the drain to land'),
   }, 0);
 
   // ff-sync the user's PRIMARY checkout after a land. The drain (a separate process, shelled by the trigger, or
@@ -1982,13 +2007,15 @@ async function runCli() {
       // #2391 — number+publish is the NUMBERING CRITICAL SECTION (sole-serial-writer, #2288/#2290). Wrap it in
       // the TTL-bounded numbering mutex so this break-glass land never races a concurrent drain onto the same NNN.
       pushEnv(BASE, { override: true }); // a refusal ends the run, so it is asked for before the lock is taken
-      const numLock = withNumberingLock(() => {
+      numberingLockHeld = true;
+      let numLock;
+      try { numLock = withNumberingLock(() => {
         const n = numberPendingHashes(REPO);
         if (n && n.error) process.stderr.write(`pr-land [${REPO}] ⚠ JIT numbering skipped (${n.error}) — a provisional hash may reach ${BASE} un-numbered; run the drain's numbering by hand\n`);
         gitPushMain([REMOTE, `${BASE}:${BASE}`]);
-        landed = true; refusedAs = 'merged-git-fallback';
+        landed = true;
         return n;
-      });
+      }); } finally { numberingLockHeld = false; }
       const numbered = numLock.result;
       if (numLock.contended) process.stderr.write(`pr-land [${REPO}] ⚠ numbering mutex not acquired (held by ${numLock.heldBy || '?'}) — numbered+pushed without it (#2391); the #2318 duplicate-NNN tripwire is the backstop\n`);
       if (SYNC_PRIMARY) syncPrimaryMain(); // ff-sync the user's primary checkout too (the lane's local BASE is already merged)
@@ -2070,7 +2097,7 @@ async function runCli() {
     if (changed.length === 0) return { healed: false, renumbered };
     try {
       gitC(['add', ...changed]);
-      gitC(['commit', '-m', `backlog: heal new-item id collision(s) on land (${tag}) (#2071)`]);
+      commitInLane(`backlog: heal new-item id collision(s) on land (${tag}) (#2071)`);
       gitPushMain([REMOTE, `HEAD:${BASE}`]);
     } catch (e) { return { healed: false, renumbered, warning: `id collision healed + committed but push to ${BASE} failed (${firstLine(e)}) — re-run pr-land or push by hand (no force-push)` }; }
     return { healed: true, renumbered };
@@ -2102,7 +2129,7 @@ async function runCli() {
     if (changed.length === 0) return { done, failed }; // regen was a no-op (inputs didn't change)
     try {
       gitC(['add', ...changed]);
-      gitC(['commit', '-m', `chore: regen derived artifacts post-land (#2182) [${done.map((c) => c.replace('npm run ', '')).join(', ')}]`]);
+      commitInLane(`chore: regen derived artifacts post-land (#2182) [${done.map((c) => c.replace('npm run ', '')).join(', ')}]`);
       gitPushMain([REMOTE, `HEAD:${BASE}`]);
     } catch (e) { return { done, failed, warning: `derived-artifact regen committed but push to ${BASE} failed (${firstLine(e)}) — re-run gen:inventory + gen:reference-index on ${BASE} by hand` }; }
     return { done, failed };

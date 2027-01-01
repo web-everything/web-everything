@@ -167,11 +167,12 @@ describe('pr-land pre-push checkpoint', () => {
     expect(effects.filter(([cmd, label]) => cmd === 'add-label' && label === 'ready-to-merge')).toEqual([]);
   });
 
-  it('green checks with matching PR head evidence reach the ready-to-merge write', () => {
+  it('green checks with matching PR head evidence reach the labels; a diff nobody could read is held, never marked ready', () => {
     const { status, result, effects } = run({ check: false, count: 0, labelOnGreen: true });
     expect(status).toBe(0);
     expect(result.reason).toBe('labelled-on-green');
-    expect(effects.filter(([cmd, label]) => cmd === 'add-label' && label === 'ready-to-merge')).toHaveLength(1);
+    expect(result).toMatchObject({ held: true, labelApplied: false, reviewLabel: 'review:human' });
+    expect(effects.filter(([cmd]) => cmd === 'add-label').map(([, label]) => label)).toEqual(['review:human', 'review:awaiting-advisory']);
   });
 
   it.each([false, true])('refuses an empty create body when the early PR exists=%s and no PR exists at create', earlyPr => {

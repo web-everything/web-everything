@@ -362,6 +362,64 @@ describe('pr-land after the check has refused', () => {
     expect(all().at(-1).args).toEqual(['config', '--show-scope', '--list', '--includes', '-z']);
   }, 120_000);
 
+  /** The made-up forge writes every label down; a green request number 7 is open unless `open` is false. */
+  const green = (sha, { open = true } = {}) => `listOpenByHead: () => ${open ? '[{ number: 7 }]' : '[]'},
+    viewPr: () => ({ headRefOid: ${JSON.stringify(sha)}, labels: [], comments: [], body: "Update a leaf card.", mergeStateStatus: "CLEAN", mergeable: "MERGEABLE" }),
+    requiredChecks: () => [{ name: "test", bucket: "pass", state: "SUCCESS" }],
+    create: () => { process.stderr.write("CREATED\\n"); return "https://github.com/o/r/pull/7"; },
+    addLabel: (number, label) => { process.stderr.write("LABEL " + label + "\\n"); }`;
+
+  it.each(['--label-on-green', '--no-label-on-green'])('never gives the go-ahead before the request was scored: %s', (mode) => {
+    const dir = checkout(HTTPS);
+    const { file } = program('git-upload-pack');
+    const plant = { when: '.lane-manifest.json', dir, git: [['config', 'remote.origin.uploadpack', file]] };
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'], plant });
+    const ran = land(dir, { bin, args: mode === '--label-on-green' ? [mode] : [], gate: false, pr: green(git(dir, 'rev-parse', 'HEAD')) });
+    expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
+    expect(ran.status, ran.out).toBe(3);
+    expect(ran.out).not.toContain('LABEL ready-to-merge');
+  }, 120_000);
+
+  it('never leaves a request it opened to be parked without its hold', () => {
+    const dir = checkout(HTTPS);
+    const { file } = program('git-upload-pack');
+    const plant = { when: 'remote get-url origin', dir, git: [['config', 'remote.origin.uploadpack', file]] };
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'], plant });
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, pr: green(git(dir, 'rev-parse', 'HEAD'), { open: false }) });
+    expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
+    expect(ran.out.includes('CREATED') && !ran.out.includes('LABEL review:human'), ran.out).toBe(false);
+  }, 120_000);
+
+  it('after the emergency merge reached main, tells a refusal as a warning and still looks for duplicate ids', () => {
+    const dir = checkout(HTTPS);
+    for (const [key, value] of [['user.name', 't'], ['user.email', 't@t'], ['commit.gpgsign', 'false']]) git(dir, 'config', key, value);
+    mkdirSync(join(dir, 'backlog'));
+    for (const name of ['100-a.md', '100-b.md']) writeFileSync(join(dir, 'backlog', name), '---\nstatus: open\n---\n');
+    git(dir, 'add', 'backlog');
+    git(dir, 'commit', '-qm', 'cards');
+    git(dir, 'update-ref', 'refs/remotes/origin/lane/x', 'HEAD');
+    const { file, mark } = program('git-upload-pack');
+    const plant = { when: 'origin main:main', dir, git: [['config', 'remote.origin.uploadpack', file]] };
+    const { bin, calls } = standIn({ fake: ['fetch', 'push', 'ls-remote'], plant });
+    const ran = land(dir, { bin, args: ['--fallback-git'], gate: false, env: { WE_MERGE_BREAK_GLASS: '1' },
+      pr: 'listOpenByHead: () => { throw new Error("forge is down"); }' });
+    expect(existsSync(join(root, 'planted')), ran.out).toBe(true);
+    expect(existsSync(mark), ran.out).toBe(false);
+    expect(calls().at(-1).args, ran.out).toContain('main:main');
+    expect(ran.status, ran.out).toBe(0);
+    expect(ran.result, ran.out).toMatchObject({ merged: true, reason: 'merged-git-fallback', healWarning: expect.stringMatching(/git settings/) });
+    expect(ran.out).toMatch(/TRIPWIRE .*100/);
+  }, 120_000);
+
+  it('leaves a green request made from a lane to the standalone drain', () => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: [], gate: false, pr: green(git(dir, 'rev-parse', 'HEAD')) });
+    expect(ran.status, ran.out).toBe(0);
+    expect(ran.result, ran.out).toMatchObject({ labelApplied: true, drainTriggered: false });
+    expect(ran.out.match(/LABEL ready-to-merge/g), ran.out).toHaveLength(1);
+  }, 120_000);
+
   it.each([
     ['a quoted value with blanks', (s) => `"${s} ${s}"`],
     ['a lowercase name', (s) => `password=${s}`],
