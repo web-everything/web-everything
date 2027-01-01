@@ -225,7 +225,8 @@ it('caps the cumulative delta since the last full review: three small deltas, th
     const comments = [];
     const review = () => {
       const head = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/origin/lane/test', head);
-      const raw = readPr({ pr: 7, repo: 'o/n', cwd: root, originRepo: () => 'o/n',
+      // The sizes this chain is built around; the committed ones are larger (review-fewer-seats.test.mjs).
+      const raw = readPr({ pr: 7, repo: 'o/n', cwd: root, originRepo: () => 'o/n', timingPolicy: { deltaMaxLines: 50, deltaMaxFiles: 3 },
         exec: (file, args, opts) => (gitCommand(args) === 'fetch' ? '' : execFileSync(file, args, { ...opts, cwd: root })),
         readView: () => ({ number: 7, state: 'OPEN', title: 'fixture', body: '', headRefName: 'lane/test', headRefOid: head,
           labels: ['review:changes'], files: [{ path: 'file.txt' }], comments: [...comments] }) });

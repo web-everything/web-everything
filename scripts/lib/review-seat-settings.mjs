@@ -252,6 +252,23 @@ export function carbonNonShadowAllowed(model, options) {
   return !/carbon/i.test(String(model)) || resolveShadowPromoted(options).value === true;
 }
 
+/**
+ * `review.advisorySeats.codexSimplicity` / `codexCorrectness`: `on` | `off` | `probation` (standard: probation, which
+ * seats by model-probation status). Standard → platform review → tool review.json; each seat's env var is read first by
+ * its caller. A value outside the three falls through.
+ */
+export function resolveCodexAdvisorySeat(key, { env = process.env, platform, file = REVIEW_SETTINGS_FILE,
+  readFile = p => readFileSync(p, 'utf8') } = {}) {
+  let tool = {};
+  try { tool = JSON.parse(readFile(file)); } catch { /* absent layer */ }
+  const valid = v => ['on', 'off', 'probation'].includes(v);
+  const project = v => (valid(v?.advisorySeats?.[key]) ? { [key]: v.advisorySeats[key] } : {});
+  return cascadePolicy(`review.advisorySeats.${key}`, project(tool), {
+    standard: { [key]: 'probation' }, platform: project(platform ?? platformPreference('review', { env })), env,
+    envValues: {}, valid: { [key]: valid },
+  }).value[key];
+}
+
 const loggedExternalJurors = new Set();
 
 /** External CLI liveness and the optional agy seat share the review policy cascade. */

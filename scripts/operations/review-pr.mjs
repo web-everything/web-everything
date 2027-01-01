@@ -3,7 +3,7 @@ import { followUpOnly, holdsNoWayIn, missingTestOnly, rawCouldBeSecurity, securi
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { LET_IN_FINGERPRINT, readLetIn, withLetInQuestion } from '../lib/let-in-answer.mjs';
 import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
-import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
+import { resolveCodexAdvisorySeat, resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
 import { advisoryLabelOutcome } from '../lib/review-advisory-outcome.mjs';
@@ -491,7 +491,7 @@ export const CODEX_ADVISORY_ENV_VAR = 'REVIEW_PR_CODEX_ADVISORY';
  *   on-disk probation registry.
  * @returns {boolean}
  */
-export function codexAdvisoryFromEnv(env = process.env, { isOnProbation = defaultCodexAdvisoryProbationCheck } = {}) {
+export function codexAdvisoryFromEnv(env = process.env, { isOnProbation = defaultSimplicitySeatCheck } = {}) {
   // UNSET (never assigned at all) is the ONLY case that falls through to the probation default — an env var
   // set to anything else, including the empty string or a typo like `'true'`, is still an EXPLICIT "not on"
   // exactly as it was before this default existed (never a literal `'1'` ⇒ never true), so a caller who
@@ -511,6 +511,16 @@ export function defaultCodexAdvisoryProbationCheck() {
   const status = liveProbationStatusFor({ provider: 'codex', model: CODEX_MODEL, role: 'advisory-review' });
   return status === 'probation' || status === 'trusted';
 }
+
+/** The committed seat setting over the probation check: `on` and `off` decide, `probation` asks the registry. */
+function codexSeatCheck(key) {
+  const mode = resolveCodexAdvisorySeat(key);
+  return mode === 'probation' ? defaultCodexAdvisoryProbationCheck() : mode === 'on';
+}
+/** Default for the third seat (`review.advisorySeats.codexSimplicity`). */
+export function defaultSimplicitySeatCheck() { return codexSeatCheck('codexSimplicity'); }
+/** Default for the fourth seat (`review.advisorySeats.codexCorrectness`). */
+export function defaultCorrectnessAdvisorySeatCheck() { return codexSeatCheck('codexCorrectness'); }
 
 /**
  * #x8n4crp — THE FOURTH SEAT'S LENS: a genuinely NEW, distinct Codex seat judging under a CORRECTNESS-flavoured
@@ -587,7 +597,7 @@ export const CORRECTNESS_ADVISORY_ENV_VAR = 'REVIEW_PR_CODEX_CORRECTNESS_ADVISOR
  * @param {{isOnProbation?: Function}} [deps] - injectable, mirroring `codexAdvisoryFromEnv`'s own seam.
  * @returns {boolean}
  */
-export function correctnessAdvisoryFromEnv(env = process.env, { isOnProbation = defaultCodexAdvisoryProbationCheck } = {}) {
+export function correctnessAdvisoryFromEnv(env = process.env, { isOnProbation = defaultCorrectnessAdvisorySeatCheck } = {}) {
   if (env && Object.hasOwn(env, CORRECTNESS_ADVISORY_ENV_VAR)) return env[CORRECTNESS_ADVISORY_ENV_VAR] === '1';
   return isOnProbation();
 }
@@ -1641,8 +1651,8 @@ export function buildCardOnlyJudgeRequest(read, aim = '') {
  * review.seatRouting.correctness=B — the MANDATORY correctness seat on Codex. Same recipe as the Claude seat
  * (`buildReviewJudgeRequest`) minus `allowedTools`: Codex is tool-free by contract (it always gets its own
  * read-only shell) and `createDefaultJudge` refuses a tool-bearing codex request, exactly as for
- * {@link buildCardOnlyJudgeRequest}. It is a mandatory seat, never an advisory one: it does not count toward
- * `minNonClaudeSeats`.
+ * {@link buildCardOnlyJudgeRequest}. It is a mandatory seat, never an advisory one; once it has answered it counts
+ * toward `minNonClaudeSeats`.
  */
 export function buildCodexCorrectnessJudgeRequest(read, aim = '') {
   const { allowedTools, model, seatProvider, ...request } = buildReviewJudgeRequest({ read, lens: 'correctness', aim });
@@ -2429,8 +2439,8 @@ function acceptanceRedTeamOwed(loopPayload) {
  *   reads REVIEW_PR_CODEX_ADVISORY, then applies the minimum from the resolved review settings.
  * @param {boolean} [deps.correctnessAdvisory] - Requests the independent Codex correctness advisory seat.
  *   REVIEW_PR_CODEX_CORRECTNESS_ADVISORY controls the request; a minimum of two also enables it.
- * @param {number} [deps.minNonClaudeSeats=1] - Minimum answered non-Claude advisory seats. New runs add
- *   the available Codex lenses; unavailable answers or insufficient capacity leave a visible shortfall.
+ * @param {number} [deps.minNonClaudeSeats=1] - Minimum answered non-Claude seats, a Codex mandatory correctness seat
+ *   included. New runs add Codex advisory seats for what that seat does not fill; a shortfall holds the run.
  * @param {boolean} [deps.antigravityReview] - #3383 — OPT-IN FIFTH SEAT, INDEPENDENT of both Codex seats above.
  *   `false` by default, for the identical reason. `true` appends {@link ANTIGRAVITY_REVIEW_SEAT} — a genuinely
  *   tool-free Antigravity (`agy`) juror judging under a correctness-flavoured mandate on
@@ -2461,11 +2471,18 @@ export function reviewPrOperation({
   if (!Number.isSafeInteger(minNonClaudeSeats) || minNonClaudeSeats < 0) throw new TypeError('review-pr: invalid minNonClaudeSeats');
   // New reviews always include a separate Codex session. Saved runs keep their original step roster;
   // their saved minimum still applies rather than inventing an answer during resume.
+  // Seats added only for the minimum. The roster is declared before the builder is known, so `read` decides which of
+  // them stand down (spawn nothing) because the mandatory correctness seat runs on Codex.
+  const askedFor = Number(codexAdvisory) + Number(correctnessAdvisory);
+  let floorSeats = [];
   if (!seatSettings?.preserveSavedRoster) {
-    if (Number(codexAdvisory) + Number(correctnessAdvisory) < minNonClaudeSeats) codexAdvisory = true;
-    if (Number(codexAdvisory) + Number(correctnessAdvisory) < minNonClaudeSeats) correctnessAdvisory = true;
+    if (Number(codexAdvisory) + Number(correctnessAdvisory) < minNonClaudeSeats) { codexAdvisory = true; floorSeats.push(ADVISORY_JUDGE_SEAT.step); }
+    if (Number(codexAdvisory) + Number(correctnessAdvisory) < minNonClaudeSeats) { correctnessAdvisory = true; floorSeats.push(CORRECTNESS_ADVISORY_SEAT.step); }
   }
-  if (cardOnlyLight) { codexAdvisory = false; correctnessAdvisory = false; antigravityReview = false; minNonClaudeSeats = 1; }
+  if (cardOnlyLight) { codexAdvisory = false; correctnessAdvisory = false; antigravityReview = false; minNonClaudeSeats = 1; floorSeats = []; }
+  const standDown = (request, read, step) => (read?.standDownSeats?.includes(step)
+    ? { ...request, skipSpawn: { answer: { summary: 'not run: the mandatory correctness seat meets the non-Claude minimum', findings: [] } } }
+    : request);
   const agyCorrectness = !cardOnlyLight && seatSettings?.agyCorrectnessAdvisory === true;
   if (agyCorrectness && (MANDATORY_LENSES.includes(AGY_CORRECTNESS_LENS) || PANEL_LENSES.includes(AGY_CORRECTNESS_LENS))) {
     throw new Error(`review-pr: \`AGY_CORRECTNESS_LENS\` (${AGY_CORRECTNESS_LENS}) must stay outside MANDATORY_LENSES/PANEL_LENSES — it is advisory only.`);
@@ -2726,7 +2743,11 @@ export function reviewPrOperation({
         // THE ROSTER, RECORDED BY THE BUILD ITSELF (not an input a caller could name): a resume reads it back with
         // `securitySeatFromRun`, so a seat that failed or has not answered yet cannot change it. `seatSteps` and the
         // minimum are read back the same way by `reviewSeatOptionsForRun`, at every cursor position.
-        return { ...finding, cardOnlyLight, securitySeat: securitySeat !== false, seatSteps: seats.map((seat) => seat.step), minNonClaudeSeats };
+        // The Codex mandatory seat fills one place of the minimum; seats somebody asked for fill theirs.
+        const standDownSeats = finding.correctnessVendor === 'codex'
+          ? floorSeats.slice(Math.max(0, minNonClaudeSeats - 1 - askedFor)) : [];
+        return { ...finding, cardOnlyLight, securitySeat: securitySeat !== false, seatSteps: seats.map((seat) => seat.step), minNonClaudeSeats,
+          ...(standDownSeats.length ? { standDownSeats } : {}) };
       },
     }),
 
@@ -2800,10 +2821,10 @@ export function reviewPrOperation({
     ...(codexAdvisory ? {
       judgeAdvisory: judgeStep({
         reads: ['input.aim', 'findings.read'],
-        request: (view) => buildReviewAdvisoryJudgeRequest({
+        request: (view) => standDown(buildReviewAdvisoryJudgeRequest({
           read: view.findings.read,
           aim: typeof view.input.aim === 'string' ? view.input.aim : '',
-        }),
+        }), view.findings.read, ADVISORY_JUDGE_SEAT.step),
       }),
     } : {}),
 
@@ -2825,10 +2846,10 @@ export function reviewPrOperation({
     ...(correctnessAdvisory ? {
       judgeCorrectnessAdvisory: judgeStep({
         reads: ['input.aim', 'findings.read'],
-        request: (view) => buildReviewCorrectnessAdvisoryJudgeRequest({
+        request: (view) => standDown(buildReviewCorrectnessAdvisoryJudgeRequest({
           read: view.findings.read,
           aim: typeof view.input.aim === 'string' ? view.input.aim : '',
-        }),
+        }), view.findings.read, CORRECTNESS_ADVISORY_SEAT.step),
       }),
     } : {}),
 
@@ -2982,7 +3003,7 @@ export function reviewPrOperation({
           ...(agyCorrectness
             ? [{ step: AGY_CORRECTNESS_SEAT.step, lens: AGY_CORRECTNESS_LENS, answer: view.findings.judgeAgyCorrectness, provider: 'agy, advisory', tools: AGY_CORRECTNESS_SEAT.tools }]
             : []),
-        ];
+        ].filter((seat) => !read.standDownSeats?.includes(seat.step)); // a seat that never ran has no row and no vote
 
         // #4815 — THE CONFIRMATION TURN'S RESULT, read the same way the verifier step's request derived its claims. A tool-less seat's
         // qualifying claim stays CONFIRMED (and is referred) only when it was reproduced; every other one becomes an advisory note
@@ -3125,11 +3146,13 @@ export function reviewPrOperation({
         // #xqa9ttq — WHICH LENS RAN ON A NON-CLAUDE PROVIDER, keyed the same way as `lensVerdicts` so the
         // renderer can zip the two together. Built straight off `seats` (never re-derived from the lens name),
         // so a future non-codex provider seat carries its own label for free.
-        const nonClaudeSeats = seats.filter((s) => s.provider?.startsWith('codex') && !s.routedMandatory && s.answer
-          && !s.answer.skipped && typeof s.answer.summary === 'string' && s.answer.summary.trim()
-          && Array.isArray(s.answer.findings)).length;
-        const nonClaudeSeatShortfall = nonClaudeSeats < minNonClaudeSeats
-          ? `⚠️ NON-CLAUDE SEAT SHORTFALL: ${nonClaudeSeats}/${minNonClaudeSeats} advisory seats answered; review diversity minimum was not met.` : null;
+        const answered = (s) => Boolean(s.answer && !s.answer.skipped && typeof s.answer.summary === 'string' && s.answer.summary.trim()
+          && Array.isArray(s.answer.findings));
+        const nonClaudeSeats = seats.filter((s) => s.provider?.startsWith('codex') && !s.routedMandatory && answered(s)).length;
+        // The Codex mandatory seat counts too, only when it really answered and its answer does not name Claude.
+        const mandatoryNonClaude = seats.some((s) => s.routedMandatory && answered(s) && s.answer.seatProvider?.provider !== 'claude') ? 1 : 0;
+        const nonClaudeSeatShortfall = nonClaudeSeats + mandatoryNonClaude < minNonClaudeSeats
+          ? `⚠️ NON-CLAUDE SEAT SHORTFALL: ${nonClaudeSeats + mandatoryNonClaude}/${minNonClaudeSeats} non-Claude seats answered; review diversity minimum was not met.` : null;
         if (nonClaudeSeatShortfall) throw new Error(`blocked-on-infra: ${nonClaudeSeatShortfall} Retry when providers recover.`);
         const lensProviders = Object.fromEntries([
           ...seats.filter((s) => s.provider).map((s) => [s.lens, s.provider]),

@@ -35,7 +35,9 @@ export default {
             import assert from 'node:assert/strict';
             const { reviewSeatRoutes } = await import(${JSON.stringify(moduleUrl)});
             const { readRoutingPolicy } = await import(${JSON.stringify(policyUrl)});
-            const routingPolicy = readRoutingPolicy();
+            // The policy as it stands, with the added seats switched on: this probe asks how they are routed.
+            const routingPolicy = structuredClone(readRoutingPolicy());
+            for (const key of ['extra-juror:correctness', 'standards-conformance', 'claim-accuracy']) delete routingPolicy.operations['review-seat:' + key]?.disabledProviders;
             const context = { routingPolicy, available: ['codex', 'agy-claude'],
               providerAvailable: () => true, scorecards: [], callsRemaining: 10 };
             const result = reviewSeatRoutes(context);
