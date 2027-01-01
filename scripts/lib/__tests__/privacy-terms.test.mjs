@@ -709,6 +709,23 @@ describe('R971 standards producer', () => {
     expect(JSON.stringify(err.mock.calls)).not.toContain(word);
     expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
   });
+  it.each(['multiline', 'early-at'])('refuses an unreadable URL expression through the standards producer: %s', shape => {
+    const file = 'scripts/example.mjs';
+    const word = ['hunter', '2hunter2'].join('');
+    const password = shape === 'multiline'
+      ? `\${\n// don't log the password\npw || '${word}'\n}`
+      : `\${pw.replace(/'/g, '').split('@')[0] || '${word}'}`;
+    const line = ['postgres://app', `${password}@db.example/x`].join(':');
+    const options = { changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: `// example\n${line}` } };
+    const expected = [expect.stringContaining(`${file}:2 adds a credential-shaped value (url-inline-cred)`),
+      { kind: 'privacy-terms', file }];
+    const { err } = gate(options);
+    expect(err).toHaveBeenCalledWith(...expected);
+    expect(JSON.stringify(err.mock.calls)).not.toContain(word);
+    expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
+    expect(gate({ ...options, baseline: line.replace(word, 'previous-example-value') }).err)
+      .toHaveBeenCalledWith(...expected);
+  });
   it('excludes only the literally ignored root dependency symlink, preserving tracked and explicit link scanning', () => {
     const options = { changes: { changedFiles: ['node_modules'], deletedFiles: [], untrackedFiles: ['node_modules'] },
       symlinks: { node_modules: '/home\u002falice/dependencies' } };

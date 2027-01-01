@@ -340,16 +340,43 @@ describe('credentials a change adds', async () => {
     ['workflow prefix', 'app', `\${{ secrets.S }}${word}`],
     ['workflow default', 'app', `\${{ secrets.PW || '${word}' }}`],
     ['object argument', 'app', `\${env('P', { d: '${word}' })}`],
-    ['lone quote in regex', 'app', `\${pw.replace(/'/g, '') || '${word}'}`],
-    ['brace in regex', 'app', `\${pw.replace(/}/g, '') || '${word}'}`],
-    ['brace in comment', 'app', `\${pw /* } */ || '${word}'}`],
-    ['unfinished nested expression', '${{ secrets.USER ', word],
-    ['unfinished quoted expression', 'app', `\${pw || '${word}`],
-  ])('refuses a template URL with %s', (_, user, password) => {
+    ['lone quote in regex', 'app', `\${pw.replace(/'/g, '') || '${word}'}`, 2],
+    ['brace in regex', 'app', `\${pw.replace(/}/g, '') || '${word}'}`, 2],
+    ['brace in comment', 'app', `\${pw /* } */ || '${word}'}`, 2],
+    ['unfinished nested expression', '${{ secrets.USER ', word, 2],
+    ['unfinished quoted expression', 'app', `\${pw || '${word}`, 2],
+  ])('refuses a template URL with %s', (_, user, password, repeatedLine = 3) => {
     const url = [`postgres://${user}`, `${password}@db.example/x`].join(':');
     expect(introducedCredentials(url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
     expect(introducedCredentials(url, url)).toEqual([]);
-    expect(introducedCredentials(`prefix\n${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: 3 }]);
+    // An unreadable first occurrence includes the following text in its baseline value; the last is unchanged.
+    expect(introducedCredentials(`prefix\n${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: repeatedLine }]);
+  });
+
+  it.each([
+    ['multiline comment with an apostrophe', 'app', `\${\n// the password, don't log it\npw || '${word}'\n}`],
+    ['multiline regex with a quote', 'app', `\${\npw.replace(/'/g, '') || '${word}'\n}`],
+    ['multiline regex with a brace', 'app', `\${\npw.replace(/}/g, '') || '${word}'\n}`],
+    ['early at sign in the user expression', "${u.replace(/'/g, '').split('@')[0]}", word],
+    ['default after an early at sign', 'app', `\${pw.replace(/'/g, '').split('@')[0] || '${word}'}`],
+  ])('fails closed for an unreadable login: %s', (_, user, password) => {
+    const url = [`postgres://${user}`, `${password}@db.example/x`].join(':');
+    expect(introducedCredentials(url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(introducedCredentials(url, url)).toEqual([]);
+    expect(introducedCredentials(url, url.replace(word, 'previous-example-value')))
+      .toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(JSON.stringify(introducedCredentials(url))).not.toContain(word);
+  });
+
+  it.each(['\n', '\r', '\r\n', '\u2028', '\u2029'])('keeps an uncertain range across line separator %j', newline => {
+    const password = `\${${newline}// don't log${newline}pw || '${word}'${newline}}`;
+    const url = ['postgres://app', `${password}@db.example/x`].join(':');
+    expect(introducedCredentials(url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+  });
+
+  it('reports an unfinished expression even without a recognizable login delimiter', () => {
+    const text = [['https://$', '{'].join(''), 'next: @x'].join('\n');
+    expect(introducedCredentials(text)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
   });
 
   it.each(['', ' ', '\t', '\n', '\r\n', '\u2028', '\u00a0'])('allows pure workflow placeholders with whitespace %j', space => {
@@ -370,21 +397,22 @@ describe('credentials a change adds', async () => {
     ['a path after a default, and an address on the line', "`https://${host ?? 'x'}:${port || 1}/a` name@example.test"],
     ['a quoted default before a path', "see http://${h || 'local'}:80/x and {b} @c"],
     ['a slash inside the expression', "`https://${a.split('/')[0]}:80/x/${name}/` @scope"],
-    ['an expression that never ends', [['https://$', '{'].join(''), 'next: @x'].join('\n')],
   ])('an address with no login is none: %s', (_, text) => {
     expect(introducedCredentials(text)).toEqual([]);
   });
 
   it('reads a long text of dots once', () => {
     const started = performance.now();
-    for (const text of ['a.'.repeat(4000) + '://', "ab://x:${'".repeat(2000)]) introducedCredentials(text);
+    for (const text of ['a.'.repeat(4000) + '://', ['ab', "://x:${'"].join('').repeat(2000)]) introducedCredentials(text);
     expect(performance.now() - started).toBeLessThan(5000);
   });
 
   it('reports oversized unknown logins conservatively and still counts repeated occurrences', () => {
     const user = `\${{ secrets.USER ${' '.repeat(9000)}`;
     const url = [`postgres://${user}`, `${word}@db.example/x`].join(':');
-    expect(introducedCredentials(`${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: 2 }]);
+    expect(introducedCredentials(url, url)).toEqual([]);
+    // The first bounded range changes when a second occurrence is appended; the final occurrence is unchanged.
+    expect(introducedCredentials(`${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
   });
 
   it.each([

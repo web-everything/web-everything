@@ -366,7 +366,7 @@ const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) 
 // code holds hashes and `token = …` lines all over, and this check can stop a merge.
 const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
 
-// How far one address is read: a login longer than this is none.
+// How far one address is read. An unreadable expression is reported using this entire bounded range.
 const LOGIN_LIMIT = 16_384;
 /** Where the `${` at `from` closes, read with its quotes; -1 when it does not within `limit`. */
 function expressionEnd(text, from, limit) {
@@ -375,6 +375,8 @@ function expressionEnd(text, from, limit) {
     const char = text[i];
     if (char === '{') depth++;
     else if (char === '}') { if (--depth === 0) return i + 1; }
+    // Comments and regular expressions need a language parser. Never guess their quote/brace boundaries.
+    else if (char === '/') return -1;
     else if (char === '"' || char === "'" || char === '`') {
       for (i++; i < limit && text[i] !== char; i++) {
         if (text[i] === '\\') i++;
@@ -384,24 +386,7 @@ function expressionEnd(text, from, limit) {
   }
   return -1;
 }
-/**
- * The end of a login whose expression can't be read for certain (a lone quote, a regular expression, a comment, no
- * closing brace): the first `@` of the line that follows a closing brace with no space or slash between, or that
- * comes before any closing brace. -1 when there is none.
- */
-function uncertainEnd(text, from, limit) {
-  let closed = false;
-  let apart = false; // a space or a slash since the last brace that closed
-  for (let i = from; i < limit; i++) {
-    const char = text[i];
-    if (char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029') break;
-    if (char === '}') { closed = true; apart = false; }
-    else if (char === '@') { if (!closed || !apart) return i + 1; }
-    else if (closed && !apart && /[\s/]/.test(char)) apart = true;
-  }
-  return -1;
-}
-/** PURE: every address in `text` with a login that has a password; `password` is null when it can't be told apart. */
+/** PURE: source URLs with passwords or unreadable expressions; `password` is null for an uncertain range. */
 function sourceCredentialUrls(text) {
   const urls = [];
   let done = 0;
@@ -414,14 +399,13 @@ function sourceCredentialUrls(text) {
     if (start === -1) continue;
     const limit = Math.min(text.length, mark + 3 + LOGIN_LIMIT);
     let separator = -1;
-    let unsure = -1; // the first expression that holds a slash or has no end: it may have been read wrongly
+    let unsure = false;
     let end = -1;
     for (let i = mark + 3; i < limit; i++) {
       const char = text[i];
       if (char === '$' && text[i + 1] === '{') {
         const close = expressionEnd(text, i, limit);
-        if (unsure === -1 && (close === -1 || text.slice(i, close).includes('/'))) unsure = i;
-        if (close === -1) break;
+        if (close === -1) { unsure = true; break; }
         i = close - 1;
       } else if (char === '@') { end = i; break; }
       else if (/[\s/]/.test(char)) break;
@@ -429,12 +413,13 @@ function sourceCredentialUrls(text) {
     }
     if (end !== -1) {
       if (separator !== -1 && end > separator + 1) urls.push({ start, value: text.slice(start, end + 1), password: text.slice(separator + 1, end) });
-    } else if (unsure !== -1) {
-      end = uncertainEnd(text, unsure, limit) - 1;
-      if (end < 0 || !text.slice(mark + 3, end).includes(':')) continue;
-      urls.push({ start, value: text.slice(start, end + 1), password: null });
+    } else if (unsure) {
+      // No delimiter is trustworthy after parsing fails, including newlines, colons and early @ signs.
+      // Compare the full read range so a changed default cannot hide behind an unchanged prefix.
+      urls.push({ start, value: text.slice(start, limit), password: null });
     }
-    done = Math.max(done, end + 1);
+    // An uncertain range may contain more URLs: count those separately instead of skipping the range.
+    done = Math.max(done, mark + 3, end + 1);
     if (done > mark + 3) mark = done - 3;
   }
   return urls;
