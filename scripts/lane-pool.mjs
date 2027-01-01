@@ -682,8 +682,8 @@ function writeLaneClaudeSettings(repo, n) {
 // verification HARD-FAILS in a solo/interactive WE lane ("pinned FUI artifact missing"). The #1943
 // orchestrator only provisions per-repo pools for items whose *impl* spans FUI; this render dependency is
 // UNCONDITIONAL (independent of whether the edited item touches FUI), so it can't be gated behind that
-// affected-repo detection — the pool itself must carry the sibling. A plain `plateau-app` sibling similarly
-// un-breaks a lane's Vite dev-panel import (`vite.config.mts` → `../plateau-app/…`).
+// affected-repo detection — the pool itself must carry the sibling. A plain `plateau-app` sibling is
+// what a lane's dev server reads the dev panel from when it is started with `WE_DEV_PANEL=1`.
 //
 // Original fix (#2166): a SYMLINK at `<poolDir>/frontierui` to the primary checkout's real `frontierui`
 // sibling. Ratified in #2282 (docs/agent/platform-decisions.md#pool-siblings-real-built-clones) and
