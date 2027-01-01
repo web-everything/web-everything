@@ -1,9 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { acquireGhPointsSync, ghThrottleLockRoot } from '../../lib/gh-throttle.mjs';
-import { isolatedProcessEnv, toolPathDirs } from './sim/environment.mjs';
+import { accountEnv, isolatedProcessEnv, toolPathDirs } from './sim/environment.mjs';
 import { prSnapshotEnabled } from '../../lib/pr-snapshot-store.mjs';
 import { readSharedOpenPrs } from '../../lib/pr-snapshot.mjs';
 
@@ -86,6 +88,21 @@ describe('simulated process environment', () => {
     for (const key of Object.keys(ambient).filter(key => key !== 'OTHER_SETTING')) expect(env).not.toHaveProperty(key);
     expect(env.OTHER_SETTING).toBe('preserved');
     expect(ambient.WE_DISPATCH_ROUTING_SNAPSHOT).toBeDefined();
+  });
+
+  it('gives the world\'s children an account home and merge owner settings of the world\'s own', () => {
+    const root = worldRoot(), home = join(root, 'home'), clock = join(root, 'clock.mjs');
+    writeFileSync(clock, '');
+    const ambient = { ...process.env, WE_MERGE_OWNER_SETTINGS_FILE: '/invented/merge-owner.json', WE_MERGE_OWNER_COMMAND: '["/invented/tool"]' };
+    const env = { ...isolatedProcessEnv(root, ambient), ...accountEnv(home, `--import=${pathToFileURL(clock).href}`) };
+    const code = "import os from 'node:os'; process.stdout.write(os.userInfo().homedir);";
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env })).toBe(home);
+    expect(env.NODE_OPTIONS).toContain(pathToFileURL(clock).href);
+    expect(Object.keys(env).filter(key => key.startsWith('WE_MERGE_OWNER_'))).toEqual([]);
+    // The world itself is built with it: a bare clock option would drop the account preload again.
+    const world = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'sim', 'world.mjs'), 'utf8');
+    expect(world).toContain('...accountEnv(home, clock.env.NODE_OPTIONS),');
+    expect(world).not.toContain('NODE_OPTIONS: clock.env.NODE_OPTIONS');
   });
 
   it('excludes App shim directories before scanning tools while retaining ordinary tool directories', () => {

@@ -1,6 +1,7 @@
 /** Process state shared by one simulated world, never by worlds with independent clocks. */
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function isolatedProcessEnv(root, ambient = process.env) {
   const env = {
@@ -20,7 +21,19 @@ export function isolatedProcessEnv(root, ambient = process.env) {
   };
   for (const key of ['WE_DISPATCH_ROUTING_SNAPSHOT', 'WE_GITHUB_APP_ID',
     'WE_GITHUB_APP_INSTALLATION_ID', 'WE_GITHUB_APP_PRIVATE_KEY_PATH', 'GITHUB_TOKEN']) delete env[key];
+  // No merge owner variable of this machine's reaches the world's merge pass.
+  for (const key of Object.keys(env)) if (key.startsWith('WE_MERGE_OWNER_')) delete env[key];
   return env;
+}
+
+const ACCOUNT_PRELOAD = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../../../lib/test-account-home.mjs')).href;
+
+/**
+ * An account home of the world's own for every child, the merge service included: it never reads a setting file kept
+ * in this machine's account home. The preload joins `nodeOptions`, which replaces the test run's own.
+ */
+export function accountEnv(home, nodeOptions) {
+  return { TEST_ACCOUNT_HOME: home, NODE_OPTIONS: `${nodeOptions} --import=${ACCOUNT_PRELOAD}` };
 }
 
 /** Freshness cap (ms) the sim world's policy must allow: covers the seeded 2026-01-01 → 2999-01-01 window below. */
