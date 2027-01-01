@@ -56,6 +56,7 @@ export const samples = [
   'puts the text into the event', 'puts a password into the event of a copy that worked', 'says ok when the copy failed', 'sends events after it is taken out',
   'draws the answer after it is put back', 'sends the event on the document itself, also once the part is out of the page',
   'puts the text into the event after the field changed its kind',
+  'puts the text into the event of a copy that worked after the field changed its kind',
   // CB-6
   'shows a field in spite of no-field', 'says the field words with no-field', 'keeps the no-field words when the focus leaves',
   'shows the text beside the button', 'gives the text to the button as a description',
@@ -257,6 +258,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (is('puts the text into the event')) detail.text = text;
     if (ok && secretField && is('puts a password into the event of a copy that worked')) detail.text = text;
     if (retyped && is('puts the text into the event after the field changed its kind')) detail.text = text;
+    if (ok && retyped && is('puts the text into the event of a copy that worked after the field changed its kind')) {
+      detail.text = text;
+    }
     events.push(detail);
     if (is('puts the text into a property of the event')) onEvents.push(text);
     if (is('sends an event that does not bubble')) eventBubbles = false;

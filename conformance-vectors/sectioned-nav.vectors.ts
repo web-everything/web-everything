@@ -179,16 +179,18 @@ export const sectionedNavSuite: ConformanceVectorSuite = {
       expanded: [], toldClosed: ['docs'], shown: ['head:docs'], told: ['head:docs'], reached: ['head:docs'], events: [toggled('docs', false)],
       openAtEvent: [false],
     }),
-    item('enter-opens-a-section', [nav([shop()]), focusOn('head:shop'), key('Enter')], {
-      expanded: ['shop'], events: [toggled('shop', true)], openAtEvent: [true],
+    item('enter-opens-a-section', [nav([shop()]), focusOn('head:shop'), key('Enter'), tabThrough], {
+      expanded: ['shop'], events: [toggled('shop', true)], openAtEvent: [true], shown: ['head:shop', 'shop/1:Cart'],
+      told: ['head:shop', 'shop/1:Cart'], reached: ['head:shop', 'shop/1:Cart'],
     }),
     item('enter-closes-a-section', [nav([docs()]), read('expanded', 'shown'), focusOn('head:docs'), key('Enter'), tabThrough], {
       readings: [{ expanded: ['docs'], shown: ['head:docs', 'docs/1:Guide', 'docs/2:API'] }],
       expanded: [], toldClosed: ['docs'], shown: ['head:docs'], told: ['head:docs'], reached: ['head:docs'],
       events: [toggled('docs', false)],
     }),
-    item('space-opens-a-section', [nav([shop()]), focusOn('head:shop'), key('Space')], {
-      expanded: ['shop'], events: [toggled('shop', true)],
+    item('space-opens-a-section', [nav([shop()]), focusOn('head:shop'), key('Space'), tabThrough], {
+      expanded: ['shop'], events: [toggled('shop', true)], shown: ['head:shop', 'shop/1:Cart'],
+      told: ['head:shop', 'shop/1:Cart'], reached: ['head:shop', 'shop/1:Cart'],
     }),
     item('space-closes-a-section', [nav([docs()]), read('expanded', 'shown'), focusOn('head:docs'), key('Space'), tabThrough], {
       readings: [{ expanded: ['docs'], shown: ['head:docs', 'docs/1:Guide', 'docs/2:API'] }],

@@ -881,7 +881,16 @@ export const dataStateSuite: ConformanceVectorSuite = {
       seen: [[count(3, 9)]], tone: ['warning'], told: [[own('warning'), count(3, 9)]],
       described: describes(own('warning'), count(3, 9)), warned: true,
     }),
-    one('a-warning-tone-on-a-line-that-warns-by-itself', [onTable({ state: 'unread', tone: 'warning' })], {
+    one('the-tone-word-goes-when-the-line-warns-by-itself', [
+      onTable({ 'as-of': before(298), 'late-after': '300', 'very-late-after': '300', tone: 'warning' }),
+      read('told', 'described'), pass(3000),
+    ], {
+      readings: [{
+        told: [[own('warning'), asOf(4, 'minute')]], described: describes(own('warning'), asOf(4, 'minute')),
+      }],
+      told: [[late, asOf(5, 'minute')]], described: describes(late, asOf(5, 'minute')),
+    }),
+    one('a-warning-tone-on-a-line-that-warns-by-itself',[onTable({ state: 'unread', tone: 'warning' })], {
       seen: [[unread]], tone: ['warning'], told: [[unread]], described: describes(unread), warned: true,
     }),
     one('an-error-tone-on-a-line-that-warns-by-itself', [onTable({ state: 'unread', tone: 'error' })], {
@@ -1058,10 +1067,14 @@ export const dataStateSuite: ConformanceVectorSuite = {
       seen: [[asOf(4, 'minute'), exact(before(242))]], described: describes(asOf(4, 'minute'), exact(before(242))),
     }),
     one('full-set-by-script', [
-      solo({ 'as-of': before(242) }), read('seen'), property('full', true), read('seen'), property('full', false),
+      solo({ 'as-of': before(242) }), read('seen'), property('full', true), read('seen', 'properties'),
+      property('full', false),
     ], {
-      readings: [{ seen: [[asOf(4, 'minute')]] }, { seen: [[asOf(4, 'minute'), exact(before(242))]] }],
-      seen: [[asOf(4, 'minute')]],
+      readings: [
+        { seen: [[asOf(4, 'minute')]] },
+        { seen: [[asOf(4, 'minute'), exact(before(242))]], properties: [{ asOf: before(242), full: true }] },
+      ],
+      seen: [[asOf(4, 'minute')]], properties: [{ asOf: before(242) }],
     }),
     one('the-property-full-is-the-attribute', [solo({ 'as-of': before(242), full: true })], {
       properties: [{ asOf: before(242), full: true }],
@@ -1115,16 +1128,23 @@ export const dataStateSuite: ConformanceVectorSuite = {
     }),
 
     // A count property set to no value takes its attribute away, so the count is absent. Line one gets null, line two
-    // undefined.
+    // undefined. Lines three and four, where the counts change nothing, lose one count each and keep the other.
     one('counts-set-to-no-value-are-like-counts-that-are-absent', [
-      render([line({ state: 'part', used: '18', of: '36', why }), line({ state: 'part', used: '18', of: '36', why }, 'two')]),
+      render([
+        line({ state: 'part', used: '18', of: '36', why }), line({ state: 'part', used: '18', of: '36', why }, 'two'),
+        line({ state: 'empty', used: '18', of: '36' }, 'three'), line({ state: 'empty', used: '18', of: '36' }, 'four'),
+      ]),
       read('seen', 'warned'),
       together(
         noCount('used', 'null'), noCount('of', 'null'), noCount('used', 'undefined', 'two'), noCount('of', 'undefined', 'two'),
+        noCount('used', 'null', 'three'), noCount('of', 'undefined', 'four'),
       ),
     ], {
-      readings: [{ seen: [[count(18, 36), page(why)], [count(18, 36), page(why)]], warned: false }],
-      seen: [[part, page(why)], [part, page(why)]], warned: false,
+      readings: [{
+        seen: [[count(18, 36), page(why)], [count(18, 36), page(why)], [own('empty')], [own('empty')]], warned: false,
+      }],
+      seen: [[part, page(why)], [part, page(why)], [own('empty')], [own('empty')]], warned: false,
+      properties: [{ state: 'part', why }, { state: 'part', why }, { state: 'empty', of: 36 }, { state: 'empty', used: 18 }],
     }),
 
     // DS-1: an empty text, or blanks alone, is no whole number from 0, and never a 0.
@@ -1137,16 +1157,29 @@ export const dataStateSuite: ConformanceVectorSuite = {
     }),
 
     // DS-2: a limit that is an empty text, or blanks alone, is no number: it counts as not given, never as 0.
-    one('an-empty-late-after-is-no-limit', [render([
-      line({ 'as-of': before(242), 'late-after': '' }), line({ 'as-of': before(242), 'late-after': '   ' }, 'two'),
-    ])], {
-      seen: [[asOf(4, 'minute')], [asOf(4, 'minute')]], tone: ['neutral', 'neutral'], events: [], warned: true,
+    // `warned` speaks for the whole page, so each spelling has a case of its own for each limit.
+    one('an-empty-late-after-is-no-limit', [solo({ 'as-of': before(242), 'late-after': '' })], {
+      seen: [[asOf(4, 'minute')]], tone: ['neutral'], events: [], warned: true,
     }),
-    one('an-empty-very-late-after-is-no-limit', [render([
-      line({ 'as-of': before(242), 'late-after': '600', 'very-late-after': '' }),
-      line({ 'as-of': before(242), 'very-late-after': '   ' }, 'two'),
+    one('a-late-after-of-blanks-is-no-limit', [solo({ 'as-of': before(242), 'late-after': '   ' })], {
+      seen: [[asOf(4, 'minute')]], tone: ['neutral'], events: [], warned: true,
+    }),
+    one('an-empty-very-late-after-is-no-limit', [
+      solo({ 'as-of': before(242), 'late-after': '600', 'very-late-after': '' }),
+    ], { seen: [[asOf(4, 'minute')]], tone: ['neutral'], events: [], warned: true }),
+    one('a-very-late-after-of-blanks-is-no-limit', [solo({ 'as-of': before(242), 'very-late-after': '   ' })], {
+      seen: [[asOf(4, 'minute')]], tone: ['neutral'], events: [], warned: true,
+    }),
+
+    // A limit of 0 and a total of 0 are readable: lines one and two are late at once, line two warns, line three has
+    // none of none.
+    one('a-limit-and-a-total-of-0-count', [render([
+      line({ 'as-of': before(242), 'late-after': '0' }),
+      line({ 'as-of': before(242), 'late-after': '0', 'very-late-after': '0' }, 'two'),
+      line({ state: 'part', used: '0', of: '0' }, 'three'),
     ])], {
-      seen: [[asOf(4, 'minute')], [asOf(4, 'minute')]], tone: ['neutral', 'neutral'], events: [], warned: true,
+      seen: [[late, asOf(4, 'minute')], [late, asOf(4, 'minute')], [count(0, 0)]],
+      tone: ['neutral', 'warning', 'neutral'], events: [event(), event('two')], warned: false,
     }),
 
     // DS-2: the word is declared for `as-of` alone, and an empty text is not the word.
@@ -1161,7 +1194,8 @@ export const dataStateSuite: ConformanceVectorSuite = {
       line({ state: 'withheld', 'as-of': 'unknown', 'heard-at': before(750), 'late-after': '300', 'very-late-after': '600' }, 'two'),
     ])], {
       seen: [[own('reading'), late, heard(12, 'minute')], [own('withheld'), late, heard(12, 'minute')]],
-      tone: ['warning', 'warning'], toneWithoutColour: ['warning', 'warning'], warned: false,
+      tone: ['warning', 'warning'], toneWithoutColour: ['warning', 'warning'], events: [event(), event('two')],
+      warned: false,
     }),
     one('an-empty-as-of-beside-reading-is-not-unknown', [solo({ state: 'reading', 'as-of': '' })], {
       seen: [[own('reading'), unknown]], tone: ['warning'], toneWithoutColour: ['warning'], warned: true,

@@ -411,6 +411,7 @@ The case names are short for `data-state/line/<name>`.
 | does not tell of counts that it cannot use | `used-without-a-state-is-part` | `warned` |
 | does not tell of counts that it cannot use | `of-without-a-state-is-part` | `warned` |
 | takes a count of 0 for none | `part-with-none-used` | `seen` |
+| takes a count of 0 for none | `a-limit-and-a-total-of-0-count` | `seen` |
 | shows the counts of any state | `counts-belong-to-part-alone` | `seen` `digits` |
 | shows the counts of any state | `an-empty-state-with-counts-is-unread` | `seen` `digits` |
 | shows the counts of any state | `whole-again-when-the-counts-agree` | `readings` |
@@ -1053,6 +1054,8 @@ The case names are short for `data-state/line/<name>`.
 | sends data-late with from | `late-as-seen-from-another-time` | `events` |
 | sends data-late with from | `no-event-with-from` | `events` |
 | sends one data-late for many lines | `twenty-lines-in-one-turn` | `events` |
+| sends one data-late for many lines | `a-limit-and-a-total-of-0-count` | `events` |
+| sends one data-late for many lines | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `events` |
 | puts the words into the event | `a-heard-at-more-than-a-minute-ahead` | `events` |
 | puts the words into the event | `late-with-a-later-as-of-says-no-last-heard` | `events` |
 | puts the words into the event | `an-unknown-as-of-is-judged-by-heard-at` | `events` |
@@ -1409,6 +1412,7 @@ The case names are short for `data-state/line/<name>`.
 | shows the counts of any state | `what-says-nothing-in-other-states` | `seen` `described` |
 | shows the counts of any state | `unsettled-with-equal-counts` | `seen` `digits` `described` |
 | shows the counts of any state | `unsettled-again-when-the-counts-agree` | `seen` `described` |
+| shows the counts of any state | `counts-set-to-no-value-are-like-counts-that-are-absent` | `readings` |
 | warns about every line | `counts-do-not-change-withheld-or-reading` | `warned` |
 | warns about every line | `for-describes-a-group` | `warned` |
 | warns about every line | `what-stands-behind-the-counts` | `warned` |
@@ -1640,6 +1644,7 @@ The case names are short for `data-state/line/<name>`.
 | takes no room for its words | `unsettled-says-that-it-can-still-change` | `takesRoom` |
 | takes every state for part with fewer used | `counts-do-not-change-withheld-or-reading` | `seen` |
 | takes every state for part with fewer used | `what-says-nothing-in-other-states` | `seen` |
+| takes every state for part with fewer used | `counts-set-to-no-value-are-like-counts-that-are-absent` | `readings` |
 | takes any total | `part-with-a-total-that-is-no-count` | `seen` `warned` |
 | takes withheld and reading for part with fewer used | `counts-do-not-change-withheld-or-reading` | `seen` |
 | takes withheld and reading for part with fewer used | `what-says-nothing-in-other-states` | `seen` |
@@ -1885,6 +1890,7 @@ The case names are short for `data-state/line/<name>`.
 | says the same for withheld and empty | `unknown-adds-nothing-to-reading-or-withheld` | `seen` |
 | says the same for reading and unread | `unknown-adds-nothing-to-reading-or-withheld` | `seen` |
 | writes a zero for empty | `unknown-beside-part-empty-and-unsettled` | `seen` |
+| writes a zero for empty | `counts-set-to-no-value-are-like-counts-that-are-absent` | `readings` `seen` |
 | never says how many | `full-stands-before-why` | `seen` |
 | never says how many | `full-without-as-of-adds-nothing` | `seen` |
 | never says how many | `full-in-the-short-form-at-an-unreadable-limit` | `seen` `told` |
@@ -1960,10 +1966,14 @@ The case names are short for `data-state/line/<name>`.
 | is never late | `unknown-is-judged-by-heard-at` | `seen` `events` |
 | is never late | `a-moment-replaced-by-unknown` | `readings` |
 | is late ten seconds early | `unknown-is-judged-by-heard-at` | `readings` |
+| is late ten seconds early | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` |
 | is late ten seconds after the limit | `unknown-is-judged-by-heard-at` | `seen` `events` |
+| is late ten seconds after the limit | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
 | does not become late by itself | `unknown-is-judged-by-heard-at` | `seen` `events` |
+| does not become late by itself | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
 | stays late at a new as-of | `a-moment-replaced-by-unknown` | `seen` |
 | warns as soon as it is late | `a-moment-replaced-by-unknown` | `readings` |
+| warns as soon as it is late | `a-limit-and-a-total-of-0-count` | `tone` |
 | shows the age of heard-at | `full-with-heard-at-alone-adds-nothing` | `seen` |
 | shows the age of heard-at | `full-leaves-the-time-of-heard-at-relative` | `seen` |
 | does not say when it was last heard | `full-with-heard-at-alone-adds-nothing` | `seen` |
@@ -2044,6 +2054,8 @@ The case names are short for `data-state/line/<name>`.
 | does not judge by heard-at when as-of is unknown | `unknown-is-judged-by-heard-at` | `seen` `events` |
 | says late in place of age not known | `unknown-is-judged-by-heard-at` | `seen` |
 | has no properties for its attributes | `the-property-full-is-the-attribute` | `properties` |
+| has no properties for its attributes | `full-set-by-script` | `readings` `properties` |
+| has no properties for its attributes | `counts-set-to-no-value-are-like-counts-that-are-absent` | `properties` |
 | does not write the attribute at a property set | `full-set-by-script` | `readings` |
 | takes unsettled for an unknown word | `unknown-beside-part-empty-and-unsettled` | `seen` `warned` |
 | takes unsettled for whole | `unknown-beside-part-empty-and-unsettled` | `seen` |
@@ -2135,8 +2147,9 @@ The case names are short for `data-state/line/<name>`.
 | shows the exact time in the short form | `full-in-the-short-form-at-an-unreadable-limit` | `seen` |
 | tells no exact time in the short form | `full-in-the-short-form` | `told` `described` |
 | tells no exact time in the short form | `full-in-the-short-form-at-an-unreadable-limit` | `told` |
-| keeps full at a property set to false | `full-set-by-script` | `seen` |
+| keeps full at a property set to false | `full-set-by-script` | `seen` `properties` |
 | leaves full out of the properties | `the-property-full-is-the-attribute` | `properties` |
+| leaves full out of the properties | `full-set-by-script` | `readings` |
 | tells of the word unknown | `unknown-says-that-the-age-is-not-known` | `warned` |
 | tells of the word unknown | `unknown-beside-part-empty-and-unsettled` | `warned` |
 | tells of the word unknown | `unknown-adds-nothing-to-unread` | `warned` |
@@ -2201,12 +2214,16 @@ The case names are short for `data-state/line/<name>`.
 | says an age of now without as-of | `unknown-leaves-unread-a-warning` | `seen` |
 | says an age of now without as-of | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` |
 | rounds the age | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` |
+| rounds the age | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` |
 | does not count the age on | `unknown-is-no-word-for-from` | `seen` |
+| does not count the age on | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
 | does not tell of a time that is no moment | `unknown-is-no-word-for-from` | `readings` `warned` |
 | does not tell of a time that is no moment | `an-empty-as-of-beside-reading-is-not-unknown` | `warned` |
 | does not tell of a time that is no moment | `an-empty-as-of-beside-withheld-is-not-unknown` | `warned` |
-| is never late | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` |
+| is never late | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` `events` |
 | never warns | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `tone` `toneWithoutColour` |
+| never warns | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
+| never warns | `a-limit-and-a-total-of-0-count` | `tone` |
 | shows the age of heard-at | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` |
 | does not say when it was last heard | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` |
 | says nothing of heard-at without as-of | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` |
@@ -2223,23 +2240,23 @@ The case names are short for `data-state/line/<name>`.
 | says nothing where the age is not known | `an-empty-as-of-beside-withheld-is-not-unknown` | `seen` `tone` `toneWithoutColour` |
 | does not warn where the age is not known | `an-empty-as-of-beside-reading-is-not-unknown` | `tone` `toneWithoutColour` |
 | does not warn where the age is not known | `an-empty-as-of-beside-withheld-is-not-unknown` | `tone` `toneWithoutColour` |
-| does not judge by heard-at when as-of is unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` |
+| does not judge by heard-at when as-of is unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` `events` |
 | stands still at a from that is no moment | `unknown-is-no-word-for-from` | `seen` |
 | tells of a part without counts although why says it | `counts-set-to-no-value-are-like-counts-that-are-absent` | `warned` |
 | tells of the word unknown | `unknown-leaves-unread-a-warning` | `warned` |
 | tells of the word unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `warned` |
 | takes an empty as-of for unknown | `an-empty-as-of-beside-reading-is-not-unknown` | `seen` `tone` `toneWithoutColour` `warned` |
 | takes an empty as-of for unknown | `an-empty-as-of-beside-withheld-is-not-unknown` | `seen` `tone` `toneWithoutColour` `warned` |
-| does not judge by heard-at at the word unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` |
+| does not judge by heard-at at the word unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` `events` |
 | adds age not known to unread at unknown | `unknown-leaves-unread-a-warning` | `seen` |
 | adds age not known to reading and withheld at unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` |
-| takes a count set to null for 0 | `counts-set-to-no-value-are-like-counts-that-are-absent` | `seen` |
-| writes NaN for a count set to undefined | `counts-set-to-no-value-are-like-counts-that-are-absent` | `warned` |
+| takes a count set to null for 0 | `counts-set-to-no-value-are-like-counts-that-are-absent` | `seen` `properties` |
+| writes NaN for a count set to undefined | `counts-set-to-no-value-are-like-counts-that-are-absent` | `warned` `properties` |
 | takes unknown as a word of from too | `unknown-is-no-word-for-from` | `readings` `warned` |
 | stands still at unknown in from | `unknown-is-no-word-for-from` | `seen` |
 | takes the warning of unread away at unknown | `unknown-leaves-unread-a-warning` | `tone` `toneWithoutColour` |
-| does not judge by heard-at for reading at unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` |
-| does not judge by heard-at for withheld at unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` |
+| does not judge by heard-at for reading at unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` `events` |
+| does not judge by heard-at for withheld at unknown | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `seen` `tone` `toneWithoutColour` `events` |
 | takes an empty as-of of reading for unknown | `an-empty-as-of-beside-reading-is-not-unknown` | `seen` `tone` `toneWithoutColour` `warned` |
 | takes an empty as-of of withheld for unknown | `an-empty-as-of-beside-withheld-is-not-unknown` | `seen` `tone` `toneWithoutColour` `warned` |
 | does not say what is there | `part-with-an-empty-count-says-no-number` | `seen` `warned` |
@@ -2259,16 +2276,25 @@ The case names are short for `data-state/line/<name>`.
 | says no age | `an-empty-very-late-after-is-no-limit` | `seen` |
 | takes a limit that is no number for 0 | `an-empty-late-after-is-no-limit` | `seen` `events` |
 | takes a limit that is no number for 0 | `an-empty-very-late-after-is-no-limit` | `seen` `tone` `events` |
+| takes a limit that is no number for 0 | `a-late-after-of-blanks-is-no-limit` | `seen` `events` |
+| takes a limit that is no number for 0 | `a-very-late-after-of-blanks-is-no-limit` | `seen` `tone` `events` |
 | does not tell of a limit that is no number | `an-empty-late-after-is-no-limit` | `warned` |
 | does not tell of a limit that is no number | `an-empty-very-late-after-is-no-limit` | `warned` |
+| does not tell of a limit that is no number | `a-late-after-of-blanks-is-no-limit` | `warned` |
+| does not tell of a limit that is no number | `a-very-late-after-of-blanks-is-no-limit` | `warned` |
 | says the age twice at a limit it cannot read | `an-empty-late-after-is-no-limit` | `seen` |
-| says the age twice at a limit it cannot read | `an-empty-very-late-after-is-no-limit` | `seen` |
+| says the age twice at a limit it cannot read | `a-late-after-of-blanks-is-no-limit` | `seen` |
+| says the age twice at a limit it cannot read | `a-very-late-after-of-blanks-is-no-limit` | `seen` |
 | warns at a limit it cannot read although the age is known | `an-empty-late-after-is-no-limit` | `tone` |
-| warns at a limit it cannot read although the age is known | `an-empty-very-late-after-is-no-limit` | `tone` |
+| warns at a limit it cannot read although the age is known | `a-late-after-of-blanks-is-no-limit` | `tone` |
+| warns at a limit it cannot read although the age is known | `a-very-late-after-of-blanks-is-no-limit` | `tone` |
 | says age not known at a limit it cannot read although the age is known | `an-empty-late-after-is-no-limit` | `seen` `tone` |
-| says age not known at a limit it cannot read although the age is known | `an-empty-very-late-after-is-no-limit` | `seen` `tone` |
+| says age not known at a limit it cannot read although the age is known | `a-late-after-of-blanks-is-no-limit` | `seen` `tone` |
+| says age not known at a limit it cannot read although the age is known | `a-very-late-after-of-blanks-is-no-limit` | `seen` `tone` |
 | reads an empty late-after as 0 | `an-empty-late-after-is-no-limit` | `seen` `events` `warned` |
+| reads an empty late-after as 0 | `a-late-after-of-blanks-is-no-limit` | `seen` `events` `warned` |
 | reads an empty very-late-after as 0 | `an-empty-very-late-after-is-no-limit` | `seen` `tone` `events` |
+| reads an empty very-late-after as 0 | `a-very-late-after-of-blanks-is-no-limit` | `seen` `tone` `events` |
 | says something of its own for whole | `the-tone-word-in-german` | `seen` `told` `described` |
 | says something of its own for whole | `the-tone-word-goes-with-the-tone` | `readings` `takesRoom` `told` `described` |
 | says something of its own for whole | `the-tone-word-gives-way-to-why` | `readings` `seen` `told` `described` |
@@ -2285,9 +2311,11 @@ The case names are short for `data-state/line/<name>`.
 | describes nothing | `tone-in-the-short-form-without-why` | `described` |
 | keeps the first words in the description | `the-tone-word-goes-with-the-tone` | `described` |
 | keeps the first words in the description | `the-tone-word-gives-way-to-why` | `described` |
+| keeps the first words in the description | `the-tone-word-goes-when-the-line-warns-by-itself` | `described` |
 | describes with the short form | `tone-in-the-short-form-without-why` | `described` |
 | keeps room when it has nothing to say | `the-tone-word-goes-with-the-tone` | `takesRoom` |
 | tells what it first drew | `the-tone-word-gives-way-to-why` | `told` `described` |
+| tells what it first drew | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
 | ignores tone | `the-tone-word-in-german` | `takesRoom` `tone` `told` `described` |
 | ignores tone | `the-tone-word-goes-with-the-tone` | `readings` |
 | ignores tone | `the-tone-word-gives-way-to-why` | `readings` `tone` |
@@ -2316,6 +2344,7 @@ The case names are short for `data-state/line/<name>`.
 | says the same for empty and unread | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | says the same for empty and unread | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | never says how many | `a-warning-tone-beside-counts` | `seen` `told` `described` |
+| never says how many | `a-limit-and-a-total-of-0-count` | `seen` |
 | says an age of now without as-of | `a-warning-tone-beside-counts` | `seen` `told` `described` |
 | says an age of now without as-of | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | says an age of now without as-of | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
@@ -2324,6 +2353,7 @@ The case names are short for `data-state/line/<name>`.
 | describes nothing | `a-warning-tone-on-a-line-that-warns-by-itself` | `described` |
 | describes nothing | `an-error-tone-on-a-line-that-warns-by-itself` | `described` |
 | describes nothing | `the-tone-word-in-the-short-form` | `described` |
+| describes nothing | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` `described` |
 | shows the whole line in the short form | `the-tone-word-in-the-short-form` | `seen` |
 | draws no mark in the short form | `the-tone-word-in-the-short-form` | `mark` |
 | tells only the short form | `the-tone-word-in-the-short-form` | `told` `described` |
@@ -2331,6 +2361,7 @@ The case names are short for `data-state/line/<name>`.
 | writes a zero where the figure would stand | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | writes a zero where the figure would stand | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | warns for part | `a-warning-tone-beside-counts` | `told` `described` |
+| warns for part | `a-limit-and-a-total-of-0-count` | `tone` |
 | does not warn for unread | `a-warning-tone-on-a-line-that-warns-by-itself` | `told` `described` |
 | takes unsettled for an unknown word | `the-tone-word-in-the-short-form` | `seen` `told` `described` |
 | takes unsettled for whole | `the-tone-word-in-the-short-form` | `seen` `told` `described` |
@@ -2341,6 +2372,7 @@ The case names are short for `data-state/line/<name>`.
 | ignores tone | `a-warning-tone-beside-counts` | `tone` `told` `described` |
 | ignores tone | `an-error-tone-on-a-line-that-warns-by-itself` | `tone` `told` `described` |
 | ignores tone | `the-tone-word-in-the-short-form` | `tone` `told` `described` |
+| ignores tone | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` |
 | takes error for warning | `an-error-tone-on-a-line-that-warns-by-itself` | `tone` `told` `described` |
 | does not tell of a tone without why | `a-warning-tone-beside-counts` | `warned` |
 | does not tell of a tone without why | `a-warning-tone-on-a-line-that-warns-by-itself` | `warned` |
@@ -2350,6 +2382,7 @@ The case names are short for `data-state/line/<name>`.
 | says a word of its own for the tone | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | says a word of its own for the tone | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
 | says a word of its own for the tone | `the-tone-word-in-the-short-form` | `told` `described` |
+| says a word of its own for the tone | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` `told` `described` |
 | says warning for a sign of error | `a-tone-without-why-gives-the-sign-alone` | `told` `described` |
 | says warning for a sign of error | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
 | keeps telling the word of the tone beside a why that comes later | `the-tone-word-gives-way-to-why` | `told` `described` |
@@ -2357,9 +2390,12 @@ The case names are short for `data-state/line/<name>`.
 | tells the word of the tone only where the line has no other words | `a-warning-tone-beside-counts` | `told` `described` |
 | tells the word of the tone only where the line has no other words | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
 | tells the word of the tone only where the line has no other words | `the-tone-word-in-the-short-form` | `told` `described` |
+| tells the word of the tone only where the line has no other words | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` |
 | tells the word of a tone that changes nothing | `a-warning-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| tells the word of a tone that changes nothing | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
 | draws a word of its own for a warning tone that changes nothing | `tone-warning-on-every-state` | `seen` |
 | draws a word of its own for a warning tone that changes nothing | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| draws a word of its own for a warning tone that changes nothing | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
 | tells no word of a tone on a line that warns by itself | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
 | tells the word of a tone beside why | `tone-warning-on-every-state` | `described` |
 | tells the word of a tone beside why | `tone-error-on-every-state` | `described` |
@@ -2373,6 +2409,7 @@ The case names are short for `data-state/line/<name>`.
 | puts the word of the tone behind the words | `a-warning-tone-beside-counts` | `told` `described` |
 | puts the word of the tone behind the words | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
 | puts the word of the tone behind the words | `the-tone-word-in-the-short-form` | `told` `described` |
+| puts the word of the tone behind the words | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` |
 | tells no word of a tone in the short form | `the-tone-word-in-the-short-form` | `told` `described` |
 | tells no word of a tone in the short form | `tone-in-the-short-form-without-why` | `told` `described` |
 | draws no tone in the short form | `the-tone-word-in-the-short-form` | `tone` `told` `described` |
@@ -2381,21 +2418,39 @@ The case names are short for `data-state/line/<name>`.
 | says something of its own for whole | `a-month-that-does-not-exist-is-no-moment` | `seen` |
 | says something of its own for whole | `a-minute-or-an-offset-that-does-not-exist-is-no-moment` | `seen` |
 | says something of its own for whole | `a-heard-at-at-a-time-that-does-not-exist` | `seen` |
+| says something of its own for whole | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` `told` `described` |
+| says something of its own for whole | `a-late-after-of-blanks-is-no-limit` | `seen` |
+| says something of its own for whole | `a-very-late-after-of-blanks-is-no-limit` | `seen` |
+| says something of its own for whole | `a-limit-and-a-total-of-0-count` | `seen` |
 | warns about every line | `a-29th-of-february-of-a-leap-year-is-a-moment` | `warned` |
 | says no age | `a-29th-of-february-of-a-leap-year-is-a-moment` | `seen` |
 | says no age | `a-heard-at-at-a-time-that-does-not-exist` | `seen` |
+| says no age | `the-tone-word-goes-when-the-line-warns-by-itself` | `readings` `told` `described` |
+| says no age | `a-late-after-of-blanks-is-no-limit` | `seen` |
+| says no age | `a-very-late-after-of-blanks-is-no-limit` | `seen` |
+| says no age | `a-limit-and-a-total-of-0-count` | `seen` |
 | does not tell of a time that is no moment | `a-day-that-does-not-exist-is-no-moment` | `warned` |
 | does not tell of a time that is no moment | `a-month-that-does-not-exist-is-no-moment` | `warned` |
 | does not tell of a time that is no moment | `a-minute-or-an-offset-that-does-not-exist-is-no-moment` | `warned` |
 | does not tell of a time that is no moment | `a-heard-at-at-a-time-that-does-not-exist` | `warned` |
 | is never late | `a-heard-at-at-a-time-that-does-not-exist` | `seen` `events` |
+| is never late | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
+| is never late | `a-limit-and-a-total-of-0-count` | `seen` `tone` `events` |
 | does not read from | `a-29th-of-february-of-a-leap-year-is-a-moment` | `seen` |
 | does not tell of a heard-at that is no moment | `a-heard-at-at-a-time-that-does-not-exist` | `warned` |
 | takes a heard-at that is no moment for a sign of life | `a-heard-at-at-a-time-that-does-not-exist` | `seen` `events` |
 | sends no data-late | `a-heard-at-at-a-time-that-does-not-exist` | `events` |
+| sends no data-late | `a-limit-and-a-total-of-0-count` | `events` |
+| sends no data-late | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `events` |
 | sends nothing when a setting makes it late | `a-heard-at-at-a-time-that-does-not-exist` | `events` |
+| sends nothing when a setting makes it late | `a-limit-and-a-total-of-0-count` | `events` |
+| sends nothing when a setting makes it late | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `events` |
 | sends an event that does not bubble | `a-heard-at-at-a-time-that-does-not-exist` | `events` |
+| sends an event that does not bubble | `a-limit-and-a-total-of-0-count` | `events` |
+| sends an event that does not bubble | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `events` |
 | puts the words into the event | `a-heard-at-at-a-time-that-does-not-exist` | `events` |
+| puts the words into the event | `a-limit-and-a-total-of-0-count` | `events` |
+| puts the words into the event | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `events` |
 | says nothing where the age is not known | `a-day-that-does-not-exist-is-no-moment` | `seen` `tone` |
 | says nothing where the age is not known | `a-month-that-does-not-exist-is-no-moment` | `seen` `tone` |
 | says nothing where the age is not known | `a-minute-or-an-offset-that-does-not-exist-is-no-moment` | `seen` `tone` |
@@ -2408,9 +2463,12 @@ The case names are short for `data-state/line/<name>`.
 | takes a time that does not exist | `a-heard-at-at-a-time-that-does-not-exist` | `seen` `events` `warned` |
 | takes no 29 February for a day | `a-29th-of-february-of-a-leap-year-is-a-moment` | `seen` `tone` `warned` |
 | does not say what is there | `part-with-a-count-of-0-alone-and-why` | `seen` `warned` |
+| does not say what is there | `a-limit-and-a-total-of-0-count` | `seen` |
 | does not tell of counts that it cannot use | `part-with-a-count-of-0-alone-and-why` | `warned` |
 | warns about every line | `full-moves-with-a-new-as-of` | `warned` |
+| warns about every line | `a-limit-and-a-total-of-0-count` | `warned` |
 | says an age of now without as-of | `part-with-a-count-of-0-alone-and-why` | `seen` |
+| says an age of now without as-of | `a-limit-and-a-total-of-0-count` | `seen` |
 | does not show why | `part-with-a-count-of-0-alone-and-why` | `seen` |
 | shows why before the words | `part-with-a-count-of-0-alone-and-why` | `seen` |
 | draws no mark in the short form | `unknown-says-that-the-age-is-not-known` | `mark` |
@@ -2426,6 +2484,20 @@ The case names are short for `data-state/line/<name>`.
 | drops the exact time when the age is now | `full-today-says-the-time` | `seen` |
 | keeps the exact time when the age becomes unknown | `full-moves-with-a-new-as-of` | `seen` |
 | takes a count of 0 alone for no count | `part-with-a-count-of-0-alone-and-why` | `warned` |
+| judges what it tells before the turn has ended | `late-and-fresh-again-in-one-turn` | `events` |
+| judges what it tells before the turn has ended | `counts-set-to-no-value-are-like-counts-that-are-absent` | `warned` |
+| takes both counts away when one is set to no value | `counts-set-to-no-value-are-like-counts-that-are-absent` | `properties` |
+| leaves the attribute of a count that is set to no value | `counts-set-to-no-value-are-like-counts-that-are-absent` | `properties` |
+| takes a total of 0 for none | `a-limit-and-a-total-of-0-count` | `seen` `warned` |
+| takes a limit of 0 for none | `a-limit-and-a-total-of-0-count` | `seen` `tone` `events` `warned` |
+| takes a very-late-after of 0 for none | `a-limit-and-a-total-of-0-count` | `tone` |
+| does not tell of a limit that is an empty text | `an-empty-late-after-is-no-limit` | `warned` |
+| does not tell of a limit that is an empty text | `an-empty-very-late-after-is-no-limit` | `warned` |
+| does not tell of a limit of blanks | `a-late-after-of-blanks-is-no-limit` | `warned` |
+| does not tell of a limit of blanks | `a-very-late-after-of-blanks-is-no-limit` | `warned` |
+| sends no data-late for a line that is reading or withheld | `unknown-with-reading-or-withheld-is-very-late-by-heard-at` | `events` |
+| keeps telling the word of the tone when the line warns by itself | `the-tone-word-goes-when-the-line-warns-by-itself` | `told` `described` |
+| shows full set by a property without writing the attribute | `full-set-by-script` | `readings` |
 
 ## Running them against an implementation
 
@@ -2438,11 +2510,11 @@ imports `dataStateSuite` from `@webeverything/conformance-vectors`.
 | Rule | Cases | Not graded |
 |---|---|---|
 | DS-1 | `what-stands-behind-the-counts` `what-comes-before-late-the-age-and-why` `what-without-counts-is-not-shown` `what-with-used-alone-is-not-shown` `what-says-nothing-in-other-states` `what-is-text` `what-in-the-short-form` `what-with-whole-and-fewer-used` `what-taken-away` `what-in-german` `unsettled-says-that-it-can-still-change` `unsettled-is-never-alike` `unsettled-with-why` `unsettled-with-equal-counts` `unsettled-with-more-used-than-there-are` `unsettled-with-a-count-that-cannot-be-read` `unsettled-with-fewer-used-is-part` `unsettled-again-when-the-counts-agree` `unsettled-and-late` `unsettled-asks-for-an-age-at-a-limit` `unsettled-in-the-short-form` `unsettled-and-late-in-the-short-form` `unsettled-in-german` `whole-says-nothing` `no-state-is-whole` `part-says-how-many` `empty-says-that-there-is-nothing` `unread-says-that-it-could-not-be-read` `withheld-says-that-it-is-not-given` `reading-says-that-it-is-being-read` `an-unknown-word-is-unread` `four-words-that-are-never-alike` `part-without-counts` `part-with-used-alone` `part-with-of-alone` `part-with-a-count-that-is-no-number` `part-with-a-count-that-is-not-whole` `part-with-a-count-below-nothing` `part-with-more-used-than-there-are` `part-with-all-of-them` `part-with-none-used` `counts-belong-to-part-alone` `counts-that-change` `a-state-that-changes` `a-state-taken-away-is-whole` `the-words-in-german` `the-language-changes` `an-empty-state-is-unread` `an-empty-state-with-counts-is-unread` `the-property-set-to-null-is-unread` `the-property-set-to-undefined-is-unread` `used-without-a-state-is-part` `of-without-a-state-is-part` `counts-without-a-state-are-part` `whole-with-fewer-used-is-part` `whole-again-when-the-counts-agree` `whole-with-all-of-them-used-tells-nothing` `whole-with-more-used-than-there-are-stays-whole` `whole-with-one-count-alone-tells-nothing` `whole-with-a-count-that-cannot-be-read-stays-whole` `whole-taken-away-from-counts-is-part` `part-with-a-total-that-is-no-count` `counts-do-not-change-withheld-or-reading` `the-short-form-has-a-word-for-each-state` `part-without-counts-with-why` `part-with-an-empty-why` `part-with-a-why-of-blanks` `part-with-used-alone-and-why` `part-with-a-count-of-0-alone-and-why` `part-with-of-alone-and-why` `part-with-a-count-that-cannot-be-read-and-why` `part-with-more-used-than-there-are-and-why` `why-taken-away-from-a-part-without-counts` `part-without-counts-with-why-in-the-short-form` `part-with-an-empty-count-says-no-number` `whole-with-an-empty-count-stays-whole` | the language that the part puts on its own words where it has none for the page's (RV-11): no key reads it; how a count is written beyond a whole number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
-| DS-2 | `the-age-is-said` `the-age-is-cut-not-rounded` `under-a-minute-is-now` `the-age-counts-on` `without-as-of-nothing-of-the-age` `as-of-taken-away` `as-of-taken-away-without-a-limit` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `a-time-without-a-zone-is-no-moment` `a-day-alone-is-no-moment` `a-day-that-does-not-exist-is-no-moment` `a-29th-of-february-of-a-leap-year-is-a-moment` `a-month-that-does-not-exist-is-no-moment` `a-minute-or-an-offset-that-does-not-exist-is-no-moment` `a-heard-at-at-a-time-that-does-not-exist` `an-empty-as-of` `an-as-of-a-minute-ahead-is-now` `an-as-of-more-than-a-minute-ahead` `an-as-of-a-minute-after-from-is-now` `an-as-of-more-than-a-minute-after-from` `an-as-of-ahead-gets-known-by-itself` `a-good-as-of-ends-the-unknown-age` `a-late-limit-without-a-moment` `a-very-late-limit-without-a-moment` `a-limit-without-a-moment-beside-part` `a-limit-without-a-moment-beside-empty` `no-age-is-asked-of-unread-reading-or-withheld` `an-unreadable-limit-without-a-moment-says-age-not-known` `an-unreadable-very-late-limit-without-a-moment` `an-unreadable-limit-without-a-moment-beside-part` `an-unreadable-limit-without-a-moment-beside-empty` `a-source-heard-of-cannot-be-judged-by-an-unreadable-limit` `an-unreadable-limit-asks-no-age-of-unread-reading-or-withheld` `an-unreadable-limit-leaves-the-whole-line-as-it-is` `the-short-form-says-the-age-at-an-unreadable-limit` `the-short-form-says-the-age-alone-with-whole` `the-short-form-says-the-age-behind-unread` `a-readable-very-late-limit-counts-alone` `a-readable-late-limit-counts-alone` `a-readable-limit-of-two-is-met-by-heard-at` `a-limit-that-can-be-read-again-ends-the-age-in-the-short-form` `a-limit-taken-away-ends-the-age-in-the-short-form` `the-age-in-the-short-form-counts-on` `a-heard-at-a-minute-ahead-counts` `a-heard-at-more-than-a-minute-ahead` `a-heard-at-ahead-is-told-while-fresh` `a-heard-at-a-minute-after-from-counts` `a-heard-at-more-than-a-minute-after-from` `a-heard-at-ahead-counts-by-itself-later` `a-heard-at-ahead-is-no-moment-to-judge-by` `a-new-as-of-with-an-old-heard-at-is-not-late` `late-with-a-later-as-of-says-no-last-heard` `two-moments-that-are-the-same` `an-unknown-as-of-is-judged-by-heard-at` `an-unknown-as-of-with-a-fresh-heard-at` `an-unknown-as-of-gets-late-by-heard-at` `just-before-the-limit-it-is-fresh` `at-the-limit-it-is-late-by-itself` `very-late-warns` `a-new-as-of-ends-it` `a-source-heard-of-late-is-not-late` `a-source-not-heard-of-says-both` `a-quiet-source-gets-late-by-itself` `a-sign-of-life-ends-it` `heard-of-with-no-as-of` `from-makes-age-and-lateness-stand-still` `late-as-seen-from-another-time` `from-taken-away` `very-late-after-alone` `very-late-after-smaller-than-late-after` `a-heard-at-that-is-no-moment` `a-from-that-is-no-moment` `a-limit-that-is-no-number` `a-very-late-limit-that-is-no-number` `with-a-from-that-is-no-moment-the-age-counts-on` `full-today-says-the-time` `full-on-another-day-says-the-day` `full-judges-today-in-the-readers-zone` `full-says-the-year-counted-from-from` `full-with-from-judges-today-by-from` `full-beside-late` `full-stands-before-why` `full-moves-with-a-new-as-of` `full-gets-the-day-when-midnight-passes` `full-taken-away` `full-without-as-of-adds-nothing` `full-with-heard-at-alone-adds-nothing` `full-leaves-the-time-of-heard-at-relative` `full-with-an-empty-as-of-adds-nothing` `full-with-an-as-of-ahead-adds-nothing` `full-in-the-short-form` `full-in-the-short-form-at-an-unreadable-limit` `full-in-german` `full-set-by-script` `unknown-says-that-the-age-is-not-known` `unknown-beside-part-empty-and-unsettled` `unknown-adds-nothing-to-unread` `unknown-adds-nothing-to-reading-or-withheld` `unknown-is-judged-by-heard-at` `unknown-at-a-limit-without-heard-at-is-said-once` `unknown-with-full-adds-no-time` `unknown-with-a-capital-is-told` `unknown-with-blanks-round-it-is-told` `unknown-is-no-word-for-heard-at` `unknown-replaced-by-a-moment` `a-moment-replaced-by-unknown` `unknown-is-no-word-for-from` `unknown-leaves-unread-a-warning` `unknown-with-reading-or-withheld-is-very-late-by-heard-at` `an-empty-as-of-beside-reading-is-not-unknown` `an-empty-as-of-beside-withheld-is-not-unknown` `an-empty-late-after-is-no-limit` `an-empty-very-late-after-is-no-limit` | ages of 30 days and more (also with `full`, where the day is then written once), and ages that change while the computer sleeps: the rules RE grade them; how a limit is written beyond a number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
+| DS-2 | `the-age-is-said` `the-age-is-cut-not-rounded` `under-a-minute-is-now` `the-age-counts-on` `without-as-of-nothing-of-the-age` `as-of-taken-away` `as-of-taken-away-without-a-limit` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `a-time-without-a-zone-is-no-moment` `a-day-alone-is-no-moment` `a-day-that-does-not-exist-is-no-moment` `a-29th-of-february-of-a-leap-year-is-a-moment` `a-month-that-does-not-exist-is-no-moment` `a-minute-or-an-offset-that-does-not-exist-is-no-moment` `a-heard-at-at-a-time-that-does-not-exist` `an-empty-as-of` `an-as-of-a-minute-ahead-is-now` `an-as-of-more-than-a-minute-ahead` `an-as-of-a-minute-after-from-is-now` `an-as-of-more-than-a-minute-after-from` `an-as-of-ahead-gets-known-by-itself` `a-good-as-of-ends-the-unknown-age` `a-late-limit-without-a-moment` `a-very-late-limit-without-a-moment` `a-limit-without-a-moment-beside-part` `a-limit-without-a-moment-beside-empty` `no-age-is-asked-of-unread-reading-or-withheld` `an-unreadable-limit-without-a-moment-says-age-not-known` `an-unreadable-very-late-limit-without-a-moment` `an-unreadable-limit-without-a-moment-beside-part` `an-unreadable-limit-without-a-moment-beside-empty` `a-source-heard-of-cannot-be-judged-by-an-unreadable-limit` `an-unreadable-limit-asks-no-age-of-unread-reading-or-withheld` `an-unreadable-limit-leaves-the-whole-line-as-it-is` `the-short-form-says-the-age-at-an-unreadable-limit` `the-short-form-says-the-age-alone-with-whole` `the-short-form-says-the-age-behind-unread` `a-readable-very-late-limit-counts-alone` `a-readable-late-limit-counts-alone` `a-readable-limit-of-two-is-met-by-heard-at` `a-limit-that-can-be-read-again-ends-the-age-in-the-short-form` `a-limit-taken-away-ends-the-age-in-the-short-form` `the-age-in-the-short-form-counts-on` `a-heard-at-a-minute-ahead-counts` `a-heard-at-more-than-a-minute-ahead` `a-heard-at-ahead-is-told-while-fresh` `a-heard-at-a-minute-after-from-counts` `a-heard-at-more-than-a-minute-after-from` `a-heard-at-ahead-counts-by-itself-later` `a-heard-at-ahead-is-no-moment-to-judge-by` `a-new-as-of-with-an-old-heard-at-is-not-late` `late-with-a-later-as-of-says-no-last-heard` `two-moments-that-are-the-same` `an-unknown-as-of-is-judged-by-heard-at` `an-unknown-as-of-with-a-fresh-heard-at` `an-unknown-as-of-gets-late-by-heard-at` `just-before-the-limit-it-is-fresh` `at-the-limit-it-is-late-by-itself` `very-late-warns` `a-new-as-of-ends-it` `a-source-heard-of-late-is-not-late` `a-source-not-heard-of-says-both` `a-quiet-source-gets-late-by-itself` `a-sign-of-life-ends-it` `heard-of-with-no-as-of` `from-makes-age-and-lateness-stand-still` `late-as-seen-from-another-time` `from-taken-away` `very-late-after-alone` `very-late-after-smaller-than-late-after` `a-heard-at-that-is-no-moment` `a-from-that-is-no-moment` `a-limit-that-is-no-number` `a-very-late-limit-that-is-no-number` `with-a-from-that-is-no-moment-the-age-counts-on` `full-today-says-the-time` `full-on-another-day-says-the-day` `full-judges-today-in-the-readers-zone` `full-says-the-year-counted-from-from` `full-with-from-judges-today-by-from` `full-beside-late` `full-stands-before-why` `full-moves-with-a-new-as-of` `full-gets-the-day-when-midnight-passes` `full-taken-away` `full-without-as-of-adds-nothing` `full-with-heard-at-alone-adds-nothing` `full-leaves-the-time-of-heard-at-relative` `full-with-an-empty-as-of-adds-nothing` `full-with-an-as-of-ahead-adds-nothing` `full-in-the-short-form` `full-in-the-short-form-at-an-unreadable-limit` `full-in-german` `full-set-by-script` `unknown-says-that-the-age-is-not-known` `unknown-beside-part-empty-and-unsettled` `unknown-adds-nothing-to-unread` `unknown-adds-nothing-to-reading-or-withheld` `unknown-is-judged-by-heard-at` `unknown-at-a-limit-without-heard-at-is-said-once` `unknown-with-full-adds-no-time` `unknown-with-a-capital-is-told` `unknown-with-blanks-round-it-is-told` `unknown-is-no-word-for-heard-at` `unknown-replaced-by-a-moment` `a-moment-replaced-by-unknown` `unknown-is-no-word-for-from` `unknown-leaves-unread-a-warning` `unknown-with-reading-or-withheld-is-very-late-by-heard-at` `an-empty-as-of-beside-reading-is-not-unknown` `an-empty-as-of-beside-withheld-is-not-unknown` `an-empty-late-after-is-no-limit` `an-empty-very-late-after-is-no-limit` `a-late-after-of-blanks-is-no-limit` `a-very-late-after-of-blanks-is-no-limit` `a-limit-and-a-total-of-0-count` | ages of 30 days and more (also with `full`, where the day is then written once), and ages that change while the computer sleeps: the rules RE grade them; how a limit is written beyond a number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
 | DS-3 | `late-and-part` `late-and-unread` `late-and-empty` `unread-with-older-data` | none |
 | DS-4 | `why-stands-after-the-words` `why-is-text` `why-alone-with-whole` `why-taken-away` | none |
 | DS-5 | `for-describes-the-thing` `for-describes-each-of-two-things` `a-description-of-the-page-stays-before` `for-taken-away-leaves-the-description-of-the-page` `the-description-follows-the-line` `two-lines-for-one-thing` `the-first-line-keeps-its-place` `the-thing-drawn-anew` `the-thing-that-comes-later` `for-names-nothing` `for-names-plain-text` `the-short-form-of-a-count` `the-short-form-of-a-late-figure` `the-short-form-of-a-late-count` `the-short-form-of-late-and-unread` `the-short-form-of-an-unknown-age` `the-short-form-of-a-count-with-an-unknown-age` `the-short-form-of-unread-late-and-unknown` `the-short-form-of-unread` `the-short-form-taken-away` `what-is-told-follows-the-line` `why-is-text-where-it-is-only-told` `for-describes-a-group` `for-that-names-another-thing` | an id inside another part's shadow tree, which the rule says isn't reached; where the page puts the line |
 | DS-6 | `unread-shows-no-figure` | that the page draws no figure of its own: a person looks |
 | DS-7 | `a-change-is-not-said` `one-event-at-the-limit-and-no-more` `one-event-when-late-from-the-start` `a-setting-that-makes-it-late` `a-smaller-limit-makes-it-late` `very-late-sends-no-second-event` `a-second-event-after-it-was-fresh` `late-while-in-the-background` `twenty-lines-in-one-turn` `no-event-with-from` `the-event-comes-after-the-change` `a-line-drawn-anew-sends-again` `a-listener-that-draws-anew-ends` `a-sign-of-life-lets-it-be-late-again` `late-and-fresh-again-in-one-turn` | that a screen reader stays silent; one and the same line that is taken out and put back; that the page's one status line keeps its words when a line drawn anew sends again |
-| DS-8, RV-5, PP-3 to PP-5 | `tone-warning-on-every-state` `tone-error-on-every-state` `a-weaker-tone-on-unread` `a-weaker-tone-on-a-very-late-line` `the-words-of-a-weaker-tone-change-nothing` `a-warning-tone-on-a-late-line` `an-error-tone-on-a-very-late-line` `an-unknown-tone-word` `an-empty-tone` `a-tone-without-why-gives-the-sign-alone` `a-tone-on-a-line-with-nothing-to-say` `the-tone-word-in-german` `the-tone-word-goes-with-the-tone` `the-tone-word-gives-way-to-why` `a-warning-tone-beside-counts` `a-warning-tone-on-a-line-that-warns-by-itself` `an-error-tone-on-a-line-that-warns-by-itself` `the-tone-word-in-the-short-form` `tone-in-the-short-form` `tone-in-the-short-form-without-why` `tone-taken-away` `unread-warns` `part-is-neutral` `late-and-part-is-neutral` `very-late-warns-also-with-withheld` `words-that-never-warn` `long-words` `long-words-in-the-short-form` `without-script-the-words-inside-are-seen` `late-and-unread-warns` `with-script-the-words-inside-are-not-seen` | contrast and colours on light and dark pages, asked of the page that styles the part; what the sign of a tone looks like, beyond that it tells the tones apart |
+| DS-8, RV-5, PP-3 to PP-5 | `tone-warning-on-every-state` `tone-error-on-every-state` `a-weaker-tone-on-unread` `a-weaker-tone-on-a-very-late-line` `the-words-of-a-weaker-tone-change-nothing` `a-warning-tone-on-a-late-line` `an-error-tone-on-a-very-late-line` `an-unknown-tone-word` `an-empty-tone` `a-tone-without-why-gives-the-sign-alone` `a-tone-on-a-line-with-nothing-to-say` `the-tone-word-in-german` `the-tone-word-goes-with-the-tone` `the-tone-word-gives-way-to-why` `a-warning-tone-beside-counts` `a-warning-tone-on-a-line-that-warns-by-itself` `an-error-tone-on-a-line-that-warns-by-itself` `the-tone-word-in-the-short-form` `tone-in-the-short-form` `tone-in-the-short-form-without-why` `tone-taken-away` `unread-warns` `part-is-neutral` `late-and-part-is-neutral` `very-late-warns-also-with-withheld` `words-that-never-warn` `long-words` `long-words-in-the-short-form` `without-script-the-words-inside-are-seen` `late-and-unread-warns` `with-script-the-words-inside-are-not-seen` `the-tone-word-goes-when-the-line-warns-by-itself` | contrast and colours on light and dark pages, asked of the page that styles the part; what the sign of a tone looks like, beyond that it tells the tones apart |
 | Properties | `the-properties-what-and-tone-are-set` `the-properties-are-the-attributes` `a-property-that-is-set-counts` `the-property-full-is-the-attribute` `counts-set-to-no-value-are-like-counts-that-are-absent` | what a property gives where its attribute is absent or holds no number, and a property other than `state`, `used` and `of` set to no value: neither the page nor the list of the block's properties says |

@@ -183,6 +183,7 @@ export const samples = [
   'does not take step set as a property', 'gives no default where a number property has no setting',
   'gives a number property as text', 'keeps what a number property gave first',
   'sends events when a number property is set',
+  'cuts a number property set by script to a whole number', 'gives a number property without its fraction',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -711,6 +712,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   const numberProperties = (): Record<string, number | string | null> => Object.fromEntries(
     ([['min', 0], ['max', 100], ['step', 1]] as const).map(([name, fallback]) => {
       const got = num(name) ?? (is('gives no default where a number property has no setting') ? null : fallback);
+      if (got !== null && is('gives a number property without its fraction')) return [name, Math.trunc(got)];
       return [name, got !== null && is('gives a number property as text') ? String(got) : got];
     }),
   );
@@ -721,7 +723,8 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       /* The page sets `min`, `max` or `step`: it counts as that setting, and no event goes out. */
       if (is(`does not take ${step.property} set as a property`)) return;
       if (is('sends events when a number property is set')) bothSent();
-      step = { do: 'change', attributes: { [step.property]: String(step.value) } };
+      const to = is('cuts a number property set by script to a whole number') ? Math.trunc(Number(step.value)) : step.value;
+      step = { do: 'change', attributes: { [step.property]: String(to) } };
     }
     const stopped = !usable() || (has('readonly') && is('lets readonly stop a slider'));
     if (step.do === 'key') {

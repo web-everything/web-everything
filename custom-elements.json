@@ -2680,7 +2680,7 @@
               "type": {
                 "text": "'warning' | 'error'"
               },
-              "description": "A stronger tone for the line, never a weaker one. Its word is that of why."
+              "description": "A stronger tone for the line, never a weaker one. Its word is that of why. Without why, where the tone makes the line stronger, assistive technology is also told warning or error, in the line's language, before the line's words; that word is not seen, and it goes when the tone goes, why comes, or the line warns as strongly by itself."
             },
             {
               "name": "for",
@@ -2719,18 +2719,18 @@
               "name": "used",
               "privacy": "public",
               "type": {
-                "text": "number | null"
+                "text": "number | null | undefined"
               },
-              "description": "The attribute used. Set to undefined or null, it takes the attribute away."
+              "description": "The attribute used; it reads as a number or null. Set to undefined or null, it takes the attribute away."
             },
             {
               "kind": "field",
               "name": "of",
               "privacy": "public",
               "type": {
-                "text": "number | null"
+                "text": "number | null | undefined"
               },
-              "description": "The attribute of. Set to undefined or null, it takes the attribute away."
+              "description": "The attribute of; it reads as a number or null. Set to undefined or null, it takes the attribute away."
             },
             {
               "kind": "field",

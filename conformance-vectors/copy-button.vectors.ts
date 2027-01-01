@@ -430,6 +430,13 @@ export const copyButtonSuite: ConformanceVectorSuite = {
     one('a-password-field-at-the-press-counts-after-it-changes', [
       from({ id: 'cmd', kind: 'password', text: secret }, waits), focus, press(), retype('input'), answer(1, false),
     ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no], notOnEvent: [secret] }),
+    // The same two changes, with an answer that is a yes: the event still carries no text.
+    one('a-field-made-a-password-field-and-then-copied', [
+      from({ id: 'cmd', kind: 'input', text: secret }, waits), focus, press(), retype('password'), answer(1, true),
+    ], { clipboard: secret, saidSeen: 'copied', events: [ok], notOnEvent: [secret] }),
+    one('a-password-field-made-another-field-and-then-copied', [
+      from({ id: 'cmd', kind: 'password', text: secret }, waits), focus, press(), retype('input'), answer(1, true),
+    ], { clipboard: secret, saidSeen: 'copied', events: [ok], notOnEvent: [secret] }),
 
     one('no-field-set-by-script', [
       render({ value: secret }, refused), focus, press(), read('field'), setProperty('noField', true),
