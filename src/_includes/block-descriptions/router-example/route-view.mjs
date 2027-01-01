@@ -191,7 +191,9 @@ export class RouteViewElement extends HTMLElement {
     this.#latest.first?.abort();
     if (this.#newest !== event) return; // a listener to route-load-end has navigated on
     // An earlier listener has cancelled it, or it leads to no page: a download, or an address for another program, as mailto:
-    if (event.defaultPrevented || event.downloadRequest != null || /^(?!https?:|file:|blob:|about:)/.test(event.destination.url)) { this.#recover(event); return; }
+    const none = event.defaultPrevented || event.downloadRequest != null || /^(?!https?:|file:|blob:|about:)/.test(event.destination.url);
+    if (this.#asking) this.#asking.none = none;
+    if (none) { this.#recover(event); return; }
     if (this.#asking) this.#asking.moved = false; // this step brings the page, or #recover does once it comes to nothing
     // A form sent with POST and a step to another site go their normal way.
     if (!event.canIntercept || event.formData) return;
@@ -260,7 +262,8 @@ export class RouteViewElement extends HTMLElement {
   #ask(event, call) {
     const first = !this.#asking;
     // `moved`: a move waits for a step that may bring the page itself. `away`: the view was moved at all, which stays so.
-    const asking = this.#asking ??= { event, moved: false, away: false, no: false, here: new URL(location.href) };
+    // `none`: the last step leads to no page.
+    const asking = this.#asking ??= { event, moved: false, away: false, none: false, no: false, here: new URL(location.href) };
     const [outer, ended] = [asking.event, this.#where];
     asking.event = event;
     try {
@@ -280,10 +283,10 @@ export class RouteViewElement extends HTMLElement {
         // that of an address that has changed while the view was out, unless it is the one shown.
         const owed = (this.#where && (!this.#where.failed || this.#where.drawing))
           || (shown && !samePage(now, asking.here) && !samePage(now, shown));
-        // A step of the guard that was cancelled brings no page, and #recover loads none after a visit that is over.
-        const cancelled = asking.away && !asking.no && this.#newest.defaultPrevented && (!this.#where || this.#where.failed);
+        // The guard's last step brings no page if it was cancelled or leads to none, and #recover loads none after a visit that is over.
+        const nothing = asking.away && (asking.none || this.#newest.defaultPrevented) && (!this.#where || this.#where.failed);
         if (!owed) this.#stay();
-        else if (asking.moved || cancelled) this.#load();
+        else if (asking.moved || nothing) this.#load();
       }
     }
   }
