@@ -1,5 +1,5 @@
 import type { Page, Request } from '@playwright/test';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as sample from './router-adapter.mjs';
@@ -26,7 +26,7 @@ export const ADAPTER = '/tests/interaction/fixtures/router-adapter.mjs';
 const FILES = '/router-adapter-files';
 
 /** The real path of the folder whose files a chosen adapter may import. */
-function projectOf(file: string) {
+export function projectOf(file: string) {
   const own = dirname(realpathSync(file));
   for (let folder = own; ; folder = dirname(folder)) {
     if (existsSync(join(folder, 'package.json'))) return folder;
@@ -34,19 +34,36 @@ function projectOf(file: string) {
   }
 }
 
+/** A .js or .mjs file, by its real path, in one of these folders? */
+function within(folders: string[], file: string) {
+  return /\.m?js$/.test(file) && folders.some((folder) => {
+    const inside = relative(folder, file);
+    return !(inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside));
+  });
+}
+
 /** The text of a file that the tab may have, or undefined. */
-function fileFor(request: Request, origin: string | undefined) {
+function fileFor(request: Request, origin: string | undefined, folders: string[]) {
+  let open: number | undefined;
   try {
     const url = new URL(request.url());
     const asker = new URL(request.frame().url()).origin;
     const sent = request.headers().origin;
     if (url.origin !== origin || asker !== origin || (sent !== undefined && sent !== origin)) return undefined;
-    const file = realpathSync(decodeURIComponent(url.pathname.slice(FILES.length)));
-    const inside = relative(projectOf(CHOSEN!), file);
-    if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return undefined;
-    return /\.m?js$/.test(file) && statSync(file).isFile() ? readFileSync(file, 'utf8') : undefined;
+    const asked = decodeURIComponent(url.pathname.slice(FILES.length));
+    const first = realpathSync(asked);
+    if (!within(folders, first)) return undefined;
+    // Opened once, and read through that descriptor. A link put there meanwhile is not followed, and a pipe does not block.
+    open = openSync(first, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    // What is open must be a plain file, and the one that the path names now, still in these folders.
+    const file = realpathSync(asked);
+    const [held, named] = [fstatSync(open, { bigint: true }), statSync(file, { bigint: true })];
+    const same = held.dev === named.dev && held.ino === named.ino;
+    return same && held.isFile() && within(folders, file) ? readFileSync(open, 'utf8') : undefined;
   } catch {
     return undefined; // no such file, an address that cannot be read, or a request without a page
+  } finally {
+    if (open !== undefined) closeSync(open);
   }
 }
 
@@ -58,8 +75,11 @@ export const errors = new WeakMap<Page, string[]>();
  */
 export const served = new WeakMap<Page, { body: string; count: number; held: boolean; most: number; origin?: string }>();
 
-/** Prepares a tab, once. */
-export async function prepare(page: Page) {
+/**
+ * Prepares a tab, once. With a chosen adapter the tab gets the files of `folders`: those of its project, or the ones that
+ * a test names instead.
+ */
+export async function prepare(page: Page, folders?: string[]) {
   const adapter = await loadAdapter();
   page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && adapter.isReport(message.text())) errors.get(page)!.push(message.text()); });
   await page.route((url) => url.pathname.startsWith('/app/') || ['/', '/login'].includes(url.pathname), (route) => {
@@ -71,8 +91,9 @@ export async function prepare(page: Page) {
     return route.fulfill(now.held || now.count > now.most ? { status: 204 } : { contentType: 'text/html', body: now.body });
   });
   if (CHOSEN) {
+    const roots = (folders ?? [projectOf(CHOSEN)]).map((folder) => realpathSync(folder));
     await page.route((url) => url.pathname.startsWith(`${FILES}/`), (route) => {
-      const body = fileFor(route.request(), served.get(page)?.origin);
+      const body = fileFor(route.request(), served.get(page)?.origin, roots);
       return route.fulfill(body === undefined ? { status: 404 } : { contentType: 'text/javascript', body });
     });
   }

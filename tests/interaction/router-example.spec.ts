@@ -1,5 +1,5 @@
 import { expect, test as base, type Page, type Route } from '@playwright/test';
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as sample from './fixtures/router-adapter.mjs';
@@ -186,24 +186,17 @@ test('freshness accepts zero and positive times, but rejects invalid limits', ()
   expect([-1, NaN, Infinity, -Infinity, '0', null, undefined, false].filter(isFreshTime)).toEqual([]);
 });
 
-/** Files made beside a chosen adapter. */
-const made: string[] = [];
-test.afterEach(() => { for (const file of made.splice(0)) rmSync(file, { force: true }); });
-
 for (const waitingIn of ['neither', 'adapter', 'dependency'] as const) {
   test(`ROUTER_ADAPTER chooses the adapter, for the spec and for the page (top-level await in ${waitingIn})`, async ({ page }, testInfo) => {
     expect(CHOSEN).toBe(process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined);
     // An adapter with a mark, which it imports from a file beside it. All else comes from the adapter in use, at its own place.
-    // The tab gets the files of the adapter's project only: with a chosen adapter these two stand beside it, for this test.
-    const folder = CHOSEN ? dirname(CHOSEN) : testInfo.outputDir;
-    const own = CHOSEN ? `-${waitingIn}-${process.pid}-${Date.now()}` : '';
-    mkdirSync(folder, { recursive: true });
-    const file = join(folder, `marked adapter #%${own}.mjs`);
-    const beside = join(folder, `mark${own}.mjs`);
-    if (CHOSEN) made.push(file, beside);
-    writeFileSync(beside, `${waitingIn === 'dependency' ? 'await Promise.resolve();' : ''}\nexport const mark = 'marked';\n`);
-    writeFileSync(file, `import { mark } from './mark${own}.mjs';
-export * from ${JSON.stringify(`./${relative(dirname(file), CHOSEN ?? resolve(ADAPTER.slice(1))).split(sep).map(encodeURIComponent).join('/')}`)};
+    // Both stand in the test's output folder. Their tab gets that folder, beside the project of the adapter in use.
+    const used = CHOSEN ?? resolve(ADAPTER.slice(1));
+    mkdirSync(testInfo.outputDir, { recursive: true });
+    const file = testInfo.outputPath('marked adapter #%.mjs');
+    writeFileSync(testInfo.outputPath('mark.mjs'), `${waitingIn === 'dependency' ? 'await Promise.resolve();' : ''}\nexport const mark = 'marked';\n`);
+    writeFileSync(file, `import { mark } from './mark.mjs';
+export * from ${JSON.stringify(`./${relative(dirname(file), used).split(sep).map(encodeURIComponent).join('/')}`)};
 export { mark };
 ${waitingIn === 'adapter' ? 'await Promise.resolve();' : ''}
 if (globalThis.document) document.documentElement.dataset.adapter = mark;
@@ -224,7 +217,7 @@ if (globalThis.document) document.documentElement.dataset.adapter = mark;
     expect([marked.CHOSEN, (markedAdapter as any).mark]).toEqual([file, 'marked']);
     expect(markedAdapter.modules).toEqual(adapter.modules);
     for (const [tab, mark] of [[none, undefined], [marked, 'marked']] as const) {
-      const other = await tab.prepare(await page.context().newPage());
+      const other = await tab.prepare(await page.context().newPage(), mark ? [none.projectOf(used), testInfo.outputDir] : undefined);
       await tab.open(other);
       await shows(other, 'a');
       expect(await other.evaluate(() => document.documentElement.dataset.adapter)).toBe(mark);
@@ -248,6 +241,9 @@ test("a chosen adapter's tab gets the files of its project, on the test page's o
   const text = put('project/neighbour/notes.txt', 'notes\n');
   const link = testInfo.outputPath('project/neighbour/link.mjs');
   symlinkSync(outside, link);
+  const folder = testInfo.outputPath('project/neighbour/folder.mjs');
+  mkdirSync(folder);
+  const added = put('added/more.mjs', 'export const more = 1;\n');
 
   const TAB = require.resolve('./fixtures/router-tab');
   const [previous, cached] = [process.env.ROUTER_ADAPTER, require.cache[TAB]];
@@ -261,15 +257,15 @@ test("a chosen adapter's tab gets the files of its project, on the test page's o
     else process.env.ROUTER_ADAPTER = previous;
     require.cache[TAB] = cached;
   }
-  const other = await tab.prepare(await page.context().newPage());
+  const other = await tab.prepare(await page.context().newPage(), [tab.projectOf(file), dirname(added)]);
   try {
     await tab.open(other);
     await shows(other, 'a'); // the adapter imports from folders beside its own
     expect(await other.evaluate(() => (window as any).ran)).toBe(true);
     const address = (path: string) => `/router-adapter-files${path.split(sep).map(encodeURIComponent).join('/')}`;
     const status = (path: string) => other.evaluate(async (to) => (await fetch(to)).status, address(path));
-    expect(await status(neighbour)).toBe(200);
-    for (const refused of [outside, link, text, resolve('package.json'), `${neighbour}.none.js`]) expect(await status(refused), refused).toBe(404);
+    expect([await status(neighbour), await status(added)]).toEqual([200, 200]);
+    for (const refused of [outside, link, folder, text, resolve('package.json'), `${neighbour}.none.js`]) expect(await status(refused), refused).toBe(404);
     // A page of another origin gets nothing, whether it asks its own origin or the test site.
     const site = await other.evaluate(() => location.origin);
     const script = (origin: string) => `<script>const done = (word) => parent.postMessage(word, '*');</script><script src="${origin}${address(neighbour)}" onload="done('ran')" onerror="done('refused')"></script>`;
@@ -787,6 +783,39 @@ test.describe('redirects', () => {
     await poll(async () => (await read(page, 'asked')).length).toBe(asks);
     await settled(page);
     expect((await read(page, 'asked')).length).toBe(asks);
+  });
+
+  test('a guard gets `from` with its whole address', async ({ page }) => {
+    await open(page);
+    await go(page, '/app/b?q=1#x');
+    await shows(page, 'b');
+    await set(page, 'answer', '(to, from) => from.url.href');
+    await start(page, '/app/asked');
+    await poll(() => path(page)).toBe('/app/b?q=1#x');
+    await shows(page, 'b');
+    expect([(await read(page, 'asked')).length, errors.get(page)]).toEqual([1, []]);
+  });
+
+  test('an absolute address of this origin is followed, and nothing is reported', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'answer', '() => location.origin + "/app/b?x=1#y"');
+    await start(page, '/app/asked');
+    await poll(() => path(page)).toBe('/app/b?x=1#y');
+    await shows(page, 'b');
+    expect(errors.get(page)).toEqual([]);
+  });
+
+  test('an absolute address whose path starts with two slashes keeps its origin and stays complete', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await add(page, '<template route="*"><h1>any</h1></template>');
+    const there = await page.evaluate(() => `${location.origin}//app.example/b?q=1#x`);
+    await set(page, 'answer', `() => ${JSON.stringify(there)}`);
+    await start(page, '/app/asked');
+    await poll(() => page.evaluate(() => location.href)).toBe(there);
+    await shows(page, 'any');
+    expect(errors.get(page)).toEqual([]);
   });
 
   test('stop at the adapter limit in a row and refuse; a new visit counts anew', async ({ page }) => {
@@ -2146,6 +2175,31 @@ test.describe('two route views', () => {
     expect(await focus(page)).toBe('In the part');
   });
 
+  test('one that stands inside an ordinary element and has the part keeps the focus too', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await page.evaluate(() => { // the first view has no part any more; the one with the part stands inside two elements
+      const first = document.querySelector('route-view')!;
+      const template = first.querySelector('template[route="/app/part"]')!;
+      const wrapper = document.createElement('aside');
+      wrapper.innerHTML = `<div><route-view><template route="/app/a"><h1>wrapped a</h1></template><template route="/app/part">${template.innerHTML}</template></route-view></div>`;
+      first.setAttribute('scroll', 'manual');
+      template.setAttribute('route:guard', 'asked');
+      template.innerHTML = '<h1>side</h1>';
+      document.body.append(wrapper);
+    });
+    await shows(page, 'a', 'wrapped a');
+    await set(page, 'answer', '() => t.wait()');
+    await start(page, '/app/part#part');
+    await waiting(page, 1);
+    await shows(page, 'a', 'part');
+    await answer(page, 0, true);
+    await shows(page, 'side', 'part');
+    await settled(page);
+    await page.keyboard.press('Tab');
+    expect(await focus(page)).toBe('In the part');
+  });
+
   test('one from a second copy of the router leaves the focus to the first, which has the part', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
@@ -2680,17 +2734,27 @@ test.describe('a change of account', () => {
   const prepared = () => { Object.defineProperty(document, 'prerendering', { configurable: true, value: !sessionStorage.shown }); };
 
   /**
-   * As `first`, and notes each time the content of such a page can be seen: when a step to another document begins, and
-   * once the page's modules have run. The sign-in page, and the document after the check, are shown as they come.
+   * As `first`, and notes each time the content of such a page can be seen: when a step to another document begins, once
+   * the page's modules have run, and at the paint after that. A component of the page puts the field back as soon as it
+   * is taken out, so emptying the page is not enough to keep it from the person. The sign-in page, and the document after
+   * the check, are shown as they come.
    */
   const watched = (first: string) => `() => {
     (${first})();
     const checked = (Object.hasOwn(document, 'prerendering') && !document.prerendering)
       || (window.anew && performance.getEntriesByType('navigation')[0].deliveryType !== 'navigational-prefetch');
     if (checked || location.pathname === '/login') return;
+    customElements.define('stays-behind', class extends HTMLElement {
+      connectedCallback() { this.field ??= document.getElementById('field'); }
+      disconnectedCallback() { document.body?.append(this.field); }
+    });
+    // Before the page's modules run: the body is there, and nothing of it is emptied yet.
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState === 'interactive') document.body.append(document.createElement('stays-behind'));
+    });
     const note = (when) => { if (document.getElementById('field')?.checkVisibility()) sessionStorage.exposed = (sessionStorage.exposed ?? '') + when + ' '; };
     navigation.addEventListener('navigate', () => note('navigate'));
-    document.addEventListener('DOMContentLoaded', () => note('loaded'));
+    document.addEventListener('DOMContentLoaded', () => { note('loaded'); requestAnimationFrame(() => note('painted')); });
   }`;
   const exposed = (page: Page) => page.evaluate(() => { const seen = sessionStorage.exposed ?? ''; delete sessionStorage.exposed; return seen; });
 
