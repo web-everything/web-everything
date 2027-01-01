@@ -2,17 +2,18 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { transformSync } from 'esbuild';
 import ts from 'typescript';
 import {
   generateWrapper as generate,
+  assertWrapperSource,
   customElementDeclarations,
   wrapperExtension,
   TARGETS,
 } from '../genWrapper.mjs';
 
-/** The statements of a wrapper as esbuild reads it, without its import: `$text` where it is needed, the component and its export. */
+/** The statements of a wrapper as esbuild reads it, without its import: `$text` and `$waits` where they are needed, the component and its export. */
 const statementsOf = (source, target) => {
   const { code } = transformSync(source, { loader: wrapperExtension(target) });
   return ts.createSourceFile('wrapper.js', code, ts.ScriptTarget.Latest).statements.filter((statement) => !ts.isImportDeclaration(statement)).length;
@@ -20,7 +21,8 @@ const statementsOf = (source, target) => {
 /** Each wrapper that a test makes is read by esbuild too, and holds as many statements as were meant. */
 const generateWrapper = (declaration, target) => {
   const source = generate(declaration, target);
-  expect(statementsOf(source, target)).toBe((target === 'react' ? 2 : 1) + (source.includes('const $text = ') ? 1 : 0));
+  expect(statementsOf(source, target)).toBe((target === 'react' ? 2 : 1) + (source.includes('const $text = ') ? 1 : 0)
+    + (source.includes('const $waits = ') ? 2 : 0)); // and what hears of the element's definition
   return source;
 };
 
@@ -210,6 +212,25 @@ describe('Vue property updates without DOM coercion', () => {
       expect(element.value).toBe(initial);
     },
   );
+});
+
+describe('null in the types of a Vue wrapper', () => {
+  const propsOf = (text, list) => generateWrapper({
+    kind: 'class', customElement: true, name: 'Lamp', tagName: 'x-lamp', events: [],
+    attributes: list === 'attributes' ? [{ name: 'state', type: { text } }] : [],
+    members: list === 'members' ? [{ kind: 'field', name: 'state', type: { text } }] : [],
+  }, 'vue');
+
+  it.each([['boolean | null', 'Boolean'], ['string | null', 'String'], ['"on" | "off" | null', 'String'], ['number | string | null', '[String, Number]']])('a page may give null where the type is %s', (text, ctor) => {
+    for (const list of ['attributes', 'members']) {
+      expect(propsOf(text, list)).toContain(`state: { type: ${ctor} as unknown as PropType<${text}>, required: false`);
+      expect(propsOf(text, list)).toContain("import { defineComponent, h, type PropType } from 'vue';");
+    }
+  });
+
+  it.each(['boolean', 'string', 'number | undefined', 'Row | null'])('nothing is added where the type is %s', (text) => {
+    expect(propsOf(text, 'members')).not.toContain('PropType');
+  });
 });
 
 describe('Vue properties that are left out, and Vue\'s own hooks', () => {
@@ -664,6 +685,209 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     element.value = 9;
     update({ value: 5, other: 2 });
     expect([element.value, element.size]).toEqual([9, 1]);
+  });
+
+  it('a person’s change stays on an element whose definition gave it an accessor of its own, however often it is drawn', () => {
+    const element = { size: 1, other: 0 };
+    const update = mounted(['value', 'size', 'other'], element, { value: 5, size: 2, other: 1 });
+    let { value } = element;
+    Object.defineProperty(element, 'value', { configurable: true, get: () => value, set: (next) => { value = next; } });
+    update({ value: 5, size: 2, other: 2 });
+    element.value = 9;
+    update({ value: 5, other: 2 });
+    expect([element.value, element.size]).toEqual([9, 1]);
+  });
+
+  describe('when the browser tells of the definition', () => {
+    let define;
+    let defined;
+    beforeEach(() => { // the browser gives everybody the same promise
+      defined = new Promise((resolve) => { define = async () => { resolve(); await defined; }; });
+      vi.stubGlobal('customElements', { get: () => undefined, whenDefined: () => defined });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+    const ways = [
+      ['its class', (element, accessor) => { delete element.value; Object.setPrototypeOf(element, Object.defineProperty({}, 'value', accessor)); }],
+      ['the element itself', (element, accessor) => Object.defineProperty(element, 'value', accessor)],
+    ];
+    const upgrade = (way, element, value) => way(element, { configurable: true, get: () => value, set: (next) => { value = next; } });
+
+    it.each(ways)('a person’s change before the next draw stays, with an accessor on %s', async (_, way) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      upgrade(way, element, 5);
+      await define();
+      element.value = 9;
+      update({ value: 5 });
+      expect([element.value, element.size]).toEqual([9, 1]);
+    });
+
+    it.each(ways)('a given value that the definition has replaced is written again, with an accessor on %s', async (_, way) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      upgrade(way, element, 0);
+      await define();
+      update({ value: 5 });
+      expect([element.value, element.size]).toEqual([5, 1]);
+    });
+
+    it.each(ways)('a given value that the definition has replaced is written again though nothing is left out, with an accessor on %s', async (_, way) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      upgrade(way, element, 0);
+      await define();
+      update({ value: 5, size: 2 });
+      expect([element.value, element.size]).toEqual([5, 2]);
+      element.value = 9;
+      update({ value: 5, size: 3 });
+      expect([element.value, element.size]).toEqual([9, 3]);
+    });
+
+    it.each([[{ value: 5, size: 2 }, 2], [{ value: 5 }, 1]])('a given value that cannot be read until it is set is written again after the definition, then %j', async (next, size) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      const set = vi.fn();
+      delete element.value;
+      Object.setPrototypeOf(element, {
+        get value() { if (!set.mock.calls.length) throw new Error('not set yet'); return set.mock.lastCall[0]; }, set value(to) { set(to); },
+      });
+      await define();
+      update(next);
+      expect([set.mock.calls, element.value, element.size]).toEqual([[[5]], 5, size]);
+      element.value = 9;
+      update({ ...next, size: 3 });
+      expect([element.value, element.size]).toEqual([9, 3]);
+    });
+
+    it.each(ways)('a person’s change after the definition has replaced a value stays, with an accessor on %s', async (_, way) => {
+      const element = { size: 1 };
+      const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+      upgrade(way, element, 0);
+      await define();
+      element.value = 9;
+      update({ value: 5, size: 3 });
+      expect([element.value, element.size]).toEqual([9, 3]);
+    });
+
+    it.each(ways)('what a page sets as soon as it is told stays, also when it asked before the element was there, with an accessor on %s', async (_, way) => {
+      const props = { value: 5, size: 2 };
+      const render = vueOf([field('value', 'number'), field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+      const element = { size: 1 };
+      const page = customElements.whenDefined('x-lamp').then(() => { element.value = 9; });
+      render().onVnodeBeforeMount({ el: element });
+      upgrade(way, element, 5);
+      await define();
+      await page;
+      delete props.size;
+      render().onVnodeUpdated({ el: element });
+      expect([element.value, element.size]).toEqual([9, 1]);
+    });
+
+    it.each([['is taken out', false], ['gives way to another', true]])('an element that %s is let go, also when no definition ever comes', (_, another) => {
+      const held = new Set();
+      vi.stubGlobal('Set', class extends Set { add(one) { if (typeof one === 'function') held.add(one); return super.add(one); } delete(one) { held.delete(one); return super.delete(one); } });
+      const props = { value: 5 };
+      const render = vueOf([field('value', 'number')]).setup(props, { slots: {}, emit: () => {} });
+      render().onVnodeBeforeMount({ el: {} });
+      const [first] = held;
+      expect(held.size).toBe(1);
+      if (another) render().onVnodeUpdated({ el: {} });
+      else render().onVnodeUnmounted();
+      expect([held.has(first), held.size]).toEqual([false, another ? 1 : 0]);
+    });
+
+    it('a definition that comes when another element stands there changes nothing for that one', async () => {
+      const props = { value: 5, size: 2 };
+      const render = vueOf([field('value', 'number'), field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+      const [gone, element] = [{ size: 1 }, { value: 0, size: 1 }];
+      render().onVnodeBeforeMount({ el: gone });
+      render().onVnodeUpdated({ el: element });
+      element.value = 9;
+      upgrade(ways[0][1], gone, 0);
+      await define();
+      delete props.size;
+      render().onVnodeUpdated({ el: element });
+      expect(element).toEqual({ value: 9, size: 1 });
+    });
+  });
+
+  it.each([2, 3])('a person’s change after a definition nobody told of stays while nothing is left out, with the size %i', (size) => {
+    const element = { size: 1 };
+    const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+    let value = 5;
+    delete element.value;
+    Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } });
+    element.value = 9;
+    update({ value: 5, size });
+    expect([element.value, element.size]).toEqual([9, size]);
+    update({ value: 6, size });
+    expect([element.value, element.size]).toEqual([6, size]);
+  });
+
+  it('a given value that a definition nobody told of has replaced is written again when another is left out', () => {
+    const element = { size: 1 };
+    const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+    let value = 0;
+    delete element.value;
+    Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } });
+    update({ value: 5 });
+    expect([element.value, element.size]).toEqual([5, 1]);
+  });
+
+  it.each([[['open', 'closed', 'size']], [['closed', 'open', 'size']]])('two opposites that went back stay so when another is left out, in the order %j', (names) => {
+    let open = true;
+    const element = { size: 1 };
+    const update = mounted(names, element, { open: true, size: 4 });
+    delete element.open;
+    Object.setPrototypeOf(element, {
+      get open() { return open; }, set open(next) { open = Boolean(next); }, get closed() { return !open; }, set closed(next) { open = !next; },
+    });
+    update({ open: true, size: 4 });
+    update({ open: true, closed: false, size: 4 });
+    update({ size: 4 });
+    expect(element.open).toBe(false);
+    update({});
+    expect([element.open, element.size]).toEqual([false, 1]);
+  });
+
+  it.each([[['value', 'min', 'size']], [['size', 'min', 'value']], [['min', 'size', 'value']]])('a value looked at late waits for its limit, also when something else went back with it, in the order %j', (names) => {
+    const at = { min: 0, value: 50 };
+    const element = { size: 1 };
+    const update = mounted(names, element, { size: 2 });
+    Object.setPrototypeOf(element, {
+      get min() { return at.min; }, set min(next) { at.min = next; at.value = Math.max(at.value, next); },
+      get value() { return at.value; }, set value(next) { at.value = Math.max(at.min, next); },
+    });
+    update({ value: 70, min: 60, size: 2 });
+    update({ min: 60 });
+    expect([element.value, element.size]).toEqual([60, 1]);
+    update({});
+    expect([element.value, element.min]).toEqual([50, 0]);
+  });
+
+  it('an element that takes the place of one defined late goes back as if it had always been there', () => {
+    const range = (...names) => {
+      const at = { min: 0, max: 100, value: 50 };
+      const element = {};
+      for (const name of names) Object.defineProperty(element, name, { configurable: true, enumerable: true, get: () => at[name], set: (next) => { at[name] = next; at.value = Math.max(at.min, Math.min(at.max, at.value)); } });
+      return element;
+    };
+    const ends = (before) => {
+      const props = {};
+      const render = vueOf(['min', 'max'].map((name) => field(name, 'number'))).setup(props, { slots: {}, emit: () => {} });
+      const draw = (element, next) => { delete props.min; delete props.max; Object.assign(props, next); render().onVnodeUpdated({ el: element }); };
+      if (before) {
+        const late = range('min', 'value');
+        draw(late, { min: 10 });
+        Object.defineProperty(late, 'max', Object.getOwnPropertyDescriptor(range('max'), 'max'));
+        draw(late, { min: 11, max: 91 });
+      }
+      const element = range('min', 'max', 'value');
+      draw(element, { min: 60, max: 30 });
+      draw(element, {});
+      return { ...element };
+    };
+    expect(ends(true)).toEqual(ends(false));
   });
 
   it('a person’s change that the way back of another property has overwritten gives way to the given value', () => {
@@ -1875,7 +2099,7 @@ describe('attributes and properties of different names', () => {
     const TAKES = { 'number[]': 'Array', '[number, number]': 'Array', '{ min: number }': 'Object', 'number | number[]': '[Array, Number]', 'string[] | object': '[Array, Object]', "'record' | 'number'": 'String', 'number | null': 'Number', '() => number': 'Function', '(() => void) | { handleEvent: () => void } | null': '[Function, Object]', 'new () => Row': 'Function', "'a' | (() => void)": '[Function, String]',
       'string | string[]': '[Array, String]', 'string | number': '[String, Number]', '1 | 2 | -3': 'Number', 'bigint | number[]': 'null', 'symbol | string[]': 'null', '10n | string[]': 'null', bigint: 'null',
       'boolean | string': '[String, Boolean]', "false | 'auto' | 0": '[String, Number, Boolean]', 'boolean | Row': 'null', 'true | false': 'Boolean', 'boolean | null': 'Boolean', 'boolean | string[]': 'null', 'boolean | (() => void)': 'null', 'Row | number[]': 'null', 'keyof Row | string[]': 'null', '{ toString(): string }[]': 'Array', '{ constructor: Function }': 'Object', boolean: 'Boolean' };
-    for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}, required: false${takes.endsWith(", Boolean]") ? ', default: undefined' : ''} }`);
+    for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}${/^\w+ [|] null$/.test(text) ? ` as unknown as PropType<${text}>` : ''}, required: false${takes.endsWith(", Boolean]") ? ', default: undefined' : ''} }`);
   });
 });
 
@@ -1883,6 +2107,7 @@ describe('names of a manifest are data', () => {
   const TEXTS = [
     'onclic\\x6b', 'onclic\\u006b', 'M\\x61p', 'a\\', 'a\'b', 'a"b', 'a`b${c}', 'x\'); added(1); (\'',
     'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', '</script>', '<!--a', '__proto__', 'valueInput', 'row_select',
+    "'</script>' | null", 'null |', "'a' null",
   ];
   const base = () => ({ kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample', attributes: [], members: [], events: [] });
   const string = { text: 'string' };
@@ -1935,6 +2160,8 @@ describe('names of a manifest are data', () => {
     'a field name': (text) => [{ attributes: [{ name: 'entries', fieldName: text, type: string }] }, Object.fromEntries([[text, 'given']]),
       (seen) => [seen.attributes.map(([, value]) => value), ['given']]],
     'a property': (text) => [{ members: [{ kind: 'field', name: text, type: string }] }, 'property', (seen) => [seen.element[text], 'given']],
+    'the type of a property': (text) => [{ members: [{ kind: 'field', name: 'entries', type: { text } }] }, { entries: 'given' },
+      (seen) => [seen.element.entries, 'given']],
     'an event': (text) => [{ events: [{ name: text }] }, 'event', (seen) => [seen.listened, [text]]],
   };
 
@@ -1950,6 +2177,10 @@ describe('names of a manifest are data', () => {
       try {
         seen = run(declaration, target, props);
       } catch (error) {
+        if (place === 'the type of a property') {
+          expect(error.message, JSON.stringify(text)).toContain('the property "entries" of <view-sample> has a type that is not one TypeScript type');
+          continue;
+        }
         expect(error.message, JSON.stringify(text)).toMatch(/^genWrapper: .*(tagName|(attributes|members|events)\[0\])/);
         expect(error.message, JSON.stringify(text)).not.toContain(text);
         continue;
@@ -1991,14 +2222,73 @@ describe('names of a manifest are data', () => {
     }
   });
 
+  it.each(TARGETS)('refuses for %s the declaration name ___, which leaves no name for a component', (target) => {
+    expect(() => generateWrapper({ ...base(), name: '___' }, target)).toThrow('is no name for a component');
+  });
+
   it.each(['Map', 'Object', 'React', 'Set', 'String', '$mount'])('refuses the declaration name %s, which would hide what the React wrapper reads', (name) => {
     expect(() => generateWrapper({ ...base(), name }, 'react')).toThrow('would hide what its react wrapper itself needs');
+  });
+
+  it.each(TARGETS.flatMap((target) => ['$text', '$waits'].map((name) => [target, name])))('refuses the %s declaration name %s reserved for a module helper', (target, name) => {
+    expect(() => generateWrapper({ ...base(), name, attributes: [{ name: 'label' }], members: [{ kind: 'field', name: 'entries', type: string }] }, target))
+      .toThrow(`would hide what its ${target} wrapper itself needs`);
+  });
+
+  it.each(TARGETS.flatMap((target) => ['null |', "'a' null"].map((text) => [target, text])))('refuses an unreadable nullable property type for %s: %s', (target, text) => {
+    expect(() => generateWrapper({ ...base(), members: [{ kind: 'field', name: 'entries', type: { text } }] }, target))
+      .toThrow('has a type that is not one TypeScript type');
   });
 
   it.each(['click-once', 'scroll-passive', 'focus-capture'])('refuses the event %s for Vue, which would take its last word for an option', (name) => {
     const declaration = { ...base(), events: [{ name }] };
     expect(() => generateWrapper(declaration, 'vue')).toThrow('for an option of the listener, at events[0].name');
     expect(() => generateWrapper(declaration, 'react')).not.toThrow();
+  });
+});
+
+describe('the final wrapper source check', () => {
+  const declaration = { ...fixture, attributes: [{ name: 'label' }] };
+  const assertSource = (source, target) => assertWrapperSource(source, target, fixture.tagName);
+
+  it.each(TARGETS)('accepts generated %s source with its exact helpers', (target) => {
+    expect(() => assertSource(generate(declaration, target), target)).not.toThrow();
+  });
+
+  it.each(TARGETS)('accepts generated %s source without optional helpers', (target) => {
+    expect(() => assertSource(generate({ ...fixture, attributes: [], members: [] }, target), target)).not.toThrow();
+  });
+
+  it.each(TARGETS)('refuses extra statements, malformed syntax and changed $text in %s source', (target) => {
+    const source = generate(declaration, target);
+    for (const changed of [`${source}\nadded();`, `${source}\nif (true) { added(); }`, `${source}\nconst broken = ;`,
+      source.replace("return value ? '' : undefined;", "return 'changed';")]) {
+      expect(() => assertSource(changed, target)).toThrow('would not be the file that is meant');
+    }
+  });
+
+  it.each([
+    ['a third statement', (source) => `${source}\nconst added = 1;`],
+    ['a foreign if', (source) => `${source}\nif (true) { added(); }`],
+    ['a changed $waits statement', (source) => source.replace('new Set<() => void>()', 'new Set<() => void>([])')],
+    ['a changed whenDefined body', (source) => source.replace('$waits.clear();', '$waits.clear(); added();')],
+    ['a second $waits', (source) => `${source}\nconst $waits = new Set<() => void>();`],
+    ['a repeated definition listener', (source) => {
+      const file = ts.createSourceFile('wrapper.ts', source, ts.ScriptTarget.Latest);
+      return `${source}\n${file.statements.find(ts.isIfStatement).getText(file)}`;
+    }],
+    ['a missing definition listener', (source) => {
+      const file = ts.createSourceFile('wrapper.ts', source, ts.ScriptTarget.Latest);
+      const statement = file.statements.find(ts.isIfStatement);
+      return source.slice(0, statement.pos) + source.slice(statement.end);
+    }],
+    ['a second $text', (source) => {
+      const file = ts.createSourceFile('wrapper.ts', source, ts.ScriptTarget.Latest);
+      return `${source}\n${file.statements.find(ts.isVariableStatement).getText(file)}`;
+    }],
+    ['a changed $text body', (source) => source.replace("return value ? '' : undefined;", "return 'changed';")],
+  ])('refuses Vue source with %s', (_, change) => {
+    expect(() => assertSource(change(generate(declaration, 'vue')), 'vue')).toThrow('would not be the file that is meant');
   });
 });
 
@@ -2022,10 +2312,31 @@ describe('the command that writes the wrappers', () => {
     }
   };
 
-  it.each([['left/Shared', 'right/Shared'], ['Shared', 'Shared'], ['Shared', 'shared']])('stops before it writes or removes anything where %s and %s would be one file', (first, second) => {
+  it.each([['a sign that ends a text', 'Lamp\0'], ['a line end', 'Lamp\nShade'], ['a final line end', 'Lamp\n'],
+    ['a final carriage return', 'Lamp\r'], ['a final Unicode line separator', 'Lamp\u2028'], ['a final Unicode paragraph separator', 'Lamp\u2029'],
+    ['more signs than a disk takes', 'L'.repeat(300)],
+    ['more than 80 ASCII signs', 'L'.repeat(81)], ['points alone', '..'],
+    ['supplementary-plane letters exceeding the filesystem byte limit', '\u{10400}'.repeat(80)],
+    ['an ASCII prefix and too many UTF-8 bytes', `L${'\u{10400}'.repeat(79)}`],
+    ['a Unicode normalization variant', 'Cafe\u0301'], ['a Unicode case-fold variant', 'Lo\u017f'], ['an expanding case-fold variant', 'L\u00df'],
+  ])('stops before it removes anything where a name has %s', (_, name) => {
+    run([name], ({ status, stderr, files }) => {
+      expect(status).toBe(1);
+      expect(stderr).toContain("the name of declaration 1 of 1, <view-0>, can't be the name of a file");
+      expect(files).toEqual(['Before.tsx']);
+    });
+  });
+
+  it.each([['left/Shared', 'right/Shared', 'two declarations would be written to one file'], ['Shared', 'Shared', 'two declarations would be written to one file'],
+    ['Shared', 'shared', 'two declarations would be written to one file'], ['Caf\u00e9', 'Cafe\u0301', "can't be the name of a file"],
+    ['Los', 'Lo\u017f', "can't be the name of a file"], ['Lss', 'L\u00df', "can't be the name of a file"],
+  ])('stops before it writes or removes anything where %s and %s would be one file', (first, second, message) => {
     run([first, second], ({ status, stderr, files }) => {
       expect(status).toBe(1);
-      expect(stderr).toContain(`two declarations would be written to one file: "${first}" and "${second}"`);
+      expect(stderr).toContain(message);
+      if (message === 'two declarations would be written to one file') {
+        expect(stderr).toContain(`${message}: "${first}" and "${second}"`);
+      }
       expect(files).toEqual(['Before.tsx']);
     });
   });
@@ -2040,5 +2351,10 @@ describe('the command that writes the wrappers', () => {
 
   it('writes a file for each name, in its own folder', () => {
     run(['First', '../../Second'], ({ status, files }) => expect([status, files]).toEqual([0, ['First.tsx', 'Second.tsx']]));
+  });
+
+  it('writes an 80-character ASCII filename at the accepted boundary', () => {
+    const name = 'L'.repeat(80);
+    run([name], ({ status, files }) => expect([status, files]).toEqual([0, [`${name}.tsx`]]));
   });
 });

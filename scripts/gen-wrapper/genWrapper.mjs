@@ -395,7 +395,7 @@ const asNote = (name) => name.replaceAll('*/', '* /');
 const tsType = (decl, kind, { name, type }, missing = 'unknown') => {
   if (!type?.text) return missing;
   const text = typeIn(String(type.text).replace(/(^\s*|\|\s*)function(?=\s*(?:\||$))/g, '$1Function'));
-  if (text === undefined) throw new Error(`genWrapper: the ${kind} ${JSON.stringify(name)} of <${decl.tagName}> has a type that is not one TypeScript type which this generator writes: ${JSON.stringify(type.text)}`);
+  if (text === undefined || /<[/!]|[\u2028\u2029]/.test(text)) throw new Error(`genWrapper: the ${kind} ${JSON.stringify(name)} of <${decl.tagName}> has a type that is not one TypeScript type which this generator writes: ${JSON.stringify(type.text)}`);
   return text;
 };
 
@@ -605,8 +605,10 @@ export default ${comp};
 `;
 }
 
+/** Vue lets null in at run time, but a page's own types would refuse it: a type that names null is written out. */
+const takesNull = (type) => /\bnull\b/.test(type?.text) && isPlain(type.text);
 /** How Vue is told of a prop. Without a default, it takes a boolean that is not given for `false`: right for one alone, not beside others. */
-const vueProp = (name, ctor, word = false) => `    ${name}: { type: ${ctor}, required: false${word || ctor.endsWith(', Boolean]') ? ', default: undefined' : ''} },`;
+const vueProp = (decl, kind, field, name, ctor, word = false) => `    ${name}: { type: ${ctor}${takesNull(field.type) ? ` as unknown as PropType<${tsType(decl, kind, field)}>` : ''}, required: false${word || ctor.endsWith(', Boolean]') ? ', default: undefined' : ''} },`;
 /** What Vue binds to an attribute: for `true` an empty one, for `false` none, except where these are words. */
 const vueAttribute = (a) => {
   const value = `props.${attrFieldName(a)}`;
@@ -629,6 +631,15 @@ const vueListener = (decl, event) => {
   return heard === event.name ? `'${key}'` : quoted(`on:${event.name}`);
 };
 
+/** The two statements by which a Vue wrapper hears of the definition of its element; nothing else of this kind may stand in the file. */
+const vueWaits = (tag) => [
+  'const $waits = new Set<() => void>(); // what the elements do that are shown and not yet defined',
+  `if (!globalThis.customElements?.get(${quoted(tag)})) globalThis.customElements?.whenDefined(${quoted(tag)}).then(() => {
+  for (const $told of $waits) $told();
+  $waits.clear();
+}, () => {});`,
+];
+
 // ── Vue emitter ──────────────────────────────────────────────────────────────────────────
 function vueWrapper(decl) {
   const tag = decl.tagName;
@@ -643,8 +654,8 @@ function vueWrapper(decl) {
   ]);
 
   const propDefs = [
-    ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
-    ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type), vuePropCtor(p.type) === 'Boolean')),
+    ...attrs.map((a) => vueProp(decl, 'attribute', a, attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
+    ...props.map((p) => vueProp(decl, 'property', p, propName(p.name), vuePropCtor(p.type), vuePropCtor(p.type) === 'Boolean')),
   ].join('\n');
 
   const emits = evs.map((e) => quoted(e.name)).join(', ');
@@ -658,13 +669,17 @@ function vueWrapper(decl) {
     ...(props.length ? [
       `        onVnodeBeforeMount: $setProperties,`,
       `        onVnodeUpdated: $setProperties,`,
+      `        onVnodeUnmounted: $gone,`,
     ] : []),
     ...evs.map((e) => `        ${vueListener(decl, e)}: (event: Event) => emit(${quoted(e.name)}, event),`),
   ].join('\n');
 
-  return `import { defineComponent, h } from 'vue';
-${looseText(decl, attrs)}
-/**
+  return `import { defineComponent, h${[...attrs, ...props].some(({ type }) => takesNull(type)) ? ', type PropType' : ''} } from 'vue';
+${looseText(decl, attrs)}${props.length ? `
+// A definition can change what each given property reads. This module asks to be told as soon as it is loaded, and so hears of
+// it before a page that asks later, and can tell the page's own changes from those of the definition.
+${vueWaits(tag).join('\n')}
+` : ''}/**
  * Consume-mode Vue wrapper for <${asNote(tag)}> — GENERATED from its CEM by #821 (do not edit).
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
  * Server rendering with this wrapper needs Vue 3.5.27 or later.
@@ -677,12 +692,15 @@ ${propDefs}
   emits: [${emits}],
   setup(props, { slots, emit }) {
 ${props.length ? `    let $last: unknown;
+    let $told = () => {}; // notes what the definition has changed
+    const $gone = () => { $waits.delete($told); };
     const $previous = new Map<string, unknown>();
     const $first = new Map<string, unknown>();
     const $none = new Set<string>(); // what the element did not have when it was looked at
     const $owed = new Map<string, unknown>(); // left out, and held back from its first value by what is given: what it reads now
     const $late = new Set<string>(); // looked at again once the element had it: others could have been given by then
     const $waiting = new Set<string>(); // given, and only kept by an element that isn't defined yet
+    const $lost = new Set<string>(); // given, and replaced by a definition since: written again at the next draw
     let $kind: unknown; // the element's prototype at that draw: a definition gives it another one
     const $settled = new Map<string, unknown>(); // what each given one read when the last draw that wrote anything was over
     let $looked = false;
@@ -694,7 +712,25 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
-        if ($node.el !== $last) { $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $looked = false; $last = $node.el; }
+        // Whether the element only keeps a property, as one that isn't defined yet does.
+        const $keeps = (name: string) => 'value' in (Object.getOwnPropertyDescriptor($element, name) ?? {});
+        const $defined = () => Object.getPrototypeOf($element) !== $kind || [...$waiting].some((name) => !$keeps(name));
+        if ($node.el !== $last) {
+          $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $late.clear(); $lost.clear(); $looked = false; $last = $node.el;
+          $gone();
+          // What a definition changes is noted at once: what differs later is somebody else's change.
+          $told = () => {
+            if (!$defined()) return;
+            $kind = Object.getPrototypeOf($element);
+            for (const name of [...$waiting]) if (!$keeps(name)) $waiting.delete(name);
+            for (const [name, value] of [...$settled]) try {
+              const now = $element[name];
+              if (!Object.is(now, value)) $lost.add(name);
+              $settled.set(name, now);
+            } catch { $settled.delete(name); $lost.add(name); } // it can't be read: whether it has its value isn't known
+          };
+          if (globalThis.customElements && !globalThis.customElements.get(${quoted(tag)})) $waits.add($told);
+        }
         const $look = (name: string) => {
           $none.delete(name);
           try {
@@ -720,12 +756,13 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         // One that was looked at late goes back before the others: what it read at first may come from one of them.
         $back.sort((one, other) => Number($late.has(other)) - Number($late.has(one)));
         // One that no longer reads as the last draw left it was changed by somebody else, such as a person: that stays.
-        const $writes = $back.length > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
-        // When the element has been defined since, the definition can have changed them all: then nobody is known to have.
+        // When a definition has come that was not noted, it can have changed them all, and so can somebody else: what is
+        // given is then written again only if something is left out, which writes the given ones again anyway.
+        const $missed = $defined();
+        if ($missed && $back.length) for (const [name, value] of $given) if (value !== undefined && $previous.has(name)) $lost.add(name);
+        const $writes = $back.length > 0 || $lost.size > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
         const $theirs = new Map<string, unknown>();
-        const $defined = () => Object.getPrototypeOf($element) !== $kind
-          || [...$waiting].some((name) => !('value' in (Object.getOwnPropertyDescriptor($element, name) ?? {})));
-        if ($writes && $defined()) $settled.clear();
+        if ($writes && $missed) $settled.clear();
         if ($writes) for (const [name, value] of $settled) try {
           const now = $element[name];
           if (!Object.is(now, value)) $theirs.set(name, now);
@@ -734,9 +771,18 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         const $write = (name: string) => {
           try { $element[name] = $first.get(name); } catch (error) { if (!$failed.has(name)) $failed.set(name, error); } // told below
         };
-        for (const again of [false, true]) for (const name of $back) {
-          if (again) try { if (Object.is($element[name], $first.get(name))) continue; } catch { continue; } // it can't be read
-          $write(name);
+        const $reads = (name: string) => { try { return $element[name]; } catch { return undefined; } };
+        const $lates = $back.filter((name) => $late.has(name));
+        let $over: string[] = []; // those looked at late that another one has moved on its own way back
+        for (const again of [false, true]) {
+          const $restore = (name: string) => {
+            if (again) try { if (Object.is($element[name], $first.get(name))) return; } catch { return; } // it can't be read
+            $write(name);
+          };
+          $lates.forEach($restore);
+          const $stood = $lates.map($reads);
+          $back.slice($lates.length).forEach($restore);
+          $over = $lates.filter((name, at) => !Object.is($reads(name), $stood[at]));
         }
         for (const name of $back) {
           if (!$failed.has(name)) $previous.delete(name);
@@ -747,10 +793,11 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           $look(name);
           if (!$none.has(name)) $late.add(name);
         }
-        // Restoring another property, also by a setter that throws, can change one even when its prop is unchanged. So all
+        // Restoring another property, also by a setter that throws, can change one even when its prop is unchanged, and so
+        // can a definition. So all
         // that is given is written again; what somebody else has changed only if it has been moved since, when its turn comes.
         const $changed = (name: string) => {
-          if (!$back.length) return false;
+          if (!$back.length && !$lost.size) return false;
           try { return !$theirs.has(name) || !Object.is($element[name], $theirs.get(name)); } catch { return true; } // it can't be read
         };
         const $refused: unknown[] = [];
@@ -766,9 +813,12 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             $refused.push(error);
           }
         }
+        $lost.clear();
         // What does not read as at first waits, also when a value given here, such as a new limit, has moved it.
         for (const name of new Set([...$owed.keys(), ...$back])) {
           if ($given.get(name) !== undefined || !$first.has(name) || $none.has(name) || $failed.has(name)) continue;
+          // What one looked at late read came from those given by then. Where one of them went back and moved it, that is over.
+          if ($over.includes(name)) { $owed.delete(name); continue; }
           try {
             const now = $element[name];
             const mine = $back.includes(name) || Object.is(now, $owed.get(name)) || [...$given.values()].some((value) => Object.is(value, now));
@@ -777,7 +827,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           } catch { /* it can't be read now, and waits on */ }
         }
         if ($writes) { $waiting.clear(); $kind = Object.getPrototypeOf($element); }
-        if ($writes) for (const [name, value] of $given) if (value !== undefined && $none.has(name) && Object.hasOwn($element, name)) $waiting.add(name);
+        if ($writes) for (const [name, value] of $given) if (value !== undefined && $none.has(name) && $keeps(name)) $waiting.add(name);
         if ($writes) for (const [name, value] of $given) if (!$theirs.has(name)) try {
           if (value === undefined) $settled.delete(name);
           else $settled.set(name, $element[name]);
@@ -807,10 +857,24 @@ const PARTS = {
   react: [ts.isImportDeclaration, ts.isInterfaceDeclaration, ts.isFunctionDeclaration, ts.isExportAssignment],
   vue: [ts.isImportDeclaration, ts.isExportAssignment],
 };
-const isText = (statement) => ts.isVariableStatement(statement) && statement.declarationList.declarations.map(({ name }) => name.getText()).join() === '$text';
 
 /** File extension for a target's wrapper source. */
 export const wrapperExtension = (target) => (target === 'vue' ? 'ts' : 'tsx');
+
+/** Refuse source with unreadable syntax or anything beside the wrapper and its exact, single-use helpers. */
+export function assertWrapperSource(source, target, tagName) {
+  const file = readFile(source, wrapperExtension(target));
+  const waits = target === 'vue' ? vueWaits(tagName).map((text) => text.replace(/; \/\/.*$/, ';')) : [];
+  let text = readFile(looseText({ tagName }, [{ loose: true }]), wrapperExtension(target)).statements[0].getText();
+  const parts = file.statements.filter((statement) => {
+    if (text === statement.getText()) { text = undefined; return false; }
+    return !(waits[0] === statement.getText() && waits.shift());
+  });
+  // Neither listener statement is needed without properties; if one is present, both must be present.
+  if (file.parseDiagnostics.length || waits.length === 1 || !PARTS[target] || parts.length !== PARTS[target].length || !parts.every((statement, at) => PARTS[target][at](statement))) {
+    throw new Error(`genWrapper: the ${target} wrapper of <${tagName}> would not be the file that is meant; a name or a type in its manifest does not fit`);
+  }
+}
 
 /**
  * Generate consume-mode wrapper source for one CEM custom-element declaration + target.
@@ -824,14 +888,11 @@ export function generateWrapper(declaration, target) {
   const emit = EMITTERS[target];
   if (!emit) throw new Error(`genWrapper: unknown target "${target}" (supported: ${TARGETS.join(', ')})`);
   // A small letter first, as in `$mount`, would hide a function or a variable of the wrapper or of the browser.
-  if (/^\p{Ll}/u.test(pascal(declaration.name)) || HIDDEN[target].includes(pascal(declaration.name))) throw new Error(`genWrapper: the name of the declaration of <${declaration.tagName}> would hide what its ${target} wrapper itself needs; choose another name`);
+  const component = pascal(declaration.name);
+  if (!component || /^[a-z]/.test(component) || HIDDEN[target].includes(component)) throw new Error(`genWrapper: the name of the declaration of <${declaration.tagName}> is no name for a component, or would hide what its ${target} wrapper itself needs; choose another name`);
   const source = emit(declaration);
   // Whatever a manifest holds, the file is the one that is meant: it can be read, and nothing stands in it beside the wrapper.
-  const file = readFile(source, wrapperExtension(target));
-  const parts = file.statements.filter((statement) => !isText(statement));
-  if (file.parseDiagnostics.length || parts.length !== PARTS[target].length || !parts.every((statement, at) => PARTS[target][at](statement))) {
-    throw new Error(`genWrapper: the ${target} wrapper of <${declaration.tagName}> would not be the file that is meant; a name or a type in its manifest does not fit`);
-  }
+  assertWrapperSource(source, target, declaration.tagName);
   return source;
 }
 
