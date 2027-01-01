@@ -908,6 +908,12 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     expect(plan(f, { readWitness: () => w })).toMatchObject({ action: 'skip', escalate: true,
       why: expect.stringContaining('ruled rerun refused') });
   });
+  it('a ruled rerun is not planned where the stored evidence cannot be read', () => {
+    const f = witness();
+    expect(plan(f, { readWitness: () => null }).action).toBe('dispatch');
+    expect(plan(f, { readWitness: () => { throw Error('unreadable'); } })).toMatchObject({ action: 'skip',
+      why: expect.stringContaining('could not be read') });
+  });
   const released = f => ruledRuns.releasedRuledRedTeamResult?.({ ...f, sealed: sealedFromStatus(f.status, f.head) });
   function standingGrantFixture(shape, { trusted = true } = {}) {
     const f = witness(), grantId = 'IC_standing_grant';

@@ -973,6 +973,10 @@ describe('the carried-check publisher reads the source again', () => {
       });
     });
   });
+  it('publishes a carry that was written down twice', () => {
+    const { out } = attempt([source, note('n3', envelope.body), envelope], injected(['n1', 'n2', 'n3']));
+    expect(out).toEqual({ ok: true });
+  });
   it('publishes a carry whose source still stands', () => {
     const { out, runs } = attempt([source, envelope], injected(['n1', 'n2']));
     expect(out).toEqual({ ok: true });
@@ -1016,6 +1020,9 @@ describe('the carried-check publisher reads the source again', () => {
     ['an edited source', [source, envelope], ['n2']],
     ['a later break on the source head', [source, note('n3', lateBreak(a)), envelope], ['n1', 'n2', 'n3']],
     ['an earlier break on the new head', [source, note('n3', lateBreak(b)), envelope], ['n1', 'n2', 'n3']],
+    ['an earlier break on the new head inside a carry comment', [source, note('n3', [
+      `<!-- review-verdict-carried from=${'c'.repeat(40)} to=${b} patch-id=${p} -->`,
+      'Review verdict carried across an identical contribution.', lateBreak(b)].join('\n')), envelope], ['n1', 'n2', 'n3']],
     ['a policy carry with an edited source', [note('n1', clearA), policyCarry], ['n2']],
     ['a policy carry with a break before it', [note('n1', clearA), note('n3', lateBreak(b)), policyCarry], ['n1', 'n2', 'n3']],
   ])('posts no check for %s', (_, comments, unedited) => {

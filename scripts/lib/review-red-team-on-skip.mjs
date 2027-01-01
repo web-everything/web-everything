@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher, markCarriedCheckUnpublished } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
+import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamResultId, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
 import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass, rowsRecordBreak, breakOnAnotherRow } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -899,7 +899,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           if (ruledRedTeamRerun({ comments: rawPr.comments, pr, head, status, checkFact: fact, repo, standingRuling, env, setting: releaseSetting, operatorRulings })) {
             if (readWitness) {
               let stored = null;
-              try { stored = readWitness({ repo, pr, head }); } catch { /* unreadable rows prove nothing */ }
+              try { stored = readWitness({ repo, pr, head }); }
+              catch { return skip('ruled rerun not started: the stored evidence could not be read; the next pass reads it again'); }
               if (ruledRowsRefuse(status, stored))
                 return { ...skip(RULED_SECURITY_REFUSAL), escalate: true, escalationContext: RULED_SECURITY_REFUSAL };
             }
@@ -1372,7 +1373,13 @@ function carrySourceHold({ comments, repo, pr, head, readUnedited }) {
   const hold = why => `carried result no longer stands on its source (${why}); a new commit ends this hold`;
   const results = comments.map((c, at) => ({ c, at, parsed: isTrustedMarkerAuthor(c) ? parseRedTeamComment(c.body) : null }))
     .filter(x => x.c !== posted && x.parsed?.pr === Number(pr));
-  if (results.some(x => x.parsed.rev === head)) return hold('another result on this head');
+  // Each other comment is read by the shared record reader as well, which also sees a result inside a carry comment.
+  // The same result carried twice is no other result.
+  const differs = c => {
+    const other = c === posted ? null : redTeamResultCommentForHead([c], pr, head);
+    return Boolean(other) && redTeamResultId(other.parsed) !== redTeamResultId(hit.parsed);
+  };
+  if (results.some(x => x.parsed.rev === head) || comments.some(differs)) return hold('another result on this head');
   // An ordinary envelope names the immediate source; copied policy prose may name an older ancestor.
   if (!from && policyFrom) {
     const source = results.filter(x => x.parsed.rev.startsWith(policyFrom)).at(-1);
