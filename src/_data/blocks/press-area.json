@@ -5,11 +5,11 @@
   ],
   "attributes": [
     { "name": "size", "type": "number", "default": 44, "description": "The least width and height of the area, in CSS pixels. What is no number counts as not set." },
-    { "name": "row", "type": "string", "description": "The area is the whole row. With no value only where the device's main pointer is coarse (touch); `always` for every pointer." }
+    { "name": "row", "type": "'' | 'always'", "description": "The area is the whole row. With no value only where the device's main pointer is coarse (touch); `always` for every pointer." }
   ],
   "properties": [
     { "name": "size", "type": "number", "description": "The least width and height of the area, in CSS pixels." },
-    { "name": "row", "type": "string | null", "description": "As the attribute: nothing for no row, an empty text for a row only where the device's main pointer is coarse (touch), `always` for every pointer." }
+    { "name": "row", "type": "'' | 'always' | null", "description": "As the attribute: nothing for no row, an empty text for a row only where the device's main pointer is coarse (touch), `always` for every pointer." }
   ],
   "slots": [
     { "name": "", "description": "The page's own link or button, one of them. The part makes none and changes neither." }

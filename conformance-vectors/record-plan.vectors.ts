@@ -389,6 +389,20 @@ const opening = [
     before: { doneSaid: ['Signed by two'], buttonStates: ['open'] },
     actionsSaid: [[['Signs', 60, false, null, null]]], doneSaid: ['Signed by two'], buttonStates: ['open'],
   }),
+  ...([
+    ['actions', { actions: [[{ kind: 'sign', time: 'PT2H' }]] }, [['Signs', 120, false, null, null]]],
+    ['kinds', { kinds: [{ kind: 'sign', label: 'Signatures' }] }, [['Signatures', 60, false, null, null]]],
+  ] as const).map(([name, properties, actionsSaid]) => vector(`open/a-step-without-a-key-stays-open-at-new-${name}-alone`, [
+    render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two', actions: [{ kind: 'sign', time: 'PT1H' }] }], {
+      kinds: [{ kind: 'sign', label: 'Signs' }],
+    }),
+    press(0),
+    read('doneSaid', 'buttonStates'),
+    { do: 'set', properties },
+  ], {
+    before: { doneSaid: ['Signed by two'], buttonStates: ['open'] },
+    actionsSaid: [actionsSaid], doneSaid: ['Signed by two'], buttonStates: ['open'],
+  })),
   vector('open/tab-reaches-links-and-buttons-in-order', [
     render([
       node('a', 'Build', 2, 4, { link: '/a' }), node('b', 'Compile', 2, 3, { parent: 'a', link: '/b' }),
@@ -967,6 +981,16 @@ export const recordPlanSuite: ConformanceVectorSuite = {
     ], {
       linkTargets: [], tabStops: [], originsShown: [null, null, null, null], refusedSaid: [true, true, true, true],
       rowLabels: ['Script', 'User', 'Word', 'No'],
+    }),
+    plan('reading/link-objects', [
+      { label: 'Seven', link: { kind: 'address', state: 'resolved', href: 'https://other.example/7', origin: 'https://other.example' }, start: on(2), end: on(3) },
+      { label: 'Refused', link: { kind: 'address', state: 'refused', reason: 'login', href: '/refused' }, start: on(3), end: on(4) },
+      { label: 'Absent', link: { kind: 'address', state: 'absent', href: '/absent' }, start: on(4), end: on(5) },
+      { label: 'Lacking', link: { kind: 'address', state: 'resolved', href: '/lacking' }, start: on(5), end: on(6) },
+      { label: 'Shapeless', link: { href: '/shapeless' }, start: on(6), end: on(7) },
+    ], {
+      linkTargets: ['https://other.example/7'], tabStops: [0], originsShown: ['https://other.example', null, null, null, null],
+      refusedSaid: [false, true, false, false, true], rowLabels: ['Seven', 'Refused', 'Absent', 'Lacking', 'Shapeless'],
     }),
     plan('reading/a-hidden-name', [{ ...two[0], label: 'Zed clinic', absence: hidden, link: '/visits/zed-5521', tone: 'error' }, two[1]!], {
       rowLabels: [null, 'Deploy'], reasonsSaid: ['hidden'], nowhere: ['Zed clinic', 'zed-5521', 'error'], linkTargets: [],

@@ -33,7 +33,7 @@
     { "name": "title", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The text that names the record." },
     { "name": "note", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile. A second line." },
     { "name": "state", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The state word." },
-    { "name": "tone", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile: neutral, info, success, warning or error." },
+    { "name": "tone", "on": ["we-record-row", "we-record-tile"], "type": "'neutral' | 'info' | 'success' | 'warning' | 'error'", "description": "On row and tile: neutral, info, success, warning or error." },
     { "name": "end", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. Trailing text." },
     { "name": "href", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile: a plain address, for the title of a row or the value of a tile." },
     { "name": "link-refused", "on": ["we-record-row", "we-record-tile"], "type": "boolean", "description": "On row and tile: the host refused the link." },

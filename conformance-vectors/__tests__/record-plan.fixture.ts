@@ -48,7 +48,8 @@ export const samples = [
   'draws the words beside the bar', 'grows a bar past the end of the window',
   'reads the drawing to assistive technology', 'takes the tab key to every step', 'leads away without showing where',
   'links the value instead of the name', 'links a script address', 'links an address with a user name',
-  'links an address with a password alone', 'drops a refused link without a word', 'keeps a hidden name in a tooltip',
+  'links an address with a password alone', 'drops a refused link without a word', 'links a link object whatever its state', 'takes every link object for no link',
+  'calls a link object without a link refused', 'keeps a hidden name in a tooltip',
   'links the address of a hidden name', 'keeps the tone of a hidden name', 'hides only where the reason is the word hidden',
   'gives the bars no name for styling', 'uses a name of its own without x-', 'marks the missing reason on the words only',
   'writes the key on the step', 'finds steps by their place', 'gives the focus to the step now at that place',
@@ -82,7 +83,8 @@ export const samples = [
   'names a kind with no label by its word', 'shows a kind label that was to be hidden',
   'hides a kind only where the reason is the word hidden', 'keeps the sign of a hidden kind', 'reads a kind label as markup',
   'reads the words of an action as markup', 'names every kind of the page in the legend',
-  'names only the kinds of the seen steps in the legend', 'closes a step without a key at new actions',
+  'names only the kinds of the seen steps in the legend', 'closes a step without a key at new actions', 'closes a step without a key at new actions alone',
+  'closes a step without a key at new kinds alone',
   'orders the legend as the steps come', 'keeps the legend in one group', 'hatches a waiting kind',
   'fills a waiting kind like work', 'numbers a kind of work before the ninth', 'gives the ninth kind a pattern again',
   'gives every waiting kind the same sign', 'leaves out own signs', 'takes own signs on work only',
@@ -120,6 +122,8 @@ type State = {
   opened: unknown[];
   /** Steps without a key that are open, by place. */
   keyless: Set<number>;
+  /** The place of the step that was pressed last. */
+  pressed: number | null;
   /** The list that the page last gave to `opened`, and whether the part's property is that list. */
   pageList: unknown[];
   isPageList: boolean;
@@ -442,9 +446,17 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     let origin: string | null = null;
     let refused = false;
     if (open && given(link)) {
-      if (link === false) refused = true;
+      const object = typeof link === 'object' ? link as Record<string, unknown> : null;
+      const resolved = object?.state === 'resolved' && object.kind === 'address' && given(object.href) && given(object.origin);
+      // RV-6: a resolved object that lacks what it needs, a refused one without a reason and an absent one give no link.
+      const none = object !== null && ['address', 'record'].includes(object.kind as string)
+        && (object.state === 'absent' || (object.state === 'resolved' && !resolved) || (object.state === 'refused' && !given(object.reason)));
+      const address = object && (resolved || is('links a link object whatever its state')) ? object.href : link;
+      if (object && is('takes every link object for no link')) refused = false;
+      else if (none && !is('links a link object whatever its state')) refused = is('calls a link object without a link refused');
+      else if (typeof address !== 'string') refused = true;
       else {
-        const url = new URL(link as string, PAGE);
+        const url = new URL(address, PAGE);
         const web = url.protocol === 'https:' || url.protocol === 'http:';
         const user = url.username !== '';
         const password = url.password !== '';
@@ -877,6 +889,7 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
 
   const narrow = step.width <= 360;
   /** The host's texts about actions that a faulty part reads as markup. */
+  const shownTexts = [...doneSaid, ...risksSaid].filter((text): text is string => typeof text === 'string');
   const asMarkup = [
     ...(is('reads a kind label as markup') ? legend.map((kind) => kind.label) : []),
     ...(is('reads the words of an action as markup') ? spoken.flatMap((entry) => entry.said.map((said) => said[4] ?? '')) : []),
@@ -953,12 +966,12 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     nameCounts: rowLabels.map(() => (is('writes the steps as two lists') ? 2 : 1)),
     drawingHidden: !is('reads the drawing to assistive technology'),
     textRead: (expected: string[]) => expected.filter((part) => everything.includes(part) && !is('hides the words from assistive technology')),
-    text: (expected: string[]) => expected.filter((part) => seen.includes(part) && !asMarkup.includes(part) && !(is('reads a label as markup') && part.startsWith('<i>'))
-      && !(is('reads the two texts as markup') && (part === '<i>signed</i>' || part === '<em>rain</em>'))),
+    text: (expected: string[]) => expected.filter((part) => seen.includes(part) && !asMarkup.includes(part) && !(is('reads a label as markup') && rowLabels.includes(part) && part.includes('<'))
+      && !(is('reads the two texts as markup') && shownTexts.includes(part) && part.includes('<'))),
     noText: (expected: string[]) => expected.filter((part) => !seen.includes(part)),
     nowhere: (expected: string[]) => expected.filter((part) => !everything.includes(part)),
-    noElement: (expected: string[]) => expected.filter((name) => !asMarkup.some((host) => host.includes(`<${name}>`)) && !(name === 'i' && is('reads a label as markup'))
-      && !((name === 'i' || name === 'em') && is('reads the two texts as markup'))),
+    noElement: (expected: string[]) => expected.filter((name) => !asMarkup.some((host) => host.includes(`<${name}>`)) && !(is('reads a label as markup') && rowLabels.some((label) => label?.includes(`<${name}>`)))
+      && !(is('reads the two texts as markup') && shownTexts.some((text) => text.includes(`<${name}>`)))),
     tabStops: tabOrder.map((stop) => stop[0]),
     tabOrder,
     readPlaces: (is('hides the steps of a closed step from sight only') ? everyKept : shown).map((r) => r.place),
@@ -987,7 +1000,7 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     scaleInSight: state.scrolled === 'past' ? is('keeps the scale in sight past the plan')
       : !(state.scrolled === 'last' && is('lets the scale scroll away')),
     backStops: [...tabOrder].reverse().map((stop, i) => [stop[0], i > 0 && is('covers the focus with the scale')]),
-    beforeStayed: !is('moves the steps above when one opens'),
+    beforeStayed: !(is('moves the steps above when one opens') && shown.findIndex((r) => r.place === state.pressed) > 0),
     linkTargets: linked.flatMap((l) => (l.target ? [l.target] : [])),
     linkNames: shown.flatMap((r, i) => (linked[i]!.target
       ? [is('links the value instead of the name') ? r.times[0] : rowLabels[i]] : [])),
@@ -1051,7 +1064,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let announced: string[] = [];
   const atFirst = is('ignores what the page sets as opened') ? [] : [...(first.properties?.opened ?? [])];
   const pageList: unknown[] = [...(first.properties?.opened ?? [])];
-  const state: State = { opened: atFirst, keyless: new Set(), pageList, isPageList: true, events: [], scrolled: null };
+  const state: State = { opened: atFirst, keyless: new Set(), pressed: null, pageList, isPageList: true, events: [], scrolled: null };
 
   /** A faulty part that keeps only the keys that some step has. */
   const prune = () => {
@@ -1101,6 +1114,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       focus = { place, key: props.keys?.[place], kind: 'button' };
       [focusOn, focusIs] = [place, 'button'];
       if (!view.hasButton(place)) continue;
+      state.pressed = place;
       const open = !view.isOpen(place);
       if (is('opens nothing on a press') && open) continue;
       if (is('cannot close a step again') && !open) continue;
@@ -1136,7 +1150,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         // New actions or kinds leave the steps as they are (PL-12).
         const steps = Object.keys(lists).some((name) => name !== 'actions' && name !== 'kinds');
         if ((steps && !is('keeps a step without a key open by its place'))
-          || is('closes a step without a key at new actions')) state.keyless.clear();
+          || is('closes a step without a key at new actions')
+          || (is('closes a step without a key at new actions alone') && !('kinds' in lists))
+          || (is('closes a step without a key at new kinds alone') && !('actions' in lists))) state.keyless.clear();
         if (is('closes every step when lists are set anew')) state.opened = [];
         if (is('keeps steps open by their place')) {
           state.opened = state.opened.map((key) => (oldKeys.includes(key) ? props.keys?.[oldKeys.indexOf(key)] : key));

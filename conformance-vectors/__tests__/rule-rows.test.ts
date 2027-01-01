@@ -46,7 +46,12 @@ const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatM
   const heads = all[top]!.split('|').slice(2, -1).map((cell) => cell.trim());
   const answered = cells.some((cell, i) => heads[i] !== 'What it asks' && /[a-z]/i.test(cell));
   const rules = [...first.matchAll(/\b([A-Z]{2})-(\d+)(?: to \1-(\d+))?/g)]
-    .flatMap(([, code, from, to]) => Array.from({ length: Number(to ?? from) - Number(from) + 1 }, (_, i) => `${code}-${Number(from) + i}`));
+    .flatMap(([range, code, from, to]) => {
+      const length = Number(to ?? from) - Number(from) + 1;
+      // No page has a hundred rules of one kind: a slip of the pen isn't spelled out.
+      if (!(length >= 1 && length <= 100)) throw new Error(`${contract}: ${range} is no run of rules`);
+      return Array.from({ length }, (_, i) => `${code}-${Number(from) + i}`);
+    });
   return rules.length ? [{ rules, contract, cells, answered }] : [];
 });
 
@@ -93,8 +98,8 @@ const OTHER_NAMES: Record<string, readonly string[]> = {
   'record-chart': ['label', 'caption-hidden', 'mark', 'mark-label', 'parts', 'data-series', 'data-record', 'tones', 'line', 'keys'],
   'record-heat': ['caption', 'empty'],
   'record-lanes': ['to', 'lanes', 'hidden-count', 'empty'],
-  'record-list': ['label', 'empty', 'more', 'record-more', 'notes', 'note', 'action-refused', 'action-href', 'text-names-another-address', 'action-of', 'end', 'link', 'link-refused', 'href', 'false', 'state'],
-  'record-plan': ['to', 'needs', 'earliest', 'empty'],
+  'record-list': ['label', 'empty', 'more', 'record-more', 'notes', 'note', 'action-refused', 'action-href', 'text-names-another-address', 'action-of', 'end', 'link', 'link-refused', 'href', 'false', 'state', 'over', 'as-of', 'full', 'value', 'forecast'],
+  'record-plan': ['to', 'needs', 'earliest', 'empty', 'record'],
   'record-range': ['min', 'max', 'now'],
   'record-series': ['label', 'unit', 'from', 'to', 'until', 'from-lowest', 'domain-max', 'silence', 'stepped', 'empty', 'none'],
   'record-story': ['at', 'until', 'ongoing', 'heading-level'],
@@ -139,6 +144,7 @@ describe('the tables from rule to case', () => {
       ]);
     expect(rowsOf('x', '| Rule | Cases |\n| ZZ-1, ZZ-3 to ZZ-4 | `a` | |\nZZ-9 in a sentence\n| `a` | ZZ-8 |'))
       .toEqual([{ rules: ['ZZ-1', 'ZZ-3', 'ZZ-4'], contract: 'x', cells: ['`a`', ''], answered: true }]);
+    for (const range of ['ZZ-1 to ZZ-999999999', 'ZZ-4 to ZZ-3']) expect(() => rowsOf('x', `| ${range} | \`a\` |`)).toThrow('is no run of rules');
     const head = '| Rule | What it asks | Cases, or why it is not graded |\n|---|---|---|\n';
     for (const [cell, answered] of [['', false], ['-', false], ['`a`', true], ['Not graded: a person looks', true]] as const) {
       expect(rowsOf('x', `${head}| ZZ-1 | one | ${cell} |`).map((row) => row.answered), cell).toEqual([answered]);

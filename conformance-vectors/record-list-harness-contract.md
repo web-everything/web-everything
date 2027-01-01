@@ -37,7 +37,9 @@ never asks for class names or a markup shape.
 - `render-more`: build a record list of the page's own, whose `label` is the `of` of `attributes` (`Open` where there
   is none), holding two rows, and after it one control (`we-record-more`) with `attributes`, inside a shadow root of
   the page's; wait until it is drawn. A driver listens on the document for events, from before the control is built.
-- `press`: press the middle of the control's button, once, and wait until what follows from it is done. A control
+- `press`: read `buttonCount`, `nameHolds`, `nameLacks` and `buttonOutsideList`, then press the middle of the control's
+  button, once, and wait until what follows from it is done. Then read `buttonCount` and `buttonOutsideList` again: where a reading
+  differs from the one before the press, its result is `null`. The name after the press isn't asked. A control
   without a button is not pressed.
 - `records`: the page takes records away from the end, or adds new ones there, until the list holds this many, and waits
   until it is drawn. It calls nothing of the list. In `items` it sets `items` anew.
@@ -166,6 +168,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `wordsAfter` | whether the list of texts shows words of its own after the last listed text, or where the texts would stand when none is listed; its name does not count, and neither do the words for nothing |
 | `saidAfter` | the expected texts that those words contain |
 | `headingName` | the visible words of the group's heading, all that assistive technology gets as the heading's name; empty without a heading |
+| `groupName` | the name that assistive technology gets for the list that holds the group's rows, or for an element with a role around it that holds the heading and that list; `null` when neither has one |
 | `headingLevel` | the level of that heading, a number; `null` without a heading |
 | `rowsToldAs` | `list` when assistive technology gets the rows of the group as the items of a list, else `null` |
 | `countShown` | the visible words that give the group's count, outside the heading; empty where there are none |
@@ -1321,7 +1324,11 @@ a button that leads nowhere.
 | draws the records in another order than it tells them | `list/a-group-cut-by-a-limit` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-text-that-cannot-be-shown` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
+| draws the records in another order than it tells them | `list/tiles-every-record-in-order` | `recordsShown` |
+| draws the records in another order than it tells them | `list/texts-and-how-many-more` | `recordsShown` |
 | tells the records in another order than it draws them | `list/every-record-in-order` | `recordsTold` |
+| tells the records in another order than it draws them | `list/tiles-every-record-in-order` | `recordsTold` |
+| tells the records in another order than it draws them | `list/texts-and-how-many-more` | `recordsTold` |
 | names each item of a list | `list/every-record-in-order` | `itemNames` |
 | names each item of a list | `list/tiles-every-record-in-order` | `itemNames` |
 | leaves a list with records without its name | `list/every-record-in-order` | `toldName` |
@@ -1349,10 +1356,10 @@ a button that leads nowhere.
 | writes how many are not listed as one more listed text | `list/texts-and-how-many-more` | `recordsShown` |
 | writes how many are not listed as one more listed text | `list/texts-with-none-listed` | `recordsShown` |
 | writes how many are not listed as one more listed text | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
-| writes no heading for a group with records | `list/a-group-cut-by-a-limit` | `headingName` `headingLevel` |
-| writes no heading for a group with records | `list/a-group-with-every-record` | `headingName` `headingLevel` |
-| takes the count into the heading | `list/a-group-cut-by-a-limit` | `headingName` |
-| takes the count into the heading | `list/a-group-with-every-record` | `headingName` |
+| writes no heading for a group with records | `list/a-group-cut-by-a-limit` | `headingName` `groupName` `headingLevel` |
+| writes no heading for a group with records | `list/a-group-with-every-record` | `headingName` `groupName` `headingLevel` |
+| takes the count into the heading | `list/a-group-cut-by-a-limit` | `headingName` `groupName` |
+| takes the count into the heading | `list/a-group-with-every-record` | `headingName` `groupName` |
 | writes every group heading at level three | `list/a-group-cut-by-a-limit` | `headingLevel` |
 | writes a heading at level two where no level is given | `list/a-group-with-every-record` | `headingLevel` |
 | holds the rows of a group in no list | `list/a-group-cut-by-a-limit` | `rowsToldAs` |
@@ -1383,6 +1390,20 @@ a button that leads nowhere.
 | draws no tone beside a state element | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
 | draws no tone beside a state element | `a-tone-beside-a-state-element-is-seen-without-colour` | `looksToned` `looksTonedUncoloured` |
 | names the action of a row without a title after nothing | `a-row-without-a-title-names-its-action-by-what-it-says` | `actionNamedAsShown` |
+| keeps the user name or password of a refused address in a tooltip | `an-address-with-a-user-name-is-no-link` | `nowhere` |
+| keeps the user name or password of a refused address in a tooltip | `an-address-with-a-password-alone-is-no-link` | `nowhere` |
+| keeps the user name or password of a refused address in a tooltip | `user-name-link-object-is-no-link` | `nowhere` |
+| keeps the user name or password of a refused address in a tooltip | `password-only-link-object-is-no-link` | `nowhere` |
+| leaves a group without a name | `list/a-group-cut-by-a-limit` | `groupName` |
+| leaves a group without a name | `list/a-group-with-every-record` | `groupName` |
+| draws and tells the records last first | `list/every-record-in-order` | `recordsShown` `recordsTold` |
+| draws and tells the records last first | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` |
+| draws and tells the records last first | `list/a-group-cut-by-a-limit` | `recordsShown` |
+| draws and tells the records last first | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
+| draws and tells the records last first | `list/a-text-that-cannot-be-shown` | `recordsShown` |
+| draws and tells the records last first | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
+| takes the button away once it is pressed | `more/named-with-the-number-and-the-list` | `buttonCount` `buttonOutsideList` |
+| moves the button into the list once it is pressed | `more/named-with-the-number-and-the-list` | `buttonOutsideList` |
 
 The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, `more/<name>` for
 `record-list/more/<name>`, and `current/<name>` for `record-list/current/<name>`.

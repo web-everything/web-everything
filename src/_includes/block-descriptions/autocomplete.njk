@@ -36,6 +36,7 @@
       const results = await search(words); // the page's own function
       suggestions = results.map(({ url, title, summary }) => { // a wrong answer throws here
         if (![url, title].every((t) => typeof t === 'string' && t)) throw new Error('A result without address or title');
+        new URL(url, document.baseURI); // an address that can't be read throws here, not when it is picked
         return { id: url, label: title, note: typeof summary === 'string' ? summary : undefined };
       });
       if (!suggestions.length) status = 'Nothing found';
