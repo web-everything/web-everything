@@ -121,6 +121,7 @@ export const samples = [
   'keeps all the rows when other is opened',
   'keeps the total of the level when other is opened', 'counts all that is below the open record again in opened other',
   'keeps the sum that it had when only the lists change', 'says only at least where something is hidden too',
+  'says no at least in opened other for what the open record itself lacks',
   'does not lead back from other',
   'sends an event on the way back from other',
   // Short numbers.
@@ -140,6 +141,9 @@ export const samples = [
   'rounds a number that it writes in full',
   'rounds up beside at least',
   'cuts every short number down',
+  'writes the amount of the box for others in full',
+  'rounds up in the box for others beside at least',
+  'cuts the amount of the box for others down where only another box lacks something',
   'leaves the unit off a short number',
   'shows the short amount however narrow the box is',
   'writes the short form in the name of a box',
@@ -348,7 +352,8 @@ export function runVector(
       const mine = tree.own(open);
       if (mine.n !== null || mine.why !== null) {
         items.push({
-          r: open, n: mine.n, why: mine.why, itself: true, hidden: false, partial: false,
+          r: open, n: mine.n, why: mine.why, itself: true, hidden: false,
+          partial: mine.n !== null && !is('ignores coverage') && (p.coverage?.[open]?.missing ?? 0) > 0,
           secret: mine.why === 'hidden' && number(p.values?.[open]) ? (p.values![open] as number) : 0, opens: false, unassigned: false,
         });
       }
@@ -739,6 +744,21 @@ export function runVector(
         ? item.secret : 0), item.partial, short)]));
   };
 
+  /** The amount drawn in the box for several records, or null where there is no such box. */
+  const otherAmountNow = (): string | null => {
+    const { rest, items } = view();
+    if (!rest.length) return null;
+    const compactOn = compactNow();
+    let n = rest.reduce((t, item) => t + item.n!, 0);
+    if (compactOn && is('counts the hidden amount in short numbers only')) n += rest.reduce((t, item) => t + item.secret, 0);
+    const partial = is('cuts the amount of the box for others down where only another box lacks something')
+      ? items.some((item) => item.partial)
+      : !is('rounds up in the box for others beside at least') && rest.some((item) => item.partial);
+    const short = compactOn && !is('writes the boxes in full and only the sum short')
+      && !is('writes the amount of the box for others in full');
+    return drawn(n, partial, short);
+  };
+
   const sumOffNow = () => attributes['sum-hidden'] !== undefined && !is('ignores sum-hidden');
   let sumOff = sumOffNow();
   type SumShown = { seen: string | null; told: string | null; inTable: string | null; unit: boolean; seenWords: string[]; toldWords: string[] };
@@ -752,7 +772,11 @@ export function runVector(
     const whole = tree.childrenOf(null);
     // In opened "other" the open record's own amount is one box; all that is below that record isn't added with it.
     const sums = otherOpen && !is('keeps the total of the level when other is opened')
-      ? now.alone.map((item) => (is('counts all that is below the open record again in opened other') ? tree.sum(item.r) : item))
+      ? now.alone.map((item) => {
+        if (is('counts all that is below the open record again in opened other')) return tree.sum(item.r);
+        return item.itself && is('says no at least in opened other for what the open record itself lacks')
+          ? { ...item, partial: false } : item;
+      })
       : (level === null || is('keeps the sum of the whole on an opened level') ? whole : [tree.indexOf(level)]).map((r) => tree.sum(r));
     let n = sums.reduce((t, one) => t + (one.n ?? 0), 0);
     if (compactNow() && is('counts the hidden amount in short numbers only')) n += sums.reduce((t, one) => t + one.secret, 0);
@@ -1031,7 +1055,7 @@ export function runVector(
   const addresses = [...shown.map((item) => linked(item) ?? ''), ...Object.values(boxLinks), ...Object.values(boxKeyLinks)];
   const everything = [seen, caption, sum?.seen ?? '', sum?.told ?? '', sum?.inTable ?? '',
     ...Object.values(boxAmountsNow('boxAmounts')).map((amount) => Array.isArray(amount)
-      ? amountText(amount as Amount, lang) : String(amount)), ...addresses, ...extras].join(' ');
+      ? amountText(amount as Amount, lang) : String(amount)), otherAmountNow() ?? '', ...addresses, ...extras].join(' ');
   const amountOf = (r: number) => alone.find((item) => item.r === r)?.n;
   /** The amounts in the names of the boxes, and in the texts on hover and focus, that hold one. */
   const amountsIn = (key: string, says: [string, string[]][], shortened: Sample) => byExpected(key, says.flatMap(([r, parts]) => {
@@ -1160,6 +1184,7 @@ export function runVector(
       ? records((item) => item.opens) : [],
     unplaced,
     otherSays: rest.length ? [rest.length, is('says how many are in other and not how much') ? null : inOther] : null,
+    otherAmountIfAny: rest.length ? seenAs(otherAmountNow()!, expected.otherAmountIfAny) : null,
     unassignedBeside: beside,
     neutralApart: !is('colours the unassigned like any box'),
     trail: is('hides the trail with the sum') && sumOff ? [] : trail,

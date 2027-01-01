@@ -57,7 +57,7 @@ describe('record treemap on the model', () => {
 
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTreemapSuite)).not.toThrow();
-    expect(cases).toHaveLength(176);
+    expect(cases).toHaveLength(179);
   });
 
   it('reports the series on an unassigned box instead of filtering it out', () => {
