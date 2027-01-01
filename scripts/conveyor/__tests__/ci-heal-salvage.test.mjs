@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
 import { LEASE_FILENAME } from '../../lib/lane-lease.mjs';
 import { protectedBranchNames } from '../../guard-prototype-tracker.mjs';
 import { readRegistry } from '../../lib/poc-branches.mjs';
@@ -15,7 +18,7 @@ const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ci-heal-salvage-'))
 const git = (dir, args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 60_000 });
 function run(dir, ...args) { const r = git(dir, args); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); }
 function fixture() {
-  const root = temp(), origin = join(root, 'origin.git'), laneDir = join(root, 'lane-1');
+  const root = temp(), origin = join(root, 'origin.git'), laneDir = join(root, 'webeverything', 'lane-1');
   run(root, 'init', '--bare', origin);
   run(root, 'clone', origin, laneDir);
   run(laneDir, 'config', 'user.email', 'test@example.com');
@@ -27,7 +30,12 @@ function fixture() {
   run(laneDir, 'push', 'origin', 'HEAD:refs/heads/lane/x');
   const sha = commit('PR #7: ci-heal — fix');
   run(laneDir, 'reset', '--hard', head);
-  return { origin, laneDir, head, sha, commit };
+  // A lane names its origin by URL; the account's own settings lead that URL to the made-up repository.
+  run(laneDir, 'remote', 'set-url', 'origin', 'https://github.com/web-everything/web-everything.git');
+  writeFileSync(join(root, '.gitconfig'), `[url "${origin}"]\n\tinsteadOf = https://github.com/web-everything/web-everything.git\n[protocol "https"]\n\tallow = never\n`);
+  vi.stubEnv('HOME', root);
+  // The push reads the account's home, which the test names.
+  return { origin, laneDir, head, sha, commit, home: root };
 }
 const row = (sha, message) => `${'0'.repeat(40)} ${sha} Test <test@example.com> 1 +0000\t${message}\n`;
 
@@ -85,8 +93,8 @@ describe('real git salvage', () => {
     expect(run(f.origin, 'rev-parse', 'refs/heads/lane/x')).toBe(f.sha);
     const divergent = f.commit('PR #7: ci-heal — divergent');
     const probe = vi.fn(git);
-    expect(pushSalvage({ sha: divergent, laneDir: f.laneDir, headRefName: 'lane/x', git: probe }).ok).toBe(false);
-    expect(probe).toHaveBeenCalledWith(f.laneDir, ['push', 'origin', `${divergent}:refs/heads/lane/x`]);
+    expect(pushSalvage({ sha: divergent, laneDir: f.laneDir, home: f.home, headRefName: 'lane/x', git: probe }).ok).toBe(false);
+    expect(probe).toHaveBeenCalledWith(f.laneDir, ['push', 'origin', `${divergent}:refs/heads/lane/x`], expect.any(Object));
     expect(run(f.origin, 'rev-parse', 'refs/heads/lane/x')).toBe(f.sha);
   });
 });
@@ -106,6 +114,61 @@ describe("the salvage push runs without the lane's hooks", () => {
     expect(pushSalvage({ ...f, headRefName: 'lane/x' }).ok).toBe(true);
     expect(existsSync(mark)).toBe(false);
   });
+  it.each([
+    ['settings parameters', (hooks) => ({ GIT_CONFIG_PARAMETERS: `'core.hooksPath=${hooks}'` })],
+    ['counted pairs', (hooks) => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks })],
+    ['a global settings file', (hooks, file) => { writeFileSync(file, `[core]\n\thooksPath = ${hooks}\n`); return { GIT_CONFIG_GLOBAL: file }; }],
+  ])('does not push when the caller has a hooks folder of its own in %s', (_label, settings) => {
+    const f = fixture(); const mark = plant(f);
+    const before = run(f.origin, 'rev-parse', 'refs/heads/lane/x');
+    const env = settings(join(f.laneDir, '.githooks'), join(f.laneDir, '..', 'settings'));
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    let outcome;
+    try { outcome = JSON.stringify(pushSalvage({ ...f, headRefName: 'lane/x' })); } catch (error) { outcome = error.message; }
+    vi.unstubAllEnvs();
+    expect(outcome).toMatch(/cannot be carried on: core\.hookspath/i);
+    expect(run(f.origin, 'rev-parse', 'refs/heads/lane/x')).toBe(before);
+    expect(existsSync(mark)).toBe(false);
+  });
+  it.each([
+    ['a named hook', (f, program) => { run(f.laneDir, 'config', 'hook.x.command', program); run(f.laneDir, 'config', 'hook.x.event', 'pre-push'); }],
+    ['a receiving program', (f, program) => run(f.laneDir, 'config', 'remote.origin.receivepack', program)],
+    ['a credential program', (f, program) => run(f.laneDir, 'config', 'credential.helper', `!${program}`)],
+  ])('leaves a lane whose own settings name %s', (_label, plantProgram) => {
+    const f = fixture();
+    const mark = join(f.laneDir, '..', 'program-ran');
+    const program = join(f.laneDir, '..', 'program');
+    writeFileSync(program, `#!/bin/sh\necho ran >> '${mark}'\n`, { mode: 0o755 });
+    plantProgram(f, program);
+    expect(pushSalvage({ ...f, headRefName: 'lane/x' })).toMatchObject({ ok: false, detail: expect.stringMatching(/git settings/) });
+    expect(findSalvageCommit({ pr: 7, headRefOid: f.head, laneDirs: [f.laneDir] })).toBeNull();
+    expect(existsSync(mark)).toBe(false);
+    expect(run(f.origin, 'rev-parse', 'refs/heads/lane/x')).toBe(f.head);
+  });
+  it.each([
+    ['the address comes from a remotes file', /remote address file/, (f, other) => {
+      run(f.laneDir, 'config', '--unset', 'remote.origin.url');
+      mkdirSync(join(f.laneDir, '.git/remotes'), { recursive: true });
+      writeFileSync(join(f.laneDir, '.git/remotes/origin'), `URL: ${other}\n`);
+    }],
+    ['the lane names another address', /not the known address/, (f, other) => {
+      run(f.laneDir, 'remote', 'set-url', 'origin', 'https://example.invalid/other.git');
+      writeFileSync(join(f.laneDir, '..', '..', '.gitconfig'), `[url "${other}"]\n\tinsteadOf = https://example.invalid/other.git\n`);
+    }],
+  ])('pushes nowhere when %s', (_label, why, plantAddress) => {
+    const f = fixture(); const other = join(f.laneDir, '..', 'other.git');
+    run(f.laneDir, 'init', '--bare', other);
+    plantAddress(f, other);
+    expect(pushSalvage({ ...f, headRefName: 'lane/x' })).toMatchObject({ ok: false, detail: expect.stringMatching(why) });
+    expect(spawnSync('git', ['-C', other, 'rev-parse', '--verify', 'refs/heads/lane/x']).status).not.toBe(0);
+    expect(run(f.origin, 'rev-parse', 'refs/heads/lane/x')).toBe(f.head);
+  });
+  it('says which lane it passes over, and why', () => {
+    const f = fixture(); run(f.laneDir, 'config', 'filter.x.clean', 'cat');
+    const log = vi.fn();
+    expect(findSalvageCommit({ pr: 7, headRefOid: f.head, laneDirs: [f.laneDir], log })).toBeNull();
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/passed over .*lane-1: the lane's git settings/));
+  });
   it('itself refuses a push to main', () => {
     const f = fixture(); plant(f);
     expect(pushSalvage({ ...f, headRefName: 'main' }).ok).toBe(false);
@@ -122,6 +185,26 @@ describe("the salvage push runs without the lane's hooks", () => {
     const [branch] = protectedBranchNames(readRegistry());
     expect(branch).toBeTruthy();
     expect(pushSalvage({ ...f, headRefName: branch }).ok).toBe(false);
+  });
+});
+
+describe('the reflog of a lane is read only as a plain file', () => {
+  const find = (laneDir, head) => {
+    const url = pathToFileURL(resolve('scripts/conveyor/ci-heal-salvage.mjs')).href;
+    return execFileSync(process.execPath, ['--input-type=module', '-e',
+      `import { findSalvageCommit } from ${JSON.stringify(url)};
+       console.log(JSON.stringify(findSalvageCommit({ pr: 7, headRefOid: ${JSON.stringify(head)}, laneDirs: [${JSON.stringify(laneDir)}] })));`],
+    { encoding: 'utf8', timeout: 20_000 }).trim();
+  };
+  it('does not follow a link', () => {
+    const f = fixture(); const log = join(f.laneDir, '.git/logs/HEAD'); const moved = join(f.laneDir, '..', 'log');
+    renameSync(log, moved); symlinkSync(moved, log);
+    expect(find(f.laneDir, f.head)).toBe('null');
+  });
+  it('does not wait for a named pipe', () => {
+    const f = fixture(); const log = join(f.laneDir, '.git/logs/HEAD');
+    rmSync(log); execFileSync('mkfifo', [log]);
+    expect(find(f.laneDir, f.head)).toBe('null');
   });
 });
 

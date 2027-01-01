@@ -37,6 +37,8 @@ import { fileURLToPath } from 'node:url';
 import { appendScorecard as appendScorecardRow } from '../conveyor/run-scorecard-store.mjs';
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../lib/constellation-repos.mjs';
 import { hookSurfaceChanged, resetHookSurface, snapshotHookSurface, withHooksDisabled } from '../lib/git-hook-surface.mjs';
+import { keepCallerRestrictions, laneGitHardeningEnv, launcherPushEnv, scrubInheritedGitEnv } from '../lib/lane-git-hardening.mjs';
+import { launcherPush } from '../lib/launcher-push-guard.mjs';
 import {
   buildCheckerArgv, buildCheckerTask, buildCiHealTask, buildHealCommitMessage, buildWorkerArgv,
   healDiffPathsAllowed, healDiffWithinEnvelope, launchScorecardRow, newUntrackedPaths, parseCheckerVerdict, summarizeNumstat, workerNeeded,
@@ -471,7 +473,10 @@ const node = (script, args, opts) => trySh(process.execPath, [join(WE_ROOT, scri
  *  from its own start (card 4674), with `git push` refused in its shims. */
 export function realIo({ session, env = process.env, run = trySh } = {}) {
   const workerEnv = { ...env, LANE_SESSION: session };
-  const laneEnv = withHooksDisabled(workerEnv);
+  // Of the caller's git settings only what makes git stricter is kept.
+  const laneEnv = withHooksDisabled(keepCallerRestrictions(laneGitHardeningEnv(scrubInheritedGitEnv(workerEnv)), workerEnv));
+  // A setting the push could not carry on stops the run here, before anything is paid for.
+  launcherPushEnv(workerEnv);
   return {
     bindAttempt: bindHealAttempt,
     validateAttempt: (id, expected) => {
@@ -552,9 +557,9 @@ export function realIo({ session, env = process.env, run = trySh } = {}) {
       if (preexisting.length) trySh('git', ['-C', dir, 'reset', '-q', '--', ...preexisting], { env: laneEnv });
       // `--no-renames`: a rename becomes an explicit delete + add (both paths listed), never `old => new`, one path
       // string `commit`'s `git add` rejects. `-z`: NUL-delimited, so no path is ever C-quoted.
-      return sh('git', ['-C', dir, 'diff', '--no-renames', '-z', '--numstat', base], { env: laneEnv });
+      return sh('git', ['-C', dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '-z', '--numstat', base], { env: laneEnv });
     },
-    diffText: (dir, base) => sh('git', ['-C', dir, 'diff', base], { env: laneEnv }),
+    diffText: (dir, base) => sh('git', ['-C', dir, 'diff', '--no-ext-diff', '--no-textconv', base], { env: laneEnv }),
     // Undo ONLY the worker's own changes: reset tracked files, and delete just the untracked paths it created.
     // `trySh` throughout: a git hiccup listing untracked files must not skip the reset below.
     discardChanges: (dir, base, preexisting = []) => {
@@ -569,7 +574,12 @@ export function realIo({ session, env = process.env, run = trySh } = {}) {
       sh('git', ['-C', dir, 'add', '--', ...paths], { env: laneEnv });
       sh('git', ['-C', dir, 'commit', '-F', msgFile, '--', ...paths], { env: laneEnv });
     },
-    push: (dir, ref, examinedHead) => trySh('git', ['-C', dir, 'push', `--force-with-lease=refs/heads/${ref}:${examinedHead}`, 'origin', `HEAD:refs/heads/${ref}`], { env: laneEnv }).ok,
+    push: (dir, ref, examinedHead) => {
+      // The lane is checked first, and signing in is only as `launcherPush` hands it out.
+      const push = launcherPush({ laneDir: dir, branch: ref, env: workerEnv, remote: 'origin' });
+      if (push.refusal) { console.error(`push-refused: ${push.refusal}`); return false; }
+      return trySh('git', ['-C', dir, 'push', `--force-with-lease=refs/heads/${ref}:${examinedHead}`, 'origin', `HEAD:refs/heads/${ref}`], { env: push.env }).ok;
+    },
     markHealed: ({ pr, reason, attemptId, headSha, cwd }) => attemptId
       ? handBackCiHealReview({ pr, repo: REPO_SLUG, headSha, cwd, exec: execFileSyncThrottled })
       : node('scripts/conveyor/ci-heal-mark.mjs', [String(pr), `--repo=${REPO_SLUG}`, `--reason=${reason}`]),

@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { realIo as buildRealIo } from '../probation-build-run.mjs';
 import { realIo as healRealIo } from '../probation-heal-run.mjs';
+import { laneGitHardeningEnv } from '../../lib/lane-git-hardening.mjs';
 
 let dirs = [];
 function makeRepo() {
@@ -72,10 +73,20 @@ describe.each([
   });
 });
 
+/** An environment's numbered git settings as one word: the count, then each `key=value` in order. */
+const settingsWord = (env) => [String(env.GIT_CONFIG_COUNT), ...Array.from({ length: Number(env.GIT_CONFIG_COUNT) },
+  (_, i) => `${env[`GIT_CONFIG_KEY_${i}`]}=${env[`GIT_CONFIG_VALUE_${i}`]}`)].join(',');
+
+/** What a lane child is to get: the fixed settings, then the hooks setting once more as the last word on its key. */
+const wantedSettings = (env, options) => {
+  const [count, ...pairs] = settingsWord(laneGitHardeningEnv(env, options)).split(',');
+  return [String(Number(count) + 1), ...pairs, 'core.hooksPath=/dev/null'].join(',');
+};
+
 /**
  * #4291 advisory finding (security/coverage) — EVERY subprocess the launcher itself runs in the lane must carry
- * the hooks-disabled override, not just `commit`. A `git` shim first on PATH and a `NODE_OPTIONS` preload
- * record the override each child inherits (the preload then exits, so no real WE script runs), and every io
+ * the fixed git settings, not just `commit`. A `git` shim first on PATH and a `NODE_OPTIONS` preload
+ * record the settings each child inherits (the preload then exits, so no real WE script runs), and every io
  * method that touches the lane is driven once.
  */
 function recordingEnv() {
@@ -84,12 +95,13 @@ function recordingEnv() {
   const log = join(dir, 'calls.log');
   const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   mkdirSync(join(dir, 'bin'));
-  writeFileSync(join(dir, 'bin', 'git'), `#!/bin/sh\nprintf '%s git %s\\n' "\${GIT_CONFIG_COUNT:-none}" "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`);
+  writeFileSync(join(dir, 'bin', 'git'), `#!/bin/sh\ns="\${GIT_CONFIG_COUNT:-none}"\ni=0\nwhile [ "$i" -lt "\${GIT_CONFIG_COUNT:-0}" ]; do eval "s=\\"\\$s,\\$GIT_CONFIG_KEY_$i=\\$GIT_CONFIG_VALUE_$i\\""; i=$((i+1)); done\nprintf '%s git %s\\n' "$s\${GIT_CONFIG_PARAMETERS+,parameters}" "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`);
   chmodSync(join(dir, 'bin', 'git'), 0o755);
   const preload = join(dir, 'preload.cjs');
-  writeFileSync(preload, `require('node:fs').appendFileSync(${JSON.stringify(log)}, \`\${process.env.GIT_CONFIG_COUNT ?? 'none'} node \${process.argv[1] ?? ''}\\n\`); process.exit(0);\n`);
+  writeFileSync(preload, `const e = process.env;\nlet s = e.GIT_CONFIG_COUNT ?? 'none';\nfor (let i = 0; i < Number(e.GIT_CONFIG_COUNT ?? 0); i += 1) s += ',' + e['GIT_CONFIG_KEY_' + i] + '=' + e['GIT_CONFIG_VALUE_' + i];\nif (e.GIT_CONFIG_PARAMETERS !== undefined) s += ',parameters';\nrequire('node:fs').appendFileSync(${JSON.stringify(log)}, s + ' node ' + process.argv.slice(1, 3).join(' ') + '\\n'); process.exit(0);\n`);
   const env = { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, NODE_OPTIONS: `--require=${preload}` };
   delete env.GIT_CONFIG_COUNT;
+  delete env.GIT_CONFIG_PARAMETERS;
   return { env, lines: () => readFileSync(log, 'utf8').split('\n').filter(Boolean) };
 }
 
@@ -121,15 +133,28 @@ describe.each([
     io.push(dir, 'lane/x', base);
     io.discardChanges(dir, base, pre);
   }],
-])('%s realIo — every launcher subprocess in the lane inherits the hooks-disabled override', (_name, realIo, drive) => {
-  it('no git or node child the launcher starts in the lane runs without it', () => {
+])('%s realIo — every launcher subprocess in the lane inherits the fixed git settings', (_name, realIo, drive) => {
+  it('every git or node child the launcher starts in the lane gets exactly them', () => {
     const { dir, base } = makeRepo();
     const { env, lines } = recordingEnv();
     drive(realIo({ session: 'sess-1', env }), dir, base);
     const calls = lines();
     expect(calls.some((l) => / git /.test(l))).toBe(true);
     expect(calls.some((l) => / node /.test(l))).toBe(true);
-    expect(calls.filter((l) => !l.startsWith('1 '))).toEqual([]);
+    // The two children that push keep the account's own sign-in; all others get the sign-in resets too.
+    const lane = wantedSettings(env);
+    const pushing = wantedSettings(env, { credentialPins: false });
+    expect(lane).not.toBe(pushing);
+    const pushes = (l) => / git -C \S+ push | node \S+run\.mjs open-pr$/.test(l);
+    const given = (l) => l.slice(0, l.indexOf(' '));
+    // `git --version` is asked once for each environment that is built.
+    const probe = (l) => l.endsWith(' git --version');
+    expect(calls.filter(pushes).length).toBeGreaterThan(0);
+    expect(calls.filter(pushes).filter((l) => given(l) !== pushing)).toEqual([]);
+    expect(calls.filter(probe).filter((l) => ![lane, pushing].includes(given(l)))).toEqual([]);
+    // Building an environment reads the settings outside any repository: that one command, with no settings handed to it.
+    const settingsRead = (l) => l === 'none git config --show-scope --show-origin --includes --list -z';
+    expect(calls.filter((l) => !pushes(l) && !probe(l) && !settingsRead(l) && given(l) !== lane)).toEqual([]);
   });
 });
 

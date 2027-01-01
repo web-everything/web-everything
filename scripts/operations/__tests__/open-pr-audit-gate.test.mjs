@@ -133,12 +133,16 @@ function defaultProducer({ direct = false, dry = false, check = false, failMain 
 }
 
 describe('default canonical checker integration', () => {
+  // The audit's own refresh of main. A direct run also reads the base branch by its full name before its other checks.
+  const auditFetches = effects => effects.filter(([cmd, args]) => cmd === 'git' && args.slice(-3).join(' ') === 'fetch origin main');
+  const otherFetches = effects => effects.filter(([cmd, args]) => cmd === 'git' && args.includes('fetch') && args.slice(-3).join(' ') !== 'fetch origin main');
+  const baseRead = '+refs/heads/main:refs/remotes/origin/main';
   it.each([false, true])('check calls the default Git fetch port before accepting audit evidence, direct=%s', direct => {
     const record = { head: sha, base, questionHash: QUESTION_HASH, at: '2026-11-17T00:00:00Z', verdict: 'NOT WEAKENED', findings: [] };
     const { result, effects } = defaultProducer({ direct, check: true, records: [record] });
-    const fetches = effects.filter(([cmd, args]) => cmd === 'git' && args.includes('fetch'));
+    const fetches = auditFetches(effects);
     expect(fetches).toHaveLength(1);
-    expect(fetches[0][1].slice(-3)).toEqual(['fetch', 'origin', 'main']);
+    expect(otherFetches(effects).map(([, args]) => args.at(-1))).toEqual(direct ? [baseRead] : []);
     const fetchIndex = effects.indexOf(fetches[0]);
     expect(effects.findIndex(([cmd, args]) => cmd === 'git' && args.includes('--is-ancestor'))).toBeGreaterThan(fetchIndex);
     expect(result.reason).not.toBe('canonical-audit-missing');
@@ -153,7 +157,8 @@ describe('default canonical checker integration', () => {
     expect(result.detail).toContain('main not refreshed: fixture main remote unavailable');
     if (direct) expect(status).toBe(3);
     else expect(result.outcome).toBe('refused');
-    expect(effects.filter(([cmd, args]) => cmd === 'git' && args.includes('fetch'))).toHaveLength(1);
+    expect(auditFetches(effects)).toHaveLength(1);
+    expect(otherFetches(effects).map(([, args]) => args.at(-1))).toEqual(direct ? [baseRead] : []);
     expect(effects.some(([cmd, args]) => cmd === 'git' && args.includes('--is-ancestor'))).toBe(false);
     expect(effects.some(([cmd, args]) => cmd === 'publication' || args.includes('push') || args.includes('create'))).toBe(false);
   });

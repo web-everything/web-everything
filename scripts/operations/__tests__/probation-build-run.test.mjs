@@ -1720,6 +1720,7 @@ describe('openPr evidence before operation output truncation', () => {
   it.each([0, 1])('preserves a late stale-tip signal at exit %s', exitCode => {
     const dir = mkdtempSync(join(tmpdir(), 'prepare-open-pr-'));
     try {
+      execFileSync('git', ['init', '-q', dir]); // the lane's lease is read before anything that pushes
       mkdirSync(join(dir, 'scripts/operations'), { recursive: true });
       const output = JSON.stringify({ runId: 'x'.repeat(2000), stopped: 'effect-halted',
         error: 'push-failed — the lane HEAD is not the tip of lane/5754-prepare-example' });
@@ -1731,6 +1732,7 @@ describe('openPr evidence before operation output truncation', () => {
   it.each([0, 1])('preserves refusal JSON and retry ref at exit %s', exitCode => {
     const dir = mkdtempSync(join(tmpdir(), 'prepare-open-pr-'));
     try {
+      execFileSync('git', ['init', '-q', dir]);
       mkdirSync(join(dir, 'scripts/operations'), { recursive: true });
       const refusal = { outcome: 'refused', reason: 'pr-limit', detail: 'open-PR backpressure limit reached', pr: null };
       const output = JSON.stringify({ runId: 'x'.repeat(2000), findings: { submit: { effects: [{ result: refusal }] } } });

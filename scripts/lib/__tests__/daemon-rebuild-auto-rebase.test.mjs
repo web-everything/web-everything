@@ -541,7 +541,7 @@ describe('established overlay auto rebase', () => {
     expect(kick).toHaveBeenCalledTimes(setting === '1' ? 1 : 0);
     expect(cleanup).toHaveBeenCalledTimes(setting === '1' ? 1 : 0);
     expect(env.WE_DAEMON_AUTO_REBASE).toBe(setting);
-  });
+  }, 30_000); // real git work: 5 to 6 s on a busy runner, right at the usual limit
 
   describe('operator withdrawal during detached repair', () => {
     it.each(['codex', 'testRunner', 'auditor', 'push', 'register'])(
