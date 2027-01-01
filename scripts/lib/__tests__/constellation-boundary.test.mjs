@@ -835,6 +835,58 @@ describe('collectEdges', () => {
       'contracts/p/package.json': '{"main":"../__tests__/t.cjs"}', 'contracts/__tests__/t.cjs': "require('../../scripts/b.cjs');", 'scripts/b.cjs': '',
     })).toMatchObject([{ to: 'scripts/b.cjs', test: false, manifests: ['contracts/p#v/package.json', 'contracts/p/package.json'] }]);
   });
+
+  it.each(['#', '?'].flatMap((mark) => [
+    'made-up-value', 'made-up-value/../ghost', 'made-up-value/a/../../ghost', 'made-up-value/../',
+  ].map((tail) => [mark, tail])))('names no package.json that is not there from what follows a "%s" in the source: %s', (mark, tail) => {
+    const run = (files, listed) => {
+      const [asked, computed] = [new Map(), []];
+      const edges = collectEdges({ tracked: Object.keys(files), readText: (path) => files[path], map: MAP, asked, computed });
+      return checkEdges({ edges, computed, asked, pairs: { [PAIR]: listed }, mainPairs: null });
+    };
+    const there = { 'scripts/p/package.json': '{"main":"a.cjs"}', 'scripts/p/a.cjs': '' };
+    const source = `require('../scripts/p${mark}${tail}');\n`;
+    const helper = 'contracts/__tests__/t.cjs';
+    const found = [
+      ...run({ ...there, 'contracts/x.cjs': source }, []),
+      // An import that the list still has, and test code on the way.
+      ...run({ 'contracts/x.cjs': source }, ['contracts/x.cjs -> scripts/a.js']),
+      ...run({
+        'contracts/x.cjs': `require('./p${mark}${tail}');\n`, 'contracts/p/package.json': '{"main":"../__tests__/t.cjs"}',
+        [helper]: "require('../../scripts/b.cjs');\nimport(name);\n", 'scripts/b.cjs': '',
+      }, []),
+    ];
+    expect(kinds(found)).toEqual(['constellation-boundary-new', 'constellation-boundary-stale', 'constellation-boundary-computed', 'constellation-boundary-new']);
+    expect(JSON.stringify(found)).not.toContain('made-up-value');
+    for (const one of found) {
+      expect(one.files.some((file) => /\/p\/package\.json$/.test(file)), one.kind).toBe(true);
+      for (const file of ['scripts/ghost/package.json', 'contracts/ghost/package.json', 'scripts/package.json', 'contracts/package.json']) {
+        expect(one.files, one.kind).not.toContain(file);
+      }
+    }
+  });
+
+  it.each(['#', '?'].flatMap((mark) => ['tracked', 'untracked', 'gone'].map((state) => [mark, state])))(
+    'keeps a %s path\'s normalized package.json when it is %s', (mark, state) => {
+      const manifest = 'scripts/ghost/package.json';
+      const files = {
+        'contracts/x.cjs': `require('../scripts/p${mark}value/../ghost');\n`,
+        'scripts/p/package.json': '{"main":"a.cjs"}', 'scripts/p/a.cjs': '',
+        ...(state === 'gone' ? {} : { [manifest]: '{}' }),
+      };
+      const asked = new Map();
+      const untracked = state === 'untracked' ? [manifest] : [];
+      const edges = collectEdges({
+        tracked: Object.keys(files).filter((file) => !untracked.includes(file)), untracked,
+        gone: new Set(state === 'gone' ? [manifest] : []), readText: (path) => files[path], map: MAP, asked,
+      });
+      const manifests = [manifest, 'scripts/p/package.json'];
+      expect(edges).toMatchObject([{ to: 'scripts/p/a.cjs', manifests }]);
+      expect([...asked.get('contracts/x.cjs')]).toEqual(manifests);
+      const findings = checkEdges({ edges, asked, pairs: { [PAIR]: [] }, mainPairs: null });
+      expect(partitionLocal(findings.map((descriptor) => ({ descriptor })), { local: true, fileSet: new Set([manifest]) }).blocking).toHaveLength(1);
+    },
+  );
 });
 
 describe('checkEdges', () => {
@@ -988,6 +1040,28 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     expect(found(scan(base))).toEqual(['constellation-boundary-failed']);
     rmSync(join(root, OWNERSHIP_PATH));
     expect(found(scan(base))).toEqual(['constellation-boundary-failed']);
+  });
+
+  it.each(['#', '?'])('fails a run limited to a package.json that is deleted, also with a "%s" in its folder', (mark) => {
+    const manifest = `scripts/p${mark}v/package.json`;
+    write('contracts/x.cjs', `require('../scripts/p${mark}v');\nrequire('../scripts/q${mark}made-up-value');\n`);
+    write(manifest, '{"main":"../../contracts/y.cjs"}');
+    write('contracts/y.cjs', '');
+    write('scripts/p/index.js', '');
+    write('scripts/q/index.js', '');
+    const before = commit();
+    const limited = () => {
+      const { errors } = scan(before);
+      expect(JSON.stringify(errors)).not.toContain('made-up-value');
+      const own = errors.filter(({ descriptor }) => descriptor.files.includes('scripts/p/index.js'));
+      return [own.length, partitionLocal(own, { local: true, fileSet: new Set([manifest]) }).blocking.length];
+    };
+    expect(limited()).toEqual([0, 0]);
+    // Deleted in the folder alone, then also in git.
+    rmSync(join(root, manifest));
+    expect(limited()).toEqual([1, 1]);
+    commit();
+    expect(limited()).toEqual([1, 1]);
   });
 
   it('reports a failure to look at the place where it happened', () => {
