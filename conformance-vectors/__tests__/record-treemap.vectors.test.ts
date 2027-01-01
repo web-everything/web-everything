@@ -28,6 +28,22 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
   .map(([words, where, keys]) => ({ words: words as Sample, where: quoted(where), keys: quoted(keys) }));
 
 describe('record treemap on the model', () => {
+  // Pin the affected missing-sum fault/case rows from base 59f771a61e882afcc9ea838115135e1fa821562f.
+  // Checking both observations and contract rows prevents weakening them together.
+  it.each([
+    'short/a-hidden-amount-stays-out',
+    'short/a-sub-1e-20-value-stays-nonzero',
+    'sum/short-and-out-of-sight',
+  ])('%s still rejects an omitted table sum', (id) => {
+    const v = cases.find((one) => short(one.id) === id)!;
+    const got = runVector(v, 'puts no full sum in its table');
+    expect(broken(v, got)).toContain('sumInTable');
+    expect(got.sumInTable).toBeNull();
+    expect(lines).toContainEqual({
+      words: 'puts no full sum in its table', where: [id], keys: ['sumInTable'],
+    });
+  });
+
   it('amountText-preserves-sub-1e-20-values', () => {
     for (const n of [1e-20, 1e-21, 1.2345e-25, Number.MIN_VALUE]) {
       for (const lang of ['en', 'de', 'ja']) {

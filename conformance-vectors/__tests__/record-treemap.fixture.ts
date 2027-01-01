@@ -1086,7 +1086,6 @@ export function runVector(
     sumSeenSays: sum?.seenWords ?? [],
     sumTold: sum?.told ? seenAs(sum.told, expected.sumTold) : null,
     sumToldSays: sum?.toldWords ?? [],
-    sumInTableIfAny: sum?.inTable ? seenAs(sum.inTable, expected.sumInTableIfAny) : expected.sumInTableIfAny ?? null,
     sumInTable: sum?.inTable ? seenAs(sum.inTable, expected.sumInTable) : null,
     leftOutAmounts: byExpected('leftOutAmounts', leftOutWritten),
     sumUnit: unit !== '' && !(compactOn && is('leaves the unit off a short number')),
