@@ -1,4 +1,5 @@
 ---
+bornAs: x1e5a62
 kind: story
 size: 2
 status: open
