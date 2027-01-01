@@ -14,7 +14,8 @@
 // Imports checked, read with TypeScript's parser from every .js .jsx .ts .tsx file and their m and c forms: import,
 // export from, import(), require(), require.resolve(), import.meta.resolve(), new URL(…, import.meta.url),
 // `declare module` of a path, and `/// <reference>` of a path; by a path or by the package's own name. An import that
-// runs needs a file that can run; one for types only needs source or a declaration. A computed name, a file the parser
+// runs needs a file that can run; one for types only needs source or a declaration. `require.resolve()` and
+// `import.meta.resolve()` run nothing, so they may also name a declaration. A computed name, a file the parser
 // cannot read, and a source ending written in capitals are refused.
 //
 // What is promised: in a package that passes, each path the check looks up is there, by the rules above and below. What
@@ -206,10 +207,11 @@ const gone = named.filter(entry => !there(entry)).length;
 
 const selfName = typeof manifest.name === 'string' ? manifest.name : undefined;
 const isSelf = to => selfName !== undefined && (to === selfName || to.startsWith(`${selfName}/`));
-const runs = value => {
-  if (typeof value === 'string') return !DECLARATION.test(value);
+/** Is there a target outside `types`, and, unless it is only looked up, one that can run? */
+const runs = (value, lookedUp) => {
+  if (typeof value === 'string') return lookedUp || !DECLARATION.test(value);
   if (!value || typeof value !== 'object') return false;
-  return Object.entries(value).some(([key, entry]) => !/^types(@|$)/.test(key) && runs(entry));
+  return Object.entries(value).some(([key, entry]) => !/^types(@|$)/.test(key) && runs(entry, lookedUp));
 };
 /** Does a target of this `exports` entry have types, looked for as for a path: the file or what stands beside it? */
 const typedAt = value => {
@@ -229,7 +231,7 @@ function exportsHold(to, kind) {
   }).sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length);
   const entry = Object.hasOwn(map, subpath) ? map[subpath] : map[pattern];
   if (kind === 'effect') return entry !== null && entry !== undefined;
-  return kind === 'types' ? typedAt(entry) : runs(entry);
+  return kind === 'types' ? typedAt(entry) : runs(entry, kind === 'lookup');
 }
 
 const KINDS = { '.tsx': ts.ScriptKind.TSX, '.jsx': ts.ScriptKind.JSX };
@@ -237,7 +239,7 @@ const literal = node => (node && ts.isStringLiteralLike(node) ? node.text : unde
 const isMeta = node => node && ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword;
 const isMetaUrl = node => node && ts.isPropertyAccessExpression(node) && node.name.text === 'url' && isMeta(node.expression);
 
-/** How a call takes a module name: `strict` calls must name it as written text. */
+/** How a call takes a module name: `strict` calls must name it as written text, a `lookup` only gives its address. */
 function loads(call) {
   const callee = call.expression;
   if (callee.kind === ts.SyntaxKind.ImportKeyword) return { strict: true };
@@ -245,7 +247,7 @@ function loads(call) {
   if (!ts.isPropertyAccessExpression(callee)) return undefined;
   const of = callee.expression;
   const name = callee.name.text;
-  if (name === 'resolve' && (isMeta(of) || (ts.isIdentifier(of) && of.text === 'require'))) return { strict: true };
+  if (name === 'resolve' && (isMeta(of) || (ts.isIdentifier(of) && of.text === 'require'))) return { strict: true, lookup: true };
   if (name !== 'require') return undefined;
   return { strict: ts.isIdentifier(of) && of.text === 'module' };
 }
@@ -254,10 +256,10 @@ function loads(call) {
 function references(source, declaration) {
   const found = [];
   const typed = !JS_ENDING.test(source.fileName);
-  const module = (node, typesOnly, effect = false) => {
+  const module = (node, typesOnly, effect = false, lookup = false) => {
     const text = literal(node);
     // In a declaration, an import for its effect alone takes any file that is there.
-    const kind = declaration && effect ? 'effect' : declaration || typesOnly ? 'types' : 'run';
+    const kind = declaration && effect ? 'effect' : declaration || typesOnly ? 'types' : lookup ? 'lookup' : 'run';
     if (text === undefined || /^(\.\.?(\/|$)|\/)/.test(text) || isSelf(text)) found.push([text, kind]);
   };
   const look = node => {
@@ -269,7 +271,7 @@ function references(source, declaration) {
     else if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name)) module(node.name, true);
     else if (ts.isCallExpression(node)) {
       const how = loads(node);
-      if (how && (how.strict || literal(node.arguments[0]) !== undefined)) module(node.arguments[0], false);
+      if (how && (how.strict || literal(node.arguments[0]) !== undefined)) module(node.arguments[0], false, false, how.lookup);
     } else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL'
       && isMetaUrl(node.arguments?.[1])) {
       const text = literal(node.arguments[0]);
@@ -312,6 +314,7 @@ for (const name of files) {
       if (to.endsWith('/') && !isFolder(from)) return true;
       if (kind === 'url') return !isFile(from) && !isFolder(from);
       if (kind === 'effect') return !isFile(from) && !forTypes(from);
+      if (kind === 'lookup' && isFile(from)) return false;
       return !(kind === 'types' ? forTypes(from) : toRun(from, typed));
     });
     if (lacks) broken.push(shown);

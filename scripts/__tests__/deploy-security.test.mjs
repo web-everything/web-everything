@@ -2521,6 +2521,7 @@ answer() {
     404) echo '{"message":"Not Found"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
     422) echo '{"message":"No commit found for SHA"}'; echo 'gh: No commit found for SHA (HTTP 422)' >&2; exit 1 ;;
     500) echo 'gh: made up (HTTP 500)' >&2; exit 1 ;;
+    'then 500 '*) printf '%s\\n' "${'$'}{1#then 500 }"; echo 'gh: made up (HTTP 500)' >&2; exit 1 ;;
   esac
   if [ -n "$1" ]; then printf '%s\\n' "$1"; fi
   exit 0
@@ -2730,6 +2731,7 @@ exit 64
       ['another role is excepted', { sets: [ruleSet({ bypass_actors: [{ ...ADMIN, actor_id: 4 }] })] }],
       ['the list of exceptions is no list', { sets: [ruleSet({ bypass_actors: null })] }],
       ['GitHub fails at the list', { list: '500' }],
+      ['GitHub fails at the second page of the list', { list: 'then 500 [{"id":11}]' }],
       ['the list is not found', { list: '404' }],
       ['the list is no list', { list: '{"id":11}' }],
       ['the list is cut short', { list: '[{"id":"made-up-value-cut-sho' }],
@@ -3656,6 +3658,24 @@ exit 64
     const manifest = { name: 'made-up', exports: { '.': './x.js', './t': './x.d.ts' } };
     expect(checkPacked(manifested(manifest, { ...A, 'b.js': "import 'made-up/t';" })).exit).toBe(1);
     expect(checkPacked(manifested(manifest, { ...A, 'b.ts': "import type { T } from 'made-up/t';" }))).toMatchObject({ exit: 0 });
+  });
+
+  describe.each(['require.resolve', 'import.meta.resolve'])('%s, which only gives an address', call => {
+    const passes = (exports, name, more = '') => checkPacked(
+      manifested({ name: 'made-up', exports }, { ...A, 'b.js': `const a = ${call}('${name}');${more}` })).exit === 0;
+    const NAMED = { '.': './x.js', './t': './x.d.ts', './u': { default: './x.d.ts' }, './v': { types: './x.d.ts' }, './w': null };
+
+    it.each(['made-up/t', 'made-up/u', './x.d.ts'])('may name a declaration: %s', name => {
+      expect(passes(NAMED, name)).toBe(true);
+    });
+
+    it.each(['made-up/v', 'made-up/w', 'made-up/gone', './gone.d.ts'])('is refused where there is nothing to find: %s', name => {
+      expect(passes(NAMED, name)).toBe(false);
+    });
+
+    it.each(["import 'made-up/t';", "require('made-up/t');", "import './x.d.ts';"])('leaves refused what runs beside it: %s', text => {
+      expect(passes(NAMED, 'made-up/t', ` ${text}`)).toBe(false);
+    });
   });
 
   // Made-up values as keys and targets.
