@@ -1783,6 +1783,15 @@ describe('#3319 the security lens runs on every PR', () => {
     expect(new Set(ids).size).toBe(2);
   });
 
+  it.each(PANEL_LENSES)('the %s seat of a later round judges the repair, and a way in or a leak wherever it stands', (lens) => {
+    const read = { pr: 1, repo: 'o/r', title: 't', body: '', netChangedFiles: [], diffText: 'whole',
+      deltaReview: { priorHead: 'a', head: 'b', text: 'the repair', priorFindings: 'the findings' } };
+    const { input } = buildReviewJudgeRequest({ read, lens });
+    expect(input).toContain('do not reopen unrelated code. One exception: a way in, or something secret or held back getting out, is reported wherever you see it');
+    expect(input).toContain('A prior finding below that is not resolved, and a fault that this delta causes, are rated by the normal rules, wherever they stand. Any other point outside the delta can be repaired after the merge: its `parallelizable` is true, unless its harm cannot be put right after the merge.');
+    expect(buildReviewJudgeRequest({ read: { ...read, deltaReview: null }, lens }).input).not.toContain('One exception');
+  });
+
   it('the security seat is BLIND to the correctness seat — `findings.judge` is not among its reads', () => {
     // Not a convention: the engine projects ONLY declared reads, so an undeclared path is ABSENT. A seat that
     // could see its sibling's findings would be a second round, anchored, not a second opinion.
