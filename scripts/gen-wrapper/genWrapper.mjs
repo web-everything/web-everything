@@ -681,6 +681,8 @@ ${props.length ? `    let $last: unknown;
     const $first = new Map<string, unknown>();
     const $none = new Set<string>(); // what the element did not have when it was looked at
     const $owed = new Map<string, unknown>(); // left out, and held back from its first value by what is given: what it reads now
+    const $late = new Set<string>(); // looked at again once the element had it: others could have been given by then
+    const $waiting = new Set<string>(); // given, and only kept by an element that isn't defined yet
     const $settled = new Map<string, unknown>(); // what each given one read when the last draw that wrote anything was over
     let $looked = false;
 ` : ''}    return () => {
@@ -691,7 +693,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
-        if ($node.el !== $last) { $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $looked = false; $last = $node.el; }
+        if ($node.el !== $last) { $previous.clear(); $first.clear(); $none.clear(); $owed.clear(); $settled.clear(); $waiting.clear(); $late.clear(); $looked = false; $last = $node.el; }
         const $look = (name: string) => {
           $none.delete(name);
           try {
@@ -714,9 +716,13 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           if (!Object.is($element[name], value)) $owed.delete(name);
           else if ($again) $back.push(name);
         } catch { /* it can't be read now */ }
+        // One that was looked at late goes back before the others: what it read at first may come from one of them.
+        $back.sort((one, other) => Number($late.has(other)) - Number($late.has(one)));
         // One that no longer reads as the last draw left it was changed by somebody else, such as a person: that stays.
         const $writes = $back.length > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
+        // When the element has been defined since, the definition can have changed them all: then nobody is known to have.
         const $theirs = new Map<string, unknown>();
+        if ($writes && [...$waiting].some((name) => !Object.hasOwn($element, name))) $settled.clear();
         if ($writes) for (const [name, value] of $settled) try {
           const now = $element[name];
           if (!Object.is(now, value)) $theirs.set(name, now);
@@ -734,7 +740,10 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           else { $previous.set(name, $previous); $owed.delete(name); } // one that failed is tried again at the next update
         }
         // The element may have been defined since: what it did not have at first, it can have now.
-        for (const [name, value] of $given) if (value !== undefined && $none.has(name) && !$previous.has(name)) $look(name);
+        for (const [name, value] of $given) if (value !== undefined && $none.has(name) && !$previous.has(name)) {
+          $look(name);
+          if (!$none.has(name)) $late.add(name);
+        }
         // Restoring another property, also by a setter that throws, can change one even when its prop is unchanged. So all
         // that is given is written again; what somebody else has changed only if it has been moved since, when its turn comes.
         const $changed = (name: string) => {
@@ -764,9 +773,9 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             else $owed.delete(name);
           } catch { /* it can't be read now, and waits on */ }
         }
-        // Nothing is noted while the element only keeps one for later: its definition can still change them all.
-        if ($writes && [...$given].some(([name, value]) => value !== undefined && $none.has(name) && Object.hasOwn($element, name))) $settled.clear();
-        else if ($writes) for (const [name, value] of $given) if (!$theirs.has(name)) try {
+        if ($writes) $waiting.clear();
+        if ($writes) for (const [name, value] of $given) if (value !== undefined && $none.has(name) && Object.hasOwn($element, name)) $waiting.add(name);
+        if ($writes) for (const [name, value] of $given) if (!$theirs.has(name)) try {
           if (value === undefined) $settled.delete(name);
           else $settled.set(name, $element[name]);
         } catch { $settled.delete(name); } // it can't be read
