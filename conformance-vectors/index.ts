@@ -77,6 +77,7 @@ export { oneValueSuite } from './one-value.vectors.js';
 export { statusLineSuite } from './status-line.vectors.js';
 export { tabsSuite } from './tabs.vectors.js';
 export { contextsSuite } from './contexts.vectors.js';
+export { behavioursSuite } from './behaviours.vectors.js';
 // The Doc Spec suite (#1163) is a pure (manifest, cases) → DocsSite golden-vector suite, a different shape
 // from the interaction-script ConformanceVectorSuite — exported on its own, not in `conformanceSuites`.
 export { webdocsDocSpecSuite, assertDocSpecSuite, DocSpecSchemaError } from './webdocs.vectors.js';
@@ -160,6 +161,7 @@ import { liveRegionStatusSuite } from './live-region-status.vectors.js';
 import { oneValueSuite } from './one-value.vectors.js';
 import { statusLineSuite } from './status-line.vectors.js';
 import { contextsSuite } from './contexts.vectors.js';
+import { behavioursSuite } from './behaviours.vectors.js';
 import { tabsSuite } from './tabs.vectors.js';
 
 /** The registry of shipped per-standard suites — what the #899 driver enumerates. */
@@ -229,5 +231,6 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   oneValueSuite,
   statusLineSuite,
   contextsSuite,
+  behavioursSuite,
   tabsSuite,
 ];

@@ -14,14 +14,9 @@ abstract class CustomAttribute {
     // Lifecycle Callbacks
     connectedCallback?(): void;
     disconnectedCallback?(): void;
-    attributeChangedCallback?(
-        name: string,
-        oldValue: string | null,
-        newValue: string | null
-    ): void;
+    attributeChangedCallback?(oldValue: string | null, newValue: string | null): void;
 
     // Static Configuration
-    static readonly observedAttributes?: string[];
     static readonly formAssociated?: boolean;
 }
 {% endhighlight %}
@@ -32,13 +27,13 @@ abstract class CustomAttribute {
 {% highlight "javascript" %}
 // Define a tooltip behavior
 class TooltipAttribute extends CustomAttribute {
-    connectedCallback() {
-        this.ownerElement.title = this.value;
+    attributeChangedCallback(oldValue, newValue) {
+        this.ownerElement.title = newValue ?? '';
     }
 }
 
 // Register globally
-customAttributes.define('tooltip', TooltipAttribute);
+customAttributes.define('my-tooltip', TooltipAttribute);
 {% endhighlight %}
 
 {{ unpluggedContent("attribute-example", code=true) }}
@@ -50,13 +45,13 @@ consume {
 
 // Define a tooltip behavior
 class TooltipAttribute extends CustomAttribute {
-    connectedCallback() {
-        this.ownerElement.title = this.value;
+    attributeChangedCallback(oldValue, newValue) {
+        this.ownerElement.title = newValue ?? '';
     }
 }
 
 // Register via consumed registry
-customAttributes.define('tooltip', TooltipAttribute);
+customAttributes.define('my-tooltip', TooltipAttribute);
 {% endhighlight %}
 
 {{ comparisonContent("attribute-example", code=true) }}
@@ -66,13 +61,13 @@ customAttributes.define('tooltip', TooltipAttribute);
 {% highlight "javascript" %}
 // Global availability
 class Tooltip extends CustomAttribute {
-  connectedCallback() {
-    this.ownerElement.title = this.value;
+  attributeChangedCallback(oldValue, newValue) {
+    this.ownerElement.title = newValue ?? '';
   }
 }
 
 customAttributes.define(
-  'tooltip', Tooltip
+  'my-tooltip', Tooltip
 );
 {% endhighlight %}
     </div>
@@ -85,19 +80,71 @@ consume {
 } of '@web-behaviors';
 
 class Tooltip extends CustomAttribute {
-  connectedCallback() {
-    this.ownerElement.title = this.value;
+  attributeChangedCallback(oldValue, newValue) {
+    this.ownerElement.title = newValue ?? '';
   }
 }
 
 customAttributes.define(
-  'tooltip', Tooltip
+  'my-tooltip', Tooltip
 );
 {% endhighlight %}
     </div>
 </div>
 
 {{ endContent() }}
+
+<h3 id="rules">Rules</h3>
+<p>
+    These rules are a proposal. They say what the author of a behaviour and of a page can count on, not how it is built.
+    A <em>behaviour</em> is an object that a registry makes for one attribute of one element. <em>Connected</em> means
+    that the attribute is on the element and the element is in the page. The rules follow the
+    <a href="https://github.com/webplatformco/project-custom-attributes">native proposal for custom attributes</a>,
+    which no browser has shipped, and say more where names, moves, several changes at once and loading on demand are
+    concerned. An element here is an element of HTML; whether SVG elements have behaviours too is left open.
+</p>
+<ol>
+  <li id="bh-1"><strong>BH-1 One object for one attribute.</strong> Where a defined name stands on an element in the page, the registry makes one object of its class, and no second one while the attribute stays. Two names on one element give two objects.</li>
+  <li id="bh-2"><strong>BH-2 Order doesn't matter.</strong> It is the same whether the element came first or the definition. An element that comes into the page later gets its behaviours too, and so does what is inside it; so does an attribute that is set later.</li>
+  <li id="bh-3"><strong>BH-3 It knows its place.</strong> From its first callback on, the object reads its element (<code>ownerElement</code>), its name and its value as they stand on the element at that moment. Once the attribute is removed there is nothing left to read.</li>
+  <li id="bh-4"><strong>BH-4 Connected and disconnected come in pairs.</strong> <code>connectedCallback</code> is called when the behaviour becomes connected, <code>disconnectedCallback</code> when it stops being so, in turn, never twice the same. An element that never comes into the page hears no <code>connectedCallback</code>.</li>
+  <li id="bh-5"><strong>BH-5 It stays with its attribute.</strong> Taken out, put back or moved, the element keeps the object and what the object remembers, and it is connected again when the element is in the page. A move may be heard as disconnected and connected, or as nothing. Only when the attribute itself is removed and set again is there a new object.</li>
+  <li id="bh-6"><strong>BH-6 A new value tells.</strong> <code>attributeChangedCallback(oldValue, newValue)</code> is called once at the start, with <code>null</code> and the first value, after the constructor and before <code>connectedCallback</code>; then at each change. Several changes in one go MAY be told as one call, with the value before the first and the last value. A change made while the element is away is told before the next <code>connectedCallback</code>, and not again. An empty value is a value, not <code>null</code>. The same value written again is no change that a behaviour may rely on.</li>
+  <li id="bh-7"><strong>BH-7 The attribute goes.</strong> When the attribute is removed, the object is disconnected, once, and hears nothing more. A call with <code>null</code> as the new value may come before that, as in the native form.</li>
+  <li id="bh-8"><strong>BH-8 In time.</strong> All of this has happened after one <code>await</code> and before the next frame; for a behaviour that is loaded, after it has loaded.</li>
+  <li id="bh-9"><strong>BH-9 One fault stays one.</strong> A callback or constructor that throws is reported to the page's error handling, and every other behaviour goes on. A constructor that threw is not tried again for that attribute, also when the element comes back. A behaviour that adds or removes attributes of its element, or takes the element out, while it is called makes no other one be skipped.</li>
+  <li id="bh-10"><strong>BH-10 Names.</strong> A name has a hyphen or a colon, and no capital letter; <code>define</code> refuses others with a <code>SyntaxError</code>, and a name or a class that this registry already has with a <code>NotSupportedError</code>. One exception: where only a loader stands under a name, the class takes its place. New names SHOULD carry a hyphen: a native registry takes no colon. For one behaviour under several names, give each name a subclass of its own.</li>
+  <li id="bh-11"><strong>BH-11 Loaded on demand.</strong> A behaviour that is given as a loader is loaded when its name first stands in the page, once, also when several elements have it. If loading fails, the developer is told once, no later change tries again, and the page works on without it.</li>
+</ol>
+<p>
+    An example of a behaviour that keeps something, in a build that keeps these rules. The button counts its clicks in
+    steps of the attribute's value. The count stays while the button is moved or taken out and put back.
+</p>
+{% highlight "html" %}
+<button type="button" my-counter="2">Add</button>
+<script type="module">
+  class Counter extends CustomAttribute {
+    #total = 0;
+    #step = 1;
+    #add = () => {
+      this.#total += this.#step;
+      this.ownerElement.textContent = 'Add (' + this.#total + ')';
+    };
+    attributeChangedCallback(oldValue, newValue) {
+      const step = Number(newValue);
+      this.#step = Number.isFinite(step) && step > 0 ? step : 1;
+    }
+    connectedCallback() {
+      this.ownerElement.addEventListener('click', this.#add);
+    }
+    disconnectedCallback() {
+      this.ownerElement.removeEventListener('click', this.#add);
+    }
+  }
+
+  customAttributes.define('my-counter', Counter);
+</script>
+{% endhighlight %}
 
 <p class="text-sm text-gray-600 mt-4">
     CustomAttribute provides a component model for attribute-based behaviors. See <a href="/projects/webbehaviors/">Web Behaviors</a> for implementation patterns.

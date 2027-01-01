@@ -10,7 +10,9 @@ describe('plug summary lifecycle contracts', () => {
     expect(summary).toContain('Stores options');
     expect(summary).toContain('exposes the owner element, name and value');
     expect(summary).toContain('synchronizes value changes to the attached element');
-    expect(summary).toContain('Declares attachment, connection, activation, adoption, attribute-change and form lifecycle hooks');
+    // No hook of its own for the attachment: BH-4 tells it with the connection.
+    expect(summary).not.toContain('attachment');
+    expect(summary).toContain('Declares connection, activation, adoption, attribute-change and form lifecycle hooks');
     expect(summary).toContain('resolves its local name through the nearest customAttributes registry');
     expect(summary).toContain('adoption and form hooks are declared but are not invoked by the registry');
   });

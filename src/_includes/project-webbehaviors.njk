@@ -24,8 +24,9 @@
             <code>route-link</code> does nothing.
         </li>
         <li>
-            <strong>A callback will change.</strong> Expect <code>attributeChangedCallback</code> to change:
-            there it gets the old and the new value, without the name, and it also runs once with the first value.
+            <strong>The callback is the proposal's.</strong> <code>attributeChangedCallback</code> gets the old and the new
+            value, without the name, and it also runs once with the first value
+            (<a href="/plugs/customattribute/#bh-6">BH-6</a>). Builds from before January 2027 gave the name first.
         </li>
         <li>
             <strong>A button that opens or closes a dialog or a popover needs no behavior.</strong> The browser's own
@@ -74,9 +75,6 @@
 import { CustomAttribute } from '@web-plugs/web-behaviors';
 
 class HistoryLink extends CustomAttribute {
-    // Observe changes to the 'href' attribute
-    static get observedAttributes() { return ['href']; }
-
     connectedCallback() {
         // Enhance the element with a click listener
         this.ownerElement.addEventListener('click', this.navigate);
@@ -110,7 +108,7 @@ customAttributes.define('history-link', HistoryLink);
             <h4 id="1-new-class-customattribute">1. new class CustomAttribute</h4>
             <p>
                 The base class for all behaviors. It mirrors the lifecycle of Custom Elements but is scoped to an attribute.
-                <strong>Requirement:</strong> Attribute names must contain a hyphen (e.g., <code>my-attr</code>) to avoid collision with standard HTML attributes.
+                <strong>Requirement:</strong> Attribute names must contain a hyphen (e.g., <code>my-attr</code>) or a colon to avoid collision with standard HTML attributes. What an author can count on stands in the <a href="/plugs/customattribute/#rules">rules</a>.
             </p>
             {% highlight "typescript" %}
 interface CustomAttribute {
@@ -122,14 +120,7 @@ interface CustomAttribute {
     // Lifecycle Callbacks
     connectedCallback?(): void;
     disconnectedCallback?(): void;
-    attributeChangedCallback?(
-        name: string, 
-        oldValue: string | null, 
-        newValue: string | null
-    ): void;
-
-    // Static
-    static readonly observedAttributes?: string[];
+    attributeChangedCallback?(oldValue: string | null, newValue: string | null): void;
 }
             {% endhighlight %}
 
