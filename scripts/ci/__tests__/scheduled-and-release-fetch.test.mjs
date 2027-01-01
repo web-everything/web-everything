@@ -110,25 +110,28 @@ describe('publish-contracts.yml on a release branch', () => {
     expect(main.status, main.stderr).toBe(0);
     expect(run(runner, 'git', ['merge-base', 'origin/main', 'HEAD']).status).toBe(1);
 
-    const step = job('publish-contracts.yml', 'pack').steps.find((s) => s.name === OWN_HISTORY);
+    const step = job('publish-contracts.yml', 'check').steps.find((s) => s.name === OWN_HISTORY);
     expect(step, `no step named ${OWN_HISTORY}`).toBeDefined();
-    const own = run(runner, 'bash', ['-e', '-c', step.run], { GITHUB_SHA: sha });
+    const own = run(runner, 'bash', ['-e', '-c', step.run], { COMMIT: sha });
     expect(own.status, own.stderr).toBe(0);
     expect(git(runner, 'merge-base', 'origin/main', 'HEAD')).toBe(fork);
   });
 });
 
-// publish-contracts.yml may run on a release branch or its tag; release-please.yml runs only on main.
-describe.each([['publish-contracts.yml', [OWN_HISTORY]], ['release-please.yml', []]])('the pack and publish jobs of %s', (file, extra) => {
+describe('the check, pack and publish jobs of publish-contracts.yml', () => {
+  const file = 'publish-contracts.yml';
   it("fetches 50 commits and main's history without old files, each with a limit, before anything else", () => {
-    const [checkout, history, ...after] = job(file, 'pack').steps;
-    expect(checkout).toEqual({ uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3, with: { 'fetch-depth': 50 } });
+    const [checkout, history, own, ...rest] = job(file, 'check').steps;
+    expect(checkout).toEqual({
+      uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3,
+      with: { ref: '${{ needs.expected.outputs.commit }}', 'fetch-depth': 50 },
+    });
     expect(history).toEqual({
       name: 'Fetch main history (blobless)', 'timeout-minutes': 9, run: 'sh scripts/ci/fetch-main-history.sh',
     });
-    const own = after.slice(0, extra.length);
-    expect(own.map((s) => [s.name, s['timeout-minutes']])).toEqual(extra.map((name) => [name, 4]));
-    const rest = after.slice(extra.length);
+    expect([own.name, own['timeout-minutes']]).toEqual([OWN_HISTORY, 4]);
+    // What packs needs no history.
+    expect(job(file, 'pack').steps[0].with).toEqual({ ref: '${{ needs.expected.outputs.commit }}' });
     // The publish step itself has no limit.
     expect(job(file, 'publish').steps.at(-1).name).toBe('Publish');
     expect(job(file, 'publish').steps.at(-1)['timeout-minutes']).toBeUndefined();

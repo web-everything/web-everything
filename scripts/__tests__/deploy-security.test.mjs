@@ -1,6 +1,6 @@
 // @vitest-environment node
 // Card 3810: every action from outside is named by its full commit id, in every workflow and local action.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
@@ -611,11 +611,12 @@ const RIGHTS = {
     jobs: { 'merge-gate': inSteps({ 'Evaluate the drain\'s merge gates': ['github.token'] }) },
   },
   [`${W}publish-contracts.yml`]: {
-    triggers: { push: { tags: ['contracts-v*'] }, workflow_dispatch: {} },
+    triggers: { workflow_dispatch: {} },
     workflow: job({}),
     jobs: {
       expected: inSteps({ 'Say which version this release is': ['github.token'] },
         { contents: 'read' }),
+      check: job({ contents: 'read' }),
       pack: job({ contents: 'read' }),
       publish: inSteps({ Publish: ['NPM_TOKEN'] }, { 'id-token': 'write' }),
     },
@@ -624,12 +625,7 @@ const RIGHTS = {
     triggers: { push: { branches: ['main'] } },
     workflow: job({}),
     jobs: {
-      'release-please': inSteps({
-        'Look for this commit\'s release': ['github.token'], 'Say which version this release is': ['github.token'],
-      },
-        { contents: 'write', 'pull-requests': 'write' }),
-      pack: job({ contents: 'read' }),
-      publish: inSteps({ Publish: ['NPM_TOKEN'] }, { 'id-token': 'write' }),
+      'release-please': job({ contents: 'write', 'pull-requests': 'write' }),
     },
   },
   [`${W}review-gate.yml`]: {
@@ -1227,8 +1223,11 @@ describe('workflows and local actions: outside actions are pinned', () => {
     ['a wider right on a job', 'cache-hygiene.yml', doc => { doc.jobs.prune.permissions = 'write-all'; }],
     ['a right to ask for an identity token where the release is made', 'release-please.yml',
       doc => { rightsBlock(doc, 'release-please')['id-token'] = 'write'; }],
-    ['a right to write the repository where the package is published', 'release-please.yml',
+    ['a right to write the repository where the package is published', 'publish-contracts.yml',
       doc => { rightsBlock(doc, 'publish').contents = 'write'; }],
+    ['a right to start workflows where the release request is made', 'release-please.yml',
+      doc => { rightsBlock(doc, 'release-please').actions = 'write'; }],
+    ['a pushed tag as a trigger again', 'publish-contracts.yml', doc => { doc.on.push = { tags: ['contracts-v*'] }; }],
     ['rights for every job again', 'release-please.yml', doc => { doc.permissions = { contents: 'write' }; }],
     ['the run token', 'review-gate.yml', withStep('${{ github.token }}')],
     ['the run token by index', 'review-gate.yml', withStep('${{ github[\'token\'] }}')],
@@ -1262,8 +1261,6 @@ describe('workflows and local actions: outside actions are pinned', () => {
       'merge_group `types`: added; RIGHTS has no such filter'],
     ['the path filter taken out', 'apply-review-request.yml', doc => { delete doc.on.push.paths; },
       'push `paths`: taken out; RIGHTS says ["ops/review-requests/*.json"]'],
-    ['a wider tag pattern', 'publish-contracts.yml', doc => { doc.on.push.tags = ['*']; },
-      'push `tags`: changed (1 new, gone ["contracts-v*"]); RIGHTS says ["contracts-v*"]'],
     ['one more workflow to start after', 'deploy.yml', doc => { doc.on.workflow_run.workflows.push('Other'); },
       'workflow_run `workflows`: changed (1 new, gone []); RIGHTS says ["CI"]'],
     ['another time', 'live-tests.yml', doc => { doc.on.schedule[0].cron = '* * * * *'; },
@@ -2057,13 +2054,13 @@ describe('publishing: only a release, and one way at a time', () => {
   const ON = `${VARIABLE} == 'true'`;
   const OFF = `${VARIABLE} != 'true'`;
   const PUBLISH = 'npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public';
-  const DRY = " ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run) && '--dry-run' || '' }}";
+  const DRY = " ${{ inputs.dry-run && '--dry-run' || '' }}";
+  const UPLOAD = "steps.newest.outputs.upload == 'true'";
   const DRY_LOG = DRY.replace("'--dry-run'", "'--dry-run --loglevel verbose'");
   const SAY = 'Say how this publishes';
   const PACK = 'Pack the package, and refuse one that is not whole';
   const SAME = 'Check the packed file is the one that was made';
   const EXPECTED = 'Check the packed package is the one expected';
-  const CHECK = 'Look for this commit\'s release';
   const NEWEST = 'Refuse a version older than the latest published one';
   const SETUP_NODE = 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020';
   const CHECKOUT = {
@@ -2072,21 +2069,21 @@ describe('publishing: only a release, and one way at a time', () => {
   const HISTORY = { name: 'Fetch main history (blobless)', 'timeout-minutes': 9, run: 'sh scripts/ci/fetch-main-history.sh' };
   const OWN_HISTORY = {
     name: "Fetch this commit's own history (blobless)", 'timeout-minutes': 4,
-    run: 'git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin "$GITHUB_SHA"',
+    run: 'git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin "$COMMIT"',
   };
-  const INSTALL = [
+  const installing = flags => [
     { uses: SETUP_NODE, with: { 'node-version': 20 } },
     { name: 'Set up pnpm', run: 'node scripts/ci/setup-pnpm.mjs' },
-    { name: 'Install', run: 'pnpm install --frozen-lockfile' },
-    { name: 'Repo health gate', run: 'npm run check:standards' },
+    { name: 'Install', run: `pnpm install --frozen-lockfile${flags}` },
   ];
+  const HEALTH = { name: 'Repo health gate', run: 'npm run check:standards' };
   const WHICH = 'Say which version this release is';
   /** The version of the release, as the job named `from` says it. */
   const versionOf = from => ({ VERSION: `\${{ needs.${from}.outputs.version }}` });
   const packing = from => [
     {
       name: PACK, id: 'pack', env: versionOf(from),
-      run: 'out="$RUNNER_TEMP/pack"\nmkdir -p "$out/unpacked"\n(cd contracts && npm pack --pack-destination "$out")\n'
+      run: 'out="$RUNNER_TEMP/pack"\nmkdir -p "$out/unpacked"\n(cd contracts && npm pack --pack-destination "$out" --ignore-scripts)\n'
         + 'mv "$out"/*.tgz "$out/package.tgz"\ntar -xzf "$out/package.tgz" -C "$out/unpacked"\n'
         + 'node scripts/ci/check-packed-package.mjs "$out/unpacked/package"\n'
         + 'if ! jq -e --arg version "$VERSION" \'.name == "@webeverything/contracts" and .version == $version'
@@ -2104,6 +2101,7 @@ describe('publishing: only a release, and one way at a time', () => {
       },
     },
   ];
+  const COMMIT = '${{ needs.expected.outputs.commit }}';
   /** The job that publishes, whole: it checks nothing out and installs nothing. */
   const publishJob = (start, from, dry, dryLogged) => ({
     ...start,
@@ -2129,9 +2127,12 @@ describe('publishing: only a release, and one way at a time', () => {
           + 'if [ "${sum%% *}" != "$EXPECTED" ]; then echo "::error::The packed file is not the one that was made."; exit 1; fi\n',
       },
       { name: EXPECTED, env: versionOf(from) },
-      { name: NEWEST, env: versionOf(from) },
-      { name: 'Publish with trusted publishing', if: ON, run: `${PUBLISH}${dryLogged}` },
-      { name: 'Publish', if: OFF, run: `${PUBLISH}${dry}`, env: { NODE_AUTH_TOKEN: '${{ secrets.NPM_TOKEN }}' } },
+      { name: NEWEST, id: 'newest', env: { ...versionOf(from), DRY_RUN: '${{ inputs.dry-run }}' } },
+      { name: 'Publish with trusted publishing', if: `${ON} && ${UPLOAD}`, run: `${PUBLISH}${dryLogged}` },
+      {
+        name: 'Publish', if: `${OFF} && ${UPLOAD}`, run: `${PUBLISH}${dry}`,
+        env: { NODE_AUTH_TOKEN: '${{ secrets.NPM_TOKEN }}' },
+      },
     ],
   });
   const packJob = (start, steps) => ({
@@ -2141,7 +2142,6 @@ describe('publishing: only a release, and one way at a time', () => {
     outputs: { sha256: '${{ steps.pack.outputs.sha256 }}' },
     steps,
   });
-  const RELEASED = "needs.release-please.outputs.releases_created == 'true'";
   // Each of the two files, whole but for its name. The scripts left out here are run below.
   const SHAPE = {
     [RELEASE]: {
@@ -2151,38 +2151,21 @@ describe('publishing: only a release, and one way at a time', () => {
         'release-please': {
           'runs-on': 'ubuntu-latest',
           permissions: { contents: 'write', 'pull-requests': 'write' },
-          outputs: {
-            releases_created: "${{ steps.release.outputs.releases_created == 'true' || steps.tagged.outputs.released == 'true' }}",
-            version: '${{ steps.expected.outputs.version }}',
-          },
-          steps: [
-            {
-              uses: 'googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071', id: 'release',
-              with: { 'config-file': 'release-please-config.json', 'manifest-file': '.release-please-manifest.json' },
+          steps: [{
+            uses: 'googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071',
+            with: {
+              'config-file': 'release-please-config.json', 'manifest-file': '.release-please-manifest.json',
+              'skip-github-release': true,
             },
-            {
-              name: CHECK, id: 'tagged', if: "${{ !cancelled() && steps.release.outputs.releases_created != 'true' }}",
-              env: { GH_TOKEN: '${{ github.token }}' },
-            },
-            {
-              name: WHICH, id: 'expected',
-              if: "${{ !cancelled() && (steps.release.outputs.releases_created == 'true' || steps.tagged.outputs.released == 'true') }}",
-              env: { GH_TOKEN: '${{ github.token }}' },
-            },
-          ],
+          }],
         },
-        pack: packJob({ needs: 'release-please', if: `always() && ${RELEASED} && needs.release-please.outputs.version != ''` },
-          [CHECKOUT, HISTORY, ...INSTALL, ...packing('release-please')]),
-        publish: publishJob({
-          needs: ['release-please', 'pack'], if: `always() && needs.pack.result == 'success' && ${RELEASED}`,
-        }, 'release-please', '', ''),
       },
     },
     [BY_HAND]: {
       on: {
-        push: { tags: ['contracts-v*'] },
         workflow_dispatch: {
           inputs: {
+            version: { description: 'The released version, as 1.2.3 (may be empty in a dry run)', type: 'string', default: '' },
             'dry-run': { description: 'Run npm publish with --dry-run (no upload)', type: 'boolean', default: true },
           },
         },
@@ -2191,20 +2174,33 @@ describe('publishing: only a release, and one way at a time', () => {
       jobs: {
         expected: {
           'runs-on': 'ubuntu-latest', permissions: { contents: 'read' },
-          outputs: { version: '${{ steps.expected.outputs.version }}' },
+          outputs: {
+            version: '${{ steps.expected.outputs.version }}', commit: '${{ steps.expected.outputs.commit }}',
+          },
           steps: [{
-            name: WHICH, id: 'expected', env: {
-              GH_TOKEN: '${{ github.token }}', DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}",
+            name: WHICH, id: 'expected', 'timeout-minutes': 5, env: {
+              GH_TOKEN: '${{ github.token }}', DRY_RUN: '${{ inputs.dry-run }}', ASKED_VERSION: '${{ inputs.version }}',
             },
           }],
         },
-        pack: packJob({ needs: 'expected' }, [CHECKOUT, HISTORY, OWN_HISTORY, ...INSTALL, ...packing('expected')]),
+        check: {
+          needs: 'expected', 'runs-on': 'ubuntu-latest', permissions: { contents: 'read' },
+          steps: [
+            { ...CHECKOUT, with: { ref: COMMIT, ...CHECKOUT.with } }, HISTORY, { ...OWN_HISTORY, env: { COMMIT } },
+            ...installing(''), HEALTH,
+          ],
+        },
+        pack: packJob({ needs: ['expected', 'check'] }, [
+          { ...CHECKOUT, with: { ref: COMMIT } }, ...installing(' --ignore-scripts --ignore-pnpmfile'), ...packing('expected'),
+        ]),
         publish: publishJob({ needs: ['expected', 'pack'] }, 'expected', DRY, DRY_LOG),
       },
     },
   };
+  /** The files whose jobs pack and publish. */
+  const PACKERS = [BY_HAND];
   /** The steps whose script is run below and not compared as text. */
-  const RUN_BELOW = [SAY, CHECK, EXPECTED, WHICH, NEWEST];
+  const RUN_BELOW = [SAY, EXPECTED, WHICH, NEWEST];
 
   /** Where `doc` is not as SHAPE has `file`: keys and numbers written here, no text of the file. */
   function publishingDiff(doc, file) {
@@ -2228,8 +2224,7 @@ describe('publishing: only a release, and one way at a time', () => {
   const PUBLISHING = /\b(npm|pnpm|yarn)(@[\w.^~-]+)?\b[^;&|\n]*?\s(stage\s+)?publish(\s|$)/;
   const publishes = run => String(run ?? '').split('\n')
     .some(line => !/^\s*(#|echo\b)/.test(line) && PUBLISHING.test(line));
-  const PUBLISHERS = ['publish-contracts.yml', 'release-please.yml']
-    .flatMap(file => [`${file} publish Publish with trusted publishing`, `${file} publish Publish`]);
+  const PUBLISHERS = ['publish-contracts.yml publish Publish with trusted publishing', 'publish-contracts.yml publish Publish'];
   /**
    * Every step of every workflow that runs a publish, as `file job step`. One that is not listed is told by numbers: a
    * job id and a step name are text of the file.
@@ -2255,9 +2250,9 @@ describe('publishing: only a release, and one way at a time', () => {
     'npx npm@11 publish', 'npm --prefix contracts publish',
   ])('sees a step that publishes somewhere else, with %s', command => {
     const doc = loaded(RELEASE);
-    alter(() => doc.jobs.pack.steps.push({ name: 'made up', run: command }));
+    alter(() => doc.jobs['release-please'].steps.push({ name: 'made up', run: command }));
     const load = file => (file === RELEASE ? doc : loaded(file));
-    const at = `job ${Object.keys(doc.jobs).indexOf('pack') + 1} step ${doc.jobs.pack.steps.length}`;
+    const at = `job 1 step ${doc.jobs['release-please'].steps.length}`;
     expect(publishers(load)).toContain(`release-please.yml ${at}`);
     expect(publishers(load).join('\n')).not.toContain('made up');
   });
@@ -2298,19 +2293,27 @@ describe('publishing: only a release, and one way at a time', () => {
     ['a package that is not checked', doc => { packStep(doc, PACK).run = 'true'; }],
     ['a refused package that stops nothing', doc => { packStep(doc, PACK)['continue-on-error'] = true; }],
   ])('sees %s', (_label, change) => {
-    for (const file of Object.keys(SHAPE)) {
+    for (const file of PACKERS) {
       const doc = loaded(file);
       alter(() => change(doc));
       expect(publishingDiff(doc, file), file).not.toEqual([]);
     }
   });
 
+  /** The one step of the file that makes the release request. */
+  const action = doc => doc.jobs['release-please'].steps[0];
+  const added = step => doc => { doc.jobs['release-please'].steps.push(step); };
   it.each([
-    ['a publish without a release', doc => { doc.jobs.publish.if = 'always()'; }],
-    ['a release reported without a look', doc => { doc.jobs['release-please'].outputs.releases_created = 'true'; }],
-    ['a look that also runs after a reported release', doc => {
-      stepNamed(doc, 'release-please', CHECK).if = 'always()';
-    }],
+    ['the release tool let make the release and its tag', doc => { delete action(doc).with['skip-github-release']; }],
+    ['the release tool told to make the release', doc => { action(doc).with['skip-github-release'] = false; }],
+    ['no release request made', doc => { action(doc).with['skip-github-pull-request'] = true; }],
+    ['another token for the release tool', doc => { action(doc).with.token = '${{ secrets.MADE_UP }}'; }],
+    ['a start of another workflow', added({ name: 'made up', run: 'gh workflow run publish-contracts.yml' })],
+    ['a pack of the package', added({ name: 'made up', run: 'cd contracts && npm pack' })],
+    ['a release made by a step', added({ name: 'made up', run: 'gh release create contracts-v1.2.3' })],
+    ['code of the repository checked out', added({ ...CHECKOUT })],
+    ['a second job', doc => { doc.jobs.start = { 'runs-on': 'ubuntu-latest', steps: [{ run: 'true' }] }; }],
+    ['a right to start workflows', doc => { rightsBlock(doc, 'release-please').actions = 'write'; }],
     ['one more branch that starts it', doc => { doc.on.push.branches.push('made-up/**'); }],
   ])('sees %s', (_label, change) => {
     const doc = loaded(RELEASE);
@@ -2319,7 +2322,29 @@ describe('publishing: only a release, and one way at a time', () => {
   });
 
   it.each([
-    ['any tag starting it', doc => { doc.on.push.tags = ['*']; }],
+    ['a pushed tag starting it', doc => { doc.on.push = { tags: ['contracts-v*'] }; }],
+    ['a push to main starting it', doc => { doc.on.push = { branches: ['main'] }; }],
+    ['a new release starting it', doc => { doc.on.release = { types: ['published'] }; }],
+    ['another workflow calling it', doc => { doc.on.workflow_call = {}; }],
+    ['a run by hand that publishes unless told not to', doc => {
+      doc.on.workflow_dispatch.inputs['dry-run'].default = false;
+    }],
+    ['the run\'s commit packed', doc => { delete doc.jobs.pack.steps[0].with.ref; }],
+    ['the history of the run\'s commit fetched', doc => {
+      stepNamed(doc, 'check', OWN_HISTORY.name).env.COMMIT = '${{ github.sha }}';
+    }],
+    ['the run\'s commit checked', doc => { delete doc.jobs.check.steps[0].with.ref; }],
+    ['a pack that does not wait for the check', doc => { doc.jobs.pack.needs = ['expected']; }],
+    ['a check that stops nothing', doc => { stepNamed(doc, 'check', HEALTH.name)['continue-on-error'] = true; }],
+    ['a check job that may fail', doc => { doc.jobs.check['continue-on-error'] = true; }],
+    ['a pack also after a failed check', doc => { doc.jobs.pack.if = 'always()'; }],
+    ['the check in the job that packs', doc => { doc.jobs.pack.steps.splice(4, 0, { ...HEALTH }); }],
+    ['install scripts in the job that packs', doc => { packStep(doc, 'Install').run = 'pnpm install --frozen-lockfile'; }],
+    ['a file handed on by the check', doc => {
+      doc.jobs.check.steps.push({ uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: { path: '.' } });
+    }],
+    ['an upload without being told to', doc => { named(doc, 'Publish').if = OFF; }],
+    ['a trusted upload without being told to', doc => { named(doc, TRUSTED).if = ON; }],
     ['a version step that stops nothing', doc => { stepNamed(doc, 'expected', WHICH)['continue-on-error'] = true; }],
     ['a dry run that asks no tag said for every run', doc => {
       stepNamed(doc, 'expected', WHICH).env.DRY_RUN = 'true';
@@ -2346,10 +2371,17 @@ describe('publishing: only a release, and one way at a time', () => {
     return resolve(found.stdout.trim());
   }
 
-  // A failed check prints what it compared. So the text a script printed or wrote is turned into a word written here.
-  const leftAs = text => {
+  // A failed check prints what it compared. So the text a script printed or wrote is turned into words written here.
+  const wroteAs = (text, ids) => {
     if (text === '') return 'empty';
-    return ['released=true\n', 'released=false\n', 'version=1.2.3\n'].includes(text) ? text.trimEnd() : 'other text';
+    return text.trimEnd().split('\n').map(line => {
+      const [key, ...rest] = line.split('=');
+      const value = rest.join('=');
+      if (!['version', 'commit', 'upload'].includes(key)) return 'other text';
+      const name = Object.keys(ids).find(one => ids[one] === value);
+      if (name) return `${key}=${name}`;
+      return ['1.2.3', 'true', 'false'].includes(value) ? line : 'other text';
+    }).join(' ');
   };
   const saidAs = (text, line) => {
     if (text === line) return 'that line only';
@@ -2385,7 +2417,7 @@ describe('publishing: only a release, and one way at a time', () => {
    * Runs a step's script with `stubs` as the only tools beside `tools`. GitHub runs it as `bash -e`. What it printed
    * and what it asked are given by a function, so that a failed check of the whole result does not print them.
    */
-  function runScript(script, { env = {}, stubs = {}, tools = [], folders = [], file = RELEASE } = {}) {
+  function runScript(script, { env = {}, stubs = {}, tools = [], folders = [], file = BY_HAND, ids = {} } = {}) {
     need(!script.includes('${{'), file, 'a step run here has an expression this test does not fill in');
     const found = tools.map(name => [name, findTool(name, file)]);
     const dir = mkdtempSync(join(tmpdir(), 'publish-step-'));
@@ -2404,7 +2436,7 @@ describe('publishing: only a release, and one way at a time', () => {
       });
       // What a stand-in was asked.
       const calls = readdirSync(dir).includes('calls') ? callsIn(readFileSync(join(dir, 'calls'), 'utf8')) : [];
-      const left = leftAs(readFileSync(join(dir, 'output'), 'utf8'));
+      const left = wroteAs(readFileSync(join(dir, 'output'), 'utf8'), ids);
       return { exit: done.status, left, printed: () => done.stdout + done.stderr, calls: () => calls };
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2414,7 +2446,7 @@ describe('publishing: only a release, and one way at a time', () => {
   const say = (file, value) => runScript(String(named(loaded(file), SAY).run),
     { env: value === undefined ? {} : { TRUSTED_PUBLISHING: value }, file });
 
-  describe.each(Object.keys(SHAPE))('how %s says it publishes', file => {
+  describe.each(PACKERS)('how %s says it publishes', file => {
     it.each([[undefined, 'stored token'], ['', 'stored token'], ['false', 'stored token'], ['true', 'trusted publishing']])(
       'goes on when the variable is %j', (value, way) => {
         const run = say(file, value);
@@ -2436,21 +2468,15 @@ describe('publishing: only a release, and one way at a time', () => {
     });
   });
 
-  const SHA = 'd'.repeat(40);
   const REPO = 'made-up/made-up';
-  // The calls the step makes, each a list of arguments.
-  const MANIFEST_ASKED = [
+  const manifestAsked = ref => [
     'api', '-H', 'Accept: application/vnd.github.raw+json',
-    `repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}`,
+    `repos/${REPO}/contents/.release-please-manifest.json?ref=${ref}`,
   ];
   const DRAFT_ASKED = ['api', `repos/${REPO}/releases/tags/contracts-v1.2.3`, '--jq', '.draft'];
   const COMMIT_ASKED = ['api', `repos/${REPO}/commits/tags/contracts-v1.2.3`, '--jq', '.sha'];
-  const NPM_ASKED = [
-    '-sS', '--retry', '3', '-o', '/dev/null', '-w', '%{http_code}',
-    'https://registry.npmjs.org/@webeverything%2Fcontracts/1.2.3',
-  ];
-  // It answers the three questions the step asks and no other. 404, 422 and 500 are answers GitHub gives with a status.
-  const GH = `#!/bin/sh
+  // It answers the questions listed and no other. 404, 422 and 500 are answers GitHub gives with a status.
+  const gh = answers => `#!/bin/sh
 ${noted('gh')}
 answer() {
   case "$1" in
@@ -2461,48 +2487,154 @@ answer() {
   if [ -n "$1" ]; then printf '%s\\n' "$1"; fi
   exit 0
 }
-if ${asked(MANIFEST_ASKED)}; then answer "$STUB_MANIFEST"; fi
-if ${asked(DRAFT_ASKED)}; then answer "$STUB_DRAFT"; fi
-if ${asked(COMMIT_ASKED)}; then answer "$STUB_COMMIT"; fi
+${answers.map(([list, name]) => `if ${asked(list)}; then answer "$${name}"; fi`).join('\n')}
 exit 64
 `;
-  const CURL = `#!/bin/sh
-${noted('curl')}
-if ${asked(NPM_ASKED)}; then :; else exit 64; fi
-printf '%s' "$STUB_CODE"
-exit "$STUB_CURL_EXIT"
-`;
-  const LOOK_ASKS = [
-    ['gh', ...MANIFEST_ASKED], ['gh', ...DRAFT_ASKED], ['gh', ...COMMIT_ASKED], ['curl', ...NPM_ASKED],
-  ];
-  const look = ({ manifest = '{"contracts":"1.2.3"}', draft = 'false', commit = SHA, code = '404', curlExit = 0 }) => {
-    const run = runScript(String(stepNamed(loaded(RELEASE), 'release-please', CHECK).run), {
-      env: {
-        GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, STUB_MANIFEST: manifest, STUB_DRAFT: draft, STUB_COMMIT: commit,
-        STUB_CODE: code, STUB_CURL_EXIT: String(curlExit),
-      },
-      stubs: { gh: GH, curl: CURL },
-      tools: ['jq', 'grep', 'cat'],
-    });
-    return { exit: run.exit, left: run.left, stray: strays(run.calls(), LOOK_ASKS), calls: run.calls };
+
+  // A made-up history, in a repository on disk that the steps fetch from. `side` came in by the merge `merged`.
+  let made;
+  function history() {
+    if (made) return made;
+    const dir = mkdtempSync(join(tmpdir(), 'made-up-history-'));
+    const origin = join(dir, 'made-up', 'made-up.git');
+    mkdirSync(origin, { recursive: true });
+    const git = args => {
+      const done = spawnSync('git', ['-C', origin, ...args], {
+        encoding: 'utf8', input: '', timeout: 20000,
+        env: {
+          PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
+          GIT_AUTHOR_NAME: 'made up', GIT_AUTHOR_EMAIL: 'made-up@example.invalid',
+          GIT_COMMITTER_NAME: 'made up', GIT_COMMITTER_EMAIL: 'made-up@example.invalid',
+        },
+      });
+      need(done.status === 0, BY_HAND, 'git could not make the history of this test');
+      return done.stdout.trim();
+    };
+    git(['init', '--quiet', '--bare']);
+    git(['config', 'uploadpack.allowFilter', 'true']);
+    git(['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+    const tree = git(['mktree']);
+    const commit = (word, ...parents) => git(['commit-tree', tree, ...parents.flatMap(one => ['-p', one]), '-m', word]);
+    const old = commit('old');
+    const before = commit('before', old);
+    const side = commit('side', before);
+    const merged = commit('merged', before, side);
+    const run = commit('run', merged);
+    const ahead = commit('ahead', run);
+    const branch = commit('branch', old);
+    git(['update-ref', 'refs/heads/main', ahead]);
+    git(['update-ref', 'refs/heads/other', branch]);
+    made = { dir, server: `file://${dir}`, ids: { old, before, side, merged, run, ahead, branch } };
+    return made;
+  }
+  afterAll(() => { if (made) rmSync(made.dir, { recursive: true, force: true }); });
+
+  /** Runs the step that settles the version and the commit. `tag` names a commit of the made-up history. */
+  function which({
+    tag = 'run', manifest = '{"contracts":"1.2.3"}', draft = 'false', commit, ref = 'refs/heads/main', dry = 'false',
+    version = '1.2.3', server,
+  } = {}) {
+    const { ids, server: origin } = history();
+    const tagged = commit ?? ids[tag];
+    const temp = mkdtempSync(join(tmpdir(), 'which-'));
+    try {
+      writeFileSync(join(temp, 'summary'), '');
+      const run = runScript(String(stepNamed(loaded(BY_HAND), 'expected', WHICH).run), {
+        env: {
+          GITHUB_REPOSITORY: REPO, GITHUB_SHA: ids.run, GITHUB_REF: ref, GITHUB_SERVER_URL: server ?? origin,
+          GITHUB_STEP_SUMMARY: join(temp, 'summary'), RUNNER_TEMP: temp, DRY_RUN: dry, ASKED_VERSION: version,
+          STUB_MANIFEST: manifest, STUB_DRAFT: draft, STUB_COMMIT: tagged,
+        },
+        stubs: {
+          gh: gh([[manifestAsked(ids.run), 'STUB_MANIFEST'], [manifestAsked(tagged), 'STUB_MANIFEST'],
+            [DRAFT_ASKED, 'STUB_DRAFT'], [COMMIT_ASKED, 'STUB_COMMIT']]),
+        },
+        tools: ['jq', 'grep', 'git'], ids,
+      });
+      const named = readFileSync(join(temp, 'summary'), 'utf8')
+        === `Packed commit: ${tagged}\nCommit of this run: ${ids.run}\n`;
+      return { ...run, named };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+  const askedFor = tag => {
+    const { ids } = history();
+    return [['gh', ...DRAFT_ASKED], ['gh', ...COMMIT_ASKED], ['gh', ...manifestAsked(ids[tag])]];
   };
 
-  it('reports a release of this commit that is not on npm yet', () => {
-    expect(look({})).toMatchObject({ exit: 0, left: 'released=true', stray: [] });
-  });
+  describe('the version and the commit that are published', () => {
+    it.each(['run', 'merged', 'before', 'old'])('takes a release whose tag is on `%s`, a commit main has been at', tag => {
+      const run = which({ tag });
+      expect(run).toMatchObject({ exit: 0, left: `version=1.2.3 commit=${tag}`, named: true });
+      expect(callsDiff(run.calls(), askedFor(tag))).toEqual([]);
+    });
 
-  // The step holds a token that may write. Every call it makes is written here, so one more is seen.
-  it('asks these four things and no other', () => {
-    expect(callsDiff(look({}).calls(), LOOK_ASKS)).toEqual([]);
+    it.each([
+      ['on another branch', 'branch'], ['on a commit from inside a merged pull request', 'side'],
+      ['ahead of the run', 'ahead'],
+    ])('stops when the tag is %s', (_label, tag) => {
+      const run = which({ tag });
+      expect(run).toMatchObject({ exit: 1, left: 'empty' });
+      expect(saidAs(run.printed(), 'is not on a commit that main has been at')).toBe('that line and more');
+    });
+
+    it.each([
+      ['the release is a draft', { draft: 'true' }],
+      ['there is no release', { draft: '404' }],
+      ['GitHub fails at the release', { draft: '500' }],
+      ['the answer about the release is something else', { draft: 'made-up-value' }],
+      ['the tag is not there', { commit: '422' }],
+      ['GitHub fails at the tag', { commit: '500' }],
+      ['the answer about the tag is no commit', { commit: 'made-up-value' }],
+      ['the manifest is not there', { manifest: '404' }],
+      ['the manifest names another version', { manifest: '{"contracts":"1.2.4"}' }],
+      ['the manifest is cut short', { manifest: '{"contracts":"made-up-value-cut-sho' }],
+      ['the manifest has none for the package', { manifest: '{}' }],
+      ['the manifest has no version', { manifest: '{"contracts":"1.2.3/../.."}' }],
+      ['GitHub fails at the manifest', { manifest: '500' }],
+      ['the tag is answered with not found', { commit: '404' }],
+      ['the run is on another branch', { ref: 'refs/heads/made-up-value' }],
+      ['the run is on a tag', { ref: 'refs/tags/contracts-v1.2.3' }],
+      ['no version is given', { version: '' }],
+      ['the version has two numbers', { version: '1.2' }],
+      ['the version has a letter before it', { version: 'v1.2.3' }],
+      ['the version is a pre-release', { version: '1.2.3-rc.0' }],
+      ['the version has a second line', { version: '1.2.3\nmade-up-value' }],
+      ['the version is other words', { version: "made_up_name='made-up-value with blanks'" }],
+      ['it is not said to be a dry run', { dry: '', version: '' }],
+      ['the commits of main cannot be fetched', { server: 'file:///made-up-nowhere' }],
+    ])('stops, and names no value from outside, when %s', (_label, answers) => {
+      const run = which(answers);
+      expect({ failed: run.exit !== 0, left: run.left }).toEqual({ failed: true, left: 'empty' });
+      expect(run.printed().includes('made-up-value'), 'a value from outside is printed').toBe(false);
+    });
+
+    it('packs the run\'s own commit in a dry run with no version, on any branch, and asks only the manifest', () => {
+      const run = which({ dry: 'true', version: '', ref: 'refs/heads/made-up', draft: '404', tag: 'run' });
+      expect(run).toMatchObject({ exit: 0, left: 'version=1.2.3 commit=run', named: true });
+      expect(callsDiff(run.calls(), [['gh', ...manifestAsked(history().ids.run)]])).toEqual([]);
+    });
+
+    it.each(['404', '{}', '{"contracts":"1.2.3-rc.0"}', '{"contracts":"made_up_name=made-up-value"}'])(
+      'stops a dry run with no version when the manifest is %s', manifest => {
+        expect(which({ dry: 'true', version: '', manifest })).toMatchObject({ exit: 1, left: 'empty' });
+      });
+
+    it('checks a dry run with a version as it checks a publish', () => {
+      expect(which({ dry: 'true', tag: 'merged' })).toMatchObject({ exit: 0, left: 'version=1.2.3 commit=merged' });
+      for (const answers of [{ draft: 'true' }, { tag: 'side' }, { ref: 'refs/heads/made-up' }]) {
+        expect(which({ dry: 'true', ...answers })).toMatchObject({ exit: 1, left: 'empty' });
+      }
+    });
   });
 
   it('has stand-ins that answer only when each argument comes on its own', () => {
-    const lists = [MANIFEST_ASKED, DRAFT_ASKED, COMMIT_ASKED, NPM_ASKED];
-    const stubs = [GH, GH, GH, CURL];
-    const env = { STUB_MANIFEST: 'x', STUB_DRAFT: 'x', STUB_COMMIT: 'x', STUB_CODE: 'x', STUB_CURL_EXIT: '0' };
-    lists.forEach((list, c) => {
+    const stubs = [[DRAFT_ASKED, gh([[DRAFT_ASKED, 'STUB_X']])]];
+    const env = { STUB_X: 'x' };
+    stubs.forEach(([list, stub], c) => {
       const exit = args => runScript(`./stand-in ${args.map(arg => `'${arg}'`).join(' ')}`,
-        { env, stubs: { 'stand-in': stubs[c] } }).exit;
+        { env, stubs: { 'stand-in': stub } }).exit;
       expect(exit(list), `call ${c + 1}`).toBe(0);
       const other = [
         [list.join(' ')], [...list, ''], [`${list[0]} ${list[1]}`, ...list.slice(2), ''],
@@ -2528,7 +2660,7 @@ exit "$STUB_CURL_EXIT"
     expect(callsIn(text).at(-1)).toEqual(['not a whole call']);
   });
 
-  it.each(Object.keys(SHAPE))('%s passes on the packed file that was made, and no other', file => {
+  it.each(PACKERS)('%s passes on the packed file that was made, and no other', file => {
     const script = String(named(loaded(file), SAME).run);
     const compare = expected => {
       const temp = mkdtempSync(join(tmpdir(), 'packed-file-'));
@@ -2598,7 +2730,7 @@ exit "$STUB_CURL_EXIT"
 
   const REFUSED = '::error::The packed package does not have the name, version and publish settings that are expected.\n';
 
-  describe.each(Object.keys(SHAPE))('the packed package %s expects', file => {
+  describe.each(PACKERS)('the packed package %s expects', file => {
     const good = [MANIFEST, manifestOf({})];
 
     it.each([
@@ -2673,7 +2805,7 @@ exit "$STUB_CURL_EXIT"
     }
   }
 
-  describe.each(Object.keys(SHAPE))('the pack job of %s', file => {
+  describe.each(PACKERS)('the pack job of %s', file => {
     it('passes on a package with the name and version of the release', () => {
       expect(packWith(file, {}, '1.2.3')).toMatchObject({ exit: 0 });
     });
@@ -2693,56 +2825,6 @@ exit "$STUB_CURL_EXIT"
     });
   });
 
-  // The calls of the step that says the version. The second one only where a tag has to be on this commit.
-  const MANIFEST_CALL = ['gh', ...MANIFEST_ASKED];
-  const TAG_CALL = ['gh', ...COMMIT_ASKED];
-
-  /** Runs the step that says the version, in `file`. Every call it makes to GitHub is kept. */
-  function which(file, { manifest = '{"contracts":"1.2.3"}', commit = SHA, event = 'push', ref = 'contracts-v1.2.3', dry = 'false' } = {}) {
-    const job = file === RELEASE ? 'release-please' : 'expected';
-    const run = runScript(String(stepNamed(loaded(file), job, WHICH).run), {
-      env: {
-        GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: ref, DRY_RUN: dry,
-        STUB_MANIFEST: manifest, STUB_COMMIT: commit,
-      },
-      stubs: { gh: GH }, tools: ['jq', 'cat'], file,
-    });
-    return { ...run, stray: strays(run.calls(), [MANIFEST_CALL, TAG_CALL]) };
-  }
-
-  describe.each(Object.keys(SHAPE))('the version %s releases', file => {
-    it('is the one of the manifest at this commit, with its tag on this commit', () => {
-      const run = which(file);
-      expect(run).toMatchObject({ exit: 0, left: 'version=1.2.3' });
-      expect(callsDiff(run.calls(), [MANIFEST_CALL, TAG_CALL])).toEqual([]);
-    });
-
-    it.each([
-      ['the manifest is not there', { manifest: '404' }],
-      ['the manifest has none for the package', { manifest: '{}' }],
-      // A dry run by hand, so that no tag is what refuses it.
-      ['it is a pre-release', { manifest: '{"contracts":"1.2.3-rc.0"}', event: 'workflow_dispatch', ref: 'main', dry: 'true' }],
-      ['it is no version', { manifest: '{"contracts":"made_up_name=made-up-value"}' }],
-      ['the tag is on another commit', { commit: 'e'.repeat(40) }],
-      ['the tag is not there', { commit: '422' }],
-      ['the tag is answered with not found', { commit: '404' }],
-      ['GitHub fails', { commit: '500' }],
-    ])('is not said when %s', (_label, answers) => {
-      const run = which(file, answers);
-      expect(run).toMatchObject({ exit: 1, left: 'empty', stray: [] });
-      expect(run.printed().includes('made-up-value'), 'text of the answer is printed').toBe(false);
-    });
-  });
-
-  it.each(Object.keys(SHAPE))('%s says what to do about a pre-release and about a tag on another commit', file => {
-    const preRelease = which(file, { manifest: '{"contracts":"1.2.3-rc.0"}' });
-    expect(preRelease).toMatchObject({ exit: 1, stray: [] });
-    expect(saidAs(preRelease.printed(), 'pre-releases are not published')).toBe('that line and more');
-    const otherCommit = which(file, { commit: 'e'.repeat(40) });
-    expect(otherCommit).toMatchObject({ exit: 1, stray: [] });
-    expect(saidAs(otherCommit.printed(), 'Run the tagged commit\'s run again.')).toBe('that line and more');
-  });
-
   // The one call of the step that looks at the latest version. The shell of the stand-in fills in the folder.
   const NEWEST_ASKED = [
     '-sS', '--retry', '3', '-o', '$RUNNER_TEMP/registry.json', '-w', '%{http_code}',
@@ -2756,12 +2838,16 @@ printf '%s' "$STUB_ANSWER" > "$RUNNER_TEMP/registry.json"
 printf '%s' "$STUB_CODE"
 exit "$STUB_CURL_EXIT"
 `;
-  const latest = version => JSON.stringify({ 'dist-tags': { latest: version } });
-  function newest(file, { answer = latest('1.2.2'), code = '200', curlExit = 0, version = '1.2.3' } = {}) {
+  const latest = (version, ...has) => JSON.stringify(
+    { 'dist-tags': { latest: version }, versions: Object.fromEntries(has.map(one => [one, {}])) });
+  function newest(file, { answer = latest('1.2.2'), code = '200', curlExit = 0, version = '1.2.3', dry = 'false' } = {}) {
     const temp = mkdtempSync(join(tmpdir(), 'registry-'));
     try {
       const run = runScript(String(named(loaded(file), NEWEST).run), {
-        env: { RUNNER_TEMP: temp, VERSION: version, STUB_ANSWER: answer, STUB_CODE: code, STUB_CURL_EXIT: String(curlExit) },
+        env: {
+          RUNNER_TEMP: temp, VERSION: version, DRY_RUN: dry, STUB_ANSWER: answer, STUB_CODE: code,
+          STUB_CURL_EXIT: String(curlExit),
+        },
         stubs: { curl: REGISTRY }, tools: ['jq'], file,
       });
       const listed = [['curl', ...NEWEST_ASKED.map(arg => arg.replace('$RUNNER_TEMP', () => temp))]];
@@ -2771,7 +2857,7 @@ exit "$STUB_CURL_EXIT"
     }
   }
 
-  describe.each(Object.keys(SHAPE))('%s and the latest published version', file => {
+  describe.each(PACKERS)('%s and the latest published version', file => {
     it.each([
       ['the latest is older', {}],
       ['the latest is this one', { answer: latest('1.2.3') }],
@@ -2779,7 +2865,7 @@ exit "$STUB_CURL_EXIT"
       ['the numbers are compared as numbers', { answer: latest('1.9.0'), version: '1.10.0' }],
       ['nothing is published yet', { code: '404', answer: '{"error":"Not found"}' }],
     ])('goes on when %s', (_label, answers) => {
-      expect(newest(file, answers)).toMatchObject({ exit: 0, wrongCalls: [] });
+      expect(newest(file, answers)).toMatchObject({ exit: 0, left: 'upload=true', wrongCalls: [] });
     });
 
     it.each([
@@ -2793,7 +2879,9 @@ exit "$STUB_CURL_EXIT"
     });
 
     it.each([
-      ['the answer names no latest', { answer: '{}' }],
+      ['the answer names no latest', { answer: '{"versions":{}}' }],
+      ['the answer names no versions', { answer: '{"dist-tags":{"latest":"1.2.2"}}' }],
+      ['the versions are a list', { answer: '{"dist-tags":{"latest":"1.2.2"},"versions":["1.2.3"]}' }],
       ['the answer is empty', { answer: '' }],
       ['the answer is cut short', { answer: '{"dist-tags":{"latest":"made-up-value-cut-sho' }],
       ['the answer is two documents', { answer: latest('1.2.2') + latest('1.2.2') }],
@@ -2801,7 +2889,7 @@ exit "$STUB_CURL_EXIT"
       ['the latest is not a number', { answer: latest('nan.0.0') }],
       ['the latest has one number', { answer: latest('0') }],
       ['the latest has a second line', { answer: latest('1.2.2\nmade-up-value') }],
-      ['the latest is no text', { answer: '{"dist-tags":{"latest":1}}' }],
+      ['the latest is no text', { answer: '{"dist-tags":{"latest":1},"versions":{}}' }],
       ['not found comes from something else', { code: '404', answer: '<html>made-up-value</html>' }],
       ['not found has another body', { code: '404', answer: '{}' }],
     ])('stops, and says that it cannot be read, when %s', (_label, answers) => {
@@ -2822,18 +2910,25 @@ exit "$STUB_CURL_EXIT"
     });
   });
 
-  it('refuses a pushed tag of another version than the manifest has', () => {
-    expect(which(BY_HAND, { ref: 'contracts-v1.2.4' })).toMatchObject({ exit: 1, left: 'empty', stray: [] });
-  });
+  describe.each(PACKERS)('%s and a version the registry has already', file => {
+    it.each([
+      ['it is the latest', latest('1.2.3', '1.2.3')],
+      ['a newer one is out', latest('1.3.0', '1.2.3', '1.3.0')],
+    ])('uploads nothing and ends green when %s', (_label, answer) => {
+      const run = newest(file, { answer });
+      expect(run).toMatchObject({ exit: 0, left: 'upload=false', wrongCalls: [] });
+      expect(saidAs(run.printed(), 'has this version already')).toBe('that line and more');
+    });
 
-  it('asks no tag of a dry run by hand, and asks it of a publish by hand', () => {
-    const byHand = { event: 'workflow_dispatch', ref: 'main', commit: 'e'.repeat(40) };
-    const dryRun = which(BY_HAND, { ...byHand, dry: 'true' });
-    expect(dryRun).toMatchObject({ exit: 0, left: 'version=1.2.3' });
-    expect(callsDiff(dryRun.calls(), [MANIFEST_CALL])).toEqual([]);
-    const publish = which(BY_HAND, byHand);
-    expect(publish).toMatchObject({ exit: 1, left: 'empty' });
-    expect(callsDiff(publish.calls(), [MANIFEST_CALL, TAG_CALL])).toEqual([]);
+    it('still does the trial of a dry run', () => {
+      expect(newest(file, { answer: latest('1.2.3', '1.2.3'), dry: 'true' }))
+        .toMatchObject({ exit: 0, left: 'upload=true' });
+      expect(newest(file, { answer: latest('1.3.0', '1.2.3'), dry: 'true' })).toMatchObject({ exit: 1, left: 'empty' });
+    });
+
+    it('stops a dry run too when the registry does not answer', () => {
+      expect(newest(file, { code: '500', dry: 'true' })).toMatchObject({ exit: 1, left: 'empty' });
+    });
   });
 
   const CHECKER = 'scripts/ci/check-packed-package.mjs';
@@ -3344,32 +3439,5 @@ exit "$STUB_CURL_EXIT"
       expect(run.exit).toBe(1);
       expect(/made[ _-]up/.test(run.printed()), 'text from inside a file is printed').toBe(false);
     }
-  });
-
-  it.each([
-    ['there is no release for the version', { draft: '404' }],
-    ['the release is a draft', { draft: 'true' }],
-    ['the release is of another commit', { commit: 'e'.repeat(40) }],
-    ['the tag is answered with not found', { commit: '404' }],
-    ['the version is on npm already, as in a second run', { code: '200' }],
-  ])('reports nothing when %s', (_label, answers) => {
-    expect(look(answers)).toMatchObject({ exit: 0, left: 'released=false', stray: [] });
-  });
-
-  it.each([
-    ['there is no manifest', { manifest: '404' }],
-    ['the manifest has no version for the package', { manifest: '{}' }],
-    ['the version is not a version', { manifest: '{"contracts":"1.2.3/../.."}' }],
-    ['GitHub fails on the manifest', { manifest: '500' }],
-    ['GitHub fails on the release', { draft: '500' }],
-    ['GitHub fails on the tag', { commit: '500' }],
-    ['the tag of the release is gone', { commit: '422' }],
-    ['npm answers something else', { code: '500' }],
-    ['npm cannot be reached', { code: '000', curlExit: 6 }],
-  ])('stops, and reports nothing, when %s', (_label, answers) => {
-    const run = look(answers);
-    expect(run.exit).not.toBe(0);
-    expect(run.left).toBe('empty');
-    expect(run.stray).toEqual([]);
   });
 });
