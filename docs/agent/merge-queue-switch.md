@@ -35,7 +35,8 @@ its merge steps and the next pass asks again.
 
 A setting that is there but cannot be used holds, unless the mode can be told to be `report`. That includes a file with
 no command, a `required` that is not true or false (`1` and `0` count), a variable that is there but blank, and a link
-at that place whose target is missing.
+at that place or in its folders below the account home whose target is missing. A failed account-home lookup
+also holds, as an unreadable setting.
 A broken setting holds a repository that is not in the list too. A name in the list that is not a repository this
 service knows makes the setting broken. To switch it off, remove the file and the variables and restart the service.
 

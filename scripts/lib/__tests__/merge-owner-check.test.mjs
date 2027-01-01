@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { execFileSync, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   askMergeOwner, reportMissingMergeOwner, resolveMergeOwnerSettings, startMergeOwnerPass,
@@ -132,6 +134,28 @@ describe('the setting', () => {
     expect(lines).toEqual([]);
   });
 
+  it.each([undefined, 'ENOENT'])('holds when the account home lookup fails (%s), without throwing', code => {
+    const lookup = vi.spyOn(os, 'userInfo').mockImplementation(() => {
+      throw Object.assign(new Error('account lookup failed'), { code });
+    });
+    try {
+      const run = vi.fn(), readFile = vi.fn();
+      expect(resolveMergeOwnerSettings({ env: {}, readFile })).toMatchObject({
+        configured: true, broken: 'the setting file cannot be read',
+      });
+      expect(askMergeOwner({ env: {}, run, readFile, log: logs().log })).toMatchObject({
+        allowed: false, reason: 'the setting file cannot be read',
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
+      expect(reportMissingMergeOwner({ env: {}, readFile, log: logs().log })).toBe(false);
+      expect(resolveMergeOwnerSettings({
+        env: { WE_MERGE_OWNER_SETTINGS_FILE: '/invented/settings.json' },
+        readFile: () => '{"command":["/x/tool"]}',
+      })).toMatchObject({ configured: true, broken: null, command: ['/x/tool'] });
+    } finally { lookup.mockRestore(); }
+  });
+
   it('reads the host file; a variable wins over the same key', () => {
     const path = hostFile(JSON.stringify({ command: ['/x/tool'], ownName: 'me', mode: 'report' }));
     expect(resolveMergeOwnerSettings({ env: { WE_MERGE_OWNER_SETTINGS_FILE: path } }))
@@ -257,6 +281,27 @@ describe('the setting', () => {
       mkdirSync(dirname(path), { recursive: true });
       symlinkSync(hostFile('{"command":["/x/tool"]}'), path);
       expect(ask({})).toMatchObject({ out: { allowed: false }, asked: 1 });
+    });
+
+    it.each(['.claude', '.claude/conveyor'])('whose folder %s is a link without its target holds', folder => {
+      const home = join(dir, `linked-home-${++seq}`), link = join(home, folder);
+      mkdirSync(dirname(link), { recursive: true });
+      symlinkSync(join(dir, `absent-folder-${seq}`), link);
+      account(home);
+      try {
+        expect(ask({})).toMatchObject({ out: { allowed: false, reason: 'the setting file cannot be read' }, asked: 0 });
+      } finally { account(join(dir, 'own-home')); }
+    });
+
+    it.each(['.claude', '.claude/conveyor'])('whose folder %s is a usable link without a setting stays unset', folder => {
+      const home = join(dir, `linked-home-${++seq}`), link = join(home, folder), target = join(dir, `folder-target-${seq}`);
+      mkdirSync(dirname(link), { recursive: true });
+      mkdirSync(target);
+      symlinkSync(target, link);
+      account(home);
+      try {
+        expect(ask({})).toEqual({ out: { allowed: true, asked: false }, asked: 0 });
+      } finally { account(join(dir, 'own-home')); }
     });
 
     it('gives way to a named file', () => {
@@ -575,6 +620,93 @@ else {
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const lib = name => new URL(`../${name}`, import.meta.url).href;
 
+// Drive parent loss between spawn and child exit without relying on a 25 ms race or host process listings.
+// The real runner source executes with process and scheduling ports; no signals leave this fixture.
+const groupSource = () => readFileSync(new URL('../run-in-group.mjs', import.meta.url), 'utf8');
+function groupLifecycle(source, { lead = true, parent = 10 } = {}) {
+  const child = Object.assign(new EventEmitter(), { pid: 30 });
+  const proc = Object.assign(new EventEmitter(), {
+    argv: ['node', 'run-in-group.mjs', ...(lead ? ['--lead'] : []), '1000', '10', '/invented/tool'],
+    pid: 20, ppid: parent, stderr: { write: vi.fn() }, kill: vi.fn(),
+  });
+  const stopped = Symbol('process exited');
+  proc.exit = vi.fn(code => { proc.exitCode = code; throw stopped; });
+  const act = fn => { try { fn(); } catch (e) { if (e !== stopped) throw e; } };
+  const spawnCommand = vi.fn(() => child);
+  act(() => runInNewContext(source.replace(/^import .*;$/gm, '').replaceAll('import.meta.url', JSON.stringify(lib('run-in-group.mjs'))), {
+    process: proc, spawn: spawnCommand, fileURLToPath: () => '/invented/run-in-group.mjs',
+    setTimeout: vi.fn(), clearTimeout: vi.fn(), setInterval: vi.fn(), clearInterval: vi.fn(),
+  }));
+  return { child, proc, spawnCommand, act };
+}
+
+describe('run-in-group lifecycle guards', () => {
+  const cases = [
+    {
+      name: 'a leader whose caller is not its parent starts nothing',
+      from: 'if (callerGone()) process.exit(1);', to: '',
+      check: source => {
+        const { spawnCommand, proc } = groupLifecycle(source, { parent: 99 });
+        expect(spawnCommand).not.toHaveBeenCalled();
+        expect(proc.exit).toHaveBeenCalledWith(1);
+      },
+    },
+    {
+      name: 'a leader ends lingering descendants when the command exits just after the runner died',
+      from: 'if (!lead || callerGone()) endGroup();', to: 'if (!lead) endGroup();',
+      check: source => {
+        const { child, proc } = groupLifecycle(source);
+        proc.ppid = 99;
+        child.emit('exit', 0);
+        expect(proc.kill).toHaveBeenCalledWith(-proc.pid, 'SIGKILL');
+      },
+    },
+    {
+      name: 'a runner reports 124 when the leader alone is killed outright',
+      from: 'code ?? (lead ? 1 : 124)', to: 'code ?? 1',
+      check: source => {
+        const { child, proc } = groupLifecycle(source, { lead: false });
+        child.emit('exit', null, 'SIGKILL');
+        expect(proc.exitCode).toBe(124);
+        expect(proc.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
+      },
+    },
+    {
+      name: 'a runner reports 124 and ends the group on SIGTERM',
+      from: 'process.exit(124)', to: 'process.exit(1)',
+      check: source => {
+        const { proc, child, act } = groupLifecycle(source, { lead: false });
+        act(() => proc.emit('SIGTERM'));
+        expect(proc.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
+        expect(proc.exitCode).toBe(124);
+      },
+    },
+  ];
+  for (const { name, from, to, check } of cases) {
+    it(name, () => check(groupSource()));
+    it(`mutation guard: ${name}`, () => {
+      const source = groupSource(), mutant = source.replace(from, to);
+      expect(mutant).not.toBe(source);
+      expect(() => check(mutant)).toThrow();
+    });
+  }
+
+  it('a live leader preserves an ordinary command exit without ending itself', () => {
+    const { child, proc } = groupLifecycle(groupSource());
+    child.emit('exit', 3);
+    expect(proc.exitCode).toBe(3);
+    expect(proc.kill).not.toHaveBeenCalled();
+  });
+
+  it('direct --lead with a caller that is not its parent starts nothing', () => {
+    const path = join(dir, `not-started-${++seq}`);
+    expect(() => execFileSync(process.execPath, [fileURLToPath(new URL('../run-in-group.mjs', import.meta.url)),
+      '--lead', '1000', '0', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(path)}, 'started')`],
+    { timeout: 3000, stdio: 'pipe' })).toThrow(expect.objectContaining({ status: 1 }));
+    expect(readdirSync(dir)).not.toContain(path.split(sep).at(-1));
+  });
+});
+
 const CALLS = {
   'direct merge': {
     module: 'pr-merge-gate.mjs', fn: 'mergePr',
@@ -625,7 +757,7 @@ ${call.fn}({ ...${JSON.stringify(call.args({ env: o.env }))}, log: { write() {} 
   }, 30_000);
 
   // A service in its own process group; `out` gets whether its call came back as one that may still arrive.
-  const startService = async (tools, extra = {}) => {
+  const startService = async (tools, extra = {}, { needRunner = true } = {}) => {
     const service = join(tools.bin, 'service.mjs');
     writeFileSync(service, `
 import { writeFileSync } from 'node:fs';
@@ -638,6 +770,7 @@ writeFileSync(${JSON.stringify(tools.at('out'))}, String(out?.endedAtLimit === t
     const ended = new Promise(resolve => child.on('exit', (code, sig) => resolve(sig ?? code)));
     for (let i = 0; i < 400 && !tools.has('parent'); i++) await new Promise(r => setTimeout(r, 25));
     expect(tools.has('parent')).toBe(true);
+    if (!needRunner) return { child, ended };
     // The runner is the service's one child while the call runs.
     const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).split('\n').map(row => row.trim().split(/\s+/).map(Number));
     const runner = rows.find(([, ppid]) => ppid === child.pid)?.[0];
@@ -649,6 +782,24 @@ writeFileSync(${JSON.stringify(tools.at('out'))}, String(out?.endedAtLimit === t
   it('when the runner alone is killed outright: nothing is sent, and the call may still arrive', async () => {
     const tools = invented(), { ended, runner } = await startService(tools);
     process.kill(runner, 'SIGKILL');
+    expect(await ended).toBe(0);
+    await later();
+    expect(tools.has('sent')).toBe(false);
+    expect(readFileSync(tools.at('out'), 'utf8')).toBe('true');
+  }, 30_000);
+
+  it('when the runner alone gets SIGTERM: nothing is sent, and the call may still arrive', async () => {
+    const tools = invented(), { ended, runner } = await startService(tools);
+    process.kill(runner, 'SIGTERM');
+    expect(await ended).toBe(0);
+    await later();
+    expect(tools.has('sent')).toBe(false);
+    expect(readFileSync(tools.at('out'), 'utf8')).toBe('true');
+  }, 30_000);
+
+  it('when the group\'s first process alone is killed outright: nothing is sent, and the call may still arrive', async () => {
+    const tools = invented(), { ended } = await startService(tools, {}, { needRunner: false });
+    process.kill(tools.parent(), 'SIGKILL');
     expect(await ended).toBe(0);
     await later();
     expect(tools.has('sent')).toBe(false);

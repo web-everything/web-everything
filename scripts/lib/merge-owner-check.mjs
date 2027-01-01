@@ -21,13 +21,13 @@
  *   THE COMMAND gets PATH, HOME and TMPDIR from the environment and nothing else.
  *   A setting that is there but cannot be used holds, unless the mode can be told to be `report`. That includes a
  *   named file with no command, a `required` that is not true or false, a variable that is there but blank, and a link
- *   at the fixed place whose target is missing.
+ *   at the fixed place or in its folders below the account home whose target is missing.
  *
  *   PRINTED LINES carry fixed text, and in `report` mode the repository and request number: never the command, its
  *   arguments, its output or the file's content.
  */
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +61,18 @@ const hostFilePath = () => join(os.userInfo().homedir, MERGE_OWNER_HOST_FILE);
 /** A link there, whether or not its target is: the read says only that nothing was found. */
 const isLink = path => { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } };
 
+/** Only the fixed path's folders below the account home: a live folder link with no setting is still unset. */
+const hasBrokenFolderLink = path => {
+  let folder = dirname(path);
+  for (const _part of MERGE_OWNER_HOST_FILE.split('/').slice(1)) {
+    if (isLink(folder)) {
+      try { statSync(folder); } catch { return true; }
+    }
+    folder = dirname(folder);
+  }
+  return false;
+};
+
 /** Resolve the setting. Never throws. `broken` is a fixed sentence part, or null. */
 export function resolveMergeOwnerSettings({ env = process.env, readFile = readFileSync } = {}) {
   let file = {};
@@ -68,15 +80,16 @@ export function resolveMergeOwnerSettings({ env = process.env, readFile = readFi
   let fileThere = false;
   // A variable that is there but blank is broken, not unset.
   const named = env?.WE_MERGE_OWNER_SETTINGS_FILE;
-  const path = named ?? hostFilePath();
+  let path;
   try {
+    path = named ?? hostFilePath();
     const data = JSON.parse(readFile(path, 'utf8'));
     fileThere = true;
     if (isObj(data)) file = data;
     else broken = 'the setting file cannot be read';
   } catch (e) {
     // No file at the fixed place is the normal "not set"; anything else there is a setting that cannot be read.
-    if (named !== undefined || e?.code !== 'ENOENT' || isLink(path)) { fileThere = true; broken = 'the setting file cannot be read'; }
+    if (path === undefined || named !== undefined || e?.code !== 'ENOENT' || isLink(path) || hasBrokenFolderLink(path)) { fileThere = true; broken = 'the setting file cannot be read'; }
   }
 
   // The `required` that counts is the one that is checked: the variable when it is there, else the file key.
