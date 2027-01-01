@@ -9,7 +9,7 @@ import { FENCED_DATA_RULE } from '../../lib/mandate-fence.mjs';
 import { sealedFromStatus } from '../../lib/red-team-sealed-status.mjs';
 import { recordRedTeamStatus, readRedTeamStatus } from '../../lib/drain-red-team-evidence.mjs';
 import { redTeamCheckRunPayload, evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
-import { runRedTeam } from '../review-extra-seats.mjs';
+import { resumableRedTeamRow, runRedTeam } from '../review-extra-seats.mjs';
 import * as ruledRuns from '../../lib/red-team-run-result.mjs';
 import * as ruledPids from '../../lib/pid-alive.mjs';
 // The added seats are off by the committed policy; this file tests what they do when they are on.
@@ -633,6 +633,54 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       expect(out).toMatchObject({ status: 'failed', comment: { status: 'error',
         reason: 'ruled rerun release withdrawn or result changed; not published' } });
     });
+  });
+  it.each(['unrelated non-security miss', 'none', 'post failure'])('a clean ruled rerun releases only what the ruling covers, once posted: %s', async variant => {
+    const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+    const other = { dispatchKind: 'red-team-miss', repo: REPO, pr, rev: head, missCount: 1,
+      findings: [{ ...f.finding, summary: 'another confirmed break', line: 40 }] };
+    const stored = [...f.priorRows];
+    let locked = false;
+    const runSeat = vi.fn(async () => ({ exitCode: 0,
+      report: { lastMessage: answer({ 'red-team': { verdict: 'accept', findings: [] } }) } }));
+    const postComment = vi.fn(() => { if (variant === 'post failure') throw Error('injected post failure'); });
+    const { io, rows } = ruledSeatIo({ readRecords: () => stored, readRedTeamStatus: () => queued,
+      readRecoveryComments: () => f.comments, readRecoveryHead: () => head, listComments: () => f.comments,
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+      cliAvailable: provider => provider === 'codex', writeFile: () => {}, runSeat, postComment, redTeamStatus: () => {},
+      withRedTeamPublicationLock: (_key, fn) => {
+        locked = true;
+        if (variant === 'unrelated non-security miss') stored.push(other);
+        try { return fn(); } finally { locked = false; }
+      } });
+    const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+      redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+      redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } }, io);
+    expect(postComment).toHaveBeenCalledTimes(variant === 'unrelated non-security miss' ? 0 : 1);
+    expect(out.comment.status).toBe(variant === 'none' ? 'posted' : 'error');
+    const seat = rows.find(row => row.seat === 'red-team');
+    const proof = rows.filter(row => row.dispatchKind === 'red-team-release');
+    expect(proof).toHaveLength(variant === 'none' ? 1 : 0);
+    // The stored rows alone keep holding unless the result was published.
+    const last = resumableRedTeamRow([...stored, ...rows], pr, head, REPO);
+    expect(last === null).toBe(variant !== 'none');
+    if (variant === 'none') expect(proof[0]).toMatchObject({ redTeamCallId: seat.callId, releasedBreakKeys: sealedBreakKeys([f.finding]) });
+    expect(locked).toBe(false);
+  });
+  it('a ruled rerun with recording off and posting on appends no row', async () => {
+    const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+    const postComment = vi.fn();
+    const { io, rows } = ruledSeatIo({ readRecords: () => f.priorRows, readRedTeamStatus: () => queued,
+      readRecoveryComments: () => f.comments, readRecoveryHead: () => head, listComments: () => f.comments,
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+      cliAvailable: provider => provider === 'codex', writeFile: () => {}, postComment, redTeamStatus: () => {},
+      runSeat: async () => ({ exitCode: 0, report: { lastMessage: answer({ 'red-team': { verdict: 'accept', findings: [] } }) } }),
+      withRedTeamPublicationLock: (_key, fn) => fn() });
+    const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload, record: false,
+      redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+      redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } }, io);
+    expect(postComment).toHaveBeenCalledTimes(1);
+    expect(out.comment.status).toBe('posted');
+    expect(rows).toEqual([]);
   });
   it.each(['not at cap', 'pending grant', 'standing read failure', 'missing durable spend'])('brief equals release set: %s refuses before a brief or model call', async shape => {
     const f = setup(), queued = { ...f.status, status: 'queued', retryCount: shape === 'missing durable spend' ? 0 : 1, pid: 123 };
@@ -2943,6 +2991,36 @@ it('incomplete added-seat passes write no comparison rows', async () => {
   expect(rows).toEqual([]);
 });
 
+
+describe('a read for another request starts no seat', () => {
+  const read = LOOP_PAYLOAD.findings.read;
+  const others = [['another number', { pr: 6 }], ['another repository', { repo: 'other/repo' }]];
+  it.each([...others, ['no number', { pr: undefined }], ['no repository', { repo: undefined }]])(
+    'added seats, %s: no reservation, no call', async (_name, over) => {
+      for (const start of [
+        io => speculateExtraSeats({ pr: 5, repo: REPO, lanePath: '/lane', read: { ...read, ...over }, env: {} }, io),
+        io => runExtraSeats({ pr: 5, repo: REPO, lanePath: '/lane', env: {},
+          loopPayload: { ...LOOP_PAYLOAD, findings: { ...LOOP_PAYLOAD.findings, read: { ...read, ...over } } } }, io),
+      ]) {
+        const { io, calls, rows, quotaObservations } = fakeSeatIo();
+        expect(await start(io)).toMatchObject({ status: 'skipped', reason: expect.stringContaining('another request') });
+        expect(calls.filter(([kind]) => ['reserve', 'scratch', 'seat'].includes(kind))).toEqual([]);
+        expect([rows, quotaObservations]).toEqual([[], []]);
+      }
+    });
+  it.each(others)('red team, %s: no reservation, no call, at both entrances', async (_name, over) => {
+    const other = { ...read, ...over };
+    for (const start of [
+      io => speculateRedTeam({ pr: 5, repo: REPO, lanePath: '/lane', read: other, env: {}, resume: false }, io),
+      io => runRedTeam({ pr: 5, repo: REPO, lanePath: '/lane', env: {},
+        loopPayload: { ...LOOP_PAYLOAD, verdict: { verdict: 'accept' }, findings: { ...LOOP_PAYLOAD.findings, read: other } } }, io),
+    ]) {
+      const { io, calls } = fakeSeatIo();
+      expect(await start(io)).toMatchObject({ status: 'skipped', reason: expect.stringContaining('another request') });
+      expect(calls.filter(([kind]) => ['reserve', 'scratch', 'seat'].includes(kind))).toEqual([]);
+    }
+  });
+});
 
 it('a corrupt later call discards the whole pass before any comparison row is applied', async () => {
   const { io, rows } = fakeSeatIo();

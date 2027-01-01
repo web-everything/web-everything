@@ -148,9 +148,11 @@ export const conflictingBreakFlags = f => f?.confirmed === true && f.confirmedBy
 
 const listed = r => (Array.isArray(r?.findings) ? r.findings : []);
 const isMissRow = r => r?.dispatchKind === RED_TEAM_MISS_DISPATCH_KIND;
-/** Both independently written record kinds can prove a break on this head. Keep their store order for rulings. */
+const isReleaseRow = r => r?.dispatchKind === RED_TEAM_RELEASE_DISPATCH_KIND;
+/** Both independently written record kinds can prove a break on this head, beside the proof that a ruled rerun's
+ *  result was published. Keep their store order for rulings. */
 export const headRedTeamRows = (records, pr, rev, repo) => (Array.isArray(records) ? records : [])
-  .filter(r => (isMissRow(r) || (r?.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && r.seat === 'red-team'))
+  .filter(r => (isMissRow(r) || isReleaseRow(r) || (r?.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && r.seat === 'red-team'))
     && r.repo === repo && Number(r.pr) === Number(pr) && r.rev === rev);
 // Miss rows carry only these finding fields, with confirmation implicit in their dispatch kind.
 const missFinding = f => ({ summary: f.summary, category: f.category, file: f.file, line: f.line,
@@ -169,35 +171,64 @@ const damagedBreakRecord = r => !Array.isArray(r?.findings) || !Array.from(r.fin
   || listed(r).some(f => (f?.recheckOutcome === 'confirmed' && !recordedBreak(f))
     || [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'));
 
-/** Does any of one head's rows record a break, by either flag? Every row is looked at, not only the newest. Then no new
- *  pass is started there: a person reads the stored evidence, or has ruled on the break (the ruled rerun). PURE. */
-export const rowsRecordBreak = rows => rows.some(r => isMissRow(r) || listed(r).some(recordedBreak) || missCountUnshown(r));
+/** A seat that did not complete and holds a damaged record of a break. One that wrote no list at all records none. A
+ *  completed seat with a damaged flag is no finished pass and runs once more instead. PURE. */
+const damagedFailedSeat = r => !completedRedTeamSeat(r)
+  && damagedBreakRecord({ ...r, findings: r?.findings === undefined ? [] : r.findings });
+
+/** Does any of one head's rows record a break, by either flag, or does a failed seat hold a damaged record of one?
+ *  Every row is looked at, not only the newest. Then no new pass is started there: a person reads the stored evidence,
+ *  or has ruled on the break (the ruled rerun). PURE. */
+export const rowsRecordBreak = rows => rows.some(r => !isReleaseRow(r)
+  && (isMissRow(r) || missCountUnshown({ ...r, findings: listed(r) }) || listed(r).some(recordedBreak) || damagedFailedSeat(r)));
+
+/** One break key exactly as the seal writes it (`red-team-shared.mjs#breakKey`): ten fields, each of its type. */
+const releaseKey = key => {
+  try {
+    const parsed = JSON.parse(key);
+    if (!Array.isArray(parsed) || parsed.length !== 10 || JSON.stringify(parsed) !== key) return false;
+    const [category, impact, file, line, summary, scenario, findingClass, basis, also, security] = parsed;
+    return named(category) && textOrNull(impact) && textOrNull(file) && (line === null || Number.isInteger(line))
+      && isText(summary) && textOrNull(scenario) && (findingClass === null || knownClass(findingClass))
+      && textOrNull(basis) && Array.isArray(also) && also.every(knownClass) && isBoolean(security);
+  } catch { return false; }
+};
+/** A release list counts only whole: one unreadable key and it releases nothing. */
+const releaseKeys = list => (Array.isArray(list) && list.every(releaseKey) ? list : []);
+const rulingIdentity = v => plainObject(v) && (named(v.id) || Number.isSafeInteger(v.id))
+  && (Number.isFinite(v.at) || (named(v.at) && Number.isFinite(Date.parse(v.at))));
+
+/** The break keys one seat row releases: a completed ruled rerun only. A row that awaits publication releases the keys
+ *  that both it and its publication proof name, and nothing without that proof. A row without the field names its keys
+ *  itself. PURE. */
+const releasedBy = (r, rows) => {
+  if (!(completedRedTeamSeat(r) && named(r.callId) && rulingIdentity(r.ruledResult))) return [];
+  if (r.releaseAwaitsPublication === undefined) return releaseKeys(r.releasedBreakKeys);
+  const proof = rows.find(p => isReleaseRow(p) && p.redTeamCallId === r.callId
+    && p.ruledResult?.id === r.ruledResult.id && p.ruledResult?.at === r.ruledResult.at);
+  const own = releaseKeys(r.releasedBreakKeys);
+  return releaseKeys(proof?.releasedBreakKeys).filter(key => own.includes(key));
+};
 
 /** Does another of one head's rows record a break that `last` does not hold? Breaks are compared by the keys the seal
- *  uses, cut by `shape` when `last` keeps fewer fields, and a damaged row counts. A later ruled rerun releases only
- *  its recorded break keys; missing release evidence never discards history. `rows` in the order written. PURE. */
-export const breakOnAnotherRow = (rows, last, shape = keys => keys) => {
-  const keys = r => shape(sealedBreakKeys(listed(r)));
-  const held = new Set(keys(last));
-  const heldMisses = new Set(shape(sealedBreakKeys(listed(last).filter(recordedBreak).map(missFinding))));
+ *  uses, and a damaged row counts. A later ruled rerun releases only its proven break keys (`releasedNow`: the keys a
+ *  ruling proven just now releases); missing release evidence never discards history. `rows` in the order written. PURE. */
+export const breakOnAnotherRow = (rows, last, releasedNow = []) => {
+  const held = new Set(sealedBreakKeys(listed(last)));
+  const heldMisses = new Set(sealedBreakKeys(listed(last).filter(recordedBreak).map(missFinding)));
   const released = new Set(), releasedMisses = new Set();
   // Keep impact in the miss projection; these rows omit scenario and classification fields.
   const missKey = key => JSON.stringify(JSON.parse(key).slice(0, 5));
+  const release = keys => { for (const key of keys) { released.add(key); releasedMisses.add(missKey(key)); } };
+  release(releaseKeys(releasedNow));
   for (const r of [...rows].reverse()) {
+    if (isReleaseRow(r)) continue;
     if (r !== last && (isMissRow(r)
       ? unreadableMiss(r) || sealedBreakKeys(r.findings.map(missFinding))
-        .filter(key => !releasedMisses.has(missKey(key))).some(key => !heldMisses.has(shape([key])[0]))
+        .filter(key => !releasedMisses.has(missKey(key))).some(key => !heldMisses.has(key))
       : damagedBreakRecord(r) || sealedBreakKeys(listed(r))
-        .filter(key => !released.has(key)).some(key => !held.has(shape([key])[0])))) return true;
-    if (!isMissRow(r) && r?.ruledResult != null && Array.isArray(r.releasedBreakKeys)) {
-      for (const key of r.releasedBreakKeys) {
-        try {
-          if (typeof key !== 'string' || !Array.isArray(JSON.parse(key)) || JSON.parse(key).length !== 10) continue;
-          released.add(key);
-          releasedMisses.add(missKey(key));
-        } catch { /* Unreadable release evidence releases nothing. */ }
-      }
-    }
+        .filter(key => !released.has(key)).some(key => !held.has(key)))) return true;
+    if (!isMissRow(r)) release(releasedBy(r, rows));
   }
   return false;
 };
@@ -239,6 +270,8 @@ export function redTeamBrokePr(records, pr, repo) {
 
 /** The kind of the confirmed-miss rows we:scripts/operations/review-extra-seats.mjs writes. */
 export const RED_TEAM_MISS_DISPATCH_KIND = 'red-team-miss';
+/** The kind of the row that proves a ruled rerun's result was published, with the break keys it releases. */
+export const RED_TEAM_RELEASE_DISPATCH_KIND = 'red-team-release';
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */
 export const EXTRA_SEATS_ENV = 'WE_REVIEW_EXTRA_SEATS';
