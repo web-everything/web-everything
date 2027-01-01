@@ -11,6 +11,14 @@ const short = (id: string) => id.replace('data-state/line/', '');
 const cases = dataStateSuite.vectors;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/** What each faulty sample gives in every case, worked out once: several tests ask for it. */
+const results = new Map<Sample, Record<string, unknown>[]>();
+function resultsOf(words: Sample) {
+  const found = results.get(words) ?? cases.map((v) => runVector(v, words));
+  results.set(words, found);
+  return found;
+}
+
 /** The keys of the case that do not come out as expected. */
 function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
   return v.observeVia.filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key]));
@@ -46,24 +54,58 @@ describe('the state of the data on the model', () => {
     expect(cases.filter((v) => broken(v, runVector(v, undefined, way)).length > 0).map((v) => short(v.id))).toEqual([]);
   });
 
+  it.each([
+    ['Europe/Paris', '1900-01-01T23:49:00Z', '1900-01-01T23:51:00Z', ['1900-1-1', '1900-1-2']],
+    ['Europe/Paris', '1900-12-31T23:49:00Z', '1900-12-31T23:51:00Z', ['1900-12-31', '1901-1-1']],
+    ['Africa/Monrovia', '1971-06-01T00:44:00Z', '1971-06-01T00:44:45Z', ['1971-5-31', '1971-6-1']],
+    ['Europe/Paris', '1900-01-02T23:50:38.999Z', '1900-01-02T23:50:39.000Z', ['1900-1-2', '1900-1-3']],
+    ['UTC', '1900-01-01T23:49:00Z', '1900-01-01T23:51:00Z', ['1900-1-1', '1900-1-1']],
+  ] as const)('keeps distinct local days within one UTC quarter-hour: %s %s', (zone, before, after, expectedDays) => {
+    const day = (at: string) => {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric',
+      }).formatToParts(Date.parse(at));
+      const of = (type: string) => parts.find((part) => part.type === type)!.value;
+      return { year: of('year'), day: `${of('year')}-${of('month')}-${of('day')}` };
+    };
+    expect([day(before).day, day(after).day]).toEqual(expectedDays);
+    // Repeat both comparisons so the shared cache is exercised on warm reads too.
+    for (const from of [before, after, after, before]) {
+      const then = day(before);
+      const today = day(from);
+      const shown = then.year !== today.year ? 'year' : then.day !== today.day ? 'day' : 'time';
+      const got = runVector({
+        ...cases[0]!,
+        steps: [{ do: 'render', part: 'data-state', zone, lines: [{
+          id: 'one', attributes: { 'as-of': before, from, full: true },
+        }] }],
+        observeVia: ['seen'],
+        expect: {},
+      });
+      expect(got.seen).toEqual([expect.arrayContaining([
+        { own: 'exact', at: before, shown },
+      ])]);
+    }
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
     const named = lines.filter((line) => line.words === words).flatMap((line) => line.where);
-    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+    expect(cases.filter((v, at) => broken(v, resultsOf(words)[at]!).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
   });
 
   it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks exactly the keys of its line in %s', (words, _, line) => {
     expect(line.where).toHaveLength(1);
-    const v = cases.find((one) => short(one.id) === line.where[0])!;
-    expect(broken(v, runVector(v, words)).sort()).toEqual([...line.keys].sort());
+    const at = cases.findIndex((one) => short(one.id) === line.where[0]);
+    expect(broken(cases[at]!, resultsOf(words)[at]!).sort()).toEqual([...line.keys].sort());
   });
 
   it('no two samples give the same result everywhere', () => {
-    const results = samples.map((words) => JSON.stringify(cases.map((v) => runVector(v, words))));
-    expect(new Set(results).size).toBe(samples.length);
+    const written = samples.map((words) => JSON.stringify(resultsOf(words)));
+    expect(new Set(written).size).toBe(samples.length);
   });
 
   it('every case has a sample of its own', () => {

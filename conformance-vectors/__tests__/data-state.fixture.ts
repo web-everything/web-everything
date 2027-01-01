@@ -260,6 +260,8 @@ const dates = (lang: string, options: Intl.DateTimeFormatOptions) =>
   kept('date', lang, options, () => new Intl.DateTimeFormat(lang, options));
 const relatives = (lang: string, options: Intl.RelativeTimeFormatOptions) =>
   kept('relative', lang, options, () => new Intl.RelativeTimeFormat(lang, options));
+/** The day of an exact moment in a zone, kept without grouping moments across local midnight. */
+const days = new Map<string, { year: string; day: string }>();
 const numbers = (lang: string) => kept('number', lang, {}, () => new Intl.NumberFormat(lang));
 
 export function runVector(vector: ConformanceVector, fault?: Sample, variant?: Variant): Record<string, unknown> {
@@ -315,6 +317,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
       || (is('takes an empty as-of of withheld for unknown') && given === '' && value(l, 'state') === 'withheld');
   };
 
+  /** The moments read so far: a case may look at the same text thousands of times. */
+  const moments = new Map<string, number>();
   /** A moment, or nothing. */
   const moment = (l: Line, name: string): number | undefined => {
     const asGiven = value(l, name);
@@ -325,6 +329,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
     }
     if (name === 'heard-at' && asGiven === 'unknown' && is('takes unknown as a word of heard-at too')) return undefined;
     if (name === 'from' && asGiven === 'unknown' && is('takes unknown as a word of from too')) return undefined;
+    const known = moments.get(asGiven);
+    if (known !== undefined) return known;
+    const keep = (at: number) => { moments.set(asGiven, at); return at; };
     let given = is('takes small letters') ? asGiven.toUpperCase() : asGiven;
     if (!is('takes only a T between the date and the time')) given = given.replace(/^(\d{4}-\d\d-\d\d) /, '$1T');
     if (given.includes('T') && !is('takes only an offset with a colon')) given = given.replace(/([+-]\d\d)(\d\d)$/, '$1:$2');
@@ -350,14 +357,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
           && (!noDay || is('takes a day that does not exist')) && (!noTime || is('takes a time that does not exist'));
         if (!taken) return missing();
         const offset = (fields[7] === '-' ? -1 : 1) * (offsetHour * 60 + offsetMinute);
-        return Date.UTC(year, month - 1, day, hour, minute - offset, second);
+        return keep(Date.UTC(year, month - 1, day, hour, minute - offset, second));
       }
     }
     const zoned = /T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(given);
     const read = zoned ? Date.parse(given) : NaN;
-    if (Number.isFinite(read)) return read;
+    if (Number.isFinite(read)) return keep(read);
     const zoneless = Date.parse(given.includes('T') ? `${given}Z` : `${given}T00:00:00Z`);
-    if (is('takes a time without a zone') && !Number.isNaN(zoneless)) return zoneless;
+    if (is('takes a time without a zone') && !Number.isNaN(zoneless)) return keep(zoneless);
     return missing();
   };
 
@@ -564,9 +571,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
 
   /** The day of a moment in a zone. */
   const dayIn = (at: number, zone: string) => {
+    const key = `${zone} ${at}`;
+    const found = days.get(key);
+    if (found) return found;
     const parts = dates('en-US', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(at);
     const of = (type: string) => parts.find((p) => p.type === type)!.value;
-    return { year: of('year'), day: `${of('year')}-${of('month')}-${of('day')}` };
+    const made = { year: of('year'), day: `${of('year')}-${of('month')}-${of('day')}` };
+    days.set(key, made);
+    return made;
   };
   const fullOn = (l: Line) => !is('does not read full')
     && (set(l, 'full') || (is('keeps full after it is taken away') && l.keptFull === true));
