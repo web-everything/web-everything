@@ -135,7 +135,7 @@ import { committedFixEvidenceFindings } from './lib/transient-paths.mjs';
 import { localChangedSet } from './lib/verify-lane-gate.mjs';
 import { scanDiffBranchCoverage } from './lib/diff-branch-coverage.mjs';
 import { isHash } from './backlog/id.mjs';
-import { scanText as scanPrivacyText, loadAllowlist as loadPrivacyAllowlist, selectChangedFiles as privacyChangedFiles, introducedFindings as introducedPrivacyFindings } from './lib/privacy-terms.mjs';
+import { scanText as scanPrivacyText, loadAllowlist as loadPrivacyAllowlist, selectChangedFiles as privacyChangedFiles, introducedFindings as introducedPrivacyFindings, decodePrivacyContent } from './lib/privacy-terms.mjs';
 import { introducedCredentials } from './lib/secret-scrub.mjs';
 import { userInfo } from 'node:os';
 import { pinnedMergeBase as privacyMergeBase } from './readiness/test-selection.mjs';
@@ -1624,7 +1624,19 @@ try {
         { kind: 'cli-realpath', file });
     }
     // Credentials in every changed file; the corpus sweep above reads only cards and memory notes.
-    for (const hit of introducedCredentials(content.toString('utf8'), baseline.toString('utf8'))) {
+    // Each view of the bytes is compared with the same view of the base, as the privacy scan below reads them.
+    const baseViews = decodePrivacyContent(baseline);
+    let unread = false;
+    const views = decodePrivacyContent(content, { onCompressionError: () => { unread = true; } });
+    // Compressed content that cannot be read in full is refused when it is new or changed.
+    if (unread && !Buffer.from(content).equals(Buffer.from(baseline))) {
+      err(`${file}:1 adds compressed content that cannot be read for credentials; repair or remove it.`,
+        { kind: 'privacy-terms', file });
+    }
+    const seen = new Set();
+    for (const hit of views.flatMap((view, index) => introducedCredentials(view, baseViews[index]))) {
+      if (seen.has(`${hit.pattern}:${hit.line}`)) continue;
+      seen.add(`${hit.pattern}:${hit.line}`);
       err(`${file}:${hit.line} adds a credential-shaped value (${hit.pattern}); remove it, rotate it if it was ever real, and build a test value from parts.`,
         { kind: 'privacy-terms', file });
     }

@@ -87,7 +87,8 @@ export const isSecretsSurface = file => {
 };
 export function isHumanSurfaceSetting(file, hunks) {
   const p = pathOf(file);
-  if (['scripts/lib/human-review-surfaces.mjs', 'scripts/settings/human-review-surfaces.json'].includes(p)) return true;
+  // merge-gate.json holds what the merge gate lets through, such as a merge before its review.
+  if (['scripts/lib/human-review-surfaces.mjs', 'scripts/settings/human-review-surfaces.json', 'scripts/settings/merge-gate.json'].includes(p)) return true;
   return /^scripts\/lib\/delivery-(platform-preferences|priority-settings)\.json$/.test(p)
     && (typeof hunks !== 'string' || /humanReviewSurfaces/.test(hunks));
 }

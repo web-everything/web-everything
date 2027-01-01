@@ -76,7 +76,12 @@ fn patterns() -> &'static Patterns {
         // inline-credential-URL rule — see the JS module's `PUBLISH_SECRET_PATTERNS` construction.
         publish_rules: vec![
             (Regex::new(concat!("-----", "BEGIN [A-Z ]*(?:PRIVATE", " KEY|CERTIFICATE)")).unwrap(), "PEM key/cert block"),
-            (Regex::new(r"\b(?:sk|pk|rk)-[A-Za-z0-9]{16,}").unwrap(), "api-key-shaped token (sk-/pk-/rk-)"),
+            // npm tokens (`npm_` + 36) are reported by this rule too.
+            (
+                Regex::new(r"\b(?:(?:sk|pk|rk)-(?:(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9]{16,})|npm_[A-Za-z0-9]{36,})")
+                    .unwrap(),
+                "api-key-shaped token (sk-/pk-/rk-)",
+            ),
             (Regex::new(r"\bgh[posru]_[A-Za-z0-9]{16,}").unwrap(), "GitHub token (ghp_/gho_/…)"),
             (Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{40,}").unwrap(), "GitHub fine-grained PAT (github_pat_…)"),
             (Regex::new(r"\bxox[baprs]-[A-Za-z0-9-]{10,}").unwrap(), "Slack token (xox…)"),
@@ -87,7 +92,8 @@ fn patterns() -> &'static Patterns {
                 "JWT (eyJ….….…)",
             ),
             (
-                Regex::new(r"\b[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@").unwrap(),
+                // The scheme is in any letter case. This engine is linear, so its length needs no bound.
+                Regex::new(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]+:[^\s/@]+@").unwrap(),
                 "URL with inline credentials (user:pass@host)",
             ),
         ],
@@ -326,6 +332,15 @@ mod tests {
     fn github_pat_detected() {
         let reasons = scrub_publish(concat!("github_pat", "_11ABCDEFG0123456789012345678901234567890123456789012345"));
         assert!(reasons.iter().any(|r| r.contains("GitHub fine-grained PAT")));
+    }
+
+    #[test]
+    fn npm_token_named_key_and_upper_case_scheme_detected() {
+        for key in [concat!("npm", "_", "abcdefghijklmnopqrstuvwxyz0123456789"), concat!("sk", "-ant-", "abcd-abcd-abcd-abcd")] {
+            assert!(scrub_publish(key).iter().any(|r| r.contains("api-key-shaped")));
+        }
+        let url = concat!("HTTPS://admin", ":hunter2", "Trombone", "@db.internal");
+        assert!(scrub_publish(url).iter().any(|r| r.contains("inline credentials")));
     }
 
     #[test]
