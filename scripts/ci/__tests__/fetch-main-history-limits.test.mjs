@@ -66,7 +66,7 @@ describe('the time limits around the main history fetch', () => {
   });
 
   it('gives every workflow step that calls the script room for that deadline, inside its job', () => {
-    expect(all.length).toBeGreaterThanOrEqual(10);
+    expect(all.length).toBeGreaterThanOrEqual(9); // one in release-please.yml less: it packs nothing now
     expect(all.flatMap(problems)).toEqual([]);
   });
 
