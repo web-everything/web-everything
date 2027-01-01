@@ -64,6 +64,7 @@ export { recordLanesSuite } from './record-lanes.vectors.js';
 export { recordSeriesSuite } from './record-series.vectors.js';
 export { recordChartSuite } from './record-chart.vectors.js';
 export { recordRangeSuite } from './record-range.vectors.js';
+export { recordPlanSuite } from './record-plan.vectors.js';
 export { recordListSuite } from './record-list.vectors.js';
 export { recordStorySuite } from './record-story.vectors.js';
 export { recordTableSuite } from './record-table.vectors.js';
@@ -146,6 +147,7 @@ import { recordLanesSuite } from './record-lanes.vectors.js';
 import { recordSeriesSuite } from './record-series.vectors.js';
 import { recordChartSuite } from './record-chart.vectors.js';
 import { recordRangeSuite } from './record-range.vectors.js';
+import { recordPlanSuite } from './record-plan.vectors.js';
 import { recordListSuite } from './record-list.vectors.js';
 import { recordStorySuite } from './record-story.vectors.js';
 import { recordTableSuite } from './record-table.vectors.js';
@@ -213,6 +215,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   recordSeriesSuite,
   recordChartSuite,
   recordRangeSuite,
+  recordPlanSuite,
   recordListSuite,
   recordStorySuite,
   recordTableSuite,
