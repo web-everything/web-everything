@@ -74,7 +74,9 @@ let args = process.argv.slice(2);
 const env = { ...process.env };
 const verb = args.find((a) => ['fetch', 'push', 'ls-remote'].includes(a));
 const hooksOff = Object.keys(env).some((k) => /^GIT_CONFIG_VALUE_/.test(k) && env[k] === '/dev/null');
-fs.appendFileSync(cfg.every, JSON.stringify({ args, hooksOff, home: env.HOME }) + '\\n');
+const sshPinned = Object.keys(env).some((k) => /^GIT_CONFIG_KEY_/.test(k) && env[k].toLowerCase() === 'core.sshcommand'
+  && env[k.replace('_KEY_', '_VALUE_')] === 'ssh');
+fs.appendFileSync(cfg.every, JSON.stringify({ args, hooksOff, sshPinned, home: env.HOME, cwd: process.cwd(), commonDir: env.GIT_COMMON_DIR }) + '\\n');
 if (verb) fs.appendFileSync(cfg.log, JSON.stringify({ verb, args, hooksOff }) + '\\n');
 if (cfg.plant && !fs.existsSync(cfg.done) && args.join(' ').includes(cfg.plant.when)) {
   fs.writeFileSync(cfg.done, '');
@@ -188,12 +190,43 @@ describe('pr-land checks the lane before its first remote call', () => {
     expect(calls().filter((c) => c.verb !== 'fetch' || !c.args.includes(OWN))).toEqual([]);
   }, 120_000);
 
+  it('gives local git calls and the locus-lint child the checked environment', () => {
+    const dir = checkout(HTTPS);
+    git(dir, 'config', 'extensions.partialClone', 'origin');
+    git(dir, 'config', 'remote.origin.promisor', 'true');
+    git(dir, 'config', 'core.sshCommand', 'false');
+    const { bin, all } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--check'], gate: false });
+    expect(ran.result?.reason, ran.out).toBe('check-ok');
+    const localReads = all().filter((c) => c.args.includes('diff') || c.args.includes('log'));
+    expect(localReads.some((c) => c.args.includes('--name-only')), ran.out).toBe(true);
+    expect(localReads.some((c) => c.args.includes('--diff-filter=ACMR')), ran.out).toBe(true);
+    expect(localReads.filter((c) => !c.sshPinned)).toEqual([]);
+  }, 120_000);
+
+  it('uses the pinned transport for a local diff that needs a missing promisor tree', () => {
+    const dir = checkout(SSH);
+    const tree = git(dir, 'rev-parse', 'origin/main^{tree}');
+    git(dir, 'config', 'extensions.partialClone', 'origin');
+    git(dir, 'config', 'remote.origin.promisor', 'true');
+    git(dir, 'config', 'core.sshCommand', 'false');
+    renameSync(join(dir, '.git', 'objects', tree.slice(0, 2), tree.slice(2)), join(root, 'missing-tree'));
+    const { bin, all } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const transport = join(root, 'trusted-transport');
+    // A trusted ssh stand-in records lazy fetches and returns failure without opening a connection.
+    writeFileSync(join(bin, 'ssh'), `#!/bin/sh\n: > '${transport}'\nexit 1\n`, { mode: 0o755 });
+    const ran = land(dir, { bin, args: ['--check'], gate: false, env: { GIT_NO_LAZY_FETCH: undefined } });
+    expect(all().some((c) => c.args.includes('diff'))).toBe(true);
+    expect(existsSync(transport), ran.out).toBe(true);
+    expect(existsSync(join(dir, '.git', 'objects', tree.slice(0, 2), tree.slice(2)))).toBe(false);
+  }, 120_000);
+
   it('pushes from an ordinary lane to a made-up origin, and every fetch stays in its own repository', () => {
     const dir = checkout(HTTPS);
     const origin = bare('origin.git');
     git(dir, 'push', '-q', origin, 'main');
     const sha = git(dir, 'rev-parse', 'HEAD');
-    const { bin, calls } = standIn({ reroute: origin });
+    const { bin, calls, all } = standIn({ reroute: origin });
     const ran = land(dir, { bin, args: ['--no-wait'], gate: false,
       pr: `listOpenByHead: () => [{ number: 7 }], viewPr: () => ({ headRefOid: ${JSON.stringify(sha)}, labels: [], comments: [], body: "Update a leaf card." })` });
     expect(ran.result?.reason, ran.out).toBe('opened');
@@ -202,6 +235,9 @@ describe('pr-land checks the lane before its first remote call', () => {
     // The read of the base, and the one the review score makes.
     expect(fetches.length > 1, ran.out).toBe(true);
     expect(calls().filter((c) => !c.hooksOff || (c.verb === 'fetch' && !c.args.includes(OWN)))).toEqual([]);
+    const scoring = all().filter((c) => c.args.includes('--numstat'));
+    expect(scoring.length, ran.out).toBeGreaterThan(0);
+    expect(scoring.filter((c) => !c.sshPinned || c.commonDir !== c.cwd)).toEqual([]);
   }, 120_000);
 
   it('works as before in a checkout that is not a lane', () => {
@@ -371,6 +407,12 @@ describe('a launcher writes nothing outside the lane through its git folder', ()
   it.each([
     ['a link at the message file', 'COMMIT_EDITMSG', symlinkSync],
     ['a second name of the message file', 'COMMIT_EDITMSG', linkSync],
+    ['a second name of a lower-case commit message', 'commit_editmsg', linkSync],
+    ['a second name of a lower-case merge message', 'merge_msg', linkSync],
+    ['a second name of a lower-case fetch record', 'fetch_head', linkSync],
+    ['a second name of merge mode', 'MERGE_MODE', linkSync],
+    ['a second name of an upper-case log', 'LOGS/HEAD', linkSync],
+    ['a second name of nested metadata', 'worktrees/other/MERGE_MODE', linkSync],
     ['a link at the record of the last fetch', 'FETCH_HEAD', symlinkSync],
     ['a link at the log of HEAD', 'logs/HEAD', symlinkSync],
     ['a second name of a branch\'s log', 'logs/refs/heads/lane/x', linkSync],
@@ -379,7 +421,9 @@ describe('a launcher writes nothing outside the lane through its git folder', ()
     const { launcherLaneRefusal } = await import('../lib/launcher-lane-check.mjs');
     const dir = checkout(HTTPS);
     expect(launcherLaneRefusal(dir)).toBeNull();
+    if (name.startsWith('LOGS/')) renameSync(join(dir, '.git', 'logs'), join(dir, '.git', 'LOGS'));
     const file = join(dir, '.git', name);
+    mkdirSync(dirname(file), { recursive: true });
     const outside = join(root, 'outside');
     if (existsSync(file)) renameSync(file, outside); else writeFileSync(outside, 'kept\n');
     link(outside, file);

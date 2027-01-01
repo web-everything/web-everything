@@ -55,25 +55,24 @@ function holdsEntries(path) {
   return !stat.isDirectory() || readdirSync(path).length > 0;
 }
 
-/** Files git writes in place, without a new file of its own. */
-const WRITTEN_IN_PLACE = new Set(['COMMIT_EDITMSG', 'MERGE_MSG', 'SQUASH_MSG', 'FETCH_HEAD']);
-
 /**
  * Would something git writes in this git folder land in another place? Git writes through a link at any depth, and
  * into a file that has a second name. Its programs folder is left out: a launcher runs nothing from it. Objects may
  * have a second name, as in a local clone: git never writes into one that is there. An `alternates` file is no link.
  */
 function writesElsewhere(own) {
-  const look = (folder, inPlace) => {
+  const look = (folder, objects) => {
     let entries;
     // Git itself may clear an empty folder while this reads.
     try { entries = readdirSync(folder, { withFileTypes: true }); } catch (error) { if (folder !== own && error.code === 'ENOENT') return false; throw error; }
     return entries.some((entry) => {
-      if (folder === own && entry.name === 'hooks') return false;
+      const name = entry.name.toLowerCase();
+      if (folder === own && name === 'hooks') return false;
       if (entry.isSymbolicLink()) return true;
       const path = join(folder, entry.name);
-      if (entry.isDirectory()) return look(path, inPlace || (folder === own && entry.name === 'logs'));
-      return (inPlace || (folder === own && WRITTEN_IN_PLACE.has(entry.name))) && (lstatSync(path, { throwIfNoEntry: false })?.nlink ?? 1) > 1;
+      if (entry.isDirectory()) return look(path, objects || (folder === own && name === 'objects'));
+      // Refuse every second name outside the immutable object store, including metadata Git may add later.
+      return !objects && (lstatSync(path, { throwIfNoEntry: false })?.nlink ?? 1) > 1;
     });
   };
   return look(own, false);
