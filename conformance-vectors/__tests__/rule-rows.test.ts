@@ -60,30 +60,72 @@ const standsOn = (rule: string) => rules.filter((one) => one.rule === rule).map(
 const rowsFor = ({ rule, page }: { rule: string; page: string }) => rows
   .filter((row) => row.rules.includes(rule) && (standsOn(rule).length === 1 || row.contract === OWN[page]));
 
-/** The cases of every suite, by id. */
-const cases = async () => new Set((await Promise.all(readdirSync(contracts).filter((name) => name.endsWith('.vectors.ts'))
-  .map(async (name) => Object.values(await import(join(contracts, name)) as Record<string, { vectors?: { id: string }[] } | undefined>)
-    .flatMap((suite) => (Array.isArray(suite?.vectors) ? suite.vectors.map((one) => one.id) : []))))).flat());
+/** The cases of every suite, by source file. */
+const cases = async () => new Map(await Promise.all(readdirSync(contracts).filter((name) => name.endsWith('.vectors.ts'))
+  .map(async (name) => [name.replace('.vectors.ts', ''), new Set(Object.values(await import(join(contracts, name)) as Record<string, { vectors?: { id: string }[] } | undefined>)
+    .flatMap((suite) => (Array.isArray(suite?.vectors) ? suite.vectors.map((one) => one.id) : [])))] as const)));
 
-/** Names with a hyphen that a row may hold beside its cases: a setting or event of a block, a check by hand, a word of the format. */
-const otherNames = () => {
-  const blocks = join(here, '../../src/_data/blocks');
-  const data = readdirSync(blocks).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(readFileSync(join(blocks, name), 'utf8')) as Record<string, unknown>);
-  const given = data.flatMap((block) => ['attributes', 'properties', 'events'].flatMap((kind) => {
-    const list = block[kind] ?? [];
-    return Array.isArray(list) ? (list as { name?: string }[]).map((one) => one.name) : Object.keys(list);
-  }));
-  const byHand = readdirSync(contracts).filter((name) => name.endsWith('-harness-contract.md'))
-    .flatMap((name) => [...readFileSync(join(contracts, name), 'utf8').matchAll(/^### `([^`]+)`/gm)].map((found) => found[1]));
-  return new Set([...given, ...byHand, 'date-time', 'text-names-another-address']);
+const SUITES: Record<string, readonly string[]> = {
+  'plain-parts': ['badge', 'card', 'progress', 'meter', 'disclosure', 'button'],
+};
+/** Non-case words used in each contract's rule rows. Never exempt a case name here. */
+const OTHER_NAMES: Record<string, readonly string[]> = {
+  'app-shell': ['config'],
+  autocomplete: ['type', 'note', 'group', 'change', 'status'],
+  breadcrumb: ['label', 'items'],
+  checkbox: ['value', 'required', 'disabled', 'change', 'input'],
+  'color-key': ['warnings', 'warned'],
+  'copy-button': ['value', 'no-field', 'from', 'en', 'de'],
+  'data-state': ['1e2', '0x10', 'full'],
+  'detail-panel': ['shown', 'form', 'b', 'text'],
+  dialog: ['label', 'open', 'dialog-opened'],
+  drawer: ['end', 'bottom', 'field-with-the-focus-stays-above-the-keyboard', 'nothing-lies-under-what-the-device-covers', 'dialog-closed'],
+  'file-field': ['capture', 'error'],
+  'input-family': ['input', 'disabled', 'type', 'email', 'max', 'help', 'min', 'hidden', 'options', 'placeholder', 'validity', 'value', 'required', 'rows', 'max-rows'],
+  menu: ['toggle', 'open'],
+  notification: ['label', 'stack-limit', 'clear'],
+  pagination: ['total', 'page-size', 'page', 'label', 'last', 'needed'],
+  'picture-pair': ['data-held-back'],
+  'plain-parts': ['data-missing', 'missing', 'label', 'aria-label', 'http', 'disabled', 'data-piece', 'open', 'shown', 'toggle', 'name', 'valuetext', 'label-hidden', 'limit'],
+  popover: ['narrow-below'],
+  'press-area': ['offers', 'size', 'probe', 'fixed', 'sticky'],
+  'radio-group': ['hidden', 'options', 'required', 'value'],
+  'record-chart': ['label', 'caption-hidden', 'mark', 'mark-label', 'parts', 'data-series', 'data-record', 'tones', 'line', 'keys'],
+  'record-heat': ['caption', 'empty'],
+  'record-lanes': ['to', 'lanes', 'hidden-count', 'empty'],
+  'record-list': ['label', 'empty', 'more', 'record-more', 'notes', 'note', 'action-refused', 'action-href', 'text-names-another-address', 'action-of', 'end', 'link', 'link-refused', 'href', 'false', 'state'],
+  'record-plan': ['to', 'needs', 'earliest', 'empty'],
+  'record-range': ['min', 'max', 'now'],
+  'record-series': ['label', 'unit', 'from', 'to', 'until', 'from-lowest', 'domain-max', 'silence', 'stepped', 'empty', 'none'],
+  'record-story': ['at', 'until', 'ongoing', 'heading-level'],
+  'record-strip': ['summary', 'data-piece', 'duration', 'empty', 'records', 'cell'],
+  'record-table': ['duration', 'records', 'caption', 'format', 'empty-hidden', 'empty', 'date-time', 'status'],
+  'record-treemap': ['table-hidden', 'duration', 'records'],
+  'record-trend': ['min', 'max', 'max-readings'],
+  'relative-time': ['full'],
+  'sectioned-nav': ['label', 'id', 'sections', 'aria-controls', 'told', 'current', 'href'],
+  'status-line': ['keep-room', 'wait'],
+  stepper: ['progression', 'data-step-off'],
+  tooltip: ['for', 'end'],
+  'view-switcher': ['label', 'needed', 'open'],
 };
 /** The case names in the cells of a row: a case's id or the end of it, with `*` for any rest. */
 const namedIn = (cells: string[]) => cells.flatMap((cell) => [...cell.matchAll(/`([^`]+)`/g)].map((found) => found[1]!))
-  .filter((name) => /^[a-z0-9]+([-/][a-z0-9*]+)+$/.test(name) && !/^(data|aria)-/.test(name));
+  .filter((name) => /^[a-z0-9]+([-/][a-z0-9*]+)*$/.test(name));
 const isCase = (name: string, ids: Iterable<string>) => {
   const end = new RegExp(`(^|/)${name.replaceAll('*', '.*')}$`);
   for (const id of ids) if (end.test(id)) return true;
   return false;
+};
+const idsFor = (contract: string, suites: ReadonlyMap<string, ReadonlySet<string>>) =>
+  (SUITES[contract] ?? [contract]).flatMap((suite) => {
+    const ids = suites.get(suite);
+    if (!ids) throw new Error(`${contract}: missing suite ${suite}`);
+    return [...ids];
+  });
+const unknownNames = (row: Row, suites: ReadonlyMap<string, ReadonlySet<string>>) => {
+  const ids = idsFor(row.contract, suites);
+  return namedIn(row.cells).filter((name) => !isCase(name, ids) && !OTHER_NAMES[row.contract]?.includes(name));
 };
 
 describe('the tables from rule to case', () => {
@@ -144,19 +186,75 @@ describe('the tables from rule to case', () => {
   });
 
   it('name only cases that are there', async () => {
-    const ids = await cases();
-    const others = otherNames();
-    const named = rows.flatMap((row) => namedIn(row.cells).map((name) => [name, `${row.contract} ${row.rules.join(' ')}: ${name}`] as const));
-    expect(named.length).toBeGreaterThan(4000);
-    const known = new Map([...new Set(named.map(([name]) => name))].map((name) => [name, others.has(name) || isCase(name, ids)]));
-    expect(named.filter(([name]) => !known.get(name)).map(([, where]) => where)).toEqual([]);
+    const suites = await cases();
+    expect(rows.flatMap((row) => namedIn(row.cells)).length).toBeGreaterThan(4000);
+    expect(rows.flatMap((row) => unknownNames(row, suites).map((name) => `${row.contract} ${row.rules.join(' ')}: ${name}`))).toEqual([]);
+  });
+
+  it('refuse a name that exists only in another suite', async () => {
+    const suites = await cases();
+    const row = rows.find((one) => one.contract === 'breadcrumb' && one.rules.includes('BC-3'))!;
+    expect(unknownNames(row, suites)).toEqual([]);
+    expect(suites.get('breadcrumb')!.delete('breadcrumb/trail/a-script-address-is-refused')).toBe(true);
+    expect(unknownNames(row, suites)).toContain('a-script-address-is-refused');
+  });
+
+  it('refuse a data- case name that no longer exists', async () => {
+    const suites = await cases();
+    const ids = suites.get('record-list')!;
+    const row = rows.find((one) => one.contract === 'record-list' && one.rules.includes('RL-11') && one.cells.some((cell) => cell.includes('`data-address-is-no-link`')))!;
+    expect(unknownNames(row, suites)).toEqual([]);
+    expect(ids.delete('record-list/row/data-address-is-no-link')).toBe(true);
+    expect(unknownNames(row, suites)).toContain('data-address-is-no-link');
+  });
+
+  it('exempt only explicit non-case names of the row contract', async () => {
+    const suites = await cases();
+    for (const [contract, names] of Object.entries(OTHER_NAMES)) {
+      expect(names.filter((name) => isCase(name, idsFor(contract, suites))), contract).toEqual([]);
+    }
+    const row = { contract: 'breadcrumb', rules: ['BC-1'], answered: true, cells: ['`label` `aria-label` `data-record` `config`'] };
+    expect(unknownNames(row, suites)).toEqual(['aria-label', 'data-record', 'config']);
+  });
+
+  it.each([
+    ['input-family', 'label-hidden'], ['input-family', 'no-steps'], ['code-view', 'no-copy'],
+  ])('refuse a removed %s case even when %s is a block setting', async (contract, name) => {
+    const suites = await cases();
+    const row = rows.find((one) => one.contract === contract && namedIn(one.cells).includes(name))!;
+    expect(unknownNames(row, suites)).toEqual([]);
+    const ids = suites.get(contract)!;
+    const removed = [...ids].filter((id) => isCase(name, [id]));
+    expect(removed.length).toBeGreaterThan(0);
+    removed.forEach((id) => ids.delete(id));
+    expect(unknownNames(row, suites)).toContain(name);
+  });
+
+  it.each(['single', 'aria-example'])('refuse a removed %s case name', (name) => {
+    const row = { contract: 'example', rules: ['XX-1'], answered: true, cells: [`\`${name}\``] };
+    expect(unknownNames(row, new Map([['example', new Set([`example/${name}`])]]))).toEqual([]);
+    expect(unknownNames(row, new Map([['example', new Set()]]))).toEqual([name]);
+  });
+
+  it('refuse missing suite evidence, including a suite of plain parts', async () => {
+    const suites = await cases();
+    expect(() => idsFor('missing', suites)).toThrow('missing: missing suite missing');
+    suites.delete('card');
+    expect(() => idsFor('plain-parts', suites)).toThrow('plain-parts: missing suite card');
+  });
+
+  it('look up plain parts only in its own suites, including the button appendix', async () => {
+    const suites = await cases();
+    expect(idsFor('plain-parts', suites)).toEqual(['badge', 'card', 'progress', 'meter', 'disclosure', 'button'].flatMap((suite) => [...suites.get(suite)!]));
+    const row = { contract: 'plain-parts', rules: ['BT-1'], answered: true, cells: ['`button/*` `a-script-address-is-refused`'] };
+    expect(unknownNames(row, suites)).toEqual(['a-script-address-is-refused']);
   });
 
   it('tell a case from a name that no suite has', () => {
     const ids = ['list/rows/a-first', 'list/rows/a-first-one'];
     expect(['a-first', 'rows/a-first', 'rows/*', 'list/rows/a-first-one'].map((name) => isCase(name, ids))).toEqual([true, true, true, true]);
     expect(['first', 'a-firs', 'other/a-first', 'rows/b-*'].map((name) => isCase(name, ids))).toEqual([false, false, false, false]);
-    expect(namedIn(['`a-first` and `rows/*`', '`value` `data-mark` `RV-1` `a b`'])).toEqual(['a-first', 'rows/*']);
+    expect(namedIn(['`a-first` and `rows/*`', '`value` `data-mark` `aria-hidden` `RV-1` `a b`'])).toEqual(['a-first', 'rows/*', 'value', 'data-mark', 'aria-hidden']);
   });
 
   it('are looked at again when the text of a rule changes', async () => {
