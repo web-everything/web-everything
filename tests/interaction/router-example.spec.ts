@@ -4300,6 +4300,32 @@ test.describe('a view that is taken out of the document', () => {
     expect([await views(page), await path(page)]).toEqual([['y'], '/app/y']);
   });
 
+  test('the same page is drawn anew when the leave guard also starts a step that is cancelled before its no', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      let once = true;
+      customElements.define('goes-on', class extends HTMLElement {
+        disconnectedCallback() { if (once) { once = false; (window as any).navigation.navigate('/app/a').committed.catch(() => {}); } }
+      });
+    });
+    await add(page, '<template route="/app/x"><h1>x</h1><goes-on></goes-on></template><template route="/app/y" route:guard-leave="leave"><h1>y</h1></template>');
+    await go(page, '/app/x');
+    await set(page, 'leave', `() => {
+      if (t.done) return true;
+      t.done = true;
+      document.body.append(document.querySelector('route-view'));
+      navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true });
+      const step = navigation.navigate('/app/b');
+      step.committed.catch(() => {});
+      step.finished.catch(() => {});
+      return false;
+    }`);
+    await start(page, '/app/y');
+    await shows(page, 'y');
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([['y'], '/app/y']);
+  });
+
   for (const [says, failed] of [['true', false], ['false', false], ['true', true], ['false', true]] as const) {
     test(`a leave guard takes the view out, writes another address and puts it back, and answers ${says}: ${says === 'true' ? 'the page of that address comes' : 'the page stays'}${failed ? ', also after a visit that has failed' : ''}`, async ({ page }) => {
       await open(page, '/app/leave');
@@ -4315,29 +4341,32 @@ test.describe('a view that is taken out of the document', () => {
     });
   }
 
-  test('a leave guard takes the view out after a visit that has failed, writes another address, puts it back and starts a step that is cancelled: the page of that address is drawn once', async ({ page }) => {
-    await open(page, '/app/leave');
-    await shows(page, 'leave');
-    await set(page, 'answer', '() => { throw new Error("broken"); }');
-    expect(await go(page, '/app/asked')).toContain('broken');
-    await page.evaluate(() => { (window as any).t.events.length = 0; });
-    await set(page, 'leave', `() => {
-      if (t.done) return true;
-      t.done = true;
-      const view = document.querySelector('route-view');
-      view.remove();
-      history.pushState(null, '', '/app/b');
-      document.body.append(view);
-      navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true });
-      navigation.navigate('/app/part').committed.catch(() => {});
-      return true;
-    }`);
-    await start(page, '/app/a');
-    await shows(page, 'b');
-    await settled(page);
-    expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
-    expect((await read(page, 'events')).filter(([type]: string[]) => type === 'route-change').length).toBe(1);
-  });
+  for (const download of [false, true]) {
+    test(`a leave guard takes the view out after a visit that has failed, writes another address, puts it back and starts a step that is cancelled${download ? ', and then a download' : ''}: the page of that address is drawn once`, async ({ page }) => {
+      await open(page, '/app/leave');
+      await shows(page, 'leave');
+      await set(page, 'answer', '() => { throw new Error("broken"); }');
+      expect(await go(page, '/app/asked')).toContain('broken');
+      await page.evaluate(() => { (window as any).t.events.length = 0; });
+      await set(page, 'leave', `() => {
+        if (t.done) return true;
+        t.done = true;
+        const view = document.querySelector('route-view');
+        view.remove();
+        history.pushState(null, '', '/app/b');
+        document.body.append(view);
+        navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true });
+        navigation.navigate('/app/part').committed.catch(() => {});
+        if (${download}) document.body.appendChild(Object.assign(document.createElement('a'), { href: '/app/file', download: 'x.txt' })).click();
+        return true;
+      }`);
+      await start(page, '/app/a');
+      await shows(page, 'b');
+      await settled(page);
+      expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+      expect((await read(page, 'events')).filter(([type]: string[]) => type === 'route-change').length).toBe(1);
+    });
+  }
 
   test('a leave guard moves the view after a visit that has failed, and a later listener cancels its step: the visit does not start again', async ({ page }) => {
     await open(page, '/app/leave');
