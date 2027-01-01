@@ -3223,8 +3223,9 @@ export function reviewPrOperation({
           ...(acceptHeld ? { acceptHeld: true } : {}),
           // Read by the comment's mark and the red-team exemption; both need an explicit `false`.
           ...securityAnswer,
-          // The security seat's own answer, collected to be compared with the red team. NOTHING reads it for a decision,
-          // and it is in no public text. Model and effort are the ones asked for; the run's telemetry says what ran.
+          // The security seat's own answer, compared with the red team. One thing reads it: a yes or a named way labels
+          // the request `could-let-somebody-in`. No verdict depends on it, and the way is in no public text. Model and
+          // effort are the ones asked for; the run's telemetry says what ran.
           ...(securitySeat !== false ? { letIn: {
             ...readLetIn(view.findings.judgeSecurity),
             question: LET_IN_FINGERPRINT,
@@ -3277,16 +3278,24 @@ export function reviewPrOperation({
     // owns one bounded evidence review and reuses the PR record on restart/another checkout.
     mandatoryReferrals: effectStep({
       reads: ['findings.reduce', 'findings.read'],
-      effects: (view) => view.findings.reduce.referrals.length || view.findings.read.hasReferralRecord || view.findings.reduce.verifications?.length
-        ? [{ type: REVIEW_EFFECTS.MANDATORY_REFERRALS, idempotent: true,
-          payload: { read: view.findings.read, referrals: view.findings.reduce.referrals,
-            ...(view.findings.reduce.verifications?.length ? { verifications: view.findings.reduce.verifications } : {}) } }] : [],
+      effects: (view) => {
+        // The security seat's yes, or a way it names, is put on the request first, where CI and the merge service
+        // read it (`lib/change-kind.mjs`). The way itself stays in the run record.
+        const { letIn } = view.findings.reduce;
+        const label = letIn && (letIn.answer === 'yes' || String(letIn.way ?? '').trim())
+          ? [{ type: REVIEW_EFFECTS.LET_IN_LABEL, idempotent: true, payload: { pr: view.findings.read.pr, repo: view.findings.read.repo } }] : [];
+        return view.findings.reduce.referrals.length || view.findings.read.hasReferralRecord || view.findings.reduce.verifications?.length
+          ? [...label, { type: REVIEW_EFFECTS.MANDATORY_REFERRALS, idempotent: true,
+            payload: { read: view.findings.read, referrals: view.findings.reduce.referrals,
+              ...(view.findings.reduce.verifications?.length ? { verifications: view.findings.reduce.verifications } : {}) } }] : label;
+      },
     }),
     referralVerdict: compute({
       reads: ['findings.reduce', 'findings.mandatoryReferrals'],
       fn: (view) => {
         const basis = view.findings.reduce;
-        const state = view.findings.mandatoryReferrals.effects[0]?.result;
+        // The label effect of the step before is not the referral result.
+        const state = view.findings.mandatoryReferrals.effects.find((e) => e.type !== REVIEW_EFFECTS.LET_IN_LABEL)?.result;
         if (!state) return basis;
         const pendingReferrals = state.pending ?? ['unreadable-referral-result'];
         // #76a — one entry per gate key, each `{ key, findingId, finding }`, so the note names every block. A state

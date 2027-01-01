@@ -40,6 +40,8 @@ import { placementOf, PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.
 import { workflowEditHold } from './merge-queue-enqueue.mjs';
 import { proveHumanClearanceCarry } from './human-clearance-carry.mjs';
 import { readDeclaredSettingsStrict, hasRepeatedKey } from './settings-files.mjs';
+import { judgeChange, REVIEW_OWED_LABEL } from './change-kind.mjs';
+import { requestOwner } from './our-account.mjs';
 import { readFileSync, appendFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -111,7 +113,7 @@ const defaultProveCarry = ({ evidence }) => proveHumanClearanceCarry({
  *   carrySetting?:{value:string,source:string}, proveCarry?:Function, write?:Function}} [o]
  * @returns {{num:number, ok:boolean, results:Array<{id,status,reason}>, blocking:Array, clearanceCarry?:object}}
  */
-export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED_CHECK, trustLabel = TRUST_LABEL, blockOnCodeQL = true, mergeEvent = null, carrySetting = undefined, redTeamInQueue = undefined, proveCarry = undefined, write = (s) => process.stderr.write(s) } = {}) {
+export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED_CHECK, trustLabel = TRUST_LABEL, blockOnCodeQL = true, mergeEvent = null, carrySetting = undefined, redTeamInQueue = undefined, proveCarry = undefined, reviewAfterMerge = undefined, write = (s) => process.stderr.write(s) } = {}) {
   const num = Number(facts?.pr?.number ?? facts?.num);
   const out = new Map();
   const set = (id, status, reason) => out.set(id, r(id, status, reason));
@@ -218,14 +220,30 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
   else if (facts.manifest?.error) set('review-acceptance', 'fail-closed', `manifest read failed: ${facts.manifest.error}`);
   else if (!sig || (!sig.scored && !sig.fallbackFiles)) set('review-acceptance', 'fail-closed', `net diff unreadable: ${sig?.error || 'not computed'}`);
   else {
-    const score = scoreEscalation({
+    const scored = scoreEscalation({
       changedFiles: sig.changedFiles, diffLines: sig.diffLines, humanBasisFiles: sig.humanBasisFiles,
       cumulativeDiffLines: sig.cumulativeDiffLines, dismissedFindings: v.dismissedFindings, crossRepo: v.crossRepo,
       diffHunks: sig.diffHunks ?? null, basisNarrowed: sig.basisNarrowed, deviation: v.deviation,
     });
+    const judged = judgeChange({
+      // The CLI resolves the setting and passes it in; a caller that passes none gets the decision without it.
+      mode: reviewAfterMerge?.value ?? 'off', score: scored, num,
+      // The pinned list is `--no-renames`, so both names of a rename are in it.
+      readFacts: () => ({ repo: facts.repo, paths: facts.gatePaths?.files, complete: Array.isArray(facts.gatePaths?.files) && !facts.gatePaths.error,
+        owner: requestOwner(pr), body: pr.body, labels: pr.labels }),
+    });
+    const score = judged.score;
+    if (judged.line) write(`${judged.line}\n`);
+    const reviewOwed = judged.reviewOwed && !hasReviewLabel(labels, REVIEW_LABELS.accepted);
+    if (reviewOwed) write(`merge-gate: #${num} kind A — review owed after the merge\n`);
+    // The merge service writes the label right before it queues a request. One queued another way would merge with
+    // nobody knowing that it owes a review. A request's own run comes before the label, so that one only says it.
+    const owedUnmarked = reviewOwed && mergeEvent !== 'pull_request' && !hasReviewLabel(labels, REVIEW_OWED_LABEL);
     const inputs = drainGateInputs({ score, labels, deviation: v.deviation });
     if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && gateAcceptance?.error) {
       set('review-acceptance', 'fail-closed', `review acceptance verification unreadable: ${gateAcceptance.error}`);
+    } else if (owedUnmarked) {
+      set('review-acceptance', 'hold', `a review is owed after the merge and the label ${REVIEW_OWED_LABEL} is not on the request`);
     } else {
       const gate = decideReviewGate({ ...inputs, labels, ...(gateAcceptance && !gateAcceptance.error ? gateAcceptance : {}) });
       set('review-acceptance', gate.action === 'merge' ? 'pass' : 'hold', `${gate.action}: ${gate.reason || ''}${score.reasons?.length ? ` [${score.reasons.join('; ')}]` : ''}`);

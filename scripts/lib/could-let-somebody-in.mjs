@@ -125,7 +125,7 @@ export const WAY_IN_PATHS = Object.freeze({
  * A script that check-standards (it runs in the job that packs the npm package), an operation or a service loads never belongs here.
  */
 export const NOT_A_WAY_IN = {
-  'web-everything/web-everything': ['scripts/gen-wrapper/', 'scripts/golden-corpus/', 'scripts/ci-minutes/', 'scripts/ingest-adapter/'],
+  'web-everything/web-everything': ['scripts/golden-corpus/', 'scripts/ci-minutes/', 'scripts/ingest-adapter/'],
   'plateauapp/plateau-app': ['scripts/gen-'],
 };
 

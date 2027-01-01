@@ -69,7 +69,7 @@ describe('could a fault here let somebody in', () => {
   });
 
   it.each([
-    [WE, 'blocks/button/button.ts'], [WE, 'src/css/card.css'], [WE, 'src/_data/blocks/button.json'], [WE, 'scripts/gen-wrapper/cli.mjs'],
+    [WE, 'blocks/button/button.ts'], [WE, 'src/css/card.css'], [WE, 'src/_data/blocks/button.json'], [WE, 'scripts/golden-corpus/cli.mjs'],
     ['plateauapp/plateau-app', 'src/plateau/views/board.ts'], ['plateauapp/plateau-app', 'src/styles/main.css'],
     ['frontier-ui/frontierui', 'blocks/tooltip/Tooltip.ts'], ['longshoreai/longshore', 'docs/modules/operator-feed.md'],
   ])('a plain change answers no: %s %s', (repo, path) => {
@@ -78,7 +78,8 @@ describe('could a fault here let somebody in', () => {
 
   const KNOWN = [
     [WE, 'scripts/lib/could-let-somebody-in.mjs'], [WE, 'scripts/settings/red-team.json'], [WE, 'scripts/lib/review-red-team-policy.mjs'],
-    [WE, 'scripts/gen-wrapper/secret-map.mjs'], // an exception of one row never beats another row
+    [WE, 'scripts/golden-corpus/secret-map.mjs'], // an exception of one row never beats another row
+    [WE, 'scripts/gen-wrapper/genWrapper.mjs'], // it turns manifest text into code
     // Loaded by check-standards in the job that packs the npm package, by the operations or by the health service.
     [WE, 'scripts/gen-inventory.mjs'], [WE, 'scripts/check-memory.mjs'], [WE, 'scripts/gen-decision-docket.mjs'], [WE, 'scripts/operations/pr-size.mjs'],
     [WE, 'scripts/operations/perf-snapshot-io.mjs'], [WE, 'scripts/operations/capacity-calendar.mjs'], [WE, 'scripts/operations/gap-sweep-status.mjs'],
