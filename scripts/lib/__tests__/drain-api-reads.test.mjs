@@ -312,6 +312,23 @@ describe('R549 round: pinned repo, strict base64, 20 s freeze bound', () => {
     expect(() => readOriginSlug(d, { env: { GH_REPO: 'evil/other' }, git: GIT('git@github.com:a/b.git') })).toThrow(/repo-mismatch/);
     expect(readOriginSlug(`/c-${Math.random()}`, { env: { GH_REPO: 'A/B' }, git: GIT('git@github.com:a/b.git') })).toBe('a/b');
   });
+  it.each([
+    ['chalbert/web-everything', 'web-everything/web-everything'],
+    ['web-everything/web-everything', 'chalbert/web-everything'],
+    ['CHALBERT/WEB-EVERYTHING', 'https://github.com/WEB-EVERYTHING/WEB-EVERYTHING'],
+    ['chalbert/frontierui', 'frontier-ui/frontierui'],
+  ])('canonicalizes origin %s and GH_REPO %s before checking the safety pin', (origin, pinned) => {
+    const cwd = `/c-${Math.random()}`;
+    const options = { env: { GH_REPO: pinned }, git: GIT(`git@github.com:${origin}.git`) };
+    const expected = origin.toLowerCase().includes('frontierui') ? 'frontier-ui/frontierui' : 'web-everything/web-everything';
+    expect(readOriginSlug(cwd, options)).toBe(expected);
+    // Cached origin reads still validate each caller's pin.
+    expect(readOriginSlug(cwd, options)).toBe(expected);
+    const rest = routes({ '/x': ok({}) });
+    expect(createRestSource({ cwd, ...options, repo:origin, rest }).read('json', 'repos/{owner}/{repo}/x')).toMatchObject({ ok:true });
+    expect(rest.seen).toEqual([`repos/${expected}/x`]);
+    expect(() => readOriginSlug(cwd, { ...options, env: { GH_REPO: 'evil/other' } })).toThrow(/repo-mismatch/);
+  });
   it('a pin failure surfaces as a named transient read failure through the callers', () => {
     const r = readSharedFreeze({ board: '/nowhere-' + Math.random(), branch: 'ops/red-main-freeze', readsSource: 'api', rest: routes({}), env: undefined });
     expect(r.frozen).toBeUndefined();
@@ -437,6 +454,15 @@ describe('pinned target: host and repository', () => {
   it('a configured repo that is not the origin repo is unreadable', () => {
     const r = createRestSource({ rest: routes({}), cwd: `/c-${Math.random()}`, env: {}, repo: 'x/y', git: () => 'git@github.com:a/b.git', now: () => NOW }).read('json', 'repos/{owner}/{repo}/x');
     expect(r).toMatchObject({ ok: false, reason: 'repo-mismatch' });
+  });
+  it('an explicitly pinned legacy slug and a canonical configured repo name the same API repository', () => {
+    const rest = routes({ '/x': ok({}) });
+    const source = createRestSource({ rest, slug:'CHALBERT/WEB-EVERYTHING', repo:'web-everything/web-everything' });
+    expect(source.read('json', 'repos/{owner}/{repo}/x')).toMatchObject({ ok:true });
+    expect(rest.seen).toEqual(['repos/web-everything/web-everything/x']);
+    const other = createRestSource({ rest, slug:'chalbert/web-everything', repo:'frontier-ui/frontierui' });
+    expect(other.read('json', 'repos/{owner}/{repo}/x')).toMatchObject({ ok:false, reason:'repo-mismatch' });
+    expect(rest.seen).toHaveLength(1);
   });
 });
 

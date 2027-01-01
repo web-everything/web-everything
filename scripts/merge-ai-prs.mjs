@@ -5191,7 +5191,6 @@ async function runPass(argv, { env, stdout, exit }) {
   const localSlug = localRepoSlug(); // #3440 — also THIS run's whole-process drain-lease repoKey (below)
   // `gh` without --repo follows GH_REPO, and without that a default remote of its own, which need not be origin. A pass
   // over this checkout reads, writes and merges in this checkout's repository only, so it names it in both cases.
-  const callerGhRepo = env.GH_REPO; // whether the caller named one: without it the label memo asks the forge for its address
   if (flags['this-repo']) {
     if (!localSlug && !DRY_RUN) throw new Error("--this-repo: the repository of this checkout's origin could not be read, so nothing is merged");
     if (localSlug) {
@@ -5218,7 +5217,7 @@ async function runPass(argv, { env, stdout, exit }) {
   // use the URL so a remote on another GitHub host keeps its identity too. Never guess on a failed read.
   let implicitLabelRepo;
   const memoRepo = (repo) => {
-    if (repo || callerGhRepo) return repo || env.GH_REPO;
+    if (repo || env.GH_REPO) return repo || env.GH_REPO;
     if (!implicitLabelRepo) {
       implicitLabelRepo = execFileSync('gh', ['repo', 'view', '--json', 'url', '--jq', '.url'],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, maxBuffer: 64 * 1024 }).trim();

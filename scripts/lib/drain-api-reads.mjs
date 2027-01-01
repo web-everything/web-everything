@@ -13,6 +13,7 @@ import { ghRestGetJson } from './gh-rest-read.mjs';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { readSettings } from './settings-files.mjs';
 import { platformPreference, resolveCascade } from './policy-cascade.mjs';
+import { canonicalRepoSlug } from './repo-slug.mjs';
 
 /** Marker carried in every transient read failure message; consumers turn it into a retry note, not a needs-you. */
 export const DRAIN_READ_TRANSIENT = 'drain-read-transient';
@@ -60,7 +61,7 @@ export function resolveDrainReadsSource({ env = process.env, file, platform } = 
 
 const SLUG_TTL_MS = 60_000;
 const slugCache = new Map();
-/** `owner/repo` of the checkout's `origin` remote. A parse failure fails closed; GH_REPO must agree or be unset. */
+/** Canonical `owner/repo` of the checkout's `origin` remote. A parse failure fails closed; GH_REPO must agree or be unset. */
 export function readOriginSlug(cwd, { env = process.env, remote = 'origin', git = (c) => execFileSync('git', ['-C', c, 'remote', 'get-url', remote], { encoding: 'utf8', timeout: 20_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }), now = Date.now } = {}) {
   if (!/^[\w.-]+$/.test(String(remote))) throw new DrainReadError('repo-pin', 'origin-unreadable', 'invalid remote name');
   const dir = cwd || process.cwd();
@@ -73,11 +74,11 @@ export function readOriginSlug(cwd, { env = process.env, remote = 'origin', git 
     // Only GitHub's own default ports are accepted (443 for https and ssh.github.com, 22 for ssh): any other port is not github.com.
     const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com(?::443)?\/|ssh:\/\/git@github\.com(?::22)?\/|ssh:\/\/git@ssh\.github\.com(?::443)?\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url);
     if (!m || m[1] === '.' || m[1] === '..' || m[2] === '.' || m[2] === '..') throw new DrainReadError('repo-pin', 'origin-unparseable', 'origin is not a github.com owner/repo URL');
-    slug = `${m[1]}/${m[2]}`;
+    slug = canonicalRepoSlug(`${m[1]}/${m[2]}`);
     slugCache.set(key, { slug, at: now() });
   }
-  const pinned = String(env.GH_REPO ?? '').trim().replace(/^(?:https?:\/\/)?github\.com\//, '');
-  if (pinned && pinned.toLowerCase() !== slug.toLowerCase()) throw new DrainReadError('repo-pin', 'repo-mismatch', `GH_REPO ${pinned} is not origin ${slug}`);
+  const pinned = canonicalRepoSlug(String(env.GH_REPO ?? '').trim().replace(/^(?:https?:\/\/)?github\.com\//, ''));
+  if (pinned && pinned !== slug) throw new DrainReadError('repo-pin', 'repo-mismatch', `GH_REPO ${pinned} is not origin ${slug}`);
   return slug;
 }
 
@@ -119,10 +120,10 @@ export function createRestSource({ rest, exec = execFileSyncThrottled, cwd, env 
       if (kind !== 'json') return unreadable('unsupported-kind', now, kind);
       if (typeof key !== 'string' || !PINNED_PATH.test(key) || key.split('?')[0].split('/').some((seg) => seg === '..' || seg === '.') || key.includes('://') || key.includes('//')) return unreadable('path-not-pinned', now, key);
       if (Number.isFinite(deadlineAt) && now() >= deadlineAt) return unreadable('deadline', now, 'overall deadline passed before the call');
-      let pinned = slug;
+      let pinned = canonicalRepoSlug(slug);
       try {
         pinned ??= readOriginSlug(cwd, { env, remote, ...(git ? { git } : {}) });
-        if (repo && String(repo).toLowerCase() !== pinned.toLowerCase()) return unreadable('repo-mismatch', now, `configured ${repo} is not origin ${pinned}`);
+        if (repo && canonicalRepoSlug(String(repo)) !== pinned) return unreadable('repo-mismatch', now, `configured ${repo} is not origin ${pinned}`);
       } catch (e) { return unreadable(e?.reason ?? 'repo-pin', now, e?.message); }
       const cleanEnv = pinnedGhEnv(env);
       // gh-throttle's read memo is keyed off throttle.env (default process.env), not the child env: hand it the allowlisted env too.

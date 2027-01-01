@@ -31,10 +31,10 @@ export function createPrestageWorld(runCommand) {
         commits: [{oid:sha,messageHeadline:'Update readme',authors:[{name:'Claude',email:'noreply@anthropic.com'}]}],
         statusCheckRollup: [{name:'test',status:'IN_PROGRESS',conclusion:null,head_sha:sha}],
         comments: [{author:{login:'chalbert', ...gqlAccount('chalbert')},body:'<!-- reviewed-sha: '+sha+' -->',createdAt:new Date().toISOString()}], reviews: [] };
-      const run = async (green = false, { rebaseDrop = false, numbering = false, thisRepo = true, args = [], shadowMode = 'off', defaultBranch = 'main', failDefaultBranch = false, mainOnlyEnv, ghRepo } = {}) => {
+      const run = async (green = false, { rebaseDrop = false, numbering = false, thisRepo = true, redMainFreeze = false, args = [], shadowMode = 'off', defaultBranch = 'main', failDefaultBranch = false, mainOnlyEnv, ghRepo } = {}) => {
         writeFileSync(fixture, JSON.stringify(pr)); writeFileSync(log, '');
         const r = await runCommand([ ...(thisRepo ? ['--this-repo'] : []),'--label=ready-to-merge',...(!overlapYield ? ['--only=42'] : []), '--json', ...args,
-          '--no-drain-lease','--no-red-main-freeze',...(!rebaseDrop ? ['--no-rebase-drop'] : []),'--no-heal-collision',...(overlapYield ? ['--overlap-yield','--overlap-yield-window=45'] : ['--no-overlap-yield']),
+          '--no-drain-lease',...(!redMainFreeze ? ['--no-red-main-freeze'] : []),...(!rebaseDrop ? ['--no-rebase-drop'] : []),'--no-heal-collision',...(overlapYield ? ['--overlap-yield','--overlap-yield-window=45'] : ['--no-overlap-yield']),
           ...(green ? ['--from-green-event'] : [])], { cwd:dir,encoding:'utf8',timeout:120_000, // a loaded host can push one real drain run past 30s
           // Settings that reach only the env `main` is given, not the process environment.
           ...(mainOnlyEnv ? { mainOnly: mainOnlyEnv } : {}),

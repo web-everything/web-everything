@@ -23,6 +23,7 @@ const out = x => { if (a.includes('-i')) fs.writeSync(1, 'HTTP/2 200 OK\n\n'); f
 const comments = commentRead(prs, a);
 if (comments !== undefined) out(comments);
 if (a[0] === 'repo') {
+  if (a.includes('url')) out('https://github.com/' + (process.env.PRESTAGE_GH_DEFAULT || process.env.PRESTAGE_REPO));
   if (process.env.PRESTAGE_FAIL_BRANCH === '1') { fs.writeSync(2, 'fixture live default branch unreadable'); process.exit(1); }
   out(process.env.PRESTAGE_DEFAULT_BRANCH ?? 'main');
 }
@@ -100,8 +101,9 @@ out([]);
 function prestageGit(process, fs, page, scoredGit) {
 let a = process.argv.slice(2);
 while (a[0] === '-c') a = a.slice(2);
+if (a[0] === '-C') a = a.slice(2);
 fs.appendFileSync(process.env.PRESTAGE_LOG, JSON.stringify(['git', ...a]) + '\n');
-if (a[0] === 'remote' && a[1] === 'get-url') process.stdout.write('git@github.com:' + process.env.PRESTAGE_REPO + '.git\n');
+if (a[0] === 'remote' && a[1] === 'get-url') process.stdout.write('git@github.com:' + (process.env.PRESTAGE_ORIGIN || process.env.PRESTAGE_REPO) + '.git\n');
 else if (['rev-parse', 'cat-file', 'merge-base', 'diff'].includes(a[0])) {
   const primary = JSON.parse(fs.readFileSync(process.env.PRESTAGE_PR, 'utf8'));
   const pr = [primary, ...(primary.peers || [])].find(p => a.some(arg => arg.includes(p.headRefOid))) || primary;

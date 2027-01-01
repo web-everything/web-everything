@@ -90,6 +90,18 @@ describe('implicit repository label wiring', () => {
     expect(api.calls.every(c => c.target === 'alice/fork')).toBe(true);
   });
 
+  it('a pass-set GH_REPO provisions and heals in origin without asking gh for its default', () => {
+    const api = wire(join(dir, 'memo.json'), 'alice/fork', { caller: null });
+    // The pass set GH_REPO after the caller supplied no repository.
+    expect(api.memoRepo(null)).toBe('alice/fork');
+    api.labelEnsurer.ensure(api.memoRepo(null), 'review:human', META);
+    api.labels.clear();
+    expect(() => api.addPrLabel(null, 7, 'review:human')).not.toThrow();
+    expect(api.calls.filter(c => c.args[0] === 'repo')).toEqual([]);
+    expect(api.calls.filter(c => c.args[0] === 'label')).toHaveLength(2);
+    expect(api.calls.every(c => c.target === 'alice/fork')).toBe(true);
+  });
+
   it.each(['alice/fork', null])('resolves gh\'s default repository once instead of guessing from origin %s', (localSlug) => {
     const effectiveRepo = 'https://github.example.com/upstream/project';
     const api = wire(join(dir, 'memo.json'), effectiveRepo, { env: {}, localSlug });
