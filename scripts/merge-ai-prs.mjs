@@ -7,6 +7,7 @@ import { writeLabelWithHandoff, signalFixDispatch } from './lib/fix-handoff.mjs'
 import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
 import { createMqLiveReader, mqSameHeadGuard, createMqSameHeadRefreshStore, createMqSameHeadRefreshOptions, mqSameHeadRefreshStatePath, readDrainQueueSafety, redTeamEnqueueHold } from './lib/drain-queue-safety.mjs';
 import { readDrainRedTeamEvidence } from './lib/drain-red-team-evidence.mjs';
+import { directMergeRedTeamGate } from './lib/direct-merge-red-team.mjs';
 import { readStandingRuling, readOperatorIssues, headIsCardOnly, headBelongsToPr, readUneditedCommentIds, standingRulingScope } from './conveyor/standing-ruling-io.mjs';
 import { resolveApprovalLicensesEnqueue, proveHumanOnlyLicense } from './lib/human-only-enqueue-license.mjs';
 import { isDrainTransientPath } from './lib/transient-paths.mjs';
@@ -8137,6 +8138,8 @@ async function runPass(argv, { env, stdout, exit }) {
           }
           // Carried on the candidate, which is all the land block below is given.
           if (carrierToo) c.owedCarrier = carrierToo;
+          // A direct merge waits for the red team like the queue. Asked inside the land lock, which is given only the candidate.
+          c.redTeamHold = (headSha) => directMergeRedTeamGate({ c, halves: otherHalves, headSha, localSlug, enqueues: mergeStrategy.enqueues, env });
           const preread = fetchPrComments(c.repo, c.num);
           if (c.hasManifest) {
             const posted = postDrainReasonComment(c.repo, c.num, 'land', LAND_REASON, auditLineFor(c), preread.comments);
@@ -8202,6 +8205,8 @@ async function runPass(argv, { env, stdout, exit }) {
                 read: () => readRequestFacts({ slug: x.repo || localSlug, num: x.num, gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }) });
               if (!again.ok) return { skipped: 'owed-review-recheck', reason: `${repoTag(x.repo)}${x.num}: ${again.reason}` };
             }
+            const redTeam = c.redTeamHold?.(traceHeadSha);
+            if (redTeam) return redTeam;
             if (mergeStrategy.enqueues(c.repo)) return enqueueWithSameHeadGuard(c, traceHeadSha, { comments: preread.read ? preread.comments : null }, approvedHeadHold, undefined, mqFailureRoutes); // xtpxusq — never the merge API; throws on failure
             // x2e120n — the actual `gh pr merge` round-trip, timed on its own (a sub-component of the wider
             // "mergeCascade" step below, which also covers the pre-merge stamps/retarget for every candidate).
@@ -8216,9 +8221,9 @@ async function runPass(argv, { env, stdout, exit }) {
             const cc = remaining.find((x) => sameCand(x, c)); if (cc) { cc.decision = 'skip'; cc.reason = landLock.result.reason; }
             continue;
           }
-          if (landLock.result?.skipped === 'owed-review-recheck') {
+          if (['owed-review-recheck', 'red-team-pending'].includes(landLock.result?.skipped)) {
             const why = landLock.result.reason;
-            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: 'owed-review-recheck', reason: why });
+            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: landLock.result.skipped === 'red-team-pending' ? 'red-team-pending' : 'owed-review-recheck', reason: why });
             process.stderr.write(`  ⏸ ${repoTag(c.repo)}${c.num} held: ${why} — retried next pass\n`);
             const cc = remaining.find((x) => sameCand(x, c)); if (cc) { cc.decision = 'skip'; cc.reason = why; }
             noteSplit(why);

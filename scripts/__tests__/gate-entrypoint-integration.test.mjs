@@ -240,7 +240,8 @@ afterAll(() => {
 
 // The drain's freeze reader defaults to the shared ops branch and fails CLOSED when it is unreadable. This suite's
 // hermetic workDir has no ops branch, and it exercises the gate — not the freeze reader — so pin the local reader.
-const HERMETIC_FREEZE_ENV = { WE_DRAIN_RED_MAIN_FREEZE_READER: 'local-only' };
+// The wait for a red team before a direct merge has its own tests (direct-merge-red-team.test.mjs); these worlds hold no such record.
+const HERMETIC_FREEZE_ENV = { WE_DRAIN_RED_MAIN_FREEZE_READER: 'local-only', WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off' };
 
 /** Run the REAL entrypoint against a canned fixture, return its parsed --json result. */
 // The narrow human-review default demotes gate-self edits to AI care; tests that prove the entrypoint's human park

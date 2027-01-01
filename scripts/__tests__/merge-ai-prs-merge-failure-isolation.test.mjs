@@ -79,7 +79,7 @@ function runCli({ failAll = false, watch = false } = {}) {
       '--no-reconcile-labels', '--no-drain-lease', '--no-red-main-freeze', '--json',
       ...(watch ? ['--watch', '--interval=1', '--max-idle=1'] : [])], {
       cwd: dir, encoding: 'utf8', timeout: spawnTimeoutMs(),
-      env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, ISOLATION_FIXTURE: fixture,
+      env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off', ISOLATION_FIXTURE: fixture,
         ISOLATION_HOME: dir, ISOLATION_FAIL_ALL: failAll ? '1' : '0' },
     });
     expect(r.error, r.stderr).toBeUndefined();

@@ -1,0 +1,101 @@
+/**
+ * @file scripts/lib/direct-merge-red-team.mjs
+ * @description A repository that is merged directly waits for the red team like one behind the merge queue.
+ *   `we:scripts/merge-ai-prs.mjs` asks {@link directMergeRedTeamGate} right before its own merge call.
+ *
+ *   A change of kind B (`./change-kind.mjs`: it could let somebody in, or in doubt) is asked the queue's question with
+ *   the queue's functions, on exactly the pinned head, with comments read now. Kind A merges without the question. The
+ *   kind is judged here from the request itself, whatever `mergeGate.reviewAfterMerge` says.
+ *
+ *   A hold is never final: the next pass asks again. The red team itself comes from the review service, for a head that
+ *   has a review. A head with no result and no `review:` label has none, so nobody would ever start one; the request is
+ *   then handed to review with `review:pending`.
+ */
+import { changeKind, GITHUB_FILE_LIMIT, readRequestFacts } from './change-kind.mjs';
+import { readDrainQueueSafety, redTeamEnqueueHold } from './drain-queue-safety.mjs';
+import { readDrainRedTeamEvidence, settleUnknownEvidenceByComment } from './drain-red-team-evidence.mjs';
+import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
+import { readGh } from './proc-read.mjs';
+
+/** The kind the drain reports for a held request, the same as the queue's. */
+export const DIRECT_MERGE_HOLD = 'red-team-pending';
+const AWAITING_REVIEW = 'review:pending';
+
+const runGh = (args) => readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
+// An error's text can quote a command, its output or a file: only its code is ever said.
+const errorCode = (e) => (typeof e?.code === 'string' && /^E[A-Z0-9_]{1,40}$/.test(e.code) ? e.code : 'read failed');
+
+/** Kind A or B of the request as it is now. Anything unreadable is kind B. */
+function readKind({ slug, num, headSha, gh }) {
+  try {
+    const rows = JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${slug}/pulls/${num}/files?per_page=100`])).flat();
+    // Read after the list, so a head that moved while it was read is seen.
+    const request = JSON.parse(gh(['api', `repos/${slug}/pulls/${num}`]));
+    const facts = readRequestFacts({ slug, num, gh: () => request });
+    const paths = rows.flatMap((row) => [row?.filename, row?.previous_filename].filter((p) => typeof p === 'string' && p));
+    const complete = rows.length === request?.changed_files && rows.length < GITHUB_FILE_LIMIT
+      && rows.every((row) => typeof row?.filename === 'string' && row.filename);
+    return { head: facts.head, ...changeKind({ ...facts, repo: slug, paths, complete }) };
+  } catch (e) { return { kind: 'B', reason: `request facts unreadable: ${errorCode(e)}` }; }
+}
+
+/**
+ * Why may this request not be merged directly on `headSha` yet? `null` = it may. Never throws.
+ * @param {{slug:string, num:number, headSha:string, env?:object, gh?:(args:string[]) => string,
+ *   readEvidence?:Function, readStanding?:Function, readSafety?:Function, log?:(line:string) => void}} o
+ * @returns {string|null}
+ */
+export function directMergeRedTeamHold({ slug, num, headSha, env = process.env, gh = runGh,
+  readEvidence = readDrainRedTeamEvidence, readStanding = standingRulingScope, readSafety = readDrainQueueSafety,
+  log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+  try {
+    // Waiting switched off, as for the queue: nothing is read.
+    if (!readSafety({ env }).value.waitForRedTeamBeforeEnqueue) return null;
+    if (!headSha) return 'no pinned head to ask the red team about';
+    const kind = readKind({ slug, num, headSha, gh });
+    if (kind.head !== undefined && kind.head !== headSha) return 'the head changed or could not be read right before the merge';
+    if (kind.kind === 'A') return null;
+    const live = JSON.parse(gh(['pr', 'view', String(num), '--repo', slug, '--json', 'headRefOid,labels,reviews']));
+    if (live?.headRefOid !== headSha) return 'the head changed or could not be read right before the merge';
+    const comments = readCompletePrComments(num, { repo: slug, exec: (_file, args) => gh(args) });
+    let standingRuling = null;
+    try { standingRuling = readStanding({ repo: slug, pr: { number: num, headRefOid: headSha, comments } }) ?? null; } catch { /* no automatic credit */ }
+    const read = readEvidence({ repo: slug, pr: num, head: headSha, env });
+    const evidence = settleUnknownEvidenceByComment(read, comments, num, headSha, live.reviews);
+    const reason = redTeamEnqueueHold({ ...evidence, comments, pr: num, head: headSha, repo: slug, env, standingRuling });
+    if (!reason) return null;
+    const handed = handToReview({ slug, num, live, evidence, gh, log });
+    return `${reason} (kind B: ${kind.reason})${handed}`;
+  } catch (e) { return `red-team evidence unreadable (${errorCode(e)}); inspect run evidence and comments`; }
+}
+
+/** The way out for a head nobody reviews: see the file header. Only ever adds a hold label. */
+function handToReview({ slug, num, live, evidence, gh, log }) {
+  const names = Array.isArray(live.labels) ? live.labels.map((l) => String(l?.name ?? l)) : null;
+  if (!names || names.some((name) => name.startsWith('review:'))) return '';
+  if (evidence?.ok === false || evidence?.loopPayload || evidence?.inFlight || evidence?.queued || evidence?.scheduled || evidence?.recorded) return '';
+  try {
+    gh(['pr', 'edit', String(num), '--repo', slug, '--add-label', AWAITING_REVIEW]);
+    return `; no review to start a red team from, so ${AWAITING_REVIEW} was added`;
+  } catch (e) {
+    log(`  ⚠ ${slug}#${num} ${AWAITING_REVIEW} not added (${errorCode(e)}): add it by hand so the red team gets a review to start from`);
+    return '';
+  }
+}
+
+/**
+ * The drain's hook, inside its land lock: the request about to be merged and every unmerged other half of its couple
+ * (`halves`), so a couple is held whole. A repository behind the queue is the queue's to judge.
+ * @returns {{skipped:string, reason:string}|null}
+ */
+export function directMergeRedTeamGate({ c, halves = [], headSha, localSlug, enqueues, env, hold = directMergeRedTeamHold }) {
+  if (enqueues(c.repo)) return null;
+  for (const x of [c, ...halves]) {
+    if (enqueues(x.repo)) continue;
+    const slug = x.repo || localSlug;
+    const reason = hold({ slug, num: x.num, headSha: x === c ? headSha : x.listedHeadSha || x.headSha, env });
+    if (reason) return { skipped: DIRECT_MERGE_HOLD, reason: `${x.repo ? `${x.repo}#` : '#'}${x.num}: ${reason}` };
+  }
+  return null;
+}

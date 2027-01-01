@@ -92,7 +92,7 @@ function runCli({ env: extraEnv = {} } = {}) {
     const r = spawnSync(process.execPath, ['--import', preload, script, '--this-repo', '--label=ready-to-merge',
       '--no-reconcile-labels', '--no-drain-lease', '--no-red-main-freeze', '--json'], {
       cwd: dir, encoding: 'utf8', timeout: 30000,
-      env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, FU_FIXTURE: fixture, FU_HOME: dir, HOME: dir,
+      env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off', FU_FIXTURE: fixture, FU_HOME: dir, HOME: dir,
         WE_DAEMON_JOBS_ROOT: jobsRoot, WE_COORDINATION_ROOT: join(dir, 'coord'), ...extraEnv },
     });
     expect(r.error, r.stderr).toBeUndefined();
