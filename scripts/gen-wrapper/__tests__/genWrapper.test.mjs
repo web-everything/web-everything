@@ -618,6 +618,74 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect([element.late, element.value]).toEqual([undefined, 0]);
   });
 
+  it.each([[['open', 'closed']], [['closed', 'open']]])('two opposites end as they began when the element is defined between them: %j', (names) => {
+    const prototype = {};
+    const element = Object.create(prototype);
+    const update = mounted(names, element, { open: true });
+    delete element.open;
+    let open = true;
+    Object.defineProperties(prototype, {
+      open: { get: () => open, set: (next) => { open = Boolean(next); } },
+      closed: { get: () => !open, set: (next) => { open = !next; } },
+    });
+    update({ open: true, closed: false });
+    update({});
+    expect([element.open, element.closed]).toEqual([false, true]);
+  });
+
+  it('a person’s change also stays beside a property that the element does not know', () => {
+    const element = { value: 0, size: 1 };
+    const update = mounted(['value', 'size', 'late'], element, { value: 5, size: 2, late: 1 });
+    element.value = 9;
+    update({ value: 5, late: 1 });
+    expect(element).toEqual({ value: 9, size: 1, late: 1 });
+  });
+
+  it.each([
+    ['an accessor of its own', (element) => { let value = 0; Object.defineProperty(element, 'value', { configurable: true, get: () => value, set: (next) => { value = next; } }); }],
+    ['a class field', (element) => { Object.setPrototypeOf(element, {}); element.value = 0; }],
+    ['an accessor of its class', (element) => { let value = 0; delete element.value; Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } }); }],
+  ])('a definition that puts %s in place of a given value gets that value again', (_, define) => {
+    const element = { size: 1 };
+    const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
+    define(element);
+    expect(element.value).toBe(0);
+    update({ value: 5 });
+    expect([element.value, element.size]).toEqual([5, 1]);
+  });
+
+  it('a person’s change after the definition stays, once a draw has written something since', () => {
+    const element = { size: 1, other: 0 };
+    const update = mounted(['value', 'size', 'other'], element, { value: 5, size: 2, other: 1 });
+    let value = 5;
+    delete element.value;
+    Object.setPrototypeOf(element, { get value() { return value; }, set value(next) { value = next; } });
+    update({ value: 5, size: 2, other: 2 });
+    element.value = 9;
+    update({ value: 5, other: 2 });
+    expect([element.value, element.size]).toEqual([9, 1]);
+  });
+
+  it('a person’s change that the way back of another property has overwritten gives way to the given value', () => {
+    const element = { value: 0, kept: 1, get size() { return this.kept; }, set size(next) { this.kept = next; this.value = -1; } };
+    const update = mounted(['size', 'value'], element, { size: 2, value: 5 });
+    element.value = 9;
+    update({ value: 5 });
+    expect([element.size, element.value]).toEqual([1, 5]);
+  });
+
+  it('a value that waits stays as a person has changed it, also when the next draw leaves out its limit', () => {
+    const at = { min: 0, value: 50 };
+    const put = (key, next) => { at[key] = next; at.value = Math.max(at.min, at.value); };
+    const element = { get min() { return at.min; }, set min(next) { put('min', next); }, get value() { return at.value; }, set value(next) { put('value', next); } };
+    const update = mounted(['min', 'value'], element, { min: 60, value: 70 });
+    update({ min: 60 });
+    expect(element.value).toBe(60);
+    element.value = 80;
+    update({});
+    expect([element.min, element.value]).toEqual([0, 80]);
+  });
+
   it('a way back that had to wait and then failed is tried again at the next update', () => {
     let min = 0;
     let value = 50;
