@@ -366,12 +366,16 @@ const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) 
 // code holds hashes and `token = …` lines all over, and this check can stop a merge.
 const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
 
+// Source URL logins may contain template expressions with whitespace, slashes and quoted defaults.
+// Keep this source-only matcher separate from the corpus-calibrated publish patterns. Quoted braces and
+// escaped quotes belong to the expression; a colon inside it is not the user/password separator.
+const LOGIN_EXPRESSION = /\$\{(?:[^{}"'`]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)*\}/.source;
+const SOURCE_CREDENTIAL_URL = new RegExp(String.raw`\b[a-z][a-z0-9+.-]*:\/\/(?:${LOGIN_EXPRESSION}|[^\s/@:$]|\$(?!\{))+:((?:${LOGIN_EXPRESSION}|[^\s/@$]|\$(?!\{))+)@`, 'g');
 // A name, a member or a plain call inside `${…}`; quotes, `:-` and `||` can carry a literal default.
-const PLACEHOLDER = /\$\{[\w$.()[\]]+\}/g;
-/** PURE: does the password of this URL (the part after the first colon of the login) hold nothing but placeholders? */
-function passwordIsPlaceholder(url) {
-  const login = url.slice(url.indexOf('://') + 3, -1).replace(PLACEHOLDER, '\0');
-  return /^\0+$/.test(login.slice(login.indexOf(':') + 1));
+const PLACEHOLDER = /\$\{\s*[\w$.()[\]]+\s*\}/g;
+/** PURE: does the captured password hold nothing but placeholders? */
+function passwordIsPlaceholder(password) {
+  return /^\0+$/.test(password.replace(PLACEHOLDER, '\0'));
 }
 
 /**
@@ -380,9 +384,22 @@ function passwordIsPlaceholder(url) {
  * placeholders; a literal beside one, or a default written inside one, is a value. Pure.
  */
 export function introducedCredentials(current, baseline = '') {
-  const found = (text) => (findPublishMatches(text) ?? []).filter(({ pattern }) => CREDENTIAL_SHAPES.has(pattern))
-    .map(({ pattern, start, end }) => ({ pattern, start, value: text.slice(start, end) }))
-    .filter(({ pattern, value }) => !(pattern === 'url-inline-cred' && passwordIsPlaceholder(value)));
+  const found = (text) => {
+    const urls = Array.from(text.matchAll(SOURCE_CREDENTIAL_URL));
+    const urlStarts = new Set(urls.map(match => match.index));
+    const other = (findPublishMatches(text) ?? []).filter(({ pattern }) => CREDENTIAL_SHAPES.has(pattern))
+      .map(({ pattern, start, end }) => ({ pattern, start, value: text.slice(start, end) }))
+      .filter(({ pattern, start, value }) => {
+        if (pattern !== 'url-inline-cred') return true;
+        // Prefer the complete source login, but retain legacy hits for malformed/non-template URL text.
+        if (urlStarts.has(start)) return false;
+        const login = value.slice(value.indexOf('://') + 3, -1);
+        return !passwordIsPlaceholder(login.slice(login.indexOf(':') + 1));
+      });
+    return [...other, ...urls.filter(match => !passwordIsPlaceholder(match[1]))
+      .map(match => ({ pattern: 'url-inline-cred', start: match.index, value: match[0] }))]
+      .sort((a, b) => a.start - b.start);
+  };
   const known = new Map();
   for (const { pattern, value } of found(baseline)) known.set(`${pattern}\0${value}`, (known.get(`${pattern}\0${value}`) ?? 0) + 1);
   return found(current).filter(({ pattern, value }) => {

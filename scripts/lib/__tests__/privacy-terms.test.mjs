@@ -686,6 +686,18 @@ describe('R971 standards producer', () => {
     expect(added.err.mock.calls[0][0]).not.toContain('a1B2');
     expect(gate({ contents: { 'changed.md': `neutral\n${line}` }, baseline: line }).err).not.toHaveBeenCalled();
   });
+  it.each(['||', '??', '? token :'])('refuses a URL password default using spaced %s through the standards producer', operator => {
+    const file = 'scripts/example.mjs';
+    const word = ['hunter', '2hunter2'].join('');
+    const line = ['postgres://app', `\${token ${operator} '${word}/part'}@db.example/x`].join(':');
+    const options = { changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: `// example\n${line}` } };
+    const { err } = gate(options);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining(`${file}:2 adds a credential-shaped value (url-inline-cred)`),
+      { kind: 'privacy-terms', file });
+    expect(JSON.stringify(err.mock.calls)).not.toContain(word);
+    expect(gate({ ...options, baseline: line }).err).not.toHaveBeenCalled();
+    expect(gate({ ...options, contents: { [file]: 'postgres://app:${ token }@db.example/x' } }).err).not.toHaveBeenCalled();
+  });
   it('excludes only the literally ignored root dependency symlink, preserving tracked and explicit link scanning', () => {
     const options = { changes: { changedFiles: ['node_modules'], deletedFiles: [], untrackedFiles: ['node_modules'] },
       symlinks: { node_modules: '/home\u002falice/dependencies' } };

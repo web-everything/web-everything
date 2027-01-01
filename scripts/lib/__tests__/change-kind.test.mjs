@@ -340,8 +340,36 @@ describe('credentials a change adds', async () => {
     ['a placeholder before it', ['postgres://app', `\${prefix}${word}@db.example/x`]],
     ['a shell default', ['postgres://app', `\${PW:-${word}}@db.example/x`]],
     ['a quoted default', ['postgres://app', `\${pw||'${word}'}@db.example/x`]],
+    ['a spaced OR default', ['postgres://app', `\${pw || '${word}'}@db.example/x`]],
+    ['a spaced nullish default', ['postgres://app', `\${pw ?? "${word}"}@db.example/x`]],
+    ['a spaced ternary default', ['postgres://app', `\${ready ? pw : '${word}'}@db.example/x`]],
+    ['slashes in a default', ['postgres://app', `\${pw || '${word}/part'}@db.example/x`]],
+    ['a quoted brace in a default', ['postgres://app', `\${pw || '${word}} /part'}@db.example/x`]],
+    ['a backtick default', ['postgres://app', `\${pw ?? \`${word}\`}@db.example/x`]],
+    ['an escaped quote in a default', ['postgres://app', `\${pw || '${word}\\' /part'}@db.example/x`]],
+    ['a spaced user expression', ["postgres://${user ?? 'app'}", `${word}@db.example/x`]],
+    ['a colon in the user expression', ["postgres://${ready ? user : 'app'}", `${word}@db.example/x`]],
+    ['concatenated placeholders and a literal', ['postgres://app', `\${ token }${word}\${ suffix() }@db.example/x`]],
+    ['an unfinished placeholder', ['postgres://app', `\${${word}@db.example/x`]],
   ])('a written password is a value beside %s', (_, parts) => {
     expect(introducedCredentials(parts.join(':'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+  });
+
+  it.each([' ', '\t', '\n', '\r\n', '\u2028', '\u00a0'])('handles placeholder whitespace %j', space => {
+    const url = password => ['postgres://app', `${password}@db.example/x`].join(':');
+    expect(introducedCredentials(url(`\${${space}pw${space}||${space}'${word}'${space}}`)))
+      .toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(introducedCredentials(url(`\${${space}token${space}}\${${space}suffix()${space}}`))).toEqual([]);
+  });
+
+  it('does not mistake a colon in the user placeholder for the password delimiter', () => {
+    expect(introducedCredentials("postgres://${ready ? user : 'app'}:${ token }@db.example/x")).toEqual([]);
+  });
+
+  it('counts spaced defaults against the baseline without disclosing their value', () => {
+    const url = ['postgres://app', `\${pw || '${word}'}@db.example/x`].join(':');
+    expect(introducedCredentials(`prefix\n${url}`, url)).toEqual([]);
+    expect(introducedCredentials(`prefix\n${url}\n${url}`, url)).toEqual([{ pattern: 'url-inline-cred', line: 3 }]);
   });
 
   const tail = 'A1b2C3d4E5f6G7h8I9j0';
