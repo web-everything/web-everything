@@ -30,7 +30,7 @@ const lines = contract
 describe('small form of record series on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordSeriesSuite)).not.toThrow();
-    expect(cases).toHaveLength(61);
+    expect(cases).toHaveLength(71);
   });
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
@@ -74,7 +74,15 @@ describe('small form of record series on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
+  });
+
+  it.each(samples)('fails the cases and keys of its lines and no other: %s', (words) => {
+    const due = lines.filter((line) => line.words === words)
+      .flatMap((line) => line.where.map((name) => `${name} ${[...line.keys].sort().join(' ')}`));
+    const got = cases.map((v) => [short(v.id), broken(v, runVector(v, words)).sort()] as const)
+      .filter(([, keys]) => keys.length > 0).map(([name, keys]) => `${name} ${keys.join(' ')}`);
+    expect(got.sort()).toEqual(due.sort());
   });
 
   it.each(lines.map((line) => [line.words, line] as const))('%s breaks its keys in each case of its line', (words, line) => {

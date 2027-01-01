@@ -42,6 +42,11 @@ export const samples = [
   'does not say that a domain-max below zero leaves zero out', 'draws a limit below the start under a domain-max',
   'names a reading after the period as the latest', 'takes a time without an offset as UTC', 'takes every offset for UTC',
   'carries a value from before the start into the period', 'says nothing unless the page gives the words',
+  "writes times in UTC whatever the zone", "writes times in the reader's zone over the zone it is given",
+  'writes every time with the clock offset of the start of the period',
+  'places readings by the clock of the zone', 'measures the silence by the clock of the zone',
+  'reads only a time that ends in Z', 'looks at until only where it draws steps', 'takes a silence below zero as none',
+  'reads a limit of blanks as zero', 'calls a limit of blanks unreadable', 'calls a reason it does not know unknown',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -54,11 +59,22 @@ export type RightKind = (typeof rightKinds)[number];
 /** A time is a date and time with an offset. */
 const offset = /(Z|[+-]\d\d:?\d\d)$/;
 const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
+/** What a clock in `zone` shows at the instant `ms`, as if it were UTC: `2026-03-08T03:30`. */
+const clock = (ms: number, zone: string) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).formatToParts(ms);
+  const of = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${of('year')}-${of('month')}-${of('day')}T${of('hour')}:${of('minute')}`;
+};
+/** How far the clock of `zone` is ahead of UTC at that instant, in ms. */
+const ahead = (ms: number, zone: string) => Date.parse(`${clock(ms, zone)}Z`) - Math.floor(ms / 60_000) * 60_000;
 const within = (read: number, due: number | undefined, by: number) =>
   due !== undefined && Math.abs(read - due) <= by ? due : read;
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const step = vector.steps[0] as unknown as {
+    readerZone?: string;
     attributes: Record<string, string>;
     properties: {
       times: string[]; values: unknown[]; texts?: string[]; series?: string[];
@@ -73,20 +89,32 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const has = (name: string) => a[name] !== undefined;
   const readTime = (text: string | undefined) => {
     if (text === undefined) return NaN;
-    if (offset.test(text)) return Date.parse(is('takes every offset for UTC') ? text.replace(offset, 'Z') : text);
+    if (offset.test(text)) {
+      if (is('reads only a time that ends in Z') && !text.endsWith('Z')) return NaN;
+      return Date.parse(is('takes every offset for UTC') ? text.replace(offset, 'Z') : text);
+    }
     return is('takes a time without an offset as UTC') ? Date.parse(`${text}Z`) : NaN;
   };
+  /** The zone in which the times are to be written (RV-12), and the one in which this part writes them. */
+  const dueZone = a.zone ?? step.readerZone ?? 'UTC';
+  const zone = is('writes times in UTC whatever the zone') ? 'UTC'
+    : is("writes times in the reader's zone over the zone it is given") ? step.readerZone ?? dueZone : dueZone;
+  const writeTime = (ms: number) => (is('writes every time with the clock offset of the start of the period')
+    ? new Date(ms + ahead(readTime(a.from), zone)).toISOString().slice(0, 16) : clock(ms, zone));
   const stepped = has('stepped');
   const fromLowest = has('from-lowest') && !is('ignores from-lowest');
 
   const badPeriod = !(readTime(a.from) <= readTime(a.to));
   const endless = Number(a.silence) === Infinity;
   const badSilence = has('silence') && !(Number(a.silence) > 0 && (!endless || is('takes an endless silence as given')));
-  const zeroSilence = badSilence && Number.isFinite(Number(a.silence));
-  const badUntil = has('until') && !Number.isFinite(readTime(a.until));
+  const zeroSilence = badSilence && Number(a.silence) === 0;
+  const belowZero = badSilence && Number.isFinite(Number(a.silence)) && Number(a.silence) < 0;
+  const badUntil = has('until') && !Number.isFinite(readTime(a.until)) &&
+    !(!stepped && is('looks at until only where it draws steps'));
   const refused = (badPeriod && !is('draws a line over a period it cannot read')) ||
     (zeroSilence && !is('takes a silence of zero as none')) ||
-    (((badSilence && !zeroSilence) || badUntil) && !is('ignores an unreadable silence or until'));
+    (((badSilence && !zeroSilence && !(belowZero && is('takes a silence below zero as none'))) || badUntil) &&
+      !is('ignores an unreadable silence or until'));
   const from = badPeriod ? -Infinity : readTime(a.from);
   const to = badPeriod ? readTime(p.times[p.times.length - 1]) : readTime(a.to);
 
@@ -109,7 +137,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       unreadable: value !== null && !readable,
       reason: hidden || is('calls every missing reading hidden')
         ? 'hidden'
-        : absence?.reason === 'unknown' ? 'unknown' : 'none',
+        : absence?.reason === 'unknown' || (absence?.reason && is('calls a reason it does not know unknown'))
+          ? 'unknown' : 'none',
       text: p.texts?.[place],
     };
   });
@@ -126,9 +155,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const lowest = values.length ? Math.min(...values) : 0;
   const highest = values.length ? Math.max(...values) : 0;
   const blankLimit = a.limit?.trim() === '';
-  const noLimit = a.limit === undefined ||
-    (blankLimit && !is('reads an empty limit as zero') && !is('calls an empty limit unreadable'));
-  const limit = noLimit ? undefined : blankLimit && is('calls an empty limit unreadable') ? NaN : Number(a.limit);
+  const emptyText = a.limit === '';
+  /** A blank or empty limit that this part reads as something: as zero, or as one it cannot read. */
+  const asZero = blankLimit && is(emptyText ? 'reads an empty limit as zero' : 'reads a limit of blanks as zero');
+  const asUnread = blankLimit && is(emptyText ? 'calls an empty limit unreadable' : 'calls a limit of blanks unreadable');
+  const noLimit = a.limit === undefined || (blankLimit && !asZero && !asUnread);
+  const limit = noLimit ? undefined : asUnread ? NaN : Number(a.limit);
   const badLimit = limit !== undefined && !Number.isFinite(limit);
   const nothing = refused || twoSeries || !drawable.length ||
     (badLimit && is('draws nothing when the limit cannot be read')) ||
@@ -156,7 +188,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       }
       continue;
     }
-    const quiet = before === null ? 0 : r.time - before;
+    const quiet = before === null ? 0 : r.time - before +
+      (is('measures the silence by the clock of the zone') ? ahead(r.time, dueZone) - ahead(before, dueZone) : 0);
     const silent =
       (!stepped && silence !== undefined && quiet > silence && !is('joins across a long silence')) ||
       (stepped && before !== null && r.time > limitOfHold(before));
@@ -314,7 +347,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     nameLacks: list('nameLacks').filter((part) => !name.includes(part)),
     nameTimes: is('names a time without its date')
       ? []
-      : list('nameTimes').filter((time) => nameTimes.includes(Date.parse(time))),
+      : list('nameTimes').filter((time) => nameTimes.map(writeTime).includes(clock(Date.parse(time), dueZone))),
     text: list('text').filter((part) => text.includes(part)),
     leftOutCount: leftOutSaid,
     missingCount: missingSaid,
@@ -330,7 +363,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
         ? [all.map((r) => r.place)]
         : strokes.map((s) => s.places),
     across: strokes.flatMap((s) => s.places).map((place, n, drawn) => {
-      const share = is('spaces the readings evenly') ? n / (drawn.length - 1) : (all[place].time - from) / (to - from);
+      const at = (ms: number) => ms + (is('places readings by the clock of the zone') ? ahead(ms, dueZone) : 0);
+      const share = is('spaces the readings evenly')
+        ? n / (drawn.length - 1) : (at((all[place] as (typeof all)[number]).time) - at(from)) / (at(to) - at(from));
       const read = pixels ? Math.round(4 + share * 292) / 300 : share;
       const due = (expected.across as number[] | undefined)?.[n];
       return due !== undefined && Math.abs(read - due) <= 0.05 ? due : read;

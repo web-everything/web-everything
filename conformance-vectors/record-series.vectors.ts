@@ -23,6 +23,8 @@ const small = (
   attributes: Record<string, string | undefined>,
   properties: Readings,
   expect: Record<string, unknown>,
+  /** The reader's time zone, where the case turns on it. */
+  readerZone?: string,
 ) => {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
   return {
@@ -30,6 +32,7 @@ const small = (
     contract,
     steps: [{
       do: 'render',
+      ...(readerZone ? { readerZone } : {}),
       // An attribute given as `undefined` is not set at all.
       attributes: Object.fromEntries(Object.entries({
         label: 'Disk', form: 'small', zone: 'UTC', from: at('08:00'), to: at('12:00'), ...attributes,
@@ -95,6 +98,16 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
     small('name/host-wording', {}, { times: hours('10:00'), values: [82000], texts: ['82k'] }, {
       nameHas: ['82k'], nameLacks: ['82000', '82,000'],
     }),
+    // In New York the clock goes from 2:00 to 3:00 on 8 March 2026: the two readings are one hour apart, not two.
+    small('name/in-the-readers-zone', {
+      zone: undefined, from: '2026-03-08T05:00:00Z', to: '2026-03-08T09:00:00Z', silence: '3600',
+    }, { times: ['2026-03-08T01:30:00-05:00', '2026-03-08T03:30:00-04:00'], values: [40, 60] }, {
+      nameHas: ['60'], nameTimes: ['2026-03-08T07:30:00Z'], strokes: [[0, 1]], across: [0.375, 0.625],
+    }, 'America/New_York'),
+    // 11:00 UTC is midnight at the start of 3 March in Auckland.
+    small('name/in-the-zone-of-the-part', { zone: 'Pacific/Auckland' }, { times: hours('10:00', '11:00'), values: [40, 60] }, {
+      nameHas: ['60'], nameTimes: hours('11:00'),
+    }, 'America/New_York'),
     small('limit/drawn-and-named', { limit: '90' }, two, {
       nameHas: ['90'], limitDrawn: true, limitDiffers: true, limitOverHigh: 1.5, otherMarks: 0,
     }),
@@ -111,6 +124,9 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       limitDrawn: false, visibleWords: true, strokes: [[0, 1]],
     }),
     small('limit/empty-is-no-limit', { limit: '' }, two, {
+      limitDrawn: false, visibleWords: false,
+    }),
+    small('limit/blanks-only-is-no-limit', { limit: '   ' }, two, {
       limitDrawn: false, visibleWords: false,
     }),
     small('limit/below-a-raised-start-is-said',{ limit: '20', 'from-lowest': '' }, { times: hours('09:00', '10:00'), values: [50, 60] }, {
@@ -167,6 +183,12 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       times: hours('08:00', '09:00', '10:00'), values: [40, '', 60], absences: [null, { reason: 'unknown' }, null],
     }, {
       strokes: [[0], [2]], missingCount: 1, reasonsSaid: ['unknown'],
+    }),
+    // An entry that says neither hidden nor unknown is no value (RV-1).
+    small('gap/a-reason-that-is-neither-hidden-nor-unknown', {}, {
+      times: hours('08:00', '09:00', '10:00'), values: [40, null, 60], absences: [null, { reason: 'not taken' }, null],
+    }, {
+      missingCount: 1, reasonsSaid: ['none'],
     }),
     // NaN and Infinity are given as those numbers.
     small('gap/a-number-that-is-not-finite-breaks', {}, {
@@ -230,6 +252,16 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
     small('input/silence-of-zero', { silence: '0' }, two, { noRole: 'img', strokes: [], visibleWords: true }),
     small('input/endless-silence', { silence: 'Infinity' }, two, { noRole: 'img', strokes: [], visibleWords: true }),
     small('input/unreadable-until', { stepped: '', until: 'soon' }, two, { noRole: 'img', strokes: [], visibleWords: true }),
+    small('input/unreadable-start', { from: 'soon' }, two, { noRole: 'img', strokes: [], visibleWords: true }),
+    small('input/unreadable-until-without-steps', { until: 'soon' }, two, { noRole: 'img', strokes: [], visibleWords: true }),
+    small('input/silence-below-zero', { silence: '-3600' }, two, { noRole: 'img', strokes: [], visibleWords: true }),
+    // The reader's zone is UTC here, so that a part that reads such a time as the reader's clock draws a line.
+    small('input/start-without-an-offset', { from: '2026-03-02T08:00' }, two,
+      { noRole: 'img', strokes: [], visibleWords: true }, 'UTC'),
+    small('input/end-without-an-offset', { to: '2026-03-02T12:00' }, two,
+      { noRole: 'img', strokes: [], visibleWords: true }, 'UTC'),
+    small('input/until-without-an-offset', { stepped: '', until: '2026-03-02T11:30' }, two,
+      { noRole: 'img', strokes: [], visibleWords: true }, 'UTC'),
     small('empty/no-readings', { empty: 'No readings yet' }, { times: [], values: [] }, {
       noRole: 'img', text: ['No readings yet'],
     }),
