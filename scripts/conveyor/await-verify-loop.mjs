@@ -20,7 +20,7 @@
  * replaces the loop; the rules module moves with it unchanged.
  */
 import { spawn as nodeSpawn } from 'node:child_process';
-import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, rmSync, existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -603,6 +603,6 @@ export async function runLoopIteration({
   return { exit: null, seconds, lastDeferred: key };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((e) => { process.stderr.write(stamp(`await-verify-loop: fatal: ${String(e?.message ?? e)}`)); process.exit(1); });
 }
