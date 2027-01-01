@@ -569,7 +569,7 @@ function testCodeInUse(imports, homes) {
  *   deleted but still listed would count as imported. `roots`: the absolute path of the repository, for a package.json whose
  *   `main` is absolute; more than one if a link leads to it. `computed`: a list that gets each import that cannot be followed, each
  *   place that runs a text as code, and each file that cannot be parsed. `asked`: a map that gets, for each file, the package.json files that its `require`s ask, there or not;
- *   one asked from a path with a "?" or "#" only if it is there or in `gone`, the files that git still lists or main has
+ *   one asked from a path with a "?" or "#" only if it is there or in `gone`, the files that git still lists or that main or the last commit has
  * @returns {{from: string, to: string, pair: string, test: boolean, way: string[], line: number, manifests: string[]}[]}
  *   `way`: for test code that other code imports, the files that lead to it. `manifests`: the package.json files
  *   asked on the way to `to` and to the files that lead to it
@@ -785,7 +785,7 @@ function repositoryReader(root, options) {
   return {
     roots: [root, realpathSync(root)],
     tracked: listed.filter((path) => at(path, () => lookAt(path))),
-    gone: new Set([...listed, ...(base ? read(['ls-tree', '-r', '-z', '--name-only', base]).split('\0') : [])]),
+    gone: new Set([...listed, ...(base ? [base, 'HEAD'].flatMap((commit) => read(['ls-tree', '-r', '-z', '--name-only', commit]).split('\0')) : [])]),
     untracked: list('--others', '--exclude-standard'),
     readText: (path) => readRegular(root, path, { ...FILES, ...options.files }),
     readMain(path) {

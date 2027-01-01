@@ -298,6 +298,14 @@ jobs:
             exit 1
           fi
           tar -czf "$file" -C "$dir" package
+          # The limits that a run started again keeps to when it reads the published file, see below: a package
+          # above them could be uploaded once, and every later run of this version would be red.
+          if [ "$(wc -c < "$file")" -gt 5000000 ] \
+            || [ "$(gzip -dc "$file" | head -c 20000001 | wc -c)" -gt 20000000 ] \
+            || [ "$(tar -tzf "$file" | grep -c '')" -gt 2000 ]; then
+            echo "::error::The packed package is above the limits: 5 MB packed, 20 MB unpacked, 2000 entries."
+            exit 1
+          fi
       # A version the registry has already is not uploaded again; a real run compares the published file with the
       # checked package. A run started again after a newer release must not move `latest` back. The registry is asked
       # without a token. Only this step says that there is something to upload.
@@ -346,7 +354,8 @@ jobs:
             readable=false
             # The same look as for our own file: ordinary files and folders, all under package/. Far above our size, and
             # looked at first: at most 20 MB unpacked, and at most 2000 entries. An entry may say that it is larger than
-            # what it holds, so no file is written beyond that size either.
+            # what it holds, so what all files together would be is counted too, without writing them. As a second net
+            # no single file is written beyond that size.
             # Bash counts ulimit -f in 1024-byte blocks: 19531 blocks are 19,999,744 bytes, below 20 MB.
             if [ "$code" = 200 ] && [ "$(gzip -dc "$published.tgz" 2>/dev/null | head -c 20000001 | wc -c)" -le 20000000 ] \
               && kinds="$(tar -tvzf "$published.tgz" 2>/dev/null)" && names="$(tar -tzf "$published.tgz" 2>/dev/null)" \
@@ -354,6 +363,7 @@ jobs:
               && ! printf '%s\n' "$names" | grep -q -v -E '^package(/|$)' \
               && ! printf '%s\n' "$names" | grep -q -E '(^|/)\.\.(/|$)' \
               && [ "$(printf '%s\n' "$names" | grep -c '')" -le 2000 ] \
+              && [ "$(tar -xzOf "$published.tgz" package 2>/dev/null | head -c 20000001 | wc -c)" -le 20000000 ] \
               && mkdir "$published" && { (ulimit -f 19531 && tar -xzf "$published.tgz" -C "$published" package); } 2>/dev/null; then
               readable=true
             fi

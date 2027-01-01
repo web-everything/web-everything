@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
@@ -2864,7 +2864,7 @@ exit 64
       writeFileSync(packed, packedOf(entries));
       // `gzip` is what `tar` starts to read or write the file, where it does not do that itself.
       const run = runScript(String(named(loaded(file), EXPECTED).run),
-        { env: { RUNNER_TEMP: temp, VERSION: version }, tools: ['tar', 'gzip', 'grep', 'mkdir', 'jq'], file });
+        { env: { RUNNER_TEMP: temp, VERSION: version }, tools: ['tar', 'gzip', 'grep', 'mkdir', 'jq', 'head', 'wc'], file });
       // What the file holds afterwards, folders left out, and the package.json in it.
       const written = entries.map(([name]) => name);
       const holds = tar(['-tzf', packed]).split('\n').filter(name => name && !name.endsWith('/'))
@@ -2872,13 +2872,14 @@ exit 64
       const made = entries.find(([name]) => name === MANIFEST)?.[1];
       const got = tar(['-xzOf', packed, MANIFEST]);
       const manifest = got === '' ? 'empty' : got === made ? 'as made' : 'other text';
-      return { exit: run.exit, said: saidAs(run.printed(), REFUSED), holds, manifest };
+      return { exit: run.exit, said: saidAs(run.printed(), REFUSED), above: saidAs(run.printed(), ABOVE), holds, manifest };
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
   }
 
   const REFUSED = '::error::The packed package does not have the name, version and publish settings that are expected.\n';
+  const ABOVE = '::error::The packed package is above the limits: 5 MB packed, 20 MB unpacked, 2000 entries.\n';
 
   describe.each(PACKERS)('the packed package %s expects', file => {
     const good = [MANIFEST, manifestOf({})];
@@ -2897,6 +2898,18 @@ exit 64
     it('is passed on', () => {
       expect(onPacked(file, [good, ['package/a.ts']]))
         .toMatchObject({ exit: 0, holds: ['package/a.ts', MANIFEST], manifest: 'as made' });
+    });
+
+    // The folder counts as an entry.
+    const files = count => Array.from({ length: count }, (_, n) => [`package/${n}.ts`]);
+    it.each([
+      ['2000 entries', () => files(1998), 0],
+      ['one entry more', () => files(1999), 1],
+      ['almost 20 MB unpacked', () => [['package/big.ts', 'a'.repeat(19_900_000)]], 0],
+      ['more than 20 MB unpacked, in two files', () => ['a', 'b'].map(name => [`package/${name}.ts`, 'a'.repeat(10_000_000)]), 1],
+      ['more than 5 MB packed', () => [['package/big.ts', randomBytes(5_100_000).toString('base64')]], 1],
+    ])('is held to the limits that are kept when the published file is read: %s', (_label, more, exit) => {
+      expect(onPacked(file, [good, ...more()])).toMatchObject({ exit, above: exit ? 'that line only' : expect.not.stringMatching(/^that line/) });
     });
 
     it('is made again with each entry once', () => {
@@ -3140,21 +3153,33 @@ exit 64
       expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
     });
 
-    it.each([20_000_001, 30_000_000])('rejects a declared file size of %i bytes without writing beyond 20000000 bytes', size => {
-      // The form of GNU tar for a file with holes: a map of what is there, here nothing, and the size it has unpacked.
+    // The form of GNU tar for a file with holes: a map of what is there, here nothing, and the size it has unpacked.
+    const holed = (name, size) => {
       const record = (key, value) => {
         const rest = ` ${key}=${value}\n`;
         const length = [2, 3].map(digits => rest.length + digits).find((all, i) => String(all).length === i + 2);
         return `${length}${rest}`;
       };
       const says = record('GNU.sparse.major', 1) + record('GNU.sparse.minor', 0)
-        + record('GNU.sparse.name', 'package/big.ts') + record('GNU.sparse.realsize', size);
-      const map = `1\n${size}\n0\n`.padEnd(512, '\0');
-      const run = newest(file, { answer: HELD, published: [...CHECKED, ['package/x', says, KINDS.extended], ['package/big.ts', map]] });
-      expect(run).toMatchObject({ exit: 1, left: 'empty', unpacked: true, wrongWithFile: [] });
-      expect(run.extractedSizes.length).toBeGreaterThan(0);
-      expect(Math.max(...run.extractedSizes)).toBeLessThanOrEqual(20_000_000);
+        + record('GNU.sparse.name', name) + record('GNU.sparse.realsize', size);
+      return [['package/x', says, KINDS.extended], [name, `1\n${size}\n0\n`.padEnd(512, '\0')]];
+    };
+
+    it.each([
+      ['one file says 20000001 bytes', [20_000_001]],
+      ['one file says 30000000 bytes', [30_000_000]],
+      ['two files say more together, each less than the limit', [15_000_000, 15_000_000]],
+    ])('is red before it is unpacked, and uploads nothing, when %s and holds less', (_label, sizes) => {
+      const run = newest(file, { answer: HELD, published: [...CHECKED, ...sizes.flatMap((size, n) => holed(`package/big-${n}.ts`, size))] });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', unpacked: false, wrongWithFile: [] });
       expect(saidAs(run.printed(), UNREAD)).toBe('that line only');
+    });
+
+    it('unpacks a file with a hole below the limit, and finds that it differs', () => {
+      const run = newest(file, { answer: HELD, published: [...CHECKED, ...holed('package/big.ts', 15_000_000)] });
+      expect(run).toMatchObject({ exit: 1, left: 'empty', unpacked: true, wrongWithFile: [] });
+      expect(Math.max(...run.extractedSizes)).toBe(15_000_000);
+      expect(saidAs(run.printed(), DIFFERS)).toBe('that line only');
     });
 
     // The address comes from the registry's answer. None of these is asked for.
@@ -3708,6 +3733,7 @@ exit 64
     ['null and unmatched types in an array', [null, { types: './x.d.ts' }, './x.js', './x.d.ts']],
     ['a blocked condition skipped by an array', [{ default: null, node: './x.d.ts' }, './x.js']],
     ['a nested default without a runtime match', { default: { types: './x.d.ts' }, node: './x.js' }],
+    ['an array without a runtime match under a default', { default: [{ types: './x.d.ts' }, { types: './x.d.ts' }], node: './x.js' }],
     ['a types condition before JavaScript', { types: './x.d.ts', 'types@>=5': './x.d.ts', default: './x.js' }],
   ])('allows %s in a runtime self-import', (_label, target) => {
     const run = checkPacked(manifested({ name: 'made-up', exports: { './t': target } }, { ...A, 'b.js': "import 'made-up/t';" }));
@@ -3716,9 +3742,17 @@ exit 64
 
   it.each(["import 'made-up/t';", "require.resolve('made-up/t');", "import.meta.resolve('made-up/t');"])(
     'refuses a default that blocks later conditions: %s', source => {
-      const exports = { './t': { default: null, node: './x.js' } };
-      expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': source })).exit).toBe(1);
+      // One blocked entry of a list is enough, wherever it stands.
+      for (const blocks of [null, [null], [null, { types: './x.d.ts' }], [{ types: './x.d.ts' }, null]]) {
+        const exports = { './t': { default: blocks, node: './x.js' } };
+        expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': source })).exit, JSON.stringify(blocks)).toBe(1);
+      }
     });
+
+  it('refuses a default whose list has no match where a declaration comes next', () => {
+    const exports = { './t': { default: [{ types: './x.js' }], node: './x.d.ts' } };
+    expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': "import 'made-up/t';" })).exit).toBe(1);
+  });
 
   describe.each(['require.resolve', 'import.meta.resolve'])('%s, which only gives an address', call => {
     const passes = (exports, name, more = '') => checkPacked(

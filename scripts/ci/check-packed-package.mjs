@@ -216,13 +216,20 @@ const runtimeTargets = value => {
   if (value === null || typeof value !== 'object') return new Set([value]);
   const targets = new Set();
   if (Array.isArray(value)) {
+    // What the array gives when no entry has a target: null if one is blocked or there is none, else no match.
+    let blocked = value.length === 0;
+    let unmatched = !blocked;
     for (const entry of value) {
       const choices = runtimeTargets(entry);
+      blocked ||= choices.has(null);
+      unmatched &&= choices.has(undefined);
       for (const target of choices) if (typeof target === 'string') targets.add(target);
       // Node tries the next array entry only when this one has no target, not when its file cannot run.
       if (!choices.has(null) && !choices.has(undefined)) return targets;
     }
-    return targets.add(null);
+    if (blocked) targets.add(null);
+    if (unmatched) targets.add(undefined);
+    return targets;
   }
   for (const [key, entry] of Object.entries(value)) {
     if (/^types(@|$)/.test(key)) continue;
