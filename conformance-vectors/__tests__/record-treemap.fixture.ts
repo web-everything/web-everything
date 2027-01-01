@@ -486,7 +486,8 @@ export function runVector(
       if (!is('does not open from a row') && !is('gives no way in from a row')) open(on[1] as number, 'rows');
     } else if (on[0] === 'trail') back(on[1]);
     else if (on[0] === 'other' && is('does not open other')) focusOn = ['box', 'other']; // pressed, so it has the focus
-    else if (on[0] === 'other') {
+    // Where nothing stands in "other" there is no such box, so a press on it does nothing.
+    else if (on[0] === 'other' && view().rest.length) {
       otherOpen = true;
       if (is('sends an event when other is opened')) send(level);
     }

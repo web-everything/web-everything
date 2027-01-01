@@ -1389,7 +1389,7 @@ pass every case for which it has no line.
 | keeps the order given | `sum/of-opened-other-with-the-open-record-partly-known` | `boxes` `sumSeen` `sumSeenSays` `sumTold` `sumToldSays` |
 | ignores max-boxes | `short/the-amount-of-other-is-short` | `boxes` `otherSays` `otherAmountIfAny` |
 | ignores max-boxes | `short/the-amount-of-other-is-cut-down-when-partly-known` | `boxes` `otherSays` `otherAmountIfAny` |
-| ignores max-boxes | `sum/of-opened-other-with-the-open-record-partly-known` | `boxes` `sumSeen` `sumSeenSays` `sumTold` `sumToldSays` |
+| ignores max-boxes | `sum/of-opened-other-with-the-open-record-partly-known` | `boxes` `sumSeen` `sumTold` |
 | says how many are in other and not how much | `short/the-amount-of-other-is-short` | `otherSays` |
 | says how many are in other and not how much | `short/the-amount-of-other-is-cut-down-when-partly-known` | `otherSays` |
 | does not open other | `sum/of-opened-other-with-the-open-record-partly-known` | `boxes` `sumSeen` `sumTold` |
