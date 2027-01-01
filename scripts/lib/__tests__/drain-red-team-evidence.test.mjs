@@ -22,7 +22,8 @@ import { createHash } from 'node:crypto';
 import { reviewRunIndexPath } from '../review-run-index.mjs';
 import { readRedTeamCarry, resumeRedTeamCarry } from '../red-team-carry-machine.mjs';
 import { createRedTeamCarryIo } from '../red-team-carry-io.mjs';
-import { evaluateRedTeamCheckFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
+import { evaluateRedTeamCheckFact, withRedTeamCheckLock, readRedTeamBreakRecords } from '../red-team-check-run.mjs';
+import { readRedTeamThreadFact } from '../../merge-gate-check.mjs';
 import { publishStoredRedTeamResult, needsPublish } from '../red-team-withheld-publish.mjs';
 import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX, statusOwesPublication } from '../drain-red-team-evidence.mjs';
 import * as escalatedReview from '../../operations/review-pr.mjs';
@@ -58,6 +59,7 @@ describe('#7385 red-team evidence after the owed advisory', () => {
 });
 
 const roots = [];
+const fixtureApp = 123;
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'drain-red-team-'));
@@ -160,7 +162,8 @@ describe('card-only carry round publication', () => {
     const f = carryFixture();
     expect(f.run()).toEqual({ outcome: 'policy-clear' });
     expect(f.checks).toEqual([expect.objectContaining({ conclusion: 'success',
-      output: { title: 'Red team clear', summary: expect.not.stringContaining('unknown(missing)') } })]);
+      output: { title: 'Red team clear', summary: expect.not.stringContaining('unknown(missing)'),
+        text: expect.stringContaining('"comments":[]') } })]);
     expect(f.order).toEqual(['label', 'comment', 'check']);
     expect(f.writeStatus).toHaveBeenCalledTimes(1);
     // The status writer must observe the posted result through its own read under the claim.
@@ -637,6 +640,26 @@ describe('status persistence and check publication share one claim', () => {
         if (reason !== undefined) expect(check.output.summary).toBe(prefix + reason);
         return check.output.summary.slice(prefix.length);
       }
+
+      it.each(['deleted', 'edited'])('published break snapshots hold a later clean thread after the comment is %s', shape => {
+        const t = readable();
+        Object.assign(t.options.comments[0], { id: 'IC_break', createdAt: '2026-12-10T01:00:00Z' });
+        post(t, undefined);
+        const clean = { ...cleanResultComment(t.f), id: 'IC_clean', createdAt: '2026-12-10T02:00:00Z' };
+        const comments = shape === 'deleted' ? [clean] : [{ ...t.options.comments[0], body: 'Review parked.' }, clean];
+        const checkRuns = t.checks.map((check, i) => ({ ...check, id: i + 1, app: { id: fixtureApp } }));
+        const exec = (_cmd, args) => {
+          expect(args[1]).toContain('/check-runs?');
+          return JSON.stringify({ total_count: checkRuns.length, check_runs: checkRuns });
+        };
+        expect(readRedTeamThreadFact({ repo: t.f.repo, num: t.f.pr, head: t.f.head, labels: [], exec,
+          readComments: () => comments, readHold: () => ({ ok: true }), readUnedited: () => ['IC_clean'], scope: () => null,
+          readBreakRecords: () => readRedTeamBreakRecords({ repo: t.f.repo, pr: t.f.pr, headSha: t.f.head,
+            appId: fixtureApp, gh: args => exec('gh', args) }),
+          enqueueHold: args => redTeamEnqueueHold({ ...args, env: { WE_SHARED_RUNS_DIR: join(policy.root, 'ci', 'runs') } }) }))
+          .toEqual({ ok: false, reason: BREAK });
+        expect(t.checks[0].output.text).toContain('IC_break');
+      });
       it('HT1 readable break names its blocking location', () => {
         post(readable(), `${BREAK}: ${X}`);
       });
@@ -889,8 +912,8 @@ describe('status persistence and check publication share one claim', () => {
       expect(checks[0]).not.toHaveProperty('conclusion');
       expect(checks[0].output.summary).toContain(RED_TEAM_UNSEALED_HOLD_PREFIX);
       // In progress is not a pass: merge-gate still holds the head.
-      expect(evaluateRedTeamCheckFact({ repo: f.repo, pr: f.pr, headSha: f.head, appId: 5037855,
-        checkRuns: [{ ...checks[0], id: 1, app: { id: 5037855 } }] }).ok).toBe(false);
+      expect(evaluateRedTeamCheckFact({ repo: f.repo, pr: f.pr, headSha: f.head, appId: fixtureApp,
+        checkRuns: [{ ...checks[0], id: 1, app: { id: fixtureApp } }] }).ok).toBe(false);
     });
 
     // Self-review must-fix: the seat's comment was withheld (secret scrub) or its post failed, so the thread has no result.
@@ -2168,7 +2191,6 @@ it.each([
   expect(reads).toBe(expectedReads);
 });
 
-import { planRedTeamRecovery, planRedTeamOnSkip } from '../review-red-team-on-skip.mjs';
 describe('fail-closed run scan evidence', () => {
   it.each([['drain', readDrainRedTeamEvidence], ['recovery', readRecoveryWitness]])('%s throws on a corrupt or unreadable record inside the scan window', (_name, reader) => {
     const f = fixture();

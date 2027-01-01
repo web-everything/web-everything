@@ -31,7 +31,7 @@
  * workflow posting `merge-gate`) is closed by the ruleset's `workflows` pin to refs/heads/main plus the GitHub
  * Actions integration-id restriction (`--print-ruleset`).
  */
-import { readRedTeamCheckFact, readRedTeamGateSource, readRedTeamPublicationHoldFact, resolveWeAppId } from './lib/red-team-check-run.mjs';
+import { readRedTeamCheckFact, readRedTeamGateSource, readRedTeamPublicationHoldFact, resolveWeAppId, readRedTeamBreakRecords } from './lib/red-team-check-run.mjs';
 import { readRedTeamPublicationHold } from './lib/drain-red-team-evidence.mjs';
 import { runGhSync } from './lib/gh-throttle.mjs';
 import { execFileSync } from 'node:child_process';
@@ -198,9 +198,9 @@ function brokenResult(c, num, head) {
  * is judged again without the results posted after it. Only the red team's own app can say "clean", and an edited result
  * comment counts as no result. An edited comment of any other kind (a ruling, a card, a cap record) releases nothing:
  * the thread is judged again without it. `judge` is the service's rule over a given thread. Returns the hold, or null.
- * A deleted comment is not seen here, and neither is an edit that leaves no result for this head in the comment.
  * An edited comment that names no result says nothing by itself: our own services edit their park and review notes, so
- * holding on it would stop many sound requests for good. The record outside the thread closes both (card x4f59fp).
+ * holding on it would stop many sound requests for good. The caller separately judges durable round-check snapshots
+ * of breaks, so deleting a result or editing away its marker does not remove its hold.
  */
 function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedited }) {
   const rows = comments.map((c) => {
@@ -239,6 +239,8 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
   readHold = () => readRedTeamPublicationHoldFact({ repo, pr: num, headSha: head,
     gh: (args, options) => (exec === execFileSync ? runGhSync(args, options) : exec('gh', args, options)) }),
   redTeamAccount = redTeamResultAccount(),
+  readBreakRecords = () => readRedTeamBreakRecords({ repo, pr: num, headSha: head,
+    gh: (args, options) => (exec === execFileSync ? runGhSync(args, options) : exec('gh', args, options)) }),
   readUnedited = () => readUneditedCommentIds({ repo, number: num }, exec === execFileSync ? {} : { gh: (args) => exec('gh', args, { encoding: 'utf8' }) }) }) {
   const waiting = (why) => ({ ok: false, reason: `${RED_TEAM_WAITING}: ${why}` });
   const unread = (why) => ({ ok: false, reason: `${RED_TEAM_UNREAD}: ${why}` });
@@ -288,6 +290,29 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
     });
     let unjudged = false;
     const reason = enqueueHold({ comments, pr: num, head, repo, standingRuling, env: {}, onUnjudged: () => { unjudged = true; } });
+    // Each durable original is judged alone with the live, unedited non-result records. A newer result cannot
+    // replace it; a genuine ruling still can. Do this before the no-result branch (deleted evidence is not a wait).
+    let recorded;
+    try { recorded = readBreakRecords(); }
+    catch { return unread('durable break history unreadable or incomplete; inspect check history or use a new head'); }
+    if (!Array.isArray(recorded)) return unread('durable break history unreadable');
+    if (recorded.length) {
+      const unedited = new Set(readUnedited());
+      const releases = comments.filter(c => unedited.has(c.id)
+        && !redTeamHeadRecords([c], num, head).some(r => r.what === 'a red-team result'));
+      for (const original of recorded) {
+        // Rulings use thread position, so a later repeated break must stay AFTER an older clearance, even when
+        // their result digests match. Keep the original position if its id remains. If deleted, only a strictly
+        // later timestamp proves a release came after it; ties and unreadable release times grant nothing.
+        const remains = comments.some(c => c.id === original.id);
+        const thread = remains
+          ? comments.flatMap(c => c.id === original.id ? [original] : releases.includes(c) ? [c] : [])
+          : [...releases.filter(c => Number.isFinite(Date.parse(c.createdAt ?? c.created_at))), original]
+            .sort((a, b) => Date.parse(a.createdAt ?? a.created_at) - Date.parse(b.createdAt ?? b.created_at));
+        const held = enqueueHold({ comments: thread, pr: num, head, repo, standingRuling, env: {} });
+        if (held) return held === RED_TEAM_BREAK_HOLD ? { ok: false, reason: held } : unread(held);
+      }
+    }
     // A result that exists and is not published may say "break": unread, not waiting.
     if (reason?.startsWith(RED_TEAM_UNSEALED_HOLD_PREFIX)) return unread(reason);
     if (reason === redTeamClearHoldReason(head) || reason?.startsWith(RED_TEAM_NO_RESULT_HOLD_PREFIX)) {

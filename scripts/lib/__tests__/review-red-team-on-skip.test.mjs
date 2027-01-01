@@ -128,7 +128,7 @@ const payload = () => ({ verdict: { verdict: 'accept' }, findings: { read: { net
 function fixture(over = {}) {
   return { repo, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
     rawPrs: [{ number: pr, headRefOid: head, comments: [], reviews: [] }],
-    readEvidence: () => ({ loopPayload: payload(), recorded: false }), readStatus: () => null,
+    readEvidence: () => ({ loopPayload: payload(), recorded: false }), readStatus: () => null, readBreakRecords: () => [],
     now: 2_000_000, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), ...over };
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
@@ -2647,6 +2647,7 @@ describe('settings cascade', () => {
 function runFixture(over = {}) {
   const f = fixture();
   return { repo, plan: { refusals: f.refusals }, rawPrs: f.rawPrs, setting: f.setting,
+    readBreakRecords: () => [],
     // These captured threads record no edit history: every comment without an edit time was never edited.
     readUnedited: ({ number }) => (over.rawPrs ?? f.rawPrs).find(raw => Number(raw.number) === Number(number))
       ?.comments.filter(c => !c.lastEditedAt).map(c => c.id) ?? [],
@@ -2947,6 +2948,21 @@ describe('daemon rows without formal reviews', () => {
       expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('source result no longer counts') });
       expect(o.publishCheck).not.toHaveBeenCalled();
       expect(runGhSync).not.toHaveBeenCalled();
+    } finally { runGhSync.mockReset(); }
+  });
+
+  it.each(['planning', 'publication'])('a deleted source break in durable history refuses policy-clear carry at %s', boundary => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    let reads = 0;
+    o.readBreakRecords = () => ++reads === 1 && boundary === 'publication' ? [] : [{ id: 'IC_deleted_break' }];
+    o.publishCheck = vi.fn(() => ({ ok: true }));
+    runGhSync.mockReset();
+    try {
+      expect(runRedTeamOnSkip(o).rows[0].action).not.toBe('carry');
+      expect(o.publishCheck).not.toHaveBeenCalled();
+      expect(runGhSync).not.toHaveBeenCalled();
+      expect(reads).toBeGreaterThanOrEqual(boundary === 'publication' ? 2 : 1);
     } finally { runGhSync.mockReset(); }
   });
 

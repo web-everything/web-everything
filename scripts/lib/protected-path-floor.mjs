@@ -123,7 +123,9 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   // The follow-up filings owed: written by the review loop before it publishes an accept.
   'scripts/lib/follow-up-outbox.mjs', 'scripts/lib/pid-alive.mjs',
   // Which red-team result comments count for a head: the merge gate and the verdict carry both decide with it.
-  'scripts/lib/red-team-result-counts.mjs']);
+  'scripts/lib/red-team-result-counts.mjs',
+  // Durable round snapshots decide holds and carry eligibility even after the original comment disappears.
+  'scripts/lib/red-team-break-records.mjs']);
 /**
  * JSON files the floor modules decide with (PR #6381 self-review: red-team.json was read by red-team-gate.mjs but
  * unprotected). A test reads every floor module and pins each tracked scripts/ JSON file whose NAME it quotes, in any

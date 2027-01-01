@@ -381,6 +381,22 @@ describe('merge-only carry jobs', () => {
   });
 });
 describe('review job rebase carry', () => {
+  it.each(['proof', 'restamp'])('ordinary carry refuses a durable source break arriving during %s', boundary => {
+    const io = fixture(), read = io.readCarryEvidence;
+    let broke = false;
+    io.readCarryEvidence = key => {
+      if (broke) {
+        expect(key.sourceHead).toBe(a);
+        throw Error('source head has recorded breaks');
+      }
+      return read();
+    };
+    if (boundary === 'proof') io.contributionPatchId = () => { broke = true; return p; };
+    else io.restampVerdict.mockImplementation(() => { broke = true; return { ok: true }; });
+    expect(runReviewJob({ pr: 1, repo: 'web-everything/web-everything' }, io).outcome).not.toBe('carried');
+    expect(io.postCarryComment).not.toHaveBeenCalled();
+    expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+  });
   it('restamps before one carry comment and starts no round or seats', () => {
     const io = fixture(); const out = runReviewJob({ pr: 1, repo: 'web-everything/web-everything' }, io);
     expect(out.outcome).toBe('carried'); expect(io.restampVerdict).toHaveBeenCalledWith(expect.objectContaining({ newHead: b }));

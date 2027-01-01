@@ -38,7 +38,7 @@ const idleWitness = () => ({ rawWriter: { parsed: null }, seats: [], markers: { 
 const fixture = () => ({ repo, env: {}, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
   rawPrs: [{ number: pr, headRefOid: head, comments: thread().slice(0, 5), reviews: [], labels: ['review:accepted'] }],
   // The merge head has no completed review: refusing the carry must retain the unfinished-review escalation.
-  readSeal: () => null, readEvidence: () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }),
+  readSeal: () => null, readBreakRecords: () => [], readEvidence: () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }),
   readStatus: () => null, readCarry: () => null, readWitness: idleWitness, readReviewRuns: () => [], headNeverReviewed: () => false,
   proveMergeOnlyMove: ({ toSha }) => move(toSha), mergeOnlyCarry: { value: 'on', source: 'fixture' },
   carryAcrossRebase: { value: 'on', source: 'fixture' }, now: 2_000_000, readUnedited: () => unedited,
@@ -403,6 +403,11 @@ describe('head-bound notes and carry-only planning', () => {
   });
   it('PL1 #7827 replay dispatches a carry-only job', () => {
     expect(planRedTeamOnSkip(fixture())[0]).toMatchObject({ action: 'review', carryOnly: true });
+  });
+  it.each(['break', 'unreadable'])('durable source history refuses merge-only carry after its comment disappeared: %s', kind => {
+    const f = fixture();
+    f.readBreakRecords = () => { if (kind === 'unreadable') throw Error('history unavailable'); return [{ id: 'IC_deleted_break' }]; };
+    expect(planRedTeamOnSkip(f)[0].carryOnly).not.toBe(true);
   });
   it.each(['proof', 'setting', 'rebase'])('PL2/PL3 %s refusal preserves base escalation', kind => {
     const f = fixture(), base = planRedTeamOnSkip({ ...f, mergeOnlyCarry: { value: 'off' } });

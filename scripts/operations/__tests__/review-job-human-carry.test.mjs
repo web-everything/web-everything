@@ -56,6 +56,20 @@ describe('default review job human-clearance CLI hook', () => {
     expect(io.carryHumanClearance(job)).toEqual(result);
   });
 
+  it.each(['break', 'unreadable', 'missing'])('carry evidence refuses %s durable history on the pinned source head', kind => {
+    const empty = JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0, nodes: [],
+      pageInfo: { hasNextPage: false, endCursor: null } } } } } });
+    const exec = (_file, args) => args[1] === 'view' ? JSON.stringify({ headRefOid: toSha, labels: [] })
+      : args.includes('--paginate') ? '' : empty;
+    const readBreakRecords = vi.fn(() => {
+      if (kind === 'unreadable') throw Error('history unavailable');
+      return kind === 'missing' ? null : [{ id: 'IC_deleted_break' }];
+    });
+    const io = createReviewJobIo({ env: {}, exec, readBreakRecords });
+    expect(() => io.readCarryEvidence({ ...job, sourceHead: fromSha })).toThrow();
+    expect(readBreakRecords).toHaveBeenCalledWith({ ...job, head: fromSha });
+  });
+
   it.each(['exec error', 'parse error'])('throws on %s so the arc falls back to normal review', mode => {
     const exec = vi.fn(() => { if (mode === 'exec error') throw Error('unreadable CLI input'); return '{'; });
     const io = createReviewJobIo({ env: {}, exec });
@@ -249,8 +263,10 @@ describe('review job human-clearance carry across mechanical head moves', () => 
     expect(io.carryHumanClearance).toHaveBeenCalledWith(job);
     expect(io.carryHumanClearance.mock.invocationCallOrder[0])
       .toBeLessThan(io.carryAcrossRebaseSetting.mock.invocationCallOrder[0]);
-    expect(io.readCarryEvidence).toHaveBeenCalledTimes(1);
-    expect(io.readCarryEvidence).toHaveBeenCalledWith(job);
+    // Admission plus the four publication boundaries all re-read the original source head.
+    expect(io.readCarryEvidence).toHaveBeenCalledTimes(5);
+    expect(io.readCarryEvidence).toHaveBeenNthCalledWith(1, job);
+    expect(io.readCarryEvidence.mock.calls.slice(1)).toEqual(Array.from({ length: 4 }, () => [{ ...job, sourceHead: fromSha }]));
     expect(io.restampVerdict).toHaveBeenCalledTimes(1);
     expect(io.runLoop).not.toHaveBeenCalled();
   });
