@@ -713,7 +713,7 @@ const narrow = (more: Record<string, unknown> = {}) => page(320, { textSize: 200
 const fits = { closeInSight: true, sideScroll: false, cutOff: false };
 const swipe = (from: 'left' | 'right' | 'bottom') => ({ do: 'swipe', from });
 // DP-10: a record list with one or two panels on it, each with the prefix of its own links.
-const marksPage = (panels: string[], list: Array<{ title: string; note?: string; action?: string }>) => (
+const marksPage = (panels: string[], list: Array<{ title: string; note?: string; action?: string; own?: boolean }>) => (
   { do: 'render-marks', width: 1400, panels, list });
 const opens = (panel: number, id: string) => ({ do: 'call', call: 'open', id, panel });
 const closes = (panel: number) => ({ do: 'call', call: 'close', panel });
@@ -823,6 +823,68 @@ const layout = [
   ...(['left', 'right'] as const).map((from) =>
     gesture(`sheet-from-the-${from}-edge`, 'DP-11', [...open2(390), swipe(from)], { shown: '2', movedWithSwipe: false })),
   gesture('drawer-from-the-bottom-edge', 'DP-11', [...open2(900), swipe('bottom')], { shown: '2', movedWithSwipe: false }),
+];
+
+// What a reader of a page in use meets
+/** An id that an address can only hold encoded: a slash, a space, a letter outside ASCII and a percent sign. */
+const ODD = 'a/é %41';
+const odd = (width: number, more: Record<string, unknown> = {}) => page(width, { also: ODD, ...more });
+const oddShown = { shown: ODD, contentOf: ODD, currentRow: ODD };
+const encoding = under('address/ids-that-need-encoding');
+const stays = under('unsaved/navigation-outcomes');
+const fields = under('unsaved/change-detection-and-saved');
+const set = (field: 'box' | 'list' | 'file', to: string) => ({ do: 'set', field, to });
+const withFields = (width: number) => [page(width, { fields: true }), choose('2')];
+const setSize = (property: string, value: string) => ({ do: 'set-size', property, value });
+const keptHere = { asked: 1, asking: false, shown: '2', addressRecord: '2', noteText: 'new words' };
+const inUse = [
+  encoding('chosen-and-reloaded', 'DP-3', [odd(1400), choose(ODD), reloadPage], oddShown),
+  encoding('shared', 'DP-3', [odd(390, { record: ODD })], oddShown),
+  encoding('opened-by-the-page', 'DP-3, open()', [odd(1400), call('open', { id: ODD })], oddShown),
+  graded('address/fragment-that-names-no-record/without-the-prefix', 'DP-3', [page(1400, { fragment: '7' })],
+    { shown: null, currentRows: 0, listDrawn: true }),
+
+  api('load-lifecycle/abort-after-a-sort', 'load signal of a read not yet answered; the order that the list shows',
+    [page(1400), reading('held'), choose('1'), choose('3'), { do: 'sort', last: '1' }],
+    { abortedReads: ['1'], liveReads: ['3'] }),
+  names('a-title-that-is-the-pages-own-link', 'DP-10',
+    [marksPage(ONE, [{ title: 'item-5' }, { title: 'item-3', own: true }]), opens(1, '3')],
+    { markedRows: ['item-3'], panelShows: ['3'], currentAt: [[], ['row']], currentValues: ['true'],
+      currentProperty: [false, true] }),
+
+  stays('escape-in-a-sheet-keep', 'DP-7, DP-5', [...typed(390), close('Escape'), keep], { ...keptHere, focusOn: 'note' }),
+  stays('escape-in-a-drawer-keep', 'DP-7, DP-5', [...typed(900), close('Escape'), keep], { ...keptHere, focusOn: 'note' }),
+  stays('drawer-close-and-beside-keep', 'DP-7, DP-5', [...typed(900), close('Close'), keep, close('beside'), keep],
+    { ...keptHere, asked: 2 }),
+  stays('back-control-keep', 'DP-7, DP-4', [page(390), choose('4'), follow, type('new words'), panelBack, keep],
+    { asked: 1, asking: false, shown: '5', addressRecord: '5', noteText: 'new words' }),
+  stays('back-control-discard', 'DP-7, DP-4', [page(390), choose('4'), follow, type('new words'), panelBack, discard],
+    { asked: 1, asking: false, shown: '4', addressRecord: '4', noteText: 'old note' }),
+  stays('forward-keeps-the-text', 'DP-7, DP-4',
+    [page(390), choose('4'), follow, back, type('new words'), forward, keep],
+    { shown: '4', addressRecord: '4', noteText: 'new words' }),
+
+  fields('box', 'DP-7', [...withFields(390), set('box', 'ticked'), close('Close'), keep],
+    { asked: 1, shown: '2', boxTicked: true }),
+  fields('box-changed-back', 'DP-7',
+    [...withFields(1400), set('box', 'ticked'), close('Close'), keep, set('box', 'unticked'), choose('5')],
+    { asked: 1, shown: '5' }),
+  fields('list', 'DP-7', [...withFields(390), set('list', 'two'), close('Close'), keep],
+    { asked: 1, shown: '2', listChoice: 'two' }),
+  fields('list-changed-back', 'DP-7',
+    [...withFields(1400), set('list', 'two'), close('Close'), keep, set('list', 'one'), choose('5')],
+    { asked: 1, shown: '5' }),
+  fields('file', 'DP-7', [...withFields(390), set('file', 'made-up.txt'), close('Close'), keep],
+    { asked: 1, shown: '2', fileName: 'made-up.txt' }),
+
+  boundary('just-under-a-pane-width-in-inches', 'DP-1', open2(1103, { sizes: { '--detail-pane-min': '11.5in' } }),
+    { form: 'drawer' }),
+  boundary('at-a-pane-width-in-inches', 'DP-1', open2(1104, { sizes: { '--detail-pane-min': '11.5in' } }), { form: 'pane' }),
+  boundary('width-given-in-inches', 'DP-1', open2(1400, { sizes: { '--detail-width': '5.5in' } }), { widthAsSet: true }),
+  boundary('pane-width-changed-while-open', 'DP-1, DP-2',
+    [...open2(1400), setSize('--detail-pane-min', '1500px'), resize(1399)], { shown: '2', form: 'drawer' }),
+  boundary('width-changed-while-open', 'DP-1, DP-2',
+    [...open2(1400), setSize('--detail-width', '540px'), resize(1399)], { shown: '2', widthAsSet: true }),
 ];
 
 export const detailPanelSuite: ConformanceVectorSuite = {
@@ -996,5 +1058,6 @@ export const detailPanelSuite: ConformanceVectorSuite = {
     ...element,
     ...sharedRules,
     ...layout,
+    ...inUse,
   ],
 };

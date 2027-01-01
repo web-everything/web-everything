@@ -40,10 +40,12 @@
       { "text": "The widths where the form changes, and the width of the pane and the drawer, are values of the organisation or the theme.", "cases": [
         "forms/container-and-property-boundaries/just-under-the-pane-width", "forms/container-and-property-boundaries/at-the-pane-width",
         "forms/container-and-property-boundaries/just-under-the-drawer-width", "forms/container-and-property-boundaries/at-the-drawer-width",
-        "forms/container-and-property-boundaries/pane-takes-the-width-given", "forms/container-and-property-boundaries/drawer-takes-the-width-given"] },
+        "forms/container-and-property-boundaries/pane-takes-the-width-given", "forms/container-and-property-boundaries/drawer-takes-the-width-given",
+        "forms/container-and-property-boundaries/pane-width-changed-while-open", "forms/container-and-property-boundaries/width-changed-while-open"] },
       { "text": "On the web they are the custom properties --detail-pane-min, --detail-drawer-min and --detail-width (pane and drawer): lengths;", "notGraded": "DP-1", "cases": [
         "forms/container-and-property-boundaries/at-the-pane-width", "forms/container-and-property-boundaries/at-the-drawer-width",
-        "forms/container-and-property-boundaries/pane-takes-the-width-given", "forms/container-and-property-boundaries/drawer-takes-the-width-given"] },
+        "forms/container-and-property-boundaries/pane-takes-the-width-given", "forms/container-and-property-boundaries/drawer-takes-the-width-given",
+        "forms/container-and-property-boundaries/just-under-a-pane-width-in-inches", "forms/container-and-property-boundaries/at-a-pane-width-in-inches", "forms/container-and-property-boundaries/width-given-in-inches"] },
       { "text": "a value that is no length, or none, means the part's own default.", "notGraded": "DP-1", "cases": [
         "forms/container-and-property-boundaries/pane-width-that-is-no-length", "forms/container-and-property-boundaries/drawer-width-that-is-no-length",
         "forms/container-and-property-boundaries/width-that-is-no-length", "forms/container-and-property-boundaries/pane-width-that-is-no-length-in-a-wide-room",
@@ -61,7 +63,8 @@
     { "block": "dp-2", "promises": [
       { "text": "DP-2 Changing size. When the room changes while a record is open, the same record takes the new form.", "notGraded": "DP-2", "cases": [
         "size/widen-keeps-the-record", "size/widen-and-narrow-keeps-the-record", "forms/container-and-property-boundaries/the-room-changes-and-the-window-does-not",
-        "api/binding-and-reflected-state/after-a-change-of-size", "api/change-event/change-of-size"] },
+        "api/binding-and-reflected-state/after-a-change-of-size", "api/change-event/change-of-size",
+        "forms/container-and-property-boundaries/pane-width-changed-while-open", "forms/container-and-property-boundaries/width-changed-while-open"] },
       { "text": "The place in its text, typed text and the focus inside the panel are kept.", "notGraded": "DP-2", "cases": [
         "size/preserves-position-and-focus/widen-keeps-the-place", "size/preserves-position-and-focus/narrow-keeps-the-place",
         "size/preserves-position-and-focus/widen-keeps-typed-text", "size/preserves-position-and-focus/narrow-keeps-typed-text",
@@ -72,10 +75,12 @@
     { "block": "dp-3", "promises": [
       { "text": "DP-3 One address per record. A row is an ordinary link to the address of its record, so it can be opened in a new tab and shared.", "cases": [
         "address/new-tab/with-a-key", "address/new-tab/with-the-middle-button"] },
-      { "text": "Opening that address shows the list and the record.", "cases": ["address/shared-record-opens/pane", "address/shared-record-opens/sheet"] },
+      { "text": "Opening that address shows the list and the record.", "cases": ["address/shared-record-opens/pane", "address/shared-record-opens/sheet",
+        "address/ids-that-need-encoding/shared"] },
       { "text": "The record stands in the fragment of the address: a prefix that the page chooses, then the id.", "notGraded": "DP-3", "cases": [
         "address/default-and-custom-prefix/default", "address/default-and-custom-prefix/default-shared", "address/default-and-custom-prefix/custom",
-        "address/default-and-custom-prefix/custom-shared", "address/default-and-custom-prefix/custom-link", "address/default-and-custom-prefix/custom-close"] },
+        "address/default-and-custom-prefix/custom-shared", "address/default-and-custom-prefix/custom-link", "address/default-and-custom-prefix/custom-close",
+        "address/ids-that-need-encoding/chosen-and-reloaded", "address/ids-that-need-encoding/shared", "address/ids-that-need-encoding/opened-by-the-page", "address/fragment-that-names-no-record/without-the-prefix"] },
       { "text": "A page with addresses of its own, for its views or a filter, MUST keep them in the path or the query: the fragment is the panel's.", "notAPromise": "a duty of the page, not of the part" }
     ] },
     { "block": "dp-4", "promises": [
@@ -90,7 +95,8 @@
         "history/in-panel-back/from-a-shared-address", "history/reload-retains-ownership/back-control", "history/reload-retains-ownership/back-control-works",
         "unsaved/navigation-outcomes/link-keep", "unsaved/navigation-outcomes/link-discard", "unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step",
         "unsaved/restore-before-confirmation/back-after-a-link", "unsaved/restore-before-confirmation/discard-goes-back-after-a-link",
-        "address/default-and-custom-prefix/custom-link"] },
+        "address/default-and-custom-prefix/custom-link",
+        "unsaved/navigation-outcomes/back-control-keep", "unsaved/navigation-outcomes/back-control-discard", "unsaved/navigation-outcomes/forward-keeps-the-text"] },
       { "text": "Choosing a row starts anew: the steps that links added go too, so one Back then goes to where the first record was opened from (a Forward may still lead to a dropped step).", "notGraded": "DP-4", "cases": [
         "history/row-after-a-link-starts-anew", "history/in-panel-back/gone-after-another-row"] },
       { "text": "After a Forward, what the panel shows and the address agree.", "notGraded": "DP-4", "cases": [
@@ -111,7 +117,8 @@
         "unsaved/navigation-outcomes/close-keep-adds-no-step", "unsaved/navigation-outcomes/close-keep-then-discard",
         "unsaved/navigation-outcomes/escape-keep-then-close", "unsaved/navigation-outcomes/beside-keep-then-close",
         "closing/platform-back-versus-escape/escape-in-a-drawer", "closing/platform-back-versus-escape/escape-in-a-sheet",
-        "api/methods-and-row-refresh/close", "api/methods-and-row-refresh/close-leaves-no-step", "api/methods-and-row-refresh/close-after-a-link"] },
+        "api/methods-and-row-refresh/close", "api/methods-and-row-refresh/close-leaves-no-step", "api/methods-and-row-refresh/close-after-a-link",
+        "unsaved/navigation-outcomes/escape-in-a-sheet-keep", "unsaved/navigation-outcomes/escape-in-a-drawer-keep", "unsaved/navigation-outcomes/drawer-close-and-beside-keep"] },
       { "text": "In a pane, Esc closes only while the focus is in the list or the panel, or on nothing, and nothing else has used the key.", "notGraded": "DP-5", "cases": [
         "closing/escape-focus-states/list", "closing/escape-focus-states/panel", "closing/escape-focus-states/nothing",
         "closing/escape-focus-states/elsewhere", "closing/escape-focus-states/in-the-container",
@@ -162,14 +169,16 @@
         "unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step",
         "api/methods-and-row-refresh/close-asks-first", "api/methods-and-row-refresh/open-asks-first",
         "api/methods-and-row-refresh/close-asks-then-keeps", "api/methods-and-row-refresh/open-asks-then-keeps",
-        "shared/plain-parts-and-record-rules/targets-of-the-question", "small/keyboard-table-and-reduced-motion/narrow-question"] },
+        "shared/plain-parts-and-record-rules/targets-of-the-question", "small/keyboard-table-and-reduced-motion/narrow-question",
+        "unsaved/navigation-outcomes/escape-in-a-sheet-keep", "unsaved/navigation-outcomes/escape-in-a-drawer-keep", "unsaved/navigation-outcomes/drawer-close-and-beside-keep", "unsaved/navigation-outcomes/back-control-keep", "unsaved/navigation-outcomes/back-control-discard", "unsaved/navigation-outcomes/forward-keeps-the-text"] },
       { "text": "With nothing changed, it does not ask.", "cases": [
         "unsaved/change-detection-and-saved/untouched", "unsaved/change-detection-and-saved/changed-back",
         "unsaved/change-detection-and-saved/region-changed-back"] },
       { "text": "A field, or an editable region (contenteditable), counts as changed when the reader changed it and it now holds something else than when it was shown or last saved.", "notGraded": "DP-7", "cases": [
         "unsaved/change-detection-and-saved/changed-back", "unsaved/change-detection-and-saved/changed-by-the-page",
         "unsaved/change-detection-and-saved/region", "unsaved/change-detection-and-saved/region-changed-back",
-        "unsaved/change-detection-and-saved/changed-after-saved", "unsaved/change-detection-and-saved/back-to-what-was-saved"] },
+        "unsaved/change-detection-and-saved/changed-after-saved", "unsaved/change-detection-and-saved/back-to-what-was-saved",
+        "unsaved/change-detection-and-saved/box", "unsaved/change-detection-and-saved/box-changed-back", "unsaved/change-detection-and-saved/list", "unsaved/change-detection-and-saved/list-changed-back", "unsaved/change-detection-and-saved/file"] },
       { "text": "The page says that the text is saved with saved().", "cases": [
         "unsaved/change-detection-and-saved/saved", "unsaved/change-detection-and-saved/changed-after-saved",
         "unsaved/change-detection-and-saved/back-to-what-was-saved"] },
@@ -252,7 +261,8 @@
         "api/methods-and-row-refresh/mark-row"] },
       { "text": "A record row is the exception: the link of its title has it instead, and the row itself only where the part draws no link of its own there.", "notGraded": "DP-10", "cases": [
         "accessibility/roles-names-current-row/two-panels-mark-their-own", "accessibility/roles-names-current-row/one-of-two-panels-closes",
-        "accessibility/roles-names-current-row/one-of-two-panels-moves-on", "accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes"] },
+        "accessibility/roles-names-current-row/one-of-two-panels-moves-on", "accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes",
+        "accessibility/roles-names-current-row/a-title-that-is-the-pages-own-link"] },
       { "text": "A record's row is the row whose title links to it: a link to the record in a row's note, its action or anywhere else but the title is never taken for its row, and a record that no row's title links to marks none.", "notGraded": "DP-10", "cases": [
         "accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row", "accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row",
         "accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark"] },
@@ -309,7 +319,8 @@
         "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-on-close",
         "api/load-lifecycle/abort-after-a-row-beside", "api/load-lifecycle/abort-after-a-row-beside-upward",
         "api/load-lifecycle/abort-back-and-forth",
-        "api/load-lifecycle/abort-on-the-row-before"] },
+        "api/load-lifecycle/abort-on-the-row-before",
+        "api/load-lifecycle/abort-after-a-sort"] },
       { "text": "A part may read a record before the reader chooses it.", "notAPromise": "what a part is free to do" },
       { "text": "It reads ahead at most five rows on each side of the row shown, or it has read all the rows of the list when the list is first drawn, before a row is chosen; nothing between.", "cases": [
         "api/load-lifecycle/read-ahead-walking-down", "api/load-lifecycle/read-ahead-walking-up",
@@ -328,7 +339,7 @@
       { "text": "When load is given after a row is shown, only the five are read.", "cases": ["api/load-lifecycle/read-ahead-with-load-given-late"] },
       { "text": "When open(id) shows a record that is not in the list, nothing is read ahead.", "cases": ["api/load-lifecycle/read-ahead-for-a-record-not-in-the-list"] },
       { "text": "On a page opened on a record's address, that row counts as shown from the start.", "cases": ["api/load-lifecycle/read-ahead-on-a-record-address"] },
-      { "text": "The rows are counted in the order that the list shows at that moment: after sorting or filtering, the count starts anew from the row shown.", "notTested": "no case sorts or filters the list while a read runs" },
+      { "text": "The rows are counted in the order that the list shows at that moment: after sorting or filtering, the count starts anew from the row shown.", "notGraded": "the element", "cases": ["api/load-lifecycle/abort-after-a-sort"] },
       { "text": "Every record read ahead costs the reader's data and the server's work, mostly for nothing; five rows cover quick steps, and a list that has everything needs no reading ahead.", "notAPromise": "why the limit is there" },
       { "text": "A read of a record more than five rows from the row shown is no longer wanted, unless it is one of the reads of all the rows made when the list was first drawn.", "cases": [
         "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read",
