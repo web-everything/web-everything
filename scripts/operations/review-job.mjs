@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { standingRulingScope, readUneditedCommentIds } from '../conveyor/standing-ruling-io.mjs';
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
 import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, ABANDONED_REVIEW_AFTER_MS, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
@@ -777,9 +777,11 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       { cwd, env: laneGitHardeningEnv(env), encoding: 'utf8', timeout: 300_000, maxBuffer: READ_MAX_BUFFER }));
     },
     readCarryEvidence: ({ pr, repo }) => {
-      const view = JSON.parse(execRead('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'], { cwd: root, env }));
-      const comments = readCompletePrComments(pr, { repo, exec: (f, a, o) => execRead(f, a, { ...o, cwd: root, env }) });
-      return { headSha: view.headRefOid, comments, labels: view.labels };
+      const view = JSON.parse(exec('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'], { cwd: root, env }));
+      const comments = readCompletePrComments(pr, { repo, exec: (f, a, o) => exec(f, a, { ...o, cwd: root, env }) });
+      // Read after the comments: an edit between the two reads drops the id, so it refuses rather than passes.
+      const unedited = readUneditedCommentIds({ repo, number: pr }, { gh: args => exec('gh', args, { cwd: root, env }) });
+      return { headSha: view.headRefOid, comments, labels: view.labels, unedited };
     },
     contributionPatchId: ({ sha, repo }) => contributionPatchId({ sha,
       exec: (f, a, o) => execRead(f, a, { ...o, cwd: planReviewDispatch({ pr: 1, repo }).laneRepo, env }) }),

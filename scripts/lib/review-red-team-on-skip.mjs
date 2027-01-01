@@ -1,9 +1,9 @@
-import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { standingRulingScope, readUneditedCommentIds } from '../conveyor/standing-ruling-io.mjs';
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
-import { mergeOnlyMove, findCarriableVerdict, resolveMergeOnlyCarry, resolveCarryAcrossRebase, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal } from './rebase-verdict-carry.mjs';
+import { mergeOnlyMove, findCarriableVerdict, redTeamResultsToCarry, resolveMergeOnlyCarry, resolveCarryAcrossRebase, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal } from './rebase-verdict-carry.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
 import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs';
@@ -647,6 +647,17 @@ export function redTeamSkipMayRestart(status) {
     && !result.deferredByGuard && !result.deferredByCap) || redTeamSkipNeedsSettlement(status);
 }
 
+/**
+ * May the "not required" result on `from` be carried? The verdict carry's own rule ({@link redTeamResultsToCarry}),
+ * and the newest result must still be that "not required" one. IO only through `readUnedited`.
+ */
+function carriedClearCounts({ comments, repo, pr, from, readUnedited }) {
+  let unedited = [];
+  try { unedited = readUnedited({ repo, number: pr }); } catch { /* nothing is carried */ }
+  const { latest, refused } = redTeamResultsToCarry({ comments, pr, sha: from, unedited });
+  return !refused && latest?.parsed.policyClear === true;
+}
+
 /** A finished policy skip with no seat can be re-settled after a proven card-only move. PURE. */
 export function cardOnlyHeadMoveCandidate(evidence, head) {
   const read = evidence?.loopPayload?.findings?.read;
@@ -827,7 +838,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, readStandingRuling = standingRulingScope, releaseSetting, operatorRulings, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
   headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
-  proveMergeOnlyMove = () => ({ ok: false }), mergeOnlyCarry, carryAcrossRebase }) {
+  proveMergeOnlyMove = () => ({ ok: false }), mergeOnlyCarry, carryAcrossRebase, readUnedited = () => [] }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
@@ -979,7 +990,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         if (!mergeOnlyCarryStateRefusal({ witness, evidence, journal, status: readStatus({ repo, pr, head }) })
           && isRealHead(accepted?.sha) && accepted.sha !== head) {
           const move = proveMergeOnlyMove({ fromSha: accepted.sha, toSha: head });
-          const prior = findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move });
+          let unedited = [];
+          try { unedited = readUnedited({ repo, number: pr }); } catch { /* unknown edit history: nothing is carried */ }
+          const prior = findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move, unedited });
           if (move?.ok === true && move.fromSha === accepted.sha && move.toSha === head && prior
             && isPublishableRedTeamResult(parseRedTeamComment(prior.advisoryBody?.replace(redTeamMarker(pr, prior.sha), redTeamMarker(pr, head)))))
             return dispatchDecision({ action: 'review', carryOnly: true, why: `merge-only head move ${prior.sha.slice(0, 12)}→${head.slice(0, 12)}; carry-only job` });
@@ -1009,7 +1022,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           && !source.laterVerdict && !source.laterBodyDerivedHold && source.sha !== head && parsed?.rev === source.sha
           && comment && latestResultAt === rawPr.comments.indexOf(comment) && result && result.findings.length === 0
           // The parser's one canonical policy-clear rule (#6606), the same shape the live check publisher accepts.
-          && parsed.policyClear === true) {
+          && parsed.policyClear === true
+          && carriedClearCounts({ comments: rawPr.comments, repo, pr, from: source.sha, readUnedited })) {
           const context = { labels: rawPr.labels, acceptance, comments: rawPr.comments, reviews };
           const refusal = publishableClearGuard(context);
           if (refusal) return guardedSkip(refusal);
@@ -1361,7 +1375,10 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
     return exec(file, args, { ...options, cwd: targetCwd, env });
   } }),
   mergeOnlyCarry, carryAcrossRebase,
-  readWitness = readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
+  readUnedited = isUnderTest() || isUnderTest(env)
+    ? ({ number }) => (rawPrs?.find(raw => Number(raw.number) === Number(number))?.comments ?? []).filter(c => c?.lastEditedAt === null).map(c => c.id)
+    : key => readUneditedCommentIds(key, { gh: args => runGhSync(args, { env, encoding: 'utf8', timeout: 60_000 }) }),
+  readWitness =readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
     ? key => readRecoveryWitness({ ...key, env }) : null,
   headNeverReviewed = key => headNeverReviewedFromRuns({ ...key, env }),
   settlePending = settlePendingFor({ provider, env }),
@@ -1450,7 +1467,7 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
-      proveMergeOnlyMove, mergeOnlyCarry: mergeCarry, carryAcrossRebase: rebaseCarry,
+      proveMergeOnlyMove, mergeOnlyCarry: mergeCarry, carryAcrossRebase: rebaseCarry, readUnedited,
       recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
@@ -1612,6 +1629,8 @@ export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, ca
               const sealRefusal = storedSealRefusal({ repo, pr: row.prNumber, head: sealHead, env, readSeal, readStatus });
               if (sealRefusal) throw Error(sealRefusal);
             }
+            if (!carriedClearCounts({ comments: readComments({ repo, pr: row.prNumber }), repo, pr: row.prNumber,
+              from: row.from, readUnedited })) throw Error('source result no longer counts');
             publishPolicyClearCheck(row.prNumber, row.head);
             runGhSync(['pr', 'comment', String(row.prNumber), `--repo=${repo}`, '--body-file', '-'],
               { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 });

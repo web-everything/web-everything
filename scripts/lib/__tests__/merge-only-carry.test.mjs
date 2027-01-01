@@ -12,12 +12,17 @@ import { buildMqFailureRoute } from '../mq-failure-route.mjs';
 import { isKnownMachineBody } from '../accept-carry-forward.mjs';
 vi.hoisted(() => {
   process.env.WE_OPERATOR_LOGINS = 'chalbert';
-  process.env.WE_AUTOMATION_LOGINS = 'plateau-merger,fixture-bot';
+  process.env.WE_AUTOMATION_LOGINS = 'plateau-merger,fixture-bot,web-everything';
 });
-vi.mock('../github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['plateau-merger', 'fixture-bot'] }));
+vi.mock('../github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['plateau-merger', 'fixture-bot', 'web-everything'] }));
 const { execFileSync } = await vi.importActual('node:child_process');
 const oldHead = 'a'.repeat(40), head = 'b'.repeat(40), repo = 'web-everything/web-everything', pr = 7827;
-const c = (body, login = 'plateau-merger') => ({ body, author: { login, ...gqlAccount(login) }, createdAt: '2026-12-13T12:00:00Z' });
+// No comment here was edited; a result comment is written by the red team app unless a case says otherwise.
+const unedited = [];
+const c = (body, login = body.startsWith('<!-- we:red-team-advisory') ? 'web-everything' : 'plateau-merger') => {
+  unedited.push(`IC_${unedited.length}`);
+  return { id: unedited.at(-1), lastEditedAt: null, body, author: { login, ...gqlAccount(login) }, createdAt: '2026-12-13T12:00:00Z' };
+};
 const exit = (over = {}) => buildExitRulingMark({ repo, pr, head: oldHead, fixRounds: 0, reviewRounds: 1,
   key: 'review.loop.exit.PR7827', setAt: '2026-12-13 12:00 ET', ...over });
 const route = () => buildMqFailureRoute({ repo, pr, head: oldHead, complete: true, failureProven: true,
@@ -36,7 +41,7 @@ const fixture = () => ({ repo, env: {}, refusals: [{ kind: 'already-reviewed-hea
   readSeal: () => null, readEvidence: () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }),
   readStatus: () => null, readCarry: () => null, readWitness: idleWitness, readReviewRuns: () => [], headNeverReviewed: () => false,
   proveMergeOnlyMove: ({ toSha }) => move(toSha), mergeOnlyCarry: { value: 'on', source: 'fixture' },
-  carryAcrossRebase: { value: 'on', source: 'fixture' }, now: 2_000_000,
+  carryAcrossRebase: { value: 'on', source: 'fixture' }, now: 2_000_000, readUnedited: () => unedited,
   setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map() });
 
 describe('merge-only formal review admission', () => {
@@ -237,7 +242,7 @@ describe('merge-only topology and contribution proof', () => {
     const f = gitFixture(); f.git('checkout', '--detach', f.p2); f.git('cherry-pick', f.fromSha);
     expect(carry.mergeOnlyMove({ ...f, toSha: f.git('rev-parse', 'HEAD') }).ok).toBe(false);
     expect(carry.decideRebaseVerdictCarry({ setting: 'on', prior: {}, priorPatchId: oldHead, headPatchId: oldHead }).carry).toBe(true);
-    expect(carry.findCarriableVerdict({ comments: thread().slice(0, 3), pr, headSha: head })).not.toBeNull();
+    expect(carry.findCarriableVerdict({ comments: thread().slice(0, 3), pr, headSha: head, unedited })).not.toBeNull();
   });
   it('MO7 a three-parent octopus refuses', () => {
     const f = gitFixture(); const toSha = f.git('commit-tree', f.git('rev-parse', `${f.toSha}^{tree}`), '-p', f.fromSha, '-p', f.p2, '-p', f.base, '-m', 'octopus');
@@ -283,7 +288,7 @@ describe('merge-only topology and contribution proof', () => {
 describe('head-bound notes and carry-only planning', () => {
   usePolicyFixture(2_000_000);
   const note = comment => carry.isHeadBoundNote(comment, { oldHead, pr, repo });
-  const verdict = (comments, proof = move()) => carry.findCarriableVerdict({ comments, headSha: head, pr, repo, move: proof });
+  const verdict = (comments, proof = move()) => carry.findCarriableVerdict({ comments, headSha: head, pr, repo, move: proof, unedited });
   it.each(['state is review:changes', 'state is review:pending', 'state is review-status:blocked', 'CI FAILURE', 'unknown reason'])(
     'audit F1 unbound queue removal (%s) remains a possible hold', reason => {
       const removal = c(`Removed from the merge queue: ${reason}.`);
@@ -358,7 +363,7 @@ describe('head-bound notes and carry-only planning', () => {
     expect(verdict(thread().slice(0, 5))?.sha).toBe(oldHead);
   });
   it('HB1 guard missing or mismatched move never crosses the notes', () => {
-    const input = { comments: thread().slice(0, 5), headSha: head, pr, repo };
+    const input = { comments: thread().slice(0, 5), headSha: head, pr, repo, unedited };
     expect(carry.findCarriableVerdict({ ...input, move: move() })?.sha).toBe(oldHead);
     for (const proof of [undefined, { ok: false }, { ...move(), ok: 'true' },
       { ...move(), fromSha: head }, { ...move(), toSha: oldHead }])

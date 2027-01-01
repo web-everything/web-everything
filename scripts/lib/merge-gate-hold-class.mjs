@@ -5,7 +5,7 @@
  * Deliberately does not import merge-gate-ci or the drain's runtime graph.
  */
 import { readFileSync } from 'node:fs';
-import { HUMAN_REVIEW_HOLD_GATES, RED_TEAM_WAITING } from './merge-gate-verdict.mjs';
+import { HUMAN_REVIEW_HOLD_GATES, RED_TEAM_WAITING, RED_TEAM_UNREAD } from './merge-gate-verdict.mjs';
 import { GATE_IDS } from './merge-gate-inventory.mjs';
 import { collapseRollupToLatestPerName } from './rollup-collapse.mjs';
 import { FAILING_CONCLUSIONS } from '../operations/pr-status.mjs';
@@ -32,7 +32,10 @@ const RED_TEAM_PENDING = 'red-team check run in progress or incomplete';
 // never a repair, also not for a candidate.
 const isRedTeamWaiting = result => result?.status === 'hold' && result.id === 'red-team'
   && String(result.reason).startsWith(RED_TEAM_WAITING);
-const isRedTeamMissing = result => isRedTeamWaiting(result) || (result?.status === 'hold' && result.id === 'red-team'
+// Unread or unpublished evidence is never excused (it matches none of the rules below). Nor is it a code repair: for
+// admission it stays unreadable evidence.
+const isRedTeamUnread = result => result?.id === 'red-team' && String(result.reason).startsWith(RED_TEAM_UNREAD);
+const isRedTeamMissing = result => isRedTeamWaiting(result) ||(result?.status === 'hold' && result.id === 'red-team'
   && (result.reason === RED_TEAM_MISSING || result.reason === RED_TEAM_PENDING));
 const blocking = r => r.status === 'hold' || r.status === 'fail-closed';
 const isWorkflowTouchHold = r => r.id === 'review-acceptance' && r.status === 'hold'
@@ -296,8 +299,9 @@ export function annotateMergeGateAdmission(prs, { repo, readMergeGateVerdict: re
           const review = reviewOwnedAmong(holds, { workflowProof: verdict.workflowEditProtection === true,
             reviewStarts: hasOpenReviewLabel(pr.labels) && !headAlreadyReviewed(pr) });
           if (holds.length) {
-            const real = holds.some(r => r.id !== 'red-main-freeze' && !review(r) && !isRedTeamWaiting(r));
-            const cls = real ? 'real' : holds.some(r => r.id === 'red-main-freeze') ? 'main' : 'review';
+            const real = holds.some(r => r.id !== 'red-main-freeze' && !review(r) && !isRedTeamWaiting(r) && !isRedTeamUnread(r));
+            const cls = real ? 'real' : holds.some(isRedTeamUnread) ? 'unreadable'
+              : holds.some(r => r.id === 'red-main-freeze') ? 'main' : 'review';
             classification = { class: cls, why: `Readable merge-gate holds: ${holds.map(r => r.id).join(', ')}`, jobId };
           }
         }

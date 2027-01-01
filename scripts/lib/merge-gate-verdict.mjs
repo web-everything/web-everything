@@ -2,11 +2,22 @@
 import { GATE_IDS } from './merge-gate-inventory.mjs';
 
 /**
- * The start of every `red-team` row reason that only waits for a red-team result (none yet, unreadable thread, not
- * published). No code change can clear it, so no repair service may treat it as one. An open confirmed break never
- * starts with this.
+ * The start of every `red-team` row reason that only waits for a red-team result that does not exist yet. No code
+ * change can clear it, so no repair service may treat it as one. An open confirmed break never starts with this.
  */
 export const RED_TEAM_WAITING = 'waiting for the red team';
+/** The one whole reason that says no result exists for the head. Only this one earns a new queue entry. */
+export const RED_TEAM_NO_RESULT = `${RED_TEAM_WAITING}: no result yet on this head`;
+/**
+ * The start of every `red-team` row reason whose evidence could not be read or is not published. A result may exist
+ * and say "break": it blocks publication, is never excused, and earns no new queue entry. No code change clears it.
+ */
+export const RED_TEAM_UNREAD = 'red-team evidence unread';
+/**
+ * The version of the queue's thread rule, printed on the gate's line. The queue count reads only lines of this version:
+ * raise it whenever the rule starts to hold something it passed before, so earlier "would pass" lines stop counting.
+ */
+export const RED_TEAM_RULE_VERSION = 2;
 
 const STATUS_WIDTH = 17;
 const ID_WIDTH = 22;

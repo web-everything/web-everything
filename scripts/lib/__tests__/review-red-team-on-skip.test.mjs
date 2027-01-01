@@ -104,6 +104,14 @@ vi.mock('../../operations/needs-you-feed.mjs', async importOriginal => ({
   ...await importOriginal(), publishAttention: vi.fn(),
 }));
 const claimHost = vi.hoisted(() => ({ active: false }));
+const breakPolicy = vi.hoisted(() => ({ unreadable: false }));
+vi.mock('../red-team-gate.mjs', async importOriginal => {
+  const real = await importOriginal();
+  return { ...real, readConfirmedBreaks: (...args) => {
+    if (breakPolicy.unreadable) throw new Error('policy unreadable');
+    return real.readConfirmedBreaks(...args);
+  } };
+});
 vi.mock('node:os', async original => {
   const os = await original();
   return { ...os, hostname: () => claimHost.active ? 'fixture-host' : os.hostname() };
@@ -2639,6 +2647,9 @@ describe('settings cascade', () => {
 function runFixture(over = {}) {
   const f = fixture();
   return { repo, plan: { refusals: f.refusals }, rawPrs: f.rawPrs, setting: f.setting,
+    // These captured threads record no edit history: every comment without an edit time was never edited.
+    readUnedited: ({ number }) => (over.rawPrs ?? f.rawPrs).find(raw => Number(raw.number) === Number(number))
+      ?.comments.filter(c => !c.lastEditedAt).map(c => c.id) ?? [],
     // Historical recovery/settlement fixtures have no merge-only witness or topology proof.
     // Pin their policy; merge-only-carry.test.mjs exercises the enabled path and its refusals.
     mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'on', source: 'fixture' },
@@ -2906,6 +2917,93 @@ describe('daemon rows without formal reviews', () => {
       expect(runGhSync).toHaveBeenCalledTimes(1);
       expect(o.proveMove).not.toHaveBeenCalled();
     } finally { runGhSync.mockReset(); }
+  });
+
+  // Only a result the merge queue would count is carried: unedited, and "clean" only from the red team app.
+  const edit = c => ({ ...c, lastEditedAt: '2026-10-24T12:30:00Z' });
+  const worker = c => ({ ...c, author: { login: 'plateau-worker', ...gqlAccount('plateau-worker') } });
+  const operator = c => ({ ...c, author: { login: 'chalbert', ...gqlAccount('chalbert') } });
+  it.each([['edited', edit], ['written by the worker app', worker], ['written by the operator', operator]])('does not carry a "not required" comment %s after a proven numbering move', (_name, change) => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    raw.comments[1] = change(raw.comments[1]);
+    runGhSync.mockReset();
+    try {
+      expect(runRedTeamOnSkip(o).rows[0].action).not.toBe('carry');
+      expect(runGhSync).not.toHaveBeenCalled();
+    } finally { runGhSync.mockReset(); }
+  });
+
+  it('does not post the carry when the source comment was edited after planning', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    // Planning sees it unedited; the edit lands before the post.
+    let edited = false;
+    o.readComments = () => { edited = true; return raw.comments; };
+    o.readUnedited = () => (edited ? ['IC_0', 'IC_2'] : ['IC_0', 'IC_1', 'IC_2']);
+    o.publishCheck = vi.fn(() => ({ ok: true }));
+    runGhSync.mockReset();
+    try {
+      expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('source result no longer counts') });
+      expect(o.publishCheck).not.toHaveBeenCalled();
+      expect(runGhSync).not.toHaveBeenCalled();
+    } finally { runGhSync.mockReset(); }
+  });
+
+  // A result of the source head, written by the red team app.
+  const oldResult = (raw, findings = []) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') },
+    body: renderRedTeamComment({ pr: raw.number, rev: /reviewed-sha: (\w+)/.exec(raw.comments[0].body)[1], provider: 'codex',
+      model: 'm', findings, recheckStatus: 'complete', foldedVerdict: 'accept' }) });
+  const aBreak = { summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true,
+    file: 'scripts/x.mjs', filesRead: ['scripts/x.mjs'] };
+  const noCarry = o => {
+    o.publishCheck = vi.fn(() => ({ ok: true }));
+    runGhSync.mockReset();
+    try {
+      expect(runRedTeamOnSkip(o).rows[0].action).not.toBe('carry');
+      expect(o.publishCheck).not.toHaveBeenCalled();
+      expect(runGhSync).not.toHaveBeenCalled();
+    } finally { runGhSync.mockReset(); }
+  };
+  const planned = o => runRedTeamOnSkip({ ...o, dryRun: true }).rows[0].action;
+
+  it('does not carry a policy-clear result past an earlier source-head break', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    const thread = [{ ...oldResult(raw, [aBreak]), id: 'IC_break' }, ...raw.comments];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    expect(planned(o)).toBe('carry');
+    // Only the last read shows it: the carry's own rule must refuse, whatever planning saw.
+    o.readComments = () => thread;
+    o.readUnedited = () => thread.map(c => c.id);
+    noCarry(o);
+  });
+
+  it('does not carry past an older result that was edited', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.unshift(oldResult(raw));
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    expect(planned(o)).toBe('carry');
+    raw.comments[0] = { ...raw.comments[0], lastEditedAt: '2026-10-24T12:30:00Z' };
+    noCarry(o);
+  });
+
+  it('counts an unreadable policy as a break when carrying "not required"', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.unshift(oldResult(raw));
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    expect(planned(o)).toBe('carry');
+    breakPolicy.unreadable = true;
+    try { noCarry(o); } finally { breakPolicy.unreadable = false; }
+  });
+
+  it('does not post the carry when a break arrives after planning', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    const late = { ...oldResult(raw, [aBreak]), id: 'IC_late' };
+    expect(planned(o)).toBe('carry');
+    o.readComments = () => [...raw.comments, late];
+    o.readUnedited = () => ['IC_0', 'IC_1', 'IC_2', 'IC_late'];
+    noCarry(o);
   });
 
   // PR #6535 round 6: the carry settles the head without a round, so it must publish the head-bound red-team check

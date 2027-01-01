@@ -24,7 +24,14 @@ import { buildExitRulingMark } from '../../conveyor/exit-ruling-mark.mjs';
 import { buildMqFailureRoute } from '../../lib/mq-failure-route.mjs';
 import { reviewRounds } from '../../conveyor/takeover-budget.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
-vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
+// Which results count (edit history, author) is held by rebase-verdict-carry.test.mjs; here every fixture result counts.
+// Most cases here are about the move, not the result's author: the counting rule is off unless `countingRule.on`.
+const countingRule = vi.hoisted(() => ({ on: false }));
+vi.mock('../../lib/red-team-result-counts.mjs', async original => {
+  const real = await original();
+  return { ...real, uncountedRedTeamResult: (...args) => (countingRule.on ? real.uncountedRedTeamResult(...args) : null) };
+});
+vi.mock('../../lib/github-app-identity.mjs',async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
 const { readFileSync: readRollbackBody } = await vi.importActual('node:fs');
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
 const checkApp = { id: 1 };
@@ -635,6 +642,36 @@ describe('cleared-head carry (#7675)', () => {
     expect(io.log).toHaveBeenCalledWith(expect.stringMatching(/red-team result carried .*under the live head's human clearance.*no restamp, no review/));
     expect(io.readCarryEvidence).toHaveBeenCalledTimes(2);
     expect(io.readSourceRedTeamStatus).toHaveBeenCalledTimes(2);
+  });
+  // Both carries through the job with the real counting rule: an unedited result of the red team's app travels, an
+  // edited one, one of unknown history and one from another account do not.
+  describe('counting rule', () => {
+    const by = (login, c) => ({ ...c, author: { login, ...gqlAccount(login) } });
+    beforeEach(() => { countingRule.on = true; vi.stubEnv('WE_DELIVERY_IDENTITY', 'none'); });
+    afterEach(() => { countingRule.on = false; });
+    const cases = [
+      ['carries an unedited result of the red team app', 'web-everything', ids => ids, true],
+      ['refuses an edited result', 'web-everything', ids => ids.filter(id => id !== 'IC_result'), false],
+      ['refuses a result of unknown edit history', 'web-everything', () => undefined, false],
+      ['refuses the operator account', 'chalbert', ids => ids, false],
+      ['refuses another app', 'plateau-merger', ids => ids, false],
+    ];
+    it.each(cases)('rebase carry %s', (_, login, unedited, carried) => {
+      const io = fixture(), ids = ['IC_accept', 'IC_result', 'IC_gate'];
+      const comments = [trusted(`<!-- reviewed-sha: ${a} -->`), by(login, trusted(clearA)), trusted(gateA)]
+        .map((c, i) => ({ ...c, id: ids[i] }));
+      io.readCarryEvidence = () => ({ headSha: b, comments, unedited: unedited(ids) });
+      expect(run(io).outcome === 'carried').toBe(carried);
+      expect(io.postCarryComment).toHaveBeenCalledTimes(carried ? 1 : 0);
+    });
+    it.each(cases)('cleared-head carry %s', (_, login, unedited, carried) => {
+      const io = clearedFixture();
+      const comments = thread().map(c => (c.id === 'IC_advisory' ? by(login, { ...c, id: 'IC_result' }) : c));
+      io.readCarryEvidence = vi.fn(() => ({ headSha: b, comments, unedited: unedited(comments.map(c => c.id)) }));
+      if (!carried) return normal(io);
+      expect(run(io)).toMatchObject({ outcome: 'carried', via: 'cleared-head' });
+      expect(io.postCarryComment).toHaveBeenCalledTimes(1);
+    });
   });
   it('J3 the outer rebase flag still controls creation', () => {
     const io = clearedFixture(); io.carryAcrossRebaseSetting = () => ({ value: 'off', source: 'fixture' });

@@ -11,7 +11,7 @@
  *   manual-freeze proof is kept as S unchanged.
  */
 import { DRAIN_GATES, GATE_IDS } from './merge-gate-inventory.mjs';
-import { parsePrResultTable, RED_TEAM_WAITING } from './merge-gate-verdict.mjs';
+import { parsePrResultTable, RED_TEAM_WAITING, RED_TEAM_UNREAD } from './merge-gate-verdict.mjs';
 
 export const PUSH_HOLD_LABELS = Object.freeze(['review:human','red-team:blocked','red-team:pending','review:held-mechanical']);
 
@@ -41,8 +41,9 @@ export const GATE_HOLD_CLASS = Object.freeze({
   mergeable: always('X'),
   'landable-state': always('X'),
   'non-empty-body': always('X'),
-  'red-team': (row) => (row.reason === RED_TEAM_MISSING || row.reason === RED_TEAM_PENDING
-    || String(row.reason).startsWith(RED_TEAM_WAITING) ? 'A' : 'X'),
+  'red-team': (row) => (String(row.reason).startsWith(RED_TEAM_UNREAD) ? 'U'
+    : row.reason === RED_TEAM_MISSING || row.reason === RED_TEAM_PENDING
+      || String(row.reason).startsWith(RED_TEAM_WAITING) ? 'A' : 'X'),
   'review-hold-labels': always('R'),
   'review-acceptance': (row) => (String(row.reason ?? '').startsWith('human-only:') ? 'H' : 'R'),
   'manifest-baseline': always('X'),

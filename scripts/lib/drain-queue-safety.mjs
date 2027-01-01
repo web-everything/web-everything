@@ -17,6 +17,7 @@ import { readMergeQueueState } from './merge-queue-enqueue.mjs';
 import { drainQueueRemovalMarker } from './drain-removal-supersession.mjs';
 import { redTeamForHead, isPublishableRedTeamResult, readRedTeamDisposition, readRedTeamProbes, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { readQuarantine } from './red-main-quarantine-io.mjs';
+import { RED_TEAM_NO_RESULT } from './merge-gate-verdict.mjs';
 import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } from './red-main-quarantine.mjs';
 
 import { evaluateTimedOutHistory, evaluateTimedOutRunEvidence } from './mq-timed-out-history.mjs';
@@ -57,6 +58,62 @@ function pendingFreezeLogComplete(log, pr, expectedStatus) {
   if (seen.size !== MQ_GATE_ROWS.length || MQ_GATE_ROWS.some(name => !seen.has(name))) return false;
   const blocking = [...seen].filter(([, status]) => status === 'hold' || status === 'fail-closed');
   return blocking.length === 1 && blocking[0][0] === 'red-main-freeze' && blocking[0][1] === expectedStatus;
+}
+/**
+ * The queue run's merge-gate failed only because red teams had no result yet: every PR it held is blocked on the
+ * `red-team` row alone, with that reason, and `pr` is one of them or passed beside them. Every table named must be
+ * complete.
+ */
+function redTeamWaitOnly(log, pr) {
+  const lines = log.split('\n').map(line => line.replace(/\r$/, ''));
+  const finals = lines.flatMap((line, i) => {
+    const m = /^\S+\s+merge-gate: HOLD — held: (#\d+(?:, #\d+)*)\s*$/.exec(line);
+    return m ? [{ i, held: m[1].split(', ').map(n => Number(n.slice(1))) }] : [];
+  });
+  if (finals.length !== 1) return false;
+  const { i: end, held } = finals[0];
+  let checked = 0;
+  const tablesWait = [...new Set([Number(pr), ...held])].every(num => {
+    const headers = lines.slice(0, end).flatMap((line, i) => new RegExp(`^\\S+\\s+#${num}: (PASS|HOLD)\\s*$`).test(line) ? [i] : []);
+    if (headers.length !== 1) return false;
+    const seen = new Map();
+    for (const line of lines.slice(headers[0] + 1, end)) {
+      if (/^\S+\s+#\d+: (PASS|HOLD)\s*$/.test(line)) break;
+      const m = /^\S+\s+(pass|queue|enqueue|fail-closed|hold)\s{2,}([a-z][a-z-]*)\s{2,}(\S.*)$/.exec(line);
+      if (!m || seen.has(m[2])) return false;
+      seen.set(m[2], { status: m[1], reason: m[3] });
+    }
+    if (seen.size !== MQ_GATE_ROWS.length || MQ_GATE_ROWS.some(name => !seen.has(name))) return false;
+    const blocking = [...seen].filter(([, row]) => row.status === 'hold' || row.status === 'fail-closed');
+    checked += blocking.length;
+    if (!held.includes(num)) return blocking.length === 0;
+    // The exact reason, not its prefix: older logs wrote the same prefix for unread and unpublished results.
+    return blocking.length === 1 && blocking[0][0] === 'red-team' && blocking[0][1].reason.trimEnd() === RED_TEAM_NO_RESULT;
+  });
+  // A blocking row anywhere outside the tables checked above refuses the whole log.
+  return tablesWait && lines.filter(line => /^\S+\s+(?:hold|fail-closed)\s{2,}\S/.test(line)).length === checked;
+}
+
+/** The gate job, and the run it belongs to, are the Merge gate workflow's merge_group run for this commit. */
+function mergeGateRunBound({ repo, oid, runId, jobId, read }) {
+  const job = read(`repos/${repo}/actions/jobs/${jobId}`);
+  if (job?.id !== jobId || job.name !== 'merge-gate' || job.workflow_name !== 'Merge gate'
+    || mqOid(job.head_sha) !== oid || job.status !== 'completed' || job.conclusion !== 'failure'
+    || !Number.isSafeInteger(job.run_id) || job.run_id !== runId) return false;
+  // Display names are not identity: the run itself is read too.
+  const run = read(`repos/${repo}/actions/runs/${job.run_id}`);
+  return run?.id === job.run_id && run.path === '.github/workflows/merge-gate.yml'
+    && run.event === 'merge_group' && mqOid(run.head_sha) === oid;
+}
+
+/** An aggregate job that failed at its summary step alone: a dependency's red, none of its own. */
+function failedAtSummaryOnly(job, { jobId, name, oid, step }) {
+  return job?.id === jobId && job.name === name && mqOid(job.head_sha) === oid
+    && job.status === 'completed' && job.conclusion === 'failure'
+    && Array.isArray(job.steps) && job.steps.length > 0
+    && job.steps.some(s => s?.name === step && s.conclusion === 'failure')
+    && job.steps.every(s => typeof s?.name === 'string'
+      && (['success', 'neutral', 'skipped'].includes(s.conclusion) || s.name === step && s.conclusion === 'failure'));
 }
 // Code-owned and read only by the P and R+S freeze proof; ordinary aggregates keep their own registry.
 export const MQ_FREEZE_SUMMARY_NEEDS = {
@@ -251,7 +308,11 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     && retryEvidence.mergeState === 'CLEAN' && failedChecksRemovals === 1 && reenqueuedAfterFailure === 0;
   const exactTestRetry = retryEvidence?.infra === 'exact-test' && retryEvidence.mainGreen === true
     && retryEvidence.mergeState === 'CLEAN' && failedChecksRemovals === 2 && reenqueuedAfterFailure === 1;
-  if (failedChecksRemovals > 0 && !cancelledRetry && !quarantineRetry && !flakeRetry && !exactTestRetry && !(retryEvidence?.mainGreen === true
+  // The queue run re-checks everything, so this only lets the same head enter again (same caps as above), and as for
+  // the other kinds only with main green and the PR CLEAN.
+  const redTeamWait = retryEvidence?.infra === 'red-team-wait' && retryEvidence.mainGreen === true
+    && retryEvidence.mergeState === 'CLEAN';
+  if (failedChecksRemovals > 0 && !redTeamWait && !cancelledRetry && !quarantineRetry && !flakeRetry && !exactTestRetry && !(retryEvidence?.mainGreen === true
     && ['infra', 'main-red', 'rerun-green'].includes(retryEvidence.infra) && retryEvidence.mergeState === 'CLEAN'))
     // A re-entry after a failed removal never authorizes the author-recovery route (it ends differently
     // from a plain "— failed_checks" hold), so a spent first retry stays with the operator.
@@ -267,7 +328,8 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     return hold(`merge_conflict removal and the PR is not CLEAN (${String(mergeState ?? 'unknown')}); not re-enqueuing`, 'merge-conflict-not-clean');
   const retryDetails = `${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.shadow ?? ''}`;
   return { hold: false, line: failedChecksRemovals > 0
-    ? hold((cancelledRetry ? `failed_checks cancelled/regroup retry ${reenqueuedAfterFailure + 1}/${cancelledMax} (no failed required job; cancelled: ${retryEvidence.cancelledNames.join(', ')}; aggregate derived: ${retryEvidence.derivedNames.join(', ') || 'none'}; PR CLEAN)`
+    ? hold((redTeamWait ? `failed_checks red-team wait retry ${failedChecksRemovals}/2 (main green, PR CLEAN, merge-gate was only waiting for the red team)`
+      : cancelledRetry ?`failed_checks cancelled/regroup retry ${reenqueuedAfterFailure + 1}/${cancelledMax} (no failed required job; cancelled: ${retryEvidence.cancelledNames.join(', ')}; aggregate derived: ${retryEvidence.derivedNames.join(', ') || 'none'}; PR CLEAN)`
       : quarantineRetry ? 'failed_checks quarantine retry 1/1 (every failing test quarantined, PR CLEAN)'
       : flakeRetry ? 'failed_checks flake retry 1/1 (failing test(s) passed on the PR head CI and on a later main run, PR CLEAN)'
       : exactTestRetry ? 'failed_checks exact-test retry 2/2 (sole failing test passed on the PR head CI, same head, PR CLEAN, main green)'
@@ -922,7 +984,7 @@ function readMqRetryEvidence(options) {
     : { ...evidence, mergeState: readMqMergeState({ repo: options.repo, pr: options.pr, head, exec: uncachedExec }) };
   const baseOptions = { ...options, exec, now };
   const base = readMqBaseRetryEvidence(baseOptions);
-  if (base?.infra === 'cancelled-regroup') return live(base);
+  if (base?.infra === 'cancelled-regroup' || base?.infra === 'red-team-wait') return live(base);
   if (base?.mergeState === 'CLEAN' && (base.infra === 'quarantined'
     || base.mainGreen === true && ['infra', 'rerun-green', 'main-red'].includes(base.infra))) return live(base);
   // The exact-test reader alone may read ONE job log: the failed shard's, for vitest's final summary block (a bounded tail).
@@ -1047,6 +1109,56 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
     // Other evidence kinds retain their historical removal and re-enqueue limits.
     if (!cancelledRegroup && (removals.length > 2 || timeline.nodes.filter(event => event?.__typename === 'AddedToMergeQueueEvent'
       && timeline.nodes.indexOf(event) > timeline.nodes.indexOf(removals[0])).length >= 2)) return null;
+    // Each gate log is read once: the red-team wait proof and the freeze proof share it.
+    const gateLogs = new Map();
+    const readGateLog = jobId => {
+      if (!gateLogs.has(jobId)) {
+        budget--;
+        try {
+          gateLogs.set(jobId, { text: String(exec('gh', ciJobLogApiArgs(`repos/${repo}/actions/jobs/${jobId}/logs`), {
+            encoding: 'utf8', timeout: 60_000, maxBuffer: MQ_INFRA_LOG_BYTES, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } })) });
+        } catch (error) { gateLogs.set(jobId, { error }); }
+      }
+      const { text, error } = gateLogs.get(jobId);
+      if (error) throw error;
+      return text;
+    };
+    // One metadata read, keeping two calls back for the main CI verdict.
+    const readMeta = endpoint => {
+      if (budget <= 2) throw new Error('retry evidence budget exhausted');
+      budget--;
+      return JSON.parse(exec('gh', ['api', endpoint], { encoding: 'utf8', timeout: 60_000,
+        maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+    };
+    // A queue run that failed only because merge-gate was waiting for the red team says nothing against the head: no
+    // rerun, repair or refresh. Every check must be over and no rerun refused; cancelled runs don't count; an aggregate
+    // is excused only when it is proven that a cancelled dependency of its own run failed it.
+    const red = attempts.checks.filter(check => !['success', 'neutral', 'skipped', 'cancelled'].includes(check.conclusion));
+    const redGates = red.filter(check => localJob(check.name) === 'merge-gate' && check.conclusion === 'failure');
+    if (rawChecks.every(check => check.status === 'completed') && !attempts.reason
+      && redGates.length === 1 && budget > 2
+      && red.every(check => check === redGates[0] || retryPolicy.mqAggregateJobs.includes(localJob(check.name)))) {
+      const reserveMain = () => { if (budget <= 2) throw new Error('retry evidence budget exhausted'); };
+      try {
+        const actionsJob = check => {
+          const url = new URL(check.details_url);
+          const path = /^\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9][0-9]*)\/job\/([1-9][0-9]*)$/.exec(url.pathname);
+          return url.origin === 'https://github.com' && path && `${path[1]}/${path[2]}` === repo
+            ? { runId: Number(path[3]), jobId: Number(path[4]) } : null;
+        };
+        // Unless every failure has a green rerun, each red check needs its own open rerun: a job whose rerun was
+        // cancelled or timed out is no candidate, and one candidate elsewhere must not carry it through.
+        const gate = (attempts.confirmed || red.every(check => attempts.candidates.includes(actionsJob(check)?.jobId)))
+          ? actionsJob(redGates[0]) : null;
+        const log = gate && readGateLog(gate.jobId);
+        if (log && Buffer.byteLength(log, 'utf8') < MQ_INFRA_LOG_BYTES && redTeamWaitOnly(log, pr)
+          && mergeGateRunBound({ repo, oid, ...gate, read: readMeta })
+          && red.filter(check => check !== redGates[0]).every(check => provePendingFreezeSummary({ check, repo, oid,
+            read: readMeta, readJobs: endpoint => readPages(endpoint, 'jobs', reserveMain) })))
+          return { infra: 'red-team-wait', mainGreen: readMqMainGreen({ repo, exec, now }), failedNames: ['merge-gate'],
+            mergeState: readMqMergeState({ repo, pr, head, exec }) };
+      } catch { /* unreadable evidence: the ordinary rules below decide */ }
+    }
     const checks = attempts.checks;
     const infraConclusions = new Set(['cancelled', 'timed_out', 'startup_failure']);
     const passing = new Set(['success', 'neutral', 'skipped']);
@@ -1079,9 +1191,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
       try {
         const jobPath = /^\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9][0-9]*)\/job\/([1-9][0-9]*)$/.exec(new URL(gates[0].details_url).pathname);
         if (jobPath && `${jobPath[1]}/${jobPath[2]}` === repo && new URL(gates[0].details_url).origin === 'https://github.com') {
-          budget--;
-          const log = String(exec('gh', ciJobLogApiArgs(`repos/${repo}/actions/jobs/${Number(jobPath[4])}/logs`), {
-            encoding: 'utf8', timeout: 60_000, maxBuffer: MQ_INFRA_LOG_BYTES, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+          const log = readGateLog(Number(jobPath[4]));
           // The WHOLE gate log must be read (a hold outside a tail window would be missed): oversize fails closed.
           if (Buffer.byteLength(log, 'utf8') >= MQ_INFRA_LOG_BYTES) throw new Error('gate log too large to classify');
           // `fail-closed` rows count too: a red-main freeze read that raced a main CI re-run fails closed
@@ -1094,23 +1204,9 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
             && !pendingFreezeLogComplete(log, pr, freezePending ? 'fail-closed' : 'hold'))
             { freezeProven = freezePending = false; blocked = true; }
           if (freezeProven && (freezePending || !freezeOriginalSet)) {
-            if (budget <= 2) throw new Error('retry evidence budget exhausted');
             // Bind the log to the expected merge_group run: workflow "Merge gate", job merge-gate, the merge-group commit.
-            budget--;
-            const job = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/jobs/${Number(jobPath[4])}`], {
-              encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-            if (job?.id !== Number(jobPath[4]) || job.name !== 'merge-gate' || job.workflow_name !== 'Merge gate'
-              || mqOid(job.head_sha) !== oid || job.status !== 'completed' || job.conclusion !== 'failure')
+            if (!mergeGateRunBound({ repo, oid, runId: Number(jobPath[3]), jobId: Number(jobPath[4]), read: readMeta }))
               { freezeProven = freezePending = false; blocked = true; }
-            else if (!(() => {
-              // Display names are not identity: the run itself must be the merge-gate workflow's merge_group run for this commit.
-              if (!Number.isSafeInteger(job.run_id) || job.run_id !== Number(jobPath[3])) return false;
-              if (budget <= 2) throw new Error('retry evidence budget exhausted');
-              budget--;
-              const run = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${job.run_id}`], {
-                encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-              return run?.id === job.run_id && run.path === '.github/workflows/merge-gate.yml' && run.event === 'merge_group' && mqOid(run.head_sha) === oid;
-            })()) { freezeProven = freezePending = false; blocked = true; }
             // P and R+S require a cleared shared freeze; active or unreadable evidence always blocks.
             else {
               const shared = readFreeze?.();
@@ -1181,12 +1277,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
               encoding: 'utf8', timeout: 60_000, maxBuffer: MQ_INFRA_LOG_BYTES,
               stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 },
             }));
-            if (job?.id === jobId && job.name === check.name && mqOid(job.head_sha) === oid
-              && job.status === 'completed' && job.conclusion === 'failure'
-              && Array.isArray(job.steps) && job.steps.length > 0
-              && job.steps.some(step => step?.name === summaryStep && step.conclusion === 'failure')
-              && job.steps.every(step => typeof step?.name === 'string'
-                && (passing.has(step.conclusion) || step.name === summaryStep && step.conclusion === 'failure'))) {
+            if (failedAtSummaryOnly(job, { jobId, name: check.name, oid, step: summaryStep })) {
               derived.add(check.id);
               continue;
             }
@@ -1760,14 +1851,15 @@ export const redTeamClearHoldReason = head => `post-accept red team unknown(miss
 
 export const RED_TEAM_BREAK_HOLD = 'post-accept red team confirmed a break requiring send-back';
 
-export function redTeamEnqueueHold({ ok, reason, loopPayload, comments, pr, head, repo = null, standingRuling = null, env = process.env, confirmedBreaks, scheduled = false, inFlight = false, recorded = false, skipCardOnly } = {}) {
+export function redTeamEnqueueHold({ ok, reason, loopPayload, comments, pr, head, repo = null, standingRuling = null, env = process.env, confirmedBreaks, scheduled = false, inFlight = false, recorded = false, skipCardOnly, onUnjudged = () => {} } = {}) {
+  // `onUnjudged`: told when the answer below only says the thread could not be judged.
   // A recorded break still holds even if the scheduler is now disabled or the payload is unavailable.
   // `standingRuling`: the verified scope, so an automatic grant counts here exactly as in the gate (PR #5758).
   let disposition;
   try {
-    if (!Array.isArray(comments)) return redTeamClearHoldReason(head);
+    if (!Array.isArray(comments)) { onUnjudged(); return redTeamClearHoldReason(head); }
     disposition = readRedTeamDisposition({ comments, pr, head, env, setting: confirmedBreaks, repo, standingRuling });
-  } catch { return redTeamClearHoldReason(head); }
+  } catch { onUnjudged(); return redTeamClearHoldReason(head); }
   // A hold that is only "publication pending" (PR #6622) is no break: it still holds, but after the unknown-evidence
   // reason, so a capped scan is reported as such.
   const pendingOnly = redTeamHoldPendingOnly(disposition);
