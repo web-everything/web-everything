@@ -670,6 +670,19 @@ function runUnsplit(
     && (markOf(value(i), fault) || (form === 'line' && value(i) === 0)));
   const height = p.labels.map((_, i) => (drawn[i] ? Math.abs(typeof value(i) === 'number' ? (value(i) as number) : 0) : 0));
   const top = Math.max(0, ...height);
+  const hiddenNumbers = p.labels.flatMap((_, i) => hiddenAt(i) && typeof value(i) === 'number'
+    && Number.isFinite(value(i)) && (value(i) as number) > 0 ? [value(i) as number] : []);
+  const reserves = is('keeps room on the scale for a hidden number') && hiddenNumbers.length > 0;
+  // Measure actual pixels before normalizing to the longest visible mark. A reserved scale still has the right ratios.
+  const scaleTop = reserves ? Math.max(top * 1.25, ...hiddenNumbers) : top;
+  const pixels = (share: number) => {
+    const length = share > 0 ? Math.max(smallest, share * plot) : 0;
+    return kind === 'marks on whole pixels' ? Math.round(length) : length;
+  };
+  const longestDrawn = top > 0 ? pixels(top / scaleTop) : 0;
+  const longestWithout = top > 0 ? pixels(1) : 0;
+  const scaleKept = !plot ? null : top > 0 && (!longestDrawn || !longestWithout) ? false
+    : limits.asLong(longestDrawn - (drawing.shorter ?? 0), longestWithout);
   const low = is('starts the scale at the lowest value') ? Math.min(...height.filter((_, i) => drawn[i])) : 0;
   const lengths = height.map((one, i) => {
     if (!drawn[i]) return 0;
@@ -788,6 +801,13 @@ function runUnsplit(
   // The share of the whole that each part takes: its length among the lengths of all parts (RC-3).
   const taken = height.map((one, i) => (!drawn[i] ? 0 : is('scales each record to the full length') ? 1 : one - low));
   const whole = taken.reduce((sum, one) => sum + one, 0);
+  // The whole's available length includes any reserved empty sector. The comparison build has null at hidden places.
+  const reservedWhole = whole + (reserves ? hiddenNumbers.reduce((sum, one) => sum + one, 0) : 0);
+  const extent = (total: number) => taken.reduce((sum, one) => sum + (total > 0 ? pixels(one / total) : 0), 0);
+  const occupied = extent(reservedWhole);
+  const occupiedWithout = extent(whole);
+  const wholeKept = !plot ? null : whole > 0 && (!occupied || !occupiedWithout) ? false
+    : limits.asLong(occupied - (drawing.shorter ?? 0), occupiedWithout);
   // A page that gives no layout has no lengths to tell of.
   const shares = !plot ? null : taken.map((one, i) => {
     const exact = whole ? one / whole : 0;
@@ -801,6 +821,8 @@ function runUnsplit(
     itemSeries,
     partSigns,
     shares,
+    scaleKept,
+    wholeKept,
     keys: 0,
     rows,
     whyNot: allRows.flatMap(([, one], i) => {

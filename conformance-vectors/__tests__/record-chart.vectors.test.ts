@@ -17,6 +17,76 @@ function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../record-chart-harness-contract.md');
 const contract = readFileSync(contractPath, 'utf8');
+describe('hidden numbers do not reserve drawing space', () => {
+  const prefixes = ['a-hidden-number-keeps-its-partial-count-back', 'a-hidden-item-keeps-the-partial-count-back',
+    'a-value-hidden-later-takes-its-partial-count-along'];
+  it.each(['bars', 'columns', 'parts'])('%s checks the scale or whole for every hidden-count entry shape', (form) => {
+    for (const prefix of prefixes) {
+      const v = cases.find((one) => short(one.id) === `${prefix}-${form}`)!;
+      const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
+      expect(v.observeVia, short(v.id)).toContain(key);
+      expect((v.expect as Record<string, unknown>)[key], short(v.id)).toBe(true);
+    }
+  });
+
+  it('every case giving a hidden number checks its scale or whole, except the explicitly ungraded line', () => {
+    type Absence = { reason?: string; hidden?: boolean } | null;
+    type Props = { values?: unknown[]; absences?: (Absence | Absence[])[]; partLabels?: string[] };
+    const hidden = (one: Absence | undefined) => one?.hidden === true || one?.reason === 'hidden';
+    const number = (one: unknown) => typeof one === 'number' && Number.isFinite(one);
+    const missed: string[] = [];
+    for (const v of cases) {
+      const steps = v.steps as unknown as { attributes?: { form?: string }; properties?: Props }[];
+      const p = Object.assign({}, ...steps.map((step) => step.properties)) as Props;
+      const { form } = Object.assign({}, ...steps.map((step) => step.attributes));
+      const split = (form === 'bars' || form === 'columns') && Boolean(p.partLabels?.length);
+      const hasNumber = p.values?.some((value, i) => {
+        const entry = p.absences?.[i];
+        if (split && Array.isArray(value)) return value.some((part, n) => number(part) && hidden(Array.isArray(entry) ? entry[n] : entry));
+        return number(value) && (Array.isArray(entry) ? entry.some(hidden) : hidden(entry));
+      });
+      if (!hasNumber) continue;
+      if (form === 'line') {
+        expect(contract).toContain('| RC-3 | a hidden number takes no part in the scale of a line | Not graded:');
+        continue;
+      }
+      const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
+      if (!v.observeVia.includes(key) || (v.expect as Record<string, unknown>)[key] !== true) missed.push(short(v.id));
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it.each(['bars', 'columns', 'parts'])('%s rejects reserved space even when normalized ratios and text pass', (form) => {
+    for (const prefix of prefixes) {
+      const v = cases.find((one) => short(one.id) === `${prefix}-${form}`)!;
+      const key = form === 'parts' ? 'wholeKept' : 'scaleKept';
+      const without = structuredClone(v);
+      (without.steps[0] as unknown as { properties: { values: unknown[] } }).properties.values[1] = null;
+      for (const plot of [30, 100.3, 400]) {
+        for (const kind of [undefined, 'marks on whole pixels'] as const) {
+          expect(broken(v, runVector(v, undefined, kind, { plot })), short(v.id)).toEqual([]);
+          expect(broken(v, runVector(v, 'keeps room on the scale for a hidden number', kind, { plot })), short(v.id)).toEqual([key]);
+          expect(broken(without, runVector(without, 'keeps room on the scale for a hidden number', kind, { plot })), short(v.id)).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it('parts cannot pass without layout and compare occupied length with a one-pixel tolerance', () => {
+    const parts = cases.filter((v) => v.observeVia.includes('wholeKept'));
+    expect(parts.length).toBeGreaterThan(0);
+    for (const v of parts) {
+      expect(runVector(v, undefined, undefined, { plot: 0 }).wholeKept, short(v.id)).toBeNull();
+      expect(broken(v, runVector(v, undefined, undefined, { plot: 0 })), short(v.id)).toContain('wholeKept');
+      for (const shorter of [0.99, 1, 1.004]) {
+        expect(runVector(v, undefined, undefined, { shorter }).wholeKept, short(v.id)).toBe(true);
+      }
+      for (const shorter of [1.006, 1.02]) {
+        expect(runVector(v, undefined, undefined, { shorter }).wholeKept, short(v.id)).toBe(false);
+      }
+    }
+  });
+});
 const lines = contract
   .slice(contract.indexOf('## Faulty samples'), contract.indexOf('## Not graded'))
   .split('\n')
