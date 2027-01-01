@@ -12,6 +12,12 @@ import { redTeamCheckRunPayload, evaluateRedTeamCheckFact } from '../../lib/red-
 import { runRedTeam } from '../review-extra-seats.mjs';
 import * as ruledRuns from '../../lib/red-team-run-result.mjs';
 import * as ruledPids from '../../lib/pid-alive.mjs';
+// The added seats are off by the committed policy; this file tests what they do when they are on.
+vi.mock('../../lib/dispatch-routing-policy-io.mjs', async (original) => {
+  const { readFileSync: read } = await import('node:fs');
+  const { readerWithAddedSeatsOn } = await import('../../lib/__tests__/helpers/added-seats-on.mjs');
+  return readerWithAddedSeatsOn(await original(), read);
+});
 const ruledHost = vi.hoisted(() => ({ active: false }));
 vi.mock('node:os', async original => {
   const os = await original();

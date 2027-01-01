@@ -81,10 +81,10 @@ describe('Carbon promotion settings and advisory guards', () => {
       expect(resolve({}, read)).toEqual({ value: 10, source: 'default' });
     }
   });
-  it('ships enabled watch-only Carbon with ten agreeing PRs as the reporting target', () => {
+  it('ships watch-only Carbon switched off, with ten agreeing PRs as the reporting target', () => {
     expect(resolveShadowSeatModel({ env: {} })).toEqual({ value: 'gemini-4-carbon-high', source: 'settings' });
     expect(resolveShadowPromotionPrs({ env: {} })).toEqual({ value: 10, source: 'settings' });
-    expect(resolveReviewSeatSafeguards({ env: {}, platform: {}, log: () => {} }).value.shadowEnabled).toBe(true);
+    expect(resolveReviewSeatSafeguards({ env: {}, platform: {}, log: () => {} }).value.shadowEnabled).toBe(false);
   });
   it('keeps non-Carbon Gemini capped at zero unless its existing env cap enables it', () => {
     expect(resolveProviderCap('agy-gemini', {})).toBe(0);
@@ -174,6 +174,13 @@ describe('shadow directives', () => {
     const settings = { ...settingsFromRoutingPolicy(DEFAULT_ROUTING_POLICY, { shadowModel: { value: model, source: 'settings' } }), shadowPolicy };
     expect(seatProviderDirective(settings, 'correctness', highCarePr)).toEqual({ mode: 'shadow', model, fallbackModel: routingModel, modelSource: 'settings', onEscape: 'claude', dailyCap: 100 });
     expect(Object.isFrozen(settings.shadowModelOverride)).toBe(true);
+    expect(settings.agyModel).toBeNull(); // the advisory agy seat is off
+  });
+  it('never reaches the advisory agy seat where that seat is on', () => {
+    const policy = structuredClone(DEFAULT_ROUTING_POLICY);
+    policy.operations['review-seat:advisory:agy-correctness'] = { provider: 'agy-claude', model: 'opus-5-5', effort: { 'agy-claude': 'high' }, fallback: [] };
+    const settings = settingsFromRoutingPolicy(policy, { shadowModel: { value: model, source: 'settings' } });
+    expect(settings.agyCorrectnessAdvisory).toBe(true);
     expect(settings.agyModel).toBe(routingModel);
   });
   it('ignores override on a non-shadow agy seat', () => {

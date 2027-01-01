@@ -29,7 +29,7 @@ import { reviewedHeadsOf } from '../../conveyor/mechanical-round-cap.mjs';
  * are recorders, and the store is in memory.
  */
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 
 import { advance, advanceWhileRunning, projectReads, runStatus, startRun } from '../engine.mjs';
 import { applyPendingEffects } from '../effect-executor.mjs';
@@ -3054,10 +3054,9 @@ describe('#xqa9ttq — the opt-in Codex advisory seat (judgeAdvisory)', () => {
       expect(codexAdvisoryFromEnv({}, { isOnProbation: () => false })).toBe(false);
     });
 
-    it('when the env var is UNSET and no override is injected, calls the REAL default probation check', () => {
-      // Not stubbed — proves the real wiring reaches `defaultCodexAdvisoryProbationCheck` (and therefore the
-      // real on-disk registry) rather than only ever being exercised through an injected stub.
-      expect(codexAdvisoryFromEnv({})).toBe(defaultCodexAdvisoryProbationCheck());
+    it('when the env var is UNSET and no override is injected, the committed setting decides over the registry', () => {
+      expect(defaultCodexAdvisoryProbationCheck()).toBe(true); // the registry would still seat it
+      expect(codexAdvisoryFromEnv({})).toBe(false);
     });
 
     it('an explicit "1" or "0" NEVER even calls the probation check — a caller can always force the seat either way', () => {
@@ -3359,8 +3358,9 @@ describe('#x8n4crp — the opt-in Codex correctness-advisory seat (judgeCorrectn
       expect(correctnessAdvisoryFromEnv({}, { isOnProbation: () => false })).toBe(false);
     });
 
-    it('when the env var is UNSET and no override is injected, calls the REAL default probation check', () => {
-      expect(correctnessAdvisoryFromEnv({})).toBe(defaultCodexAdvisoryProbationCheck());
+    it('when the env var is UNSET and no override is injected, the committed setting decides over the registry', () => {
+      expect(defaultCodexAdvisoryProbationCheck()).toBe(true); // the registry would still seat it
+      expect(correctnessAdvisoryFromEnv({})).toBe(false);
     });
 
     it('is a SEPARATE env var from the third seat\'s own — flipping one does not seat the other', () => {
@@ -4432,6 +4432,12 @@ describe('card 84 — review.seatProvider.<lens> and the advisory agy-correctnes
     it('a run started WITHOUT the agy seat resumes through advanceReviewPrToWriteUp under live settings that DO seat it', async () => {
       // The call site (record-verdict-io.mjs) must register the roster the run was started with: were it to pass the
       // live settings through, it would declare a sixth seat the saved run never had and the resume would stall.
+      // The committed policy has the seat off, so an operator routing override switches it on for this test.
+      const dir = mkdtempSync(joinPath(tmpdir(), 'agy-seat-on-'));
+      writeFileSync(joinPath(dir, 'prefs.json'), JSON.stringify({ routingOverrides: {
+        'review-seat:advisory:agy-correctness': { provider: 'agy-claude', model: 'opus-5-5', fallback: [] } } }));
+      vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', joinPath(dir, 'prefs.json'));
+      onTestFinished(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
       expect(loadReviewSeatSettings().agyCorrectnessAdvisory, 'precondition: the live routing policy seats the advisory agy juror').toBe(true);
       // Seats 4 and 5 read the same env the resume reads, so start the run under the SAME values; only seat 6 differs.
       const { registry } = registryFor({}, {
