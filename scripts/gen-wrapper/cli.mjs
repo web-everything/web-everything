@@ -45,13 +45,16 @@ if (decls.length === 0) {
 }
 
 const planned = [];
-const names = new Map(); // by file name; some disks read small and capital letters as one
+const names = new Map(); // by file name; some disks read small and capital letters as one, and an accent alike however it is written
 for (const [at, { declaration }] of decls.entries()) {
   if (typeof declaration.name !== 'string' || !declaration.name) throw new Error(`gen:wrapper: declaration ${at + 1} of ${decls.length}, <${declaration.tagName}>, has no name`);
   const name = basename(declaration.name);
-  const same = names.get(name.toLowerCase());
+  // Checked before anything is removed. What a name adds besides letters and digits is little, and no disk refuses it.
+  if (!/^[\p{L}\p{M}\p{N}_$ .-]{1,80}$/u.test(name) || /^\.+$/.test(name)) throw new Error(`gen:wrapper: the name of declaration ${at + 1} of ${decls.length}, <${declaration.tagName}>, can't be the name of a file`);
+  const key = name.normalize('NFC').toLowerCase();
+  const same = names.get(key);
   if (same !== undefined) throw new Error(`gen:wrapper: two declarations would be written to one file: ${JSON.stringify(same)} and ${JSON.stringify(declaration.name)}`);
-  names.set(name.toLowerCase(), declaration.name);
+  names.set(key, declaration.name);
   for (const target of TARGETS) {
     const file = join(OUT, target, `${name}.${wrapperExtension(target)}`);
     planned.push({ file, source: generateWrapper(declaration, target) });

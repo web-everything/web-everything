@@ -213,6 +213,25 @@ describe('Vue property updates without DOM coercion', () => {
   );
 });
 
+describe('null in the types of a Vue wrapper', () => {
+  const propsOf = (text, list) => generateWrapper({
+    kind: 'class', customElement: true, name: 'Lamp', tagName: 'x-lamp', events: [],
+    attributes: list === 'attributes' ? [{ name: 'state', type: { text } }] : [],
+    members: list === 'members' ? [{ kind: 'field', name: 'state', type: { text } }] : [],
+  }, 'vue');
+
+  it.each([['boolean | null', 'Boolean'], ['string | null', 'String'], ['"on" | "off" | null', 'String'], ['number | string | null', '[String, Number]']])('a page may give null where the type is %s', (text, ctor) => {
+    for (const list of ['attributes', 'members']) {
+      expect(propsOf(text, list)).toContain(`state: { type: ${ctor} as unknown as PropType<${text}>, required: false`);
+      expect(propsOf(text, list)).toContain("import { defineComponent, h, type PropType } from 'vue';");
+    }
+  });
+
+  it.each(['boolean', 'string', 'number | undefined', 'Row | null'])('nothing is added where the type is %s', (text) => {
+    expect(propsOf(text, 'members')).not.toContain('PropType');
+  });
+});
+
 describe('Vue properties that are left out, and Vue\'s own hooks', () => {
   const vueOf = (members, events = []) => {
     const source = generateWrapper({ kind: 'class', customElement: true, name: 'Lamp', tagName: 'x-lamp', attributes: [], members, events }, 'vue');
@@ -2066,7 +2085,7 @@ describe('attributes and properties of different names', () => {
     const TAKES = { 'number[]': 'Array', '[number, number]': 'Array', '{ min: number }': 'Object', 'number | number[]': '[Array, Number]', 'string[] | object': '[Array, Object]', "'record' | 'number'": 'String', 'number | null': 'Number', '() => number': 'Function', '(() => void) | { handleEvent: () => void } | null': '[Function, Object]', 'new () => Row': 'Function', "'a' | (() => void)": '[Function, String]',
       'string | string[]': '[Array, String]', 'string | number': '[String, Number]', '1 | 2 | -3': 'Number', 'bigint | number[]': 'null', 'symbol | string[]': 'null', '10n | string[]': 'null', bigint: 'null',
       'boolean | string': '[String, Boolean]', "false | 'auto' | 0": '[String, Number, Boolean]', 'boolean | Row': 'null', 'true | false': 'Boolean', 'boolean | null': 'Boolean', 'boolean | string[]': 'null', 'boolean | (() => void)': 'null', 'Row | number[]': 'null', 'keyof Row | string[]': 'null', '{ toString(): string }[]': 'Array', '{ constructor: Function }': 'Object', boolean: 'Boolean' };
-    for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}, required: false${takes.endsWith(", Boolean]") ? ', default: undefined' : ''} }`);
+    for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}${/^\w+ [|] null$/.test(text) ? ` as unknown as PropType<${text}>` : ''}, required: false${takes.endsWith(", Boolean]") ? ', default: undefined' : ''} }`);
   });
 });
 
@@ -2217,7 +2236,15 @@ describe('the command that writes the wrappers', () => {
     }
   };
 
-  it.each([['left/Shared', 'right/Shared'], ['Shared', 'Shared'], ['Shared', 'shared']])('stops before it writes or removes anything where %s and %s would be one file', (first, second) => {
+  it.each([['a sign that ends a text', 'Lamp\0'], ['a line end', 'Lamp\nShade'], ['more signs than a disk takes', 'L'.repeat(300)], ['points alone', '..']])('stops before it removes anything where a name has %s', (_, name) => {
+    run([name], ({ status, stderr, files }) => {
+      expect(status).toBe(1);
+      expect(stderr).toContain("the name of declaration 1 of 1, <view-0>, can't be the name of a file");
+      expect(files).toEqual(['Before.tsx']);
+    });
+  });
+
+  it.each([['left/Shared', 'right/Shared'], ['Shared', 'Shared'], ['Shared', 'shared'], ['Caf\u00e9', 'Cafe\u0301']])('stops before it writes or removes anything where %s and %s would be one file', (first, second) => {
     run([first, second], ({ status, stderr, files }) => {
       expect(status).toBe(1);
       expect(stderr).toContain(`two declarations would be written to one file: "${first}" and "${second}"`);

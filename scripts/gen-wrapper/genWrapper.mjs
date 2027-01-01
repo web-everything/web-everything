@@ -605,8 +605,10 @@ export default ${comp};
 `;
 }
 
+/** Vue lets null in at run time, but a page's own types would refuse it: a type that names null is written out. */
+const takesNull = (type) => /\bnull\b/.test(type?.text) && isPlain(type.text);
 /** How Vue is told of a prop. Without a default, it takes a boolean that is not given for `false`: right for one alone, not beside others. */
-const vueProp = (name, ctor, word = false) => `    ${name}: { type: ${ctor}, required: false${word || ctor.endsWith(', Boolean]') ? ', default: undefined' : ''} },`;
+const vueProp = (name, ctor, type, word = false) => `    ${name}: { type: ${ctor}${takesNull(type) ? ` as unknown as PropType<${typeIn(type.text)}>` : ''}, required: false${word || ctor.endsWith(', Boolean]') ? ', default: undefined' : ''} },`;
 /** What Vue binds to an attribute: for `true` an empty one, for `false` none, except where these are words. */
 const vueAttribute = (a) => {
   const value = `props.${attrFieldName(a)}`;
@@ -652,8 +654,8 @@ function vueWrapper(decl) {
   ]);
 
   const propDefs = [
-    ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
-    ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type), vuePropCtor(p.type) === 'Boolean')),
+    ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), a.type, isWord(a.name))),
+    ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type), p.type, vuePropCtor(p.type) === 'Boolean')),
   ].join('\n');
 
   const emits = evs.map((e) => quoted(e.name)).join(', ');
@@ -672,7 +674,7 @@ function vueWrapper(decl) {
     ...evs.map((e) => `        ${vueListener(decl, e)}: (event: Event) => emit(${quoted(e.name)}, event),`),
   ].join('\n');
 
-  return `import { defineComponent, h } from 'vue';
+  return `import { defineComponent, h${[...attrs, ...props].some(({ type }) => takesNull(type)) ? ', type PropType' : ''} } from 'vue';
 ${looseText(decl, attrs)}${props.length ? `
 // A definition can change what each given property reads. This module asks to be told as soon as it is loaded, and so hears of
 // it before a page that asks later, and can tell the page's own changes from those of the definition.
