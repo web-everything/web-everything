@@ -29,10 +29,10 @@ interface CustomAttributesRegistry extends HTMLRegistry<
 const registry = window.customAttributes;
 
 // Define a behavior
-customAttributes.define('draggable', DraggableBehavior);
+customAttributes.define('draggable-item', DraggableBehavior);
 
 // Check if a behavior is defined
-if (customAttributes.get('draggable')) {
+if (customAttributes.get('draggable-item')) {
     console.log('Draggable behavior is registered');
 }
 {% endhighlight %}
@@ -45,10 +45,10 @@ consume { customAttributes } of '@web-behaviors';
 const registry = customAttributes;
 
 // Define a behavior
-customAttributes.define('draggable', DraggableBehavior);
+customAttributes.define('draggable-item', DraggableBehavior);
 
 // Check if a behavior is defined
-if (customAttributes.get('draggable')) {
+if (customAttributes.get('draggable-item')) {
     console.log('Draggable behavior is registered');
 }
 {% endhighlight %}
@@ -60,7 +60,7 @@ if (customAttributes.get('draggable')) {
 {% highlight "javascript" %}
 // Global registry
 customAttributes.define(
-  'draggable', DraggableBehavior
+  'draggable-item', DraggableBehavior
 );
 {% endhighlight %}
     </div>
@@ -72,7 +72,7 @@ consume {
 } of '@web-behaviors';
 
 customAttributes.define(
-  'draggable', DraggableBehavior
+  'draggable-item', DraggableBehavior
 );
 {% endhighlight %}
     </div>
