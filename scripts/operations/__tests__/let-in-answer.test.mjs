@@ -1,4 +1,4 @@
-/** The security seat's run-along "could this let somebody in?" answer: asked of one seat, stored, decided on by nothing. */
+/** The security seat's run-along "could this let somebody in?" answer: asked of one seat, stored, and only a label on it. */
 import { afterAll, describe, it, expect } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ import { LET_IN_FINGERPRINT, LET_IN_QUESTION, LET_IN_SCHEMA, readLetIn } from '.
 import { acceptAnyLetIn, buildJudgeArgv } from '../../lib/judge-spawn.mjs';
 import { requireAllProperties, stripNulls } from '../../lib/codex-judge-spawn.mjs';
 import { buildLetInReport, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
+import { createReviewPrSinks } from '../review-pr-io.mjs';
 
 const MARKER = 'MARKED-WAY-7731';
 const HEAD = 'c'.repeat(40);
@@ -128,7 +129,7 @@ describe('nothing depends on the answer', () => {
     { answer: 'yes', way: MARKER.repeat(400), extra: MARKER },
   ];
 
-  it.each([[['review:pending']], [['review:human']]])('verdict and every effect are the same with and without it (%s)', async (labels) => {
+  it.each([[['review:pending']], [['review:human']]])('verdict and every other effect are the same with and without it (%s)', async (labels) => {
     const base = await drive(CLEAN, labels);
     expect(base.run.verdict.letIn).toEqual({ answer: 'none', reason: 'missing', question: LET_IN_FINGERPRINT, model: SECURITY_JUDGE_MODEL, effort: 'high' });
     expect(base.effects.length).toBeGreaterThan(0);
@@ -136,7 +137,9 @@ describe('nothing depends on the answer', () => {
       const other = await drive({ ...CLEAN, letIn }, labels);
       expect(other.status).toBe(base.status);
       expect(without(other.run.verdict)).toEqual(without(base.run.verdict));
-      expect(other.effects).toEqual(base.effects);
+      // The one effect a yes adds: the label, ahead of the rest, naming the request and nothing else.
+      const added = letIn?.answer === 'yes' ? [{ type: REVIEW_EFFECTS.LET_IN_LABEL, payload: { pr: 1, repo: 'web-everything/web-everything' } }] : [];
+      expect(other.effects).toEqual([...added, ...base.effects]);
       // Every public comment body and label reason is in the effect payloads; none holds the way.
       const published = JSON.stringify([other.effects, other.run.findings.stageVerdict ?? null]);
       expect(published).not.toContain(MARKER);
@@ -149,6 +152,44 @@ describe('nothing depends on the answer', () => {
     expect(run.verdict.letIn).toMatchObject({ answer: 'yes', way: MARKER, question: LET_IN_FINGERPRINT });
     expect(run.findings.read.netBasis.rev).toBe(HEAD);
   });
+});
+
+describe('the label a yes puts on the request', () => {
+  const labelled = ({ effects }) => effects.filter((e) => e.type === REVIEW_EFFECTS.LET_IN_LABEL).length;
+  const sinkWith = (labelProvider, lines) => createReviewPrSinks({ labelProvider, out: (line) => lines.push(line), env: {} })[REVIEW_EFFECTS.LET_IN_LABEL];
+  const payload = { pr: 1, repo: 'web-everything/web-everything' };
+
+  it('is declared for a yes or a named way, and for nothing else', async () => {
+    expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } }))).toBe(1);
+    expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'yes', way: '' } }))).toBe(1);
+    expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }))).toBe(1);
+    expect(labelled(await drive({ ...CLEAN, letIn: { answer: 'no', way: '' } }))).toBe(0);
+    expect(labelled(await drive(CLEAN))).toBe(0);
+  });
+
+  it('is created and added, never removed', async () => {
+    const calls = [], lines = [];
+    const out = await sinkWith({ ensureLabel: (...a) => calls.push(['ensure', a[0], a[1]]), setLabels: (...a) => calls.push(['set', ...a]),
+      readLabels: () => [{ name: 'could-let-somebody-in' }] }, lines)(payload);
+    expect(out).toEqual({ applied: true });
+    expect(calls).toEqual([['ensure', payload.repo, 'could-let-somebody-in'], ['set', payload.repo, 1, { add: 'could-let-somebody-in', remove: [] }]]);
+    expect(lines).toEqual([]);
+  });
+
+  it('a label that cannot be set leaves the step open, and no error text is said', async () => {
+    const secret = ['ghp', '_', 'A1b2C3d4E5f6G7h8I9j0'].join('');
+    for (const message of [`token="a quoted secret ${secret}"`, `deploy_token=${secret}`, `line one\n${secret}\nline three`, secret.slice(0, 18)]) {
+      const lines = [];
+      const failed = await sinkWith({ ensureLabel: () => {}, setLabels: () => { throw new Error(message); } }, lines)(payload).catch((e) => e);
+      expect(failed).toMatchObject({ notApplied: true, message: 'web-everything/web-everything#1 could not set the label could-let-somebody-in' });
+      expect(lines).toEqual(['review-pr: web-everything/web-everything#1 could not set the label could-let-somebody-in; it is tried again']);
+    }
+  });
+
+  it.each([['not there', () => [{ name: 'review:pending' }]], ['unreadable', () => { throw new Error('x'); }]])(
+    'a label that is %s when it is read back leaves the step open', async (_name, readLabels) => {
+      await expect(sinkWith({ ensureLabel: () => {}, setLabels: () => {}, readLabels }, [])(payload)).rejects.toMatchObject({ notApplied: true });
+    });
 });
 
 describe('the report', () => {

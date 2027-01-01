@@ -362,6 +362,27 @@ const PUBLISH_LABEL_RE = globalPublishCopy(CRED_LABEL);
 const PUBLISH_IPV6_RE = globalPublishCopy(PII_PATTERNS[2][0]);
 const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) => [name, category]));
 
+// The shapes that name a credential by themselves. The entropy and labeled-value detectors are left out here: source
+// code holds hashes and `token = …` lines all over, and this check can stop a merge.
+const CREDENTIAL_SHAPES = new Set(['pem', 'api-key-sk', 'github-token', 'github-pat', 'slack-token', 'aws-key-id', 'google-api-key', 'jwt', 'url-inline-cred']);
+
+/**
+ * Credential-shaped values in `current` that `baseline` did not already hold (counted, so a copy is new too).
+ * Returns `{pattern, line}` only, never the matched text. A template placeholder (`${…}`) is not a value. Pure.
+ */
+export function introducedCredentials(current, baseline = '') {
+  const found = (text) => (findPublishMatches(text) ?? []).filter(({ pattern }) => CREDENTIAL_SHAPES.has(pattern))
+    .map(({ pattern, start, end }) => ({ pattern, start, value: text.slice(start, end) }))
+    .filter(({ value }) => !value.includes('${'));
+  const known = new Map();
+  for (const { pattern, value } of found(baseline)) known.set(`${pattern}\0${value}`, (known.get(`${pattern}\0${value}`) ?? 0) + 1);
+  return found(current).filter(({ pattern, value }) => {
+    const left = known.get(`${pattern}\0${value}`) ?? 0;
+    if (left) known.set(`${pattern}\0${value}`, left - 1);
+    return !left;
+  }).map(({ pattern, start }) => ({ pattern, line: current.slice(0, start).split('\n').length }));
+}
+
 /**
  * Every publish-pattern span, ordered by start, longest first, then category; UTF-16 half-open offsets.
  * Non-strings return null; results contain no matched text. Overlaps between patterns are retained.

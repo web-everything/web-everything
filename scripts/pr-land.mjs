@@ -100,6 +100,8 @@ import { realpathSync as laneRealPath } from 'node:fs';
 import { isLaneRoot as isLanePath } from './guard-git-identity.mjs';
 import { launcherPush } from './lib/launcher-push-guard.mjs';
 import { parsedGh, withCommentAccounts } from './lib/comment-accounts.mjs';
+import { judgeChange, loadReviewAfterMerge, readRequestFacts } from './lib/change-kind.mjs';
+import { readPinnedChangedFiles } from './lib/merge-queue-enqueue.mjs';
 import { hasClosingKeywordRef } from './lib/commit-message-safety.mjs';
 import { readFileSync, realpathSync, appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -739,6 +741,7 @@ export function classifyChecks(rows) {
  */
 export function resolveProducerReviewLabel({
   changedFiles = [], diffLines = 0, humanBasisFiles = null, cumulativeDiffLines = null, dismissedFindings = 0, crossRepo = false, currentLabels = [], diffHunks = null, basisNarrowed = true, deviation = null, sizeAdmission = null, netDiffScored = false, netDiffReason = null,
+  changeKindInput = null,
 } = {}) {
   // #3343 — `basisNarrowed` comes from `computeNetDiffSignals`: `false` means the cumulative file set is the
   // un-narrowed base TIP, so it may name files only upstream touched. It never relaxes the human gate (see
@@ -747,18 +750,24 @@ export function resolveProducerReviewLabel({
   // #size-adds-reviewers-never-refuses: 301..399 and unknown sizes use the
   // existing size signal and review:pending path, preserving stronger human review.
   const forceSizeReview = ['over', 'unknown'].includes(sizeAdmission?.status);
-  const score = scoreEscalation({ changedFiles, diffLines: forceSizeReview ? Math.max(400, diffLines) : diffLines, humanBasisFiles, cumulativeDiffLines, dismissedFindings, crossRepo, diffHunks, basisNarrowed, deviation });
+  let score = scoreEscalation({ changedFiles, diffLines: forceSizeReview ? Math.max(400, diffLines) : diffLines, humanBasisFiles, cumulativeDiffLines, dismissedFindings, crossRepo, diffHunks, basisNarrowed, deviation });
   if (netDiffScored !== true) {
     score.humanRequired = true;
     score.careLevel = 'high';
     score.reasons.push(`net diff unverified (${netDiffReason || 'unscored'}); restore diff access and rerun pr-land, or obtain human review of the full diff`);
   }
-  const label = score.humanRequired ? REVIEW_LABELS.human : forceSizeReview ? REVIEW_LABELS.pending : producerReviewLabel(score);
+  // Which kind of change is this (we:scripts/lib/change-kind.mjs)? Kind A with the setting on drops the size reason too.
+  // An unknown size is never dropped: nobody knows what it is.
+  const judged = judgeChange(changeKindInput ? { ...changeKindInput, score } : { mode: 'off', score });
+  const sizeDropped = sizeAdmission?.status !== 'unknown' && judged.score !== score && !judged.score.reasons.some((r) => r.startsWith('size ('));
+  score = judged.score;
+  const label = score.humanRequired ? REVIEW_LABELS.human : forceSizeReview && !sizeDropped ? REVIEW_LABELS.pending : producerReviewLabel(score);
   // #2635 — expose the advisory care-level too, so the caller can recompute the jury roster (`resolveJuryPlan`)
   // for the SAME care band this rubric scored, then bind + reconcile it against the pre-registered roster.
   // #3317 — `basisFiles` (the honest cumulative-floored file set the rubric actually scored) rides along too, so
   // the roster recompute selects lenses over the SAME basis rather than the possibly de-inflated own delta.
-  return { label, apply: shouldApplyReviewLabel(label, currentLabels), reasons: score.reasons, humanRequired: !!score.humanRequired, careLevel: score.careLevel, basisFiles: score.basisFiles, basisUntrusted: !!score.basisUntrusted };
+  return { label, apply: shouldApplyReviewLabel(label, currentLabels), reasons: score.reasons, humanRequired: !!score.humanRequired, careLevel: score.careLevel, basisFiles: score.basisFiles, basisUntrusted: !!score.basisUntrusted,
+    ...(judged.line ? { changeKindLine: judged.line } : {}) };
 }
 
 /**
@@ -1605,6 +1614,16 @@ async function runCli() {
     // `diffHunks` mapping below — pinned by nothing a test can observe at this call site.
     const sig = computeNetDiffSignals({ exec, remote: REMOTE, base: BASE, baseRev, rev: refSha });
     if (sig.netDiffText.scored) process.stderr.write(`pr-land net-diff basis: base=${sig.netDiffText.base} head=${sig.netDiffText.rev}\n`);
+    // What the rubric needs to tell the kind of change; read only when `mergeGate.reviewAfterMerge` is not `off`.
+    sig.changeKindInput = {
+      mode: loadReviewAfterMerge().value, num: prNum,
+      readFacts: () => {
+        // Pinned and `--no-renames`, so both names of a rename are in it.
+        const list = readPinnedChangedFiles({ headSha: refSha, base: BASE, cwd: REPO });
+        return { repo: originSlug, paths: list.files, complete: Array.isArray(list.files),
+          ...readRequestFacts({ slug: originSlug, num: prNum, gh: parsedGh(execFileSync) }) };
+      },
+    };
     const changedFiles = sig.changedFiles;
     const diffLines = sig.diffLines;
     // #2390-review-fix — the CUMULATIVE origin/main…head basis the gate-self/human trigger scores over; a
@@ -1629,7 +1648,8 @@ async function runCli() {
     // un-narrowed base TIP. `scored:false` means nothing was measured at all, which is a different fact from a
     // measurement taken on the wrong basis — don't stamp the un-narrowed reason on an empty score.
     const basisNarrowed = sig.scored ? sig.basisNarrowed !== false : true;
-    const rubric = resolveProducerReviewLabel({ changedFiles, diffLines, humanBasisFiles, cumulativeDiffLines, dismissedFindings, crossRepo, currentLabels, diffHunks, basisNarrowed, deviation: parseDeviationDisclosure(BODY), sizeAdmission: sizeAdmission, netDiffScored: sig.scored === true && sig.netDiffText.scored === true, netDiffReason: sig.netDiffText.reason });
+    const rubric = resolveProducerReviewLabel({ changedFiles, diffLines, humanBasisFiles, cumulativeDiffLines, dismissedFindings, crossRepo, currentLabels, diffHunks, basisNarrowed, deviation: parseDeviationDisclosure(BODY), sizeAdmission: sizeAdmission, netDiffScored: sig.scored === true && sig.netDiffText.scored === true, netDiffReason: sig.netDiffText.reason, changeKindInput: sig.changeKindInput });
+    if (rubric.changeKindLine) process.stderr.write(`pr-land [${REPO}] · ${rubric.changeKindLine}\n`);
 
     // #2635 — BIND + RECONCILE the jury roster against the REAL diff. The pre-registered roster (the item's
     // charter roster) rides the lane manifest when a prepare-time slice recorded it (`preRegisteredLenses`);

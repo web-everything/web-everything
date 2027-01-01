@@ -39,6 +39,7 @@ describe('review-pr-constants — values', () => {
       LEDGER_EVENTS: 'review.ledger-events',
       SCOPED_REREVIEW_SHADOW: 'review.scoped-rereview-shadow',
       STACK_HOLD: 'review.stack-hold',
+      LET_IN_LABEL: 'review.let-in-label',
     });
     expect(constants.REVIEW_EFFECTS.LEDGER).toBe('verdict-ledger.append');
   });
