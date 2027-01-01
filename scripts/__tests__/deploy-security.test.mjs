@@ -3660,6 +3660,45 @@ exit 64
     expect(checkPacked(manifested(manifest, { ...A, 'b.ts': "import type { T } from 'made-up/t';" }))).toMatchObject({ exit: 0 });
   });
 
+  it.each([
+    ['an array', ['./x.d.ts', './x.js'], "import 'made-up/t';"],
+    ['a default before node', { default: './x.d.ts', node: './x.js' }, "import 'made-up/t';"],
+    ['node before a default', { node: './x.d.ts', default: './x.js' }, "require('made-up/t');"],
+    ['an import condition', { import: './x.d.ts', default: './x.js' }, "import('made-up/t');"],
+    ['a require condition', { require: './x.d.ts', default: './x.js' }, "require('made-up/t');"],
+    ['nested arrays and conditions', [{ node: [null, './x.d.ts'] }, './x.js'], "export * from 'made-up/t';"],
+    ['a conditional array fallback', [{ browser: './x.js' }, './x.d.ts', './x.js'], "import 'made-up/t';"],
+  ])('refuses a declaration selected before later JavaScript in %s', (_label, target, source) => {
+    const run = checkPacked(manifested({ name: 'made-up', exports: { './t': target } }, { ...A, 'b.js': source }));
+    expect(run.exit, run.printed()).toBe(1);
+  });
+
+  it.each([
+    ['the root', ['./x.d.ts', './x.js'], 'made-up'],
+    ['a pattern', { './*': ['./x.d.ts', './x.js'] }, 'made-up/t'],
+  ])('refuses a declaration before JavaScript through %s', (_label, exports, name) => {
+    const run = checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': `import '${name}';` }));
+    expect(run.exit, run.printed()).toBe(1);
+  });
+
+  it.each([
+    ['JavaScript first in an array', ['./x.js', './x.d.ts']],
+    ['a default before a declaration condition', { default: './x.js', node: './x.d.ts' }],
+    ['null and unmatched types in an array', [null, { types: './x.d.ts' }, './x.js', './x.d.ts']],
+    ['a blocked condition skipped by an array', [{ default: null, node: './x.d.ts' }, './x.js']],
+    ['a nested default without a runtime match', { default: { types: './x.d.ts' }, node: './x.js' }],
+    ['a types condition before JavaScript', { types: './x.d.ts', 'types@>=5': './x.d.ts', default: './x.js' }],
+  ])('allows %s in a runtime self-import', (_label, target) => {
+    const run = checkPacked(manifested({ name: 'made-up', exports: { './t': target } }, { ...A, 'b.js': "import 'made-up/t';" }));
+    expect(run.exit, run.printed()).toBe(0);
+  });
+
+  it.each(["import 'made-up/t';", "require.resolve('made-up/t');", "import.meta.resolve('made-up/t');"])(
+    'refuses a default that blocks later conditions: %s', source => {
+      const exports = { './t': { default: null, node: './x.js' } };
+      expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': source })).exit).toBe(1);
+    });
+
   describe.each(['require.resolve', 'import.meta.resolve'])('%s, which only gives an address', call => {
     const passes = (exports, name, more = '') => checkPacked(
       manifested({ name: 'made-up', exports }, { ...A, 'b.js': `const a = ${call}('${name}');${more}` })).exit === 0;
@@ -3676,6 +3715,8 @@ exit 64
       ['the root export', 'b.js', './x.d.ts', 'made-up', './x.d.ts'],
       ['an export pattern', 'b.js', './x.d.ts', 'made-up/x', { './*': './x.d.ts' }],
       ['an export array under a condition', 'b.js', './x.d.ts', 'made-up/t', { './t': { default: [null, './x.d.ts'] } }],
+      ['a declaration before JavaScript in an array', 'b.js', './x.d.ts', 'made-up/t', { './t': ['./x.d.ts', './x.js'] }],
+      ['a declaration before JavaScript in conditions', 'b.js', './x.d.ts', 'made-up/t', { './t': { default: './x.d.ts', node: './x.js' } }],
     ])('may find a declaration through %s', (_label, source, target, name, exports) => {
       const run = checkPacked(manifested({ name: 'made-up', exports }, {
         ...A, [target.slice(2)]: '', [source]: `const declarationPath = ${call}('${name}');`,

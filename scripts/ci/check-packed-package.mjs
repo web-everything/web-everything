@@ -17,6 +17,8 @@
 // runs needs a file that can run; one for types only needs source or a declaration. `require.resolve()` and
 // `import.meta.resolve()` run nothing, so they may also name a declaration. A computed name, a file the parser
 // cannot read, and a source ending written in capitals are refused.
+// Runtime self-imports check every reachable non-`types` target, respecting array order and `default` cutoffs.
+// Conditions are considered possible independently; this does not choose a caller's active condition set.
 //
 // What is promised: in a package that passes, each path the check looks up is there, by the rules above and below. What
 // is not: the check is no copy of Node's resolver, and that Node really loads an entry is shown only by loading it. The
@@ -207,11 +209,32 @@ const gone = named.filter(entry => !there(entry)).length;
 
 const selfName = typeof manifest.name === 'string' ? manifest.name : undefined;
 const isSelf = to => selfName !== undefined && (to === selfName || to.startsWith(`${selfName}/`));
-/** Is there a target outside `types`, and, unless it is only looked up, one that can run? */
+/** Possible selections outside `types`: strings, null (blocked), or undefined (no matching condition). */
+const runtimeTargets = value => {
+  if (value === null || typeof value !== 'object') return new Set([value]);
+  const targets = new Set();
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const choices = runtimeTargets(entry);
+      for (const target of choices) if (typeof target === 'string') targets.add(target);
+      // Node tries the next array entry only when this one has no target, not when its file cannot run.
+      if (!choices.has(null) && !choices.has(undefined)) return targets;
+    }
+    return targets.add(null);
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    if (/^types(@|$)/.test(key)) continue;
+    const choices = runtimeTargets(entry);
+    for (const target of choices) if (target !== undefined) targets.add(target);
+    // A matching default stops at null too; an unmatched nested condition still allows the next key.
+    if (key === 'default' && !choices.has(undefined)) return targets;
+  }
+  return targets.add(undefined);
+};
+/** A later runnable target cannot rescue a declaration that a runtime self-import may select. */
 const runs = (value, lookedUp) => {
-  if (typeof value === 'string') return lookedUp || !DECLARATION.test(value);
-  if (!value || typeof value !== 'object') return false;
-  return Object.entries(value).some(([key, entry]) => !/^types(@|$)/.test(key) && runs(entry, lookedUp));
+  const targets = [...runtimeTargets(value)].filter(target => typeof target === 'string');
+  return targets.length > 0 && (lookedUp || targets.every(target => !DECLARATION.test(target)));
 };
 /** Does a target of this `exports` entry have types, looked for as for a path: the file or what stands beside it? */
 const typedAt = value => {
