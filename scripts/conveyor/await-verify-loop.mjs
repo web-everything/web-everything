@@ -20,13 +20,14 @@
  * replaces the loop; the rules module moves with it unchanged.
  */
 import { spawn as nodeSpawn } from 'node:child_process';
-import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { resolveFixDispatchMaxConcurrent, isPidAlive } from '../lib/dispatch-throttle.mjs';
 import { reserve, releaseLockDirIf, readLockEntry } from '../readiness/file-locks.mjs';
 import { listStoredAwaitVerify, resolveAwaitVerifyTtlMs } from './await-verify.mjs';
@@ -100,10 +101,17 @@ const resumeMisses = new Map();
  * without waking anyone; phase B wakes only the admitted resumes (oldest first). Deferred ones keep their pending
  * resume on disk and their reserved slot (R2). Every effect is the pass's own (injectable `runPass`, `io`).
  */
-export async function runSlotAwareAwaitPass({ io, runPass, allowResume, settings, claims, nowMs, ttlMs, cap, log = console.log }) {
-  if (!settings.parkedReleasesSlot || !allowResume) return runPass({ io, allowResume, nowMs, ttlMs });
+export async function runSlotAwareAwaitPass({ io, runPass, allowResume, settings, claims, nowMs, ttlMs, cap, log = console.log, readOwner = io.readOwner ?? defaultReadOwner() }) {
+  if (!settings.parkedReleasesSlot || !allowResume) return runPass({ io, allowResume, nowMs, ttlMs, readOwner });
+  // One answer per request for this whole cycle: the admission below and both pass phases share it.
+  const owners = new Map();
+  const ownerOf = ({ pr, repo }) => {
+    const id = JSON.stringify([repo, pr]);
+    if (!owners.has(id)) owners.set(id, readOwner({ pr, repo }));
+    return owners.get(id);
+  };
   const beforeA = new Map(structuredClone(io.listRecords()).map(({ key, record }) => [key, record]));
-  const a = await runPass({ io, allowResume: false, nowMs, ttlMs });
+  const a = await runPass({ io, allowResume: false, nowMs, ttlMs, readOwner: ownerOf });
   // Detach the snapshot so even an in-place update during a PR read is detectable.
   const allRecords = structuredClone(io.listRecords());
   const allOwed = allRecords.filter(({ record: r }) => r?.pendingResume?.kind && SLOT_KINDS.has(r.kind));
@@ -153,16 +161,24 @@ export async function runSlotAwareAwaitPass({ io, runPass, allowResume, settings
   for (const key of resumeMisses.keys()) if (!owedKeys.has(key)) resumeMisses.delete(key);
   // Keep every claim: without a retained wait, its worker conservatively counts as active.
   const activeCount = claimStates(claims, records, { nowMs, ttlMs }).filter((x) => x.state === 'active').length;
+  // Whose request it is comes before the slots. Only our own takes one. An unread one is kept and left for a later
+  // cycle; one that is not ours still goes to the pass, which clears it.
+  const unread = new Set();
+  const askedOurs = owedFix.filter(({ key, record }) => {
+    const answer = ownerOf(record);
+    if (answer !== 'ours' && answer !== 'not-ours') unread.add(key);
+    return answer === 'ours';
+  });
   const { admit, defer } = admitResumes({
-    owed: owedFix.map(({ key, record }) => ({ key, requestedAtMs: ms(record.requestedAt) })), activeCount, cap, parkedReleasesSlot: true,
+    owed: askedOurs.map(({ key, record }) => ({ key, requestedAtMs: ms(record.requestedAt) })), activeCount, cap, parkedReleasesSlot: true,
   });
   const deferred = new Set(defer);
-  const wake = records.filter(({ key, record }) => record?.pendingResume?.kind && !deferred.has(key));
+  const wake = records.filter(({ key, record }) => record?.pendingResume?.kind && !deferred.has(key) && !unread.has(key));
   const wakeKeys = new Set(wake.map((e) => e.key));
   const order = new Map(admit.map((key, i) => [key, i]));
   const b = wake.length
     ? await runPass({ io: { ...io, listRecords: () => io.listRecords().filter((e) => wakeKeys.has(e.key))
-      .sort((x, y) => (order.get(x.key) ?? admit.length) - (order.get(y.key) ?? admit.length)), listSalvage: undefined }, allowResume: true, nowMs, ttlMs })
+      .sort((x, y) => (order.get(x.key) ?? admit.length) - (order.get(y.key) ?? admit.length)), listSalvage: undefined }, allowResume: true, nowMs, ttlMs, readOwner: ownerOf })
     : { rows: [] };
   const pending = new Set(io.listRecords().filter(({ record }) => record?.pendingResume?.kind).map(({ key }) => key));
   for (const key of admit) {
@@ -172,7 +188,10 @@ export async function runSlotAwareAwaitPass({ io, runPass, allowResume, settings
   // Phase A answers `resume-paused` (allowResume:false) for every record it would have woken; that word is not shown.
   // A record pushed in phase A keeps its push row, with the phase-B wake (or the deferral) appended to its result.
   const pushedA = (r) => (r.result && r.result !== 'resume-paused' ? `${r.result}; ` : '');
-  const rows = (a.rows ?? []).filter((r) => !skipped.has(r.key) && !wakeKeys.has(r.key) && !deferred.has(r.key));
+  const rows = (a.rows ?? []).filter((r) => !skipped.has(r.key) && !wakeKeys.has(r.key) && !deferred.has(r.key) && !unread.has(r.key));
+  for (const r of a.rows ?? []) {
+    if (unread.has(r.key)) rows.push({ ...r, result: `${pushedA(r)}owner-unread: whose request this is could not be read; wait kept` });
+  }
   for (const { key, record } of allOwed) {
     if (unwakeable.get(key) === 'resume-exhausted') {
       rows.push({ key, pr: record.pr, who: record.who, action: 'resume', reason: 'resume-exhausted-excluded',
@@ -185,7 +204,7 @@ export async function runSlotAwareAwaitPass({ io, runPass, allowResume, settings
   for (const r of a.rows ?? []) {
     if (deferred.has(r.key)) {
       const record = owedFix.find(e => e.key === r.key)?.record;
-      const owedAhead = owedFix.filter(e => ms(e.record.requestedAt) < ms(record?.requestedAt)).length;
+      const owedAhead = askedOurs.filter(e => ms(e.record.requestedAt) < ms(record?.requestedAt)).length;
       rows.push({ ...r, action: 'resume', reason: 'fix-slot-full', result: `${pushedA(r)}resume-deferred (fix slot full: ${owedAhead} owed ahead, ${admit.length} admitted, ${activeCount} working, cap ${cap})` });
     }
   }
@@ -584,6 +603,6 @@ export async function runLoopIteration({
   return { exit: null, seconds, lastDeferred: key };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((e) => { process.stderr.write(stamp(`await-verify-loop: fatal: ${String(e?.message ?? e)}`)); process.exit(1); });
 }

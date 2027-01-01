@@ -27,7 +27,7 @@ async function checkOrdering(timestamp, exhaustionFirst, exhaustionNewer, finish
   const newer = '2026-09-26T14:59:00.000Z';
   const now = Date.parse('2026-09-26T15:00:00.000Z');
   const makeCall = (status, at) => ({
-    callId: status, provider: 'codex', model: 'test', effort: 'high',
+    callId: status, pr: 5, repo: 'web-everything/web-everything', provider: 'codex', model: 'test', effort: 'high',
     startedAt: timestamp === 'finishedAt' ? '2026-09-26T14:57:00.000Z' : at,
     finishedAt: timestamp === 'finishedAt' ? at : null,
     seats: [{ seat: 'red-team', lens: 'red-team', key: 'red-team' }],
@@ -37,12 +37,12 @@ async function checkOrdering(timestamp, exhaustionFirst, exhaustionNewer, finish
   const clean = makeCall('ok', exhaustionNewer ? older : newer);
   const calls = exhaustionFirst ? [exhausted, clean] : [clean, exhausted];
   const rows = [];
-  const read = { diffText: '+test', netBasis: { rev: 'a'.repeat(40) } };
+  const read = { pr: 5, repo: 'web-everything/web-everything', diffText: '+test', netBasis: { rev: 'a'.repeat(40) } };
   const pass = { status: 'speculated', rev: read.netBasis.rev, readFingerprint: redTeamReadFingerprint(read), calls,
     reservations: calls.map(({ callId, provider, model, effort }) => ({ callId, provider, model, effort })) };
   const io = { now: () => now, append: row => rows.push({ scoredAt: new Date(now).toISOString(), ...row }), log: message => { throw new Error(message); } };
   const result = finish
-    ? await finishExtraSeats({ pass, loopPayload: { findings: { read } }, env: {} }, io)
+    ? await finishExtraSeats({ pr: 5, repo: 'web-everything/web-everything', pass, loopPayload: { findings: { read } }, env: {} }, io)
     : recordDiscardedSeats({ pr: 5, repo: 'web-everything/web-everything', reason: 'head moved', pass }, io);
 
   expect(result).toMatchObject({ status: finish ? 'ran' : 'recorded', rowsWritten: 2 });

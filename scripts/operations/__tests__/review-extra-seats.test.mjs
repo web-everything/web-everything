@@ -68,7 +68,7 @@ const LOOP_PAYLOAD = {
   runId: 'review-pr-1', stopped: 'complete', verdict: { verdict: 'changes' },
   findings: {
     read: {
-      title: 'fix the thing', body: 'Claims: adds a guard.', diffText: 'diff --git a/x b/x\n+1\n',
+      pr: 5, repo: REPO, title: 'fix the thing', body: 'Claims: adds a guard.', diffText: 'diff --git a/x b/x\n+1\n',
       netChangedFiles: ['scripts/lib/ai-pr-authorship.mjs'], netBasis: { base: 'b'.repeat(40), rev: 'a'.repeat(40) },
     },
     judge: { findings: [CLAUDE_FINDING] },
@@ -1464,7 +1464,9 @@ describe('#4194 runExtraSeats — the arc, with fakes', () => {
     const b = fakeSeatIo({ runSeat, newId: (() => { let n = 0; return () => `b-call-${++n}`; })() }, ledgerBox);
     const env = { [PROVIDER_CAP_ENV.codex]: '1' };
     const pa = runExtraSeats({ pr: 5, repo: REPO, lanePath: '/lane', loopPayload: LOOP_PAYLOAD, env }, a.io);
-    const pb = runExtraSeats({ pr: 6, repo: REPO, lanePath: '/lane', loopPayload: LOOP_PAYLOAD, env }, b.io);
+    const other = structuredClone(LOOP_PAYLOAD);
+    other.findings.read.pr = 6;
+    const pb = runExtraSeats({ pr: 6, repo: REPO, lanePath: '/lane', loopPayload: other, env }, b.io);
     release();
     const [ra, rb] = await Promise.all([pa, pb]);
     expect(codexLaunched).toBe(1);
@@ -2704,7 +2706,7 @@ describe('split added seats pass', () => {
     }
     expect(reserved.at(-1).reservations.length).toBeGreaterThan(0);
     const expected = await runExtraSeats({ pr: 5, repo: REPO, lanePath: '/lane', loopPayload: LOOP_PAYLOAD, env: {} }, fakeSeatIo().io);
-    const result = await finishExtraSeats({ pass, loopPayload: LOOP_PAYLOAD, env: {} }, io);
+    const result = await finishExtraSeats({ pr: 5, repo: REPO, pass,loopPayload: LOOP_PAYLOAD, env: {} }, io);
     expect(result).toEqual(expected);
     expect(rows).toEqual(result.seats);
   });
@@ -2713,7 +2715,7 @@ describe('split added seats pass', () => {
     const pass = await speculateExtraSeats({ pr: 5, repo: REPO, lanePath: '/lane', read: LOOP_PAYLOAD.findings.read, env: {} }, io);
     const loopPayload = structuredClone(LOOP_PAYLOAD);
     loopPayload.findings.read.netBasis.rev = rev;
-    expect((await finishExtraSeats({ pass, loopPayload, env: {} }, io)).status).toBe('discarded');
+    expect((await finishExtraSeats({ pr: 5, repo: REPO, pass,loopPayload, env: {} }, io)).status).toBe('discarded');
     expect(rows).toEqual([]);
   });
   it.each(['diffText', 'title', 'body', 'netChangedFiles'])('discards a changed %s at the same commit', async field => {
@@ -2721,14 +2723,14 @@ describe('split added seats pass', () => {
     const pass = await speculateExtraSeats({ pr: 5, repo: REPO, lanePath: '/lane', read: LOOP_PAYLOAD.findings.read, env: {} }, io);
     const loopPayload = structuredClone(LOOP_PAYLOAD);
     loopPayload.findings.read[field] = field === 'netChangedFiles' ? ['different.mjs'] : 'different';
-    expect(await finishExtraSeats({ pass, loopPayload, env: {} }, io)).toMatchObject({ status: 'discarded', reason: expect.stringContaining('read differs') });
+    expect(await finishExtraSeats({ pr: 5, repo: REPO, pass,loopPayload, env: {} }, io)).toMatchObject({ status: 'discarded', reason: expect.stringContaining('read differs') });
     expect(rows).toEqual([]);
   });
   it('discards a persisted pass without a read fingerprint', async () => {
     const { io, rows } = fakeSeatIo();
     const pass = await speculateExtraSeats({ pr: 5, repo: REPO, lanePath: '/lane', read: LOOP_PAYLOAD.findings.read, env: {} }, io);
     delete pass.readFingerprint;
-    expect((await finishExtraSeats({ pass, loopPayload: LOOP_PAYLOAD, env: {} }, io)).status).toBe('discarded');
+    expect((await finishExtraSeats({ pr: 5, repo: REPO, pass,loopPayload: LOOP_PAYLOAD, env: {} }, io)).status).toBe('discarded');
     expect(rows).toEqual([]);
   });
   it('discarded quota exhaustion establishes and re-arms a hold with reset evidence', async () => {
@@ -2854,7 +2856,7 @@ it('admission sees completed exhaustion in the live store mid-batch and retains 
 it('incomplete added-seat passes write no comparison rows', async () => {
   const { io, rows } = fakeSeatIo();
   for (const calls of [[], [{}]]) {
-    const result = await finishExtraSeats({ pass: { status: 'speculated', rev: LOOP_PAYLOAD.findings.read.netBasis.rev, readFingerprint: redTeamReadFingerprint(LOOP_PAYLOAD.findings.read), calls }, loopPayload: LOOP_PAYLOAD, env: {} }, io);
+    const result = await finishExtraSeats({ pr: 5, repo: REPO, pass: { status: 'speculated', rev: LOOP_PAYLOAD.findings.read.netBasis.rev, readFingerprint: redTeamReadFingerprint(LOOP_PAYLOAD.findings.read), calls }, loopPayload: LOOP_PAYLOAD, env: {} }, io);
     expect(result.status).toBe('discarded');
   }
   expect(rows).toEqual([]);
@@ -2867,6 +2869,6 @@ it('a corrupt later call discards the whole pass before any comparison row is ap
   const corrupt = structuredClone(pass.calls[0]);
   corrupt.parsed = Object.fromEntries(corrupt.seats.map(s => [s.key, { ok: true, findings: null }]));
   pass.calls.push(corrupt);
-  expect((await finishExtraSeats({ pass, loopPayload: LOOP_PAYLOAD, env: {} }, io)).status).toBe('discarded');
+  expect((await finishExtraSeats({ pr: 5, repo: REPO, pass,loopPayload: LOOP_PAYLOAD, env: {} }, io)).status).toBe('discarded');
   expect(rows).toEqual([]);
 });

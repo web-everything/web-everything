@@ -2,6 +2,7 @@
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
+import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { redTeamRouteByBuilder, readReviewSeatPolicy } from '../lib/review-seat-caps.mjs';
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { renderNoPromptCommandRules } from '../lib/no-prompt-command-rules.mjs';
@@ -849,7 +850,7 @@ export async function speculateExtraSeats({ pr, repo, lanePath, read, env = proc
 }
 
 /** Finish only evidence from this exact pinned head, comparing it with the real jurors. */
-export async function finishExtraSeats({ loopPayload, pass, env = process.env } = {}, io = createExtraSeatsIo({ env })) {
+export async function finishExtraSeats({ pr, repo, loopPayload, pass, env = process.env } = {}, io = createExtraSeatsIo({ env })) {
   if (pass?.status !== 'speculated') return pass ?? { status: 'error', reason: 'no added seats pass' };
   if (!extraSeatsEnabled(env)) return { status: 'disabled', reason: 'kill switch thrown' };
   const rev = loopPayload?.findings?.read?.netBasis?.rev;
@@ -860,6 +861,11 @@ export async function finishExtraSeats({ loopPayload, pass, env = process.env } 
   if (!Array.isArray(pass.calls) || !pass.calls.length || !pass.calls.every(c => c?.callId && Array.isArray(c.seats) && c.seats.length && c.call?.status && c.parsed && typeof c.parsed === 'object')) {
     return { status: 'discarded', reason: 'incomplete added seats pass' };
   }
+  // Rows carry each saved call's own repository and number: all must be the request that was checked, before any write.
+  const repoId = (name) => repoKeyForSlug(name) ?? String(name ?? '').toLowerCase();
+  const checked = (item) => Number.isInteger(Number(pr)) && repoId(repo) !== '' && Number(item?.pr) === Number(pr) && repoId(item?.repo) === repoId(repo);
+  if (!checked(loopPayload?.findings?.read)) return { status: 'discarded', reason: 'added seats loop input is for another request than the one checked' };
+  if (!pass.calls.every(checked)) return { status: 'discarded', reason: 'an added seats call is for another request than the one checked' };
   let seats;
   try {
     seats = pass.calls.flatMap(call => buildSeatRows({ ...call, claudeFindings: claudeFindingsFromLoop(loopPayload), claudeVerdict: loopPayload?.verdict?.verdict ?? null })
@@ -887,7 +893,8 @@ export function recordDiscardedSeats({ pr, repo, pass, reserved, reason }, io = 
     // and a clean probe must be able to clear it, without publishing a seat verdict.
     // Keep the call observation time: settlement must not let old clean evidence clear a newer hold.
     if (call) {
-      for (const quotaRow of buildSeatRows({ ...call, claudeFindings: null })) {
+      // A saved call never chooses whose request the row is written for.
+      for (const quotaRow of buildSeatRows({ ...call, pr, repo, claudeFindings: null })) {
         try { io.append({ ...quotaRow, discarded: true, seatVerdict: null, findings: [], findingsCount: 0, confirmedCount: 0, scoredAt: call.finishedAt ?? call.startedAt ?? row.scoredAt }); }
         catch (e) { io.log(`added seats: discarded quota evidence NOT written — ${e.message}`); }
       }
@@ -2647,7 +2654,7 @@ export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seat
   } else if (sub === 'seats-finish' && flag('pr') && flag('repo') && flag('pass') && flag('loop-json')) {
     let pass = null;
     try { pass = JSON.parse(readFileSync(flag('pass'), 'utf8')); } catch { /* incomplete evidence */ }
-    return finishExtraSeats({ loopPayload: readPayload(), pass }, seatsIo).then(result => emit(result, renderSeatSummary));
+    return finishExtraSeats({ pr: Number(flag('pr')), repo: flag('repo'), loopPayload: readPayload(), pass }, seatsIo).then(result => emit(result, renderSeatSummary));
   } else if (sub === 'red-team-finish' && flag('pr') && flag('repo') && flag('pass') && flag('loop-json')) {
     // Card xbizuci — the second half of an ACCEPTED review's speculative pass: seat row, folded verdict, effects.
     let pass = null;
