@@ -371,10 +371,11 @@ function asCondition(written: string): Expression | null {
 
 /** `onEVENT={namedFn}` → `on:EVENT="namedFn($event)"`; inline closures are lossy (dropped). */
 function lowerEvents(src: string, diags: Diagnostic[]): string {
-  return src.replace(
-    /\son([a-zA-Z]+)=\{\s*([^{}]+?)\s*\}/g,
+  const lowered = src.replace(
+    /\son([a-zA-Z]+)=\{([^{}]+)\}/g,
     (whole, evt: string, handler: string) => {
       const named = handler.trim();
+      if (!named) return whole;
       if (/^[\w$.]+$/.test(named)) {
         return ` on:${evt.toLowerCase()}="${named}($event)"`;
       }
@@ -387,30 +388,116 @@ function lowerEvents(src: string, diags: Diagnostic[]): string {
       return '';
     }
   );
+  // One with braces of its own is still there.
+  for (const piece of piecesOf(lowered, endsIn(lowered))) {
+    const tag = piece.kind === 'open' ? lowered.slice(piece.at, piece.end) : '';
+    for (const [whole] of tag.matchAll(/\son[a-zA-Z]+=\{/g)) {
+      diags.push({ rule: 'inline-closure-handler', message: 'an inline handler has no declarative string form; it is left as it is.', fragment: whole.trim() });
+    }
+  }
+  return lowered;
 }
 
-/** Lower a single `{EXPR.map(A => BODY)}` occurrence to a for-each template. */
-function lowerMaps(src: string): string {
-  const re = /\{\s*([\w.$]+)\.map\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*([\s\S]*?)\s*\)\s*\}/g;
-  return src.replace(re, (_whole, items: string, alias: string, rawBody: string) => {
-    let body = unwrapParens(rawBody);
+/**
+ * Says for a place in the source whether the brace there is one of the template: a child of an element, or of nothing. Braces in
+ * other braces are JavaScript that stays, so nothing in them is converted, and that is said. Braces in a tag or in a string
+ * aren't converted either. Omit diagnostics during structural passes: another conversion may expose these braces later.
+ */
+function ownBraces(src: string, diags?: Diagnostic[]): (at: number) => boolean {
+  const { outer, nested } = new Lift(src);
+  return (at) => {
+    if (nested.has(at)) diags?.push({ rule: 'braces-in-javascript', message: 'it stands in braces of JavaScript that stay as they are; it is left as it is.', fragment: src.slice(at, at + 80) });
+    return outer.has(at);
+  };
+}
+
+const INTERPOLATION = /\{\{[^{}]*\}\}/y;
+
+/**
+ * Says for each pair of braces that is still there as it was written, and that nothing was said about. Each step of `lower` leaves
+ * what it doesn't read, so this is asked once, of what comes out.
+ */
+function sayWhatStays(out: string, diags: Diagnostic[]): void {
+  const ends = endsIn(out);
+  const { outer, nested } = new Lift(out);
+  /** What was said, by how it begins: of braces that stay, a message holds the first 80 signs, or all of them. */
+  const said = new Set(diags.filter(({ rule }) => rule !== 'eager-vs-reactive-interpolation').map(({ fragment }) => fragment.slice(0, 80)));
+  const isSaid = (at: number): boolean => {
+    const end = ends.afterBraces(at);
+    return said.has(out.slice(at, at + 80)) || end > 0 && said.has(out.slice(at, Math.min(end, at + 80)));
+  };
+  // In the order of the source, so those in a pair of braces come right after it.
+  let unsaid = -1;
+  const say = (): void => {
+    if (unsaid >= 0) diags.push({ rule: 'braces-not-read', message: 'no template says what stands in these braces; they are left as they are.', fragment: out.slice(unsaid, unsaid + 80) });
+  };
+  for (const at of [...outer, ...nested].sort((a, b) => a - b)) {
+    if (outer.has(at)) {
+      say();
+      INTERPOLATION.lastIndex = at;
+      unsaid = INTERPOLATION.test(out) ? -1 : at;
+    }
+    if (unsaid >= 0 && isSaid(at)) unsaid = -1;
+  }
+  say();
+}
+
+/** If the text is one element or fragment, with what is in it, and nothing beside it. */
+function isOneElement(text: string): boolean {
+  const named = text.replaceAll('<>', '<x>').replaceAll('</>', '</x>');
+  const pieces = piecesOf(named, endsIn(named, true));
+  const first = pieces[0];
+  return first?.kind === 'open' && first.at === 0 && first.partner !== undefined && pieces[first.partner].end === named.length;
+}
+
+/** More loops than this in one another are not read: each level takes room on the stack, and reads its body again. */
+const DEEPEST_LOOPS = 100;
+const TOO_DEEP = Symbol('loops nested too deep');
+
+/** Lower each `{EXPR.map(A => BODY)}` whose BODY is one element to a for-each template. `depth` counts the loops around. */
+function lowerMaps(src: string, diags: Diagnostic[], depth = 0): string {
+  const head = /\{\s*([\w.$]+)\.map\(\s*(?:\(\s*([\w$]+)\s*\)|([\w$]+))\s*=>/g;
+  const ends = endsIn(src, true);
+  // A condition may expose a skipped map later. Leave diagnostics for skipped braces to the final passes.
+  const own = ownBraces(src);
+  let out = '';
+  let done = 0;
+  for (let found = head.exec(src); found; found = head.exec(src)) {
+    const [opening, items, inParens, bare] = found;
+    const end = ends.afterBraces(found.index);
+    if (end < 0) continue;
+    const call = src.slice(found.index + opening.length, end - 1).trim();
+    if (!call.endsWith(')')) continue;
+    let body = unwrapParens(call.slice(0, -1));
+    const alias = inParens ?? bare;
+    // Without parentheses, a brace begins the body of a function, and one without `return` gives nothing.
+    if (call.startsWith('{') && own(found.index)) diags.push({ rule: 'callback-without-value', message: 'the function has a body in braces, which no template says; the loop is left as it is.', fragment: src.slice(found.index, found.index + 80) });
+    // Only what begins with "<" can be one element, so no other body is read to its end here.
+    if (!body.startsWith('<') || !isOneElement(body) || !own(found.index)) continue;
+    if (depth >= DEEPEST_LOOPS) throw TOO_DEEP;
     // Pull an optional `key={alias.K}` off the body's root element → key="K".
     let keyAttr = '';
-    body = body.replace(
-      new RegExp(`\\s+key=\\{\\s*${alias}\\.([\\w$]+)\\s*\\}`),
-      (_m, k: string) => {
-        keyAttr = ` key="${k}"`;
-        return '';
-      }
-    );
+    const [root] = piecesOf(body, endsIn(body, true));
+    if (root) {
+      const tag = body.slice(0, root.end).replace(
+        new RegExp(`(?<!\\s)\\s+key=\\{\\s*${alias.replaceAll('$', '\\$')}\\.([\\w$]+)\\s*\\}`),
+        (_m, k: string) => {
+          keyAttr = ` key="${k}"`;
+          return '';
+        }
+      );
+      body = tag + body.slice(root.end);
+    }
     const open = `<template is="for-each" items="${items}" item="${alias}"${keyAttr}>`;
-    return `${open}${lowerMaps(body)}</template>`;
-  });
+    out += `${src.slice(done, found.index)}${open}${lowerMaps(body, diags, depth + 1)}</template>`;
+    done = head.lastIndex = end;
+  }
+  return out + src.slice(done);
 }
 
 /**
  * In JavaScript a `-` is never part of a name, in a path it is: `n-1` becomes `n - 1`, so that nobody reads it as a path.
- * The parts are those that JavaScript sees, so the `-` in `-.5e-3` stays. A text with `--` stays too, which `lift` then refuses.
+ * The parts are those that JavaScript sees, so the `-` in `-.5e-3` stays. A text with `--` stays too, which `lower` then leaves.
  */
 function lowerExpression(expr: string): string {
   const [, not, text] = /^(!?)\s*([\s\S]*)$/.exec(expr.trim())!;
@@ -430,6 +517,19 @@ function readsAs(cond: string): Expression | null {
   return cond.includes('"') ? null : readExpression(cond);
 }
 
+/** Gives the end of the first match that begins at a place or after it. Asked from front to back, it searches each part once. */
+function nextOf(src: string, pattern: RegExp): (from: number) => number | undefined {
+  let last: { from: number; at: number; end: number } | undefined;
+  return (from) => {
+    if (!last || from < last.from || from > last.at) {
+      pattern.lastIndex = from;
+      const found = pattern.exec(src);
+      last = { from, at: found?.index ?? Infinity, end: pattern.lastIndex };
+    }
+    return last.at === Infinity ? undefined : last.end;
+  };
+}
+
 /** Lower `{COND && BODY}` and `{COND ? BODY : null}` to an if template. */
 function lowerConditionals(src: string, diags: Diagnostic[]): string {
   /** Leaves all of it. Without braces in it, `lowerInterpolation` says so. */
@@ -437,35 +537,67 @@ function lowerConditionals(src: string, diags: Diagnostic[]): string {
     if (/[{}]/.test(whole.slice(1, -1)) && /<[A-Za-z/>]/.test(whole)) diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; its own braces are left as they are, and what stands in it may be converted.', fragment: whole });
     return whole;
   };
-  // logical-and form
-  src = src.replace(
-    /\{\s*([^{}?]+?)\s*&&\s*(<[\s\S]*?>(?:[\s\S]*?<\/[\w-]+>)?|<[\w-][^<>]*\/>)\s*\}/g,
+  const template = (cond: string, body: string): string =>
+    `<template is="if" condition="${lowerExpression(cond)}">${lowerConditionals(lowerMaps(body, diags), diags)}</template>`;
+  // logical-and form: up to the first end tag with a brace after it, else the first tag with one
+  let own = ownBraces(src);
+  const endTag = nextOf(src, /<\/[\w-]+>\s*\}/g);
+  const anyTag = nextOf(src, />\s*\}/g);
+  const head = /\{([^{}?]+?)&&\s*(?=<)/g;
+  let out = '';
+  let done = 0;
+  for (let found = head.exec(src); found; found = head.exec(src)) {
+    const from = head.lastIndex;
+    const first = src.indexOf('>', from + 1);
+    if (first < 0) break;
+    const end = endTag(first + 1) ?? anyTag(first);
+    if (end === undefined) break;
+    const whole = src.slice(found.index, end);
+    const cond = found[1].trim();
+    const body = src.slice(from, end - 1).trim();
+    out += src.slice(done, found.index);
     // In `a || b && <x/>` the `&&` belongs to `b` alone, and no template says that.
-    (whole, cond: string, body: string) =>
-      (readsAs(cond)?.loose !== false ? leave(whole) : `<template is="if" condition="${lowerExpression(cond)}">${body.trim()}</template>`)
-  );
+    if (readsAs(cond)?.loose !== false || !isOneElement(body)) out += leave(whole);
+    else out += own(found.index) ? template(cond, body) : whole;
+    done = head.lastIndex = end;
+  }
+  src = out + src.slice(done);
   // ternary-with-null-else form
+  own = ownBraces(src);
   src = src.replace(
-    /\{\s*([^{}?]+?)\s*\?\s*([\s\S]*?)\s*:\s*null\s*\}/g,
-    (whole, cond: string, body: string) =>
-      (readsAs(cond) === null || !unwrapParens(body).startsWith('<') ? leave(whole) : `<template is="if" condition="${lowerExpression(cond)}">${unwrapParens(body)}</template>`)
+    /\{([^{}?]+?)\?\s*([\s\S]*?):\s*null\s*\}/g,
+    (whole, written: string, body: string, offset: number) => {
+      const cond = written.trim();
+      const element = unwrapParens(body);
+      // A function is always true, and its `?` is its own.
+      if (readsAs(cond) === null || /^(?:[\w$]+|\([^()]*\))\s*=>/.test(cond) || !isOneElement(element)) return leave(whole);
+      return own(offset) ? template(cond, element) : whole;
+    }
   );
   return src;
 }
 
 /** Eager text interpolation `>{expr}<` → reactive `{{ expr }}` (the lossy boundary). */
 function lowerInterpolation(src: string, diags: Diagnostic[]): string {
-  return src.replace(/(?<![={])\{\s*([^{}]+?)\s*\}(?!\})/g, (whole, expr: string) => {
+  const own = ownBraces(src, diags);
+  return src.replace(/(?<![={])\{([^{}]+)\}/g, (whole, written: string, offset: number) => {
+    const expr = written.trim();
+    if (!expr || !own(offset) || src[offset + whole.length] === '}') return whole;
     if (/<[A-Za-z/>]/.test(expr)) {
       diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; it is left as it is.', fragment: whole });
       return whole;
     }
+    const lowered = lowerExpression(expr);
+    if (!asJavaScript(lowered)) {
+      diags.push({ rule: 'no-javascript-name', message: `"${expr}" is nothing that a template says; it is left as it is.`, fragment: whole });
+      return whole;
+    }
     diags.push({
       rule: 'eager-vs-reactive-interpolation',
-      message: `eager {${expr.trim()}} lowered to reactive {{ ${expr.trim()} }}; evaluation semantics change — round-trip not guaranteed.`,
-      fragment: `{${expr.trim()}}`,
+      message: `eager {${expr}} lowered to reactive {{ ${expr} }}; evaluation semantics change — round-trip not guaranteed.`,
+      fragment: `{${expr}}`,
     });
-    return `{{ ${lowerExpression(expr)} }}`;
+    return `{{ ${lowered} }}`;
   });
 }
 
@@ -483,10 +615,24 @@ function lowerInterpolation(src: string, diags: Diagnostic[]): string {
  * Loader Intent — no new async model; suspend-on-read is the one vdom-only behavior that can't survive.)
  */
 function lowerResource(src: string, diags: Diagnostic[]): string {
+  const own = ownBraces(src, diags);
   return src.replace(
-    /<Suspense>\s*\{\s*use\(\s*([^()]+?)\s*\)\s*\}([\s\S]*?)<\/Suspense>/g,
-    (_w, from: string, body: string) => {
+    /<Suspense>\s*\{\s*use\(([^()]+)\)\s*\}([\s\S]*?)<\/Suspense>/g,
+    (whole, from: string, body: string, offset: number) => {
       const ref = from.trim();
+      if (!ref || !own(offset + whole.indexOf('{'))) return whole;
+        if (ref.includes('"')) {
+          diags.push({ rule: 'resource-attribute-not-read', message: 'the resource expression contains a double quote, which cannot stand in its from attribute; the Suspense boundary is left as it is.', fragment: `use(${ref})` });
+          return whole;
+        }
+      // `lowerInterpolation` says so.
+      if (!asJavaScript(lowerExpression(ref))) return whole;
+      // A nested boundary can own the first end tag. Only read its name: JSX or quoted angle brackets
+      // in its attributes defeat a whole-tag pattern. Conservatively leave self-closing boundaries too.
+      if (/<Suspense(?=[\s/>])/.test(body)) {
+        diags.push({ rule: 'suspense-in-suspense', message: 'a <Suspense> stands in another, which is not read here; no resource template is made of them.', fragment: whole });
+        return whole;
+      }
       diags.push({
         rule: 'resource-suspends-on-read',
         message: `use(${ref}) suspends on read (throws to <Suspense> via the scheduler); the declarative <template is="resource"> resolves through the Resource Loader's explicit pending/success/error states instead — the suspend-on-read semantics have no declarative equivalent and are dropped.`,
@@ -504,11 +650,19 @@ export function lower(vdom: string): ConversionResult {
   const diagnostics: Diagnostic[] = [];
   let s = vdom.trim();
   s = lowerEvents(s, diagnostics);
-  s = lowerMaps(s);
-  s = lowerConditionals(s, diagnostics);
+  try {
+    s = lowerMaps(s, diagnostics);
+    s = lowerConditionals(s, diagnostics);
+  } catch (error) {
+    if (error !== TOO_DEEP) throw error;
+    const source = vdom.trim();
+    const tooDeep = { rule: 'nested-too-deep', message: `more than ${DEEPEST_LOOPS} loops stand in one another, which is not read here; the source is left as it is.`, fragment: source.slice(0, 80) };
+    return { code: source, lossy: true, diagnostics: [tooDeep] };
+  }
   // before lowerInterpolation, so the `{use(E)}` read is consumed here and not seen as a bare {expr}.
   s = lowerResource(s, diagnostics);
   s = lowerInterpolation(s, diagnostics);
+  sayWhatStays(s, diagnostics);
   return { code: s, lossy: diagnostics.length > 0, diagnostics };
 }
 
@@ -516,8 +670,14 @@ export function lower(vdom: string): ConversionResult {
 // lift: declarative-static → vdom JSX
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The name of an element, as everything here reads it: `p`, `x-row`, `svg:path`, `menu.item`. */
-const ELEMENT = /[A-Za-z][\w.:-]*/y;
+/**
+ * The name of an element, as everything here reads it: `p`, `x-row`, `svg:path`, `menu.item`, `x-é`. A name that is not read
+ * here would show what stands in the quotes of its tag as elements.
+ */
+const ELEMENT = /[\p{ID_Start}$_][^\s/<>"'`=(){}[\],;&|!?*+%^~@#\\]*/uy;
+/** A name that a JSX reader takes for a tag; `ELEMENT` also reads others, to step over them. */
+const JSX_WORD = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d-]*`;
+const JSX_NAME = new RegExp(String.raw`^${JSX_WORD}(?::${JSX_WORD}|(?:\.${JSX_WORD})*)$`, 'u');
 /** An element that never has an end tag. */
 const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 
@@ -538,8 +698,11 @@ interface Piece {
   unread?: string[];
 }
 
-/** Finds where something ends in a source; -1 says nowhere. What has no end is noted, so that nothing is looked at twice. */
-function endsIn(src: string) {
+/**
+ * Finds where something ends in a source; -1 says nowhere. What has no end is noted, so that nothing is looked at twice.
+ * With `jsx`, braces are read as JSX: in the text of an element, a quote or a slash is a letter.
+ */
+function endsIn(src: string, jsx = false) {
   const [noTag, noTemplate] = [0, 1].map(() => new Uint8Array(src.length + 1));
   /** From where on a sign is nowhere any more. */
   const missing = new Map<string, number>();
@@ -569,30 +732,74 @@ function endsIn(src: string) {
   };
   /** For each place that was looked at: the place after the brace that closes around it, or -1. */
   const around = new Int32Array(src.length + 1);
+  /** How many tags with braces in them are being read in one another; each takes room on the stack. */
+  let tagsIn = 0;
+  /**
+   * The place after what begins with the `<` here, if it is a tag that opens or closes an element; else 0. `elements` are the
+   * names of those that are open in the braces. Only one with an end tag counts, so that a `<` of JavaScript opens none.
+   */
+  const pastTag = (at: number, elements: string[]): number => {
+    const closes = src[at + 1] === '/';
+    const name = matchAt(ELEMENT, src, at + (closes ? 2 : 1)) ?? '';
+    const from = at + (closes ? 2 : 1) + name.length;
+    if (closes) {
+      const rest = matchAt(/\s*>/y, src, from);
+      if (rest === undefined || elements.at(-1) !== name) return 0;
+      elements.pop();
+      return from + rest.length;
+    }
+    if (!name && src[from] === '>') {
+      if (after('</>', from + 1) < 0) return 0;
+      elements.push(name);
+      return from + 1;
+    }
+    if (!name || !/[\s/>]/.test(src[from] ?? '') || tagsIn >= DEEPEST_LOOPS) return 0;
+    tagsIn++;
+    const end = afterTag(from, name === 'template');
+    tagsIn--;
+    if (end < 0) return 0;
+    if (src[end - 2] === '/') return end;
+    if (after(`</${name}`, end) < 0) return 0;
+    elements.push(name);
+    return end;
+  };
   /** The place after the brace that closes the one that stands here. */
   const afterBraces = (from: number): number => {
     if (around[from + 1]) return around[from + 1];
-    /** The places seen in each brace that is still open. */
-    const open: number[][] = [[]];
+    /** The places seen in each brace that is still open, and the elements that are open in it. */
+    const open: { seen: number[]; elements: string[] }[] = [{ seen: [], elements: [] }];
     for (let at = from + 1; ;) {
-      const end = at < 0 || at >= src.length ? -1 : around[at] || (src[at] === '}' ? at + 1 : 0);
+      const { seen, elements } = open[open.length - 1];
+      // What was noted of a place holds for one in JavaScript, so not for one in the text of an element.
+      const inText = elements.length > 0;
+      const end = at < 0 || at >= src.length ? -1 : (inText ? 0 : around[at]) || (src[at] === '}' ? at + 1 : 0);
       if (end < 0) {
-        for (const place of open.flat()) around[place] = -1;
+        for (const place of open.flatMap((brace) => brace.seen)) around[place] = -1;
         return -1;
       }
-      open[open.length - 1].push(at);
+      if (!inText) seen.push(at);
       if (end) {
-        for (const place of open.pop()!) around[place] = end;
+        for (const place of open.pop()!.seen) around[place] = end;
         if (!open.length) return end;
         at = end;
         continue;
       }
       const sign = src[at];
-      if (sign === '{') open.push([]);
+      const past = jsx && sign === '<' ? pastTag(at, elements) : 0;
+      if (past) {
+        at = past;
+        continue;
+      }
+      if (sign === '{') open.push({ seen: [], elements: [] });
+      if (inText) at++;
       // A quote or a brace in a comment is neither. A comment begins after a blank or one of `{(,;`; elsewhere it may be an address, a pattern or a text.
-      if (sign === '/' && /[*/]/.test(src[at + 1] ?? '') && /[\s{(,;]/.test(src[at - 1])) {
+      else if (sign === '/' && /[*/]/.test(src[at + 1] ?? '') && /[\s{(,;]/.test(src[at - 1])) {
         const past = after(src[at + 1] === '*' ? '*/' : '\n', at + 2);
         at = past < 0 ? at + 1 : past;
+      } else if (jsx && sign === '/' && src[at - 1] !== '<' && BEFORE_PATTERN.test(src.slice(Math.max(0, at - 60), at))) {
+        // Nor is one in a regular expression. One with a brace in it is not stepped over, as the later steps don't read it.
+        const past = afterPattern(at);
+        at = past > 0 && past - at < 200 && !/[{}]/.test(src.slice(at, past)) ? past : at + 1;
       } else at = /["'`]/.test(sign) ? afterText(at) : at + 1;
     }
   };
@@ -726,7 +933,8 @@ const hidesPageValue = (body: string, read: Attribute[], alias: string): string 
     .map(({ name, value = '' }) => (name === 'condition' ? trimmed(value).replace(/^!/, '') : name === 'items' ? value.replace(/\sas\s+[\w$-]+\s*$/, '') : value));
   const texts = [...interpolations(body), ...attributes].map(pageNames);
   if (texts.some(({ names }) => names.includes(alias))) return `the body reads the page's "${alias}", which the loop's own "${alias}" would hide`;
-  if ([...body.matchAll(/<([A-Za-z][\w-]*)([.:])?/g)].some(([, name, sign]) => name === alias && (sign === '.' || !sign && /^[A-Z]/.test(name)))) {
+  // JSX takes a name for a component unless it begins with a small letter.
+  if ([...body.matchAll(/<([A-Za-z_$][\w$-]*)([.:])?/g)].some(([, name, sign]) => name === alias && (sign === '.' || !sign && !/^[a-z]/.test(name)))) {
     return `the body has an element of the page's "${alias}", which the loop's own "${alias}" would hide`;
   }
   if (texts.some(({ escaped }) => escaped)) return `the body has a name with a backslash in it, which could be the loop's own "${alias}"`;
@@ -746,6 +954,26 @@ const hasTextAfterEquals = (inside: string): boolean => {
     if (sign === '={{') { if (!tag) return true; } else if (sign !== '=>') tag = sign.length === 2;
   }
   return false;
+};
+
+/** How far the end of one `{{ }}` is looked for, so that a long text with many of them is not read again and again. */
+const LONGEST_INTERPOLATION = 2000;
+
+/** Where the `}}` stands that ends what begins here, outside of its strings and braces; -1 if none is near. */
+const closingOf = (whole: string, from: number): number => {
+  const text = whole.slice(from, from + LONGEST_INTERPOLATION);
+  let depth = 0;
+  for (let at = 0; at < text.length;) {
+    const string = matchAt(STRING, text, at) ?? matchAt(/`(?:[^`\\]|\\[^])*`/y, text, at);
+    if (string !== undefined) at += string.length;
+    else {
+      if (!depth && text.startsWith('}}', at)) return from + at;
+      if (text[at] === '{') depth++;
+      else if (text[at] === '}') depth--;
+      at++;
+    }
+  }
+  return -1;
 };
 
 /**
@@ -773,6 +1001,11 @@ class Lift {
   /** For a tag in a comment: where that comment ends. */
   private readonly comments = new Map<number, number>();
   private readonly stands: ('child' | 'code' | 'text')[];
+  /** The places of the braces that no other brace is around, and of those that one is. Braces in a tag or a text are in neither. */
+  readonly outer = new Set<number>();
+  readonly nested = new Set<number>();
+  /** The places of each `{{` that stands right in single braces, so in JavaScript. */
+  private readonly inCode = new Set<number>();
 
   constructor(private readonly src: string) {
     this.ends = endsIn(src);
@@ -807,7 +1040,7 @@ class Lift {
     let out = '';
     for (let index = from; index < to;) {
       const { kind, name } = this.pieces[index];
-      const [code, next] = kind === 'text' ? [this.text(this.written(index)), index + 1]
+      const [code, next] = kind === 'text' ? [this.text(index), index + 1]
         : kind === 'comment' ? [this.comment(index), index + 1]
         : kind === 'close' ? [this.written(index), index + 1]
         : (name === 'template' ? this.template(index) : null) ?? this.tag(index);
@@ -918,6 +1151,35 @@ class Lift {
     let quote = '';
     /** Where a comment ends that reaches over tags. */
     let until = 0;
+    const commentStarts = new Map<number, number>();
+    const beforePattern = (at: number): boolean => {
+      // Comments and any length of whitespace separate tokens, not expressions.
+      let before = at;
+      while (before > 0) {
+        if (/\s/.test(src[before - 1])) before--;
+        else if (commentStarts.has(before)) before = commentStarts.get(before)!;
+        else break;
+      }
+      return BEFORE_PATTERN.test(src.slice(Math.max(0, before - 60), before));
+    };
+    /** Where each open brace stands, and how much was open before the outermost one. */
+    const braceAt: number[] = [];
+    let lowest = 0;
+    this.outer.clear();
+    this.nested.clear();
+    this.inCode.clear();
+    const noteText = (now: number) => {
+      const brace = braceAt[open.length - 1];
+      if (open.at(-1) === '{' && src.startsWith('{{', now) && src[brace + 1] !== '{' && src[brace - 1] !== '{') this.inCode.add(now);
+    };
+    // Skipping a lexical token must still protect the raw interpolations that text() will see later.
+    let protectedUntil = 0;
+    const protectCode = (from: number, past: number): void => {
+      for (let now = Math.max(from, protectedUntil); now < past; now++) {
+        if (src.startsWith('{{', now)) this.inCode.add(now);
+      }
+      protectedUntil = Math.max(protectedUntil, past);
+    };
     return pieces.map(({ kind, at, end, partner }, index) => {
       const place = quote ? 'text' : open.at(-1) === '{' ? 'code' : 'child';
       if (end <= until) {
@@ -934,7 +1196,11 @@ class Lift {
         for (let now = Math.max(at, until); now < end; now++) {
           const sign = src[now];
           if (quote) {
-            if (sign === '\\') now++;
+            noteText(now);
+            if (sign === '\\') {
+              // An escaped character can still begin a raw `{{` that text() would convert.
+              noteText(++now);
+            }
             else if (sign === quote) quote = '';
           } else if (open.length && src.startsWith('<>', now)) {
             // A fragment is no piece, but its text is no code either.
@@ -943,17 +1209,37 @@ class Lift {
           } else if (open.at(-1) === '<' && src.startsWith('</>', now)) {
             open.pop();
             now += 2;
-          } else if (sign === '{') open.push('{');
+          } else if (sign === '{') {
+            noteText(now);
+            if (open[lowest] === '{' && lowest < open.length) this.nested.add(now);
+            else {
+              lowest = open.length;
+              this.outer.add(now);
+            }
+            braceAt[open.length] = now;
+            open.push('{');
+          }
           else if (open.at(-1) !== '{') continue;
           else if (sign === '}') open.pop();
-          else if (src.startsWith('/*', now)) now = Math.max(now, (until = this.ends.after('*/', now + 2)) - 1);
-          else if (src.startsWith('//', now) && src[now - 1] !== ':') {
-            while (now + 1 < src.length && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
-            until = now + 1;
+          else if (src.startsWith('/*', now)) {
+            const past = this.ends.after('*/', now + 2);
+            if (past > 0) commentStarts.set(past, now);
+            protectCode(now, past < 0 ? src.length : past);
+            now = Math.max(now, (until = past) - 1);
           }
-          else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 60), now))) {
+          else if (src.startsWith('//', now) && src[now - 1] !== ':') {
+            const from = now;
+            while (now + 1 < src.length && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
+            protectCode(from, now + 1);
+            until = now + 1;
+            commentStarts.set(until, from);
+          }
+          else if (sign === '/' && beforePattern(now)) {
             const past = this.ends.afterPattern(now);
-            if (past > 0 && past <= end) now = past - 1;
+            if (past > 0) {
+              protectCode(now, past);
+              if (past <= end) now = past - 1;
+            }
           } else if (/["'`]/.test(sign)) {
             // One without a partner on its line begins no string: it may stand in what is not read here.
             const close = this.ends.after(sign, now + 1);
@@ -1064,8 +1350,8 @@ class Lift {
     }
     const root = this.onlyElement(index);
     if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted())})}`;
-    if (root === undefined || this.pieces[root].name === 'template') {
-      return { rule: 'key-without-element', message: 'the key has no element to stand on, because the body is not one element' };
+    if (root === undefined || this.pieces[root].name === 'template' || !JSX_NAME.test(this.pieces[root].name)) {
+      return { rule: 'key-without-element', message: 'the key has no element to stand on, because the body is not one element with a name that JSX takes' };
     }
     if (this.hasEdgeSpace(index)) return { rule: 'loop-loses-space', message: 'a space at the edge of its body would be lost, as the key stands on the element alone' };
     if (this.attributes(root).some(({ name }) => name === 'key')) return { rule: 'key-already-there', message: 'the element in it has a key of its own' };
@@ -1118,11 +1404,20 @@ class Lift {
   }
 
   /** Reactive `{{ expr }}` text → eager `{expr}`. `{{@name}}` reads a context; in JS it is the plain variable. */
-  private text(text: string): string {
+  private text(index: number): string {
+    const text = this.written(index);
     let out = '';
     let done = 0;
     for (let from = text.indexOf('{{'); from >= 0; from = text.indexOf('{{', done)) {
       const end = text.indexOf('}}', from + 2);
+      // A `}}` in a string of it is not its end. What reads the template may well take it for one, so all of it stays.
+      const past = /["'`{]/.test(text.slice(from + 2, end)) ? closingOf(text, from + 2) : -1;
+      if (past >= 0 && past !== end && asJavaScript(text.slice(from + 2, past))) {
+        this.note('interpolation-not-read', 'a "}}" stands in a string or in braces of it; it is left as it is.', text.slice(from, past + 2));
+        out += text.slice(done, past + 2);
+        done = past + 2;
+        continue;
+      }
       // Another `{{` before the end begins anew.
       const start = Math.max(from, text.lastIndexOf('{{', end - 2));
       if (end < 0 || start > from + 1) {
@@ -1132,8 +1427,13 @@ class Lift {
         continue;
       }
       const [whole, value] = [text.slice(from, end + 2), text.slice(from + 2, end)];
-      const read = asJavaScript(value);
+      let read = asJavaScript(value);
       if (!read) this.note('no-javascript-name', `"${value.trim()}" is nothing that JavaScript reads; it is left as it is.`, whole);
+      else if (this.inCode.has(this.pieces[index].at + from)) {
+        // There, `{x}` would be an object, and in a string it would be another text.
+        this.note('interpolation-in-code', 'it stands in the braces of JavaScript; it is left as it is.', whole);
+        read = null;
+      }
       out += text.slice(done, from) + (read ? `{${read.js}}` : whole);
       done = end + 2;
     }

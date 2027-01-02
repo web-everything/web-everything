@@ -45,6 +45,47 @@ const expectSteady = (
 };
 
 describe('lower — vdom JSX → declarative-static', () => {
+  it('lower converts a map inside a converted condition', () => {
+    expect(lower('{ok && <ul>{xs.map(x => <li>x</li>)}</ul>}')).toEqual({
+      code: '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li>x</li></template></ul></template>',
+      lossy: false, diagnostics: [],
+    });
+  });
+
+  it.each([
+    ['{ok ? <ul>{xs.map(x => <li>x</li>)}</ul> : null}', '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li>x</li></template></ul></template>'],
+    ['{xs.map(x => <li>{ok && <b>x</b>}</li>)}', '<template is="for-each" items="xs" item="x"><li><template is="if" condition="ok"><b>x</b></template></li></template>'],
+    ['{xs.map(x => <li>{ok ? <b>x</b> : null}</li>)}', '<template is="for-each" items="xs" item="x"><li><template is="if" condition="ok"><b>x</b></template></li></template>'],
+    ['{ok && <ul>{xs.map(x => <li>{ready ? <b>{ys.map(y => <i>y</i>)}</b> : null}</li>)}</ul>}', '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li><template is="if" condition="ready"><b><template is="for-each" items="ys" item="y"><i>y</i></template></b></template></li></template></ul></template>'],
+    ['{ok ? <ul>{xs.map(x => <li>{ready && <b>{ys.map(y => <i>y</i>)}</b>}</li>)}</ul> : null}', '<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="x"><li><template is="if" condition="ready"><b><template is="for-each" items="ys" item="y"><i>y</i></template></b></template></li></template></ul></template>'],
+  ])('lower converts mixed nested control flow: %s', (source, code) => {
+    expect(lower(source)).toEqual({ code, lossy: false, diagnostics: [] });
+  });
+
+  it.each([
+    '{f({a && <b/>})}',
+    '{f("{a ? <b/> : null}")}',
+    '{f(<Suspense>{use(a)}<b/></Suspense>)}',
+    '{f({ok && <ul>{xs.map(x => <li>x</li>)}</ul>})}',
+    '{ok || ready && <ul>{xs.map(x => <li>x</li>)}</ul>}',
+  ])('lower preserves control flow inside JavaScript: %s', (source) => {
+    const out = lower(source);
+    expect(out.code).toBe(source);
+    expect(out.lossy).toBe(true);
+    expect(out.diagnostics.length).toBeGreaterThan(0);
+  });
+
+  it('lower keeps apparent control flow in an attribute string as literal text', () => {
+    const source = '<p title="{ok && <ul>{xs.map(x => <li>x</li>)}</ul>}"/>';
+    expect(lower(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
+  });
+
+  it('lower converts a keyed dollar alias and interpolation inside a condition', () => {
+    const out = lower('{ok && <ul>{xs.map($x => <li key={$x.id}>{$x.name}</li>)}</ul>}');
+    expect(out.code).toBe('<template is="if" condition="ok"><ul><template is="for-each" items="xs" item="$x" key="id"><li>{{ $x.name }}</li></template></ul></template>');
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['eager-vs-reactive-interpolation']);
+  });
+
   it('lowers .map() to a for-each template, preserving the alias', () => {
     const out = lower(`{users.map(user => <li>{user.name}</li>)}`);
     expect(norm(out.code)).toBe(
@@ -892,15 +933,289 @@ describe('round trip: lower, then lift, gives JSX with the same value', () => {
     expect(value(back)).toEqual(value(condition));
   });
 
-  it.each(['n--', '--n', 'n--m'])('{%s} comes back as text, with a word on it, and never as other JSX', (expression) => {
-    const lowered = lower(`<p>{${expression}}</p>`).code;
-    expect(lowered).toBe(`<p>{{ ${expression} }}</p>`);
-    expect(lift(lowered)).toMatchObject({ code: lowered, diagnostics: [{ rule: 'no-javascript-name' }] });
+  it.each(['n--', '--n', 'n--m'])('{%s} stays as it was, with a word on it', (expression) => {
+    const source = `<p>{${expression}}</p>`;
+    expect(lower(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
   });
 
   it('a minus in a loop', () => {
     const source = '{users.map(user => <b key={user.name}>{user.tags.length-1}</b>)}';
     expect(lift(lower(source).code).code.replace(/ - /g, '-')).toBe(source);
+  });
+});
+
+describe('both ways: the same meaning, or as it was with a word on it', () => {
+  const page = (inside: string) => `<template is="if" condition="ok">${inside}</template>`;
+
+  it.each(['1e-3', '1_000', '10n'])('%s goes through both ways', (value) => {
+    expect(lift(lower(`<p>{${value}}</p>`).code).code).toBe(`<p>{${value}}</p>`);
+  });
+
+  it.each(['a--', '--a', '\\u0061', '/x/', 'a ** b'])('lower leaves {%s}, which no template says, as it was', (value) => {
+    const out = lower(`<p>{${value}}</p>`);
+    expect(out).toMatchObject({ code: `<p>{${value}}</p>`, diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it('lower leaves a resource whose name it cannot read', () => {
+    const source = '<Suspense>{use(\\u0061)}<b/></Suspense>';
+    expect(lower(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it.each(['resources["user"]', '"user"', '"a" + "b"', String.raw`resources["a\"b"]`, `'a"b'`])(
+    '8780-W11: lower refuses a resource attribute containing a double quote: %s', (from) => {
+      const out = lower(`<Suspense>{use(${from})}<b/></Suspense>`);
+      expect(out.code).toBe(`<Suspense>{{ use(${from}) }}<b/></Suspense>`);
+      expect(out.diagnostics.map(({ rule }) => rule)).toContain('resource-attribute-not-read');
+      expect(out.diagnostics.map(({ rule }) => rule)).not.toContain('resource-suspends-on-read');
+      expect(lift(out.code).code).toBe(`<Suspense>{use(${from})}<b/></Suspense>`);
+    }
+  );
+
+  it.each([
+    '/* {{ value }} */', '/* } {{ value }} */', '/* <b>{{ value }}</b> */',
+    '// {{ value }}\n', '// } {{ value }}\r', '// {{ value }}\u2028', '// {{ value }}\u2029',
+    '/{{ value }}/.source', '/[}{{ value }}]/.source', String.raw`/\/{{ value }}/.source`,
+    String.raw`/<b>{{ value }}<\/b>/.source`, '/[<b>}{{ value }}</b>]/.source',
+    '/* before */ /}{{ value }}/.source', '// before\n /}{{ value }}/.source',
+    `${' '.repeat(80)}/}{{ value }}/.source`, '{a: /* } {{ value }} */ 1}',
+  ])('8780-L23: lift preserves interpolation inside JavaScript comments and regexes: %j', (code) => {
+    const source = `<p>{${code}}</p><b>{{ after }}</b>`;
+    const out = lift(source);
+    expect(out.code).toBe(`<p>{${code}}</p><b>{after}</b>`);
+    expect(out.diagnostics).toContainEqual(expect.objectContaining({ rule: 'interpolation-in-code', fragment: '{{ value }}' }));
+  });
+
+  it.each(['<p>{/* } {{ value }}', '<p>{// } {{ value }}'])('lift leaves interpolation in an unfinished comment: %s', (source) => {
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'interpolation-in-code' }] });
+  });
+
+  it.each(["resources['user']", "'é'", String.raw`'\u0022'`, "'a' + 'b'"])(
+    'lower still converts a resource expression without literal double quotes: %s', (from) => {
+      const out = lower(`<Suspense>{use(${from})}<b/></Suspense>`);
+      expect(out.code).toBe(`<template is="resource" from="${from}"><b/></template>`);
+      expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['resource-suspends-on-read']);
+      expect(lift(out.code).code).toBe(`<Suspense>{use(${from})}<b/></Suspense>`);
+    }
+  );
+
+  it('lift protects repeated unfinished comments in steady time', () => {
+    expectSteady((length) => `<p>{${'/* {{ value }} '.repeat(length / 14)}`, 20_000, lift);
+  });
+
+  it.each(['x-é', '_x', '$x', 'x-\u{1F600}'])('a template in an attribute of <%s> is text', (name) => {
+    const source = `<${name} title='<template is="if" condition="a">x</template>'>y</${name}>`;
+    expect(lift(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
+  });
+
+  it.each([
+    '<b onClick={() => { go(); }}>x</b>', '<b onClick={e => save({id: 1})}>x</b>', '{rows.map((u, i) => <li>{u.n}</li>)}',
+    '{rows.map(u => <li>{u.n}</li>).join(\'\')}', '<p>{x => { return x }}</p>', '{x => x ? <p/> : null}', '{a ? <i/> : b ? <p/> : null}',
+    '{a && <i/> || <b/>}', '{rows.map((r) => r.ok && <b/>)}',
+  ])('lower keeps %s and says so', (source) => {
+    const out = lower(source);
+    expect(out.code).toBe(source);
+    expect(out.lossy).toBe(true);
+    parseJsx(out.code);
+  });
+
+  it('lower makes no loop of a body that is not one element', () => {
+    expect(lower('{rows.map(r => r.name)}').code).toBe('{{ rows.map(r => r.name) }}');
+    expect(lower('{a.map(x => x.b.map(y => <i/>))}').code).not.toContain('for-each');
+  });
+
+  it.each(['{a.map(x => {b.map(y => <i/>)})}', '{a.map((x) => { x.b.map(y => <i/>) })}'])('lower leaves %s, whose function gives nothing, and says so', (source) => {
+    const out = lower(source);
+    expect(out.code).toBe(source);
+    expect(out.diagnostics.map(({ rule }) => rule)).toContain('callback-without-value');
+  });
+
+  it.each([
+    '{xs.map(x => <li>{/{/.test(x)}</li>)}', '<ul>{xs.map(x => <li>{/{/.test(x)}</li>)}</ul>', '<p>{/{/.test(x)}</p>', '<p>{"{"}</p>',
+    '{f({}) && <p/>}', '<p>{{a: 1}.b}</p>', '{xs.map(x => `${x}`)}',
+  ])('lower leaves %s as it is, and says so', (source) => {
+    const out = lower(source);
+    expect(out.code).toBe(source);
+    expect(out.lossy).toBe(true);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['braces-not-read']);
+  });
+
+  it.each([
+    ['{a && <p>{/{/.test(b)}</p>}', '{/{/.test(b)}'], ['{a ? <p>{/{/.test(b)}</p> : null}', '{/{/.test(b)}'],
+    ['<Suspense>{use(r)}<p>{/{/.test(b)}</p></Suspense>', '{/{/.test(b)}'],
+  ])('lower says which braces stay in what it converts: %s', (source, stays) => {
+    const { code, diagnostics } = lower(source);
+    expect(code).toContain(`<p>${stays}</p></template>`);
+    expect(diagnostics.filter(({ rule }) => rule === 'braces-not-read').map(({ fragment }) => fragment.startsWith(stays))).toEqual([true]);
+  });
+
+  it.each(['<p>{a}</p>', '<p>{{ a }}</p>', '<p>a</p>', '{a && <p>{b}</p>}', '{xs.map(x => a && <li>{x}</li>)}'])('lower says nothing twice, and nothing of what it converts: %s', (source) => {
+    expect(lower(source).diagnostics.map(({ rule }) => rule)).not.toContain('braces-not-read');
+  });
+
+  it.each(['<p>{"{"}</p>', '{f({}) && <p/>}', '{xs.map(x => <li>{/{/.test(x)}</li>)}', '{xs.map(x => a && <li>{x}</li>)}', '{a && <li>{x}</li>)}', '{a && <p/>.b}'])('lower says it in steady time for many of %s', (piece) => {
+    expectSteady((length) => piece.repeat(length / piece.length), 20_000, lower);
+  });
+
+  it('lower makes no resource of a <Suspense> in another, whose tags would cross', () => {
+    const out = lower('<Suspense>{use(a)}<Suspense>{use(b)}<p/></Suspense></Suspense>');
+    expect(out.code).not.toContain('<template');
+    expect(out.diagnostics.map(({ rule }) => rule)).toContain('suspense-in-suspense');
+  });
+
+  it.each([
+    '<Suspense fallback={<i/>}><p/></Suspense>',
+    '<Suspense fallback={<i title="< >"/>}><p/></Suspense>',
+    '<Suspense fallback={<Suspense><i/></Suspense>}><p/></Suspense>',
+    '<Suspense fallback={ready ? <i/> : <b/>}><p/></Suspense>',
+    '<Suspense\n fallback={<i/>}\n><p/></Suspense>',
+    '<Suspense fallback="< >"><p/></Suspense>',
+    '<Suspense fallback="/>"><p/></Suspense>',
+    '<Suspense/>',
+    '<Suspense fallback={<i/>}/>',
+  ])('lower preserves nested Suspense boundaries with attributes: %s', (nested) => {
+    const source = `<Suspense>{use(a)}${nested}</Suspense>`;
+    const out = lower(source);
+    // The ordinary interpolation pass still lowers the read; the element structure must stay intact.
+    expect(out.code).toBe(`<Suspense>{{ use(a) }}${nested}</Suspense>`);
+    expect(out.diagnostics.map(({ rule }) => rule)).toContain('suspense-in-suspense');
+    expect(out.diagnostics.map(({ rule }) => rule)).not.toContain('resource-suspends-on-read');
+    expect(() => parseJsx(out.code.replace('{{ use(a) }}', '{use(a)}'))).not.toThrow();
+  });
+
+  it.each(['SuspenseList', 'Suspense.Item', 'Suspense-extra'])('lower still converts resources containing %s', (name) => {
+    const body = `<${name}><p/></${name}>`;
+    const out = lower(`<Suspense>{use(a)}${body}</Suspense>`);
+    expect(out.code).toBe(`<template is="resource" from="a">${body}</template>`);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['resource-suspends-on-read']);
+  });
+
+  // Each level that is read twice doubles the work, so a few levels are enough to see it.
+  it('lower reads nested callbacks that it leaves once at each level', () => {
+    const start = performance.now();
+    lower(`${'{a.map(x => {'.repeat(22)}x${'})}'.repeat(22)}`);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
+  it('lower leaves the braces of a tag as they are', () => {
+    const source = '<p {...props} title="{x}">y</p>';
+    expect(lower(source).code).toBe(source);
+  });
+
+  it.each(['<p>{ok && {{format(@user.name)}}}</p>', '<p>{ok && "{{format(@user.name)}}"}</p>'])('lift leaves %s in braces of JavaScript, with a word on it', (source) => {
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'interpolation-in-code' }] });
+  });
+
+  it.each(["{{ '}}' + item + '{{' }}", "{{ '{{a}}' }}", "{{ a + '}}' }}"])('lift leaves all of %s', (text) => {
+    const source = page(`<p>${text} {{b}}</p>`);
+    expect(lift(source)).toMatchObject({ code: `{ok && <p>${text} {b}</p>}`, diagnostics: [{ rule: 'interpolation-not-read' }] });
+  });
+
+  it.each([
+    ['blanks after a brace', (length: number) => `{${' '.repeat(length)}`],
+    ['blanks in braces', (length: number) => `<p>{a${' '.repeat(length)}b}</p>`],
+    ['blanks in a handler', (length: number) => `<b onClick={${' '.repeat(length)}`],
+    ['blanks in a loop', (length: number) => `{a.map(x => ${' '.repeat(length)}`],
+    ['blanks in a use', (length: number) => `<Suspense>{use(${' '.repeat(length)}`],
+    ['blanks before a key', (length: number) => `{a.map(x => <b${' '.repeat(length)}/>)}`],
+    ['nested callbacks', (length: number) => `${'{a.map(x => {'.repeat(length / 16)}x${'})}'.repeat(length / 16)}`],
+  ])('lower reads %s in time that grows with the length', (_, source) => {
+    expectSteady(source, 2_000, lower);
+    lower(source(80_000));
+  }, 120_000);
+});
+
+describe('sources that were converted wrongly without a word (card 8780)', () => {
+  it.each(["'", '"', '`'].flatMap((quote) =>
+    ['', '\\', '\\\\', '\\\\\\', `\\${quote}`, '\\n', '\\\n', '\\\r\n', '\\\u2028', '\\\u2029'].map((escape) =>
+      `<p>{${quote}${escape}{{x}}${quote}}</p>`)))('8780-L20: a {{ }} inside a string of JavaScript stays, with a word on it: %j', (source) => {
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'interpolation-in-code' }] });
+  });
+
+  it.each([
+    ['8780-W1', '{a ? <i/> : b ? <u/> : null}'],
+    ['8780-W2', '{a ? <i/> : <u/>} t {b ? <p/> : null}'],
+    ['8780-W3', '{a && <p>{b && <b>x</b>}</p>}'],
+    ['8780-W3', '{a && <p>{b && <b>{x}</b>}</p>}'],
+    ['8780-W5', '{/x-?/.test(a) && <p>{b && <b c={d > 1}/>}</p>}'],
+    ['8780-W6', '{f({a: 1})}'],
+  ])('%s: %s stays as it is, with a word on it', (_, source) => {
+    const out = lower(source);
+    expect(out.code).toBe(source);
+    expect(out.lossy).toBe(true);
+  });
+
+  it('8780-W6: an object in the braces of an attribute stays as it is', () => {
+    const source = '<p style={ok ? {a: 1} : null}>x</p>';
+    expect(lower(source).code).toBe(source);
+  });
+
+  it('8780-W8: a loop ends at its own bracket, not at the first `)}` in its body', () => {
+    const source = '{xs.map(x => <li>{f(x)}</li>)}';
+    const { code } = lower(source);
+    expect(code).toBe('<template is="for-each" items="xs" item="x"><li>{{ f(x) }}</li></template>');
+    expect(lift(code).code).toBe(source);
+  });
+
+  const loop = (body: string) => `<template is="for-each" items="users" item="user">${body}</template>`;
+
+  it.each([
+    ["<li>don't</li>", "<li>don't</li>"],
+    ["<li>it's {user.name}</li>", "<li>it's {{ user.name }}</li>"],
+    ['<li>a " b</li>', '<li>a " b</li>'],
+    ['<li>a ` b</li>', '<li>a ` b</li>'],
+    ['<li>a // b</li>', '<li>a // b</li>'],
+    ['<li>a /* b</li>', '<li>a /* b</li>'],
+    ["<li><>don't</></li>", "<li><>don't</></li>"],
+    ["<li><br/>don't</li>", "<li><br/>don't</li>"],
+    ["<li tip={<b>don't</b>}>y</li>", "<li tip={<b>don't</b>}>y</li>"],
+    // `lowerInterpolation` reads no braces in braces, so this one stays, with a word on it.
+    [`<li title="a'b">{f('}')}</li>`, `<li title="a'b">{f('}')}</li>`],
+  ])('a quote or a slash in the text of an element is a letter, also in a loop: %s', (body, lowered) => {
+    expect(lower(`{users.map(user => ${body})}`).code).toBe(loop(lowered));
+  });
+
+  it.each(["<li>{f(/'/)}</li>", `<li>"{f(/'/)}"</li>`, '<li>`{f(/["`]/)}`</li>'])('a quote in a regular expression in braces begins no string: %s', (body) => {
+    expect(lower(`{users.map(user => ${body})}`).code.startsWith('<template is="for-each"')).toBe(true);
+  });
+
+  it("a loop in a loop keeps an apostrophe in the inner text", () => {
+    const { code } = lower("{users.map(user => <ul>{user.pets.map(pet => <li>{pet.name}'s</li>)}</ul>)}");
+    expect(code).toBe(loop(`<ul><template is="for-each" items="user.pets" item="pet"><li>{{ pet.name }}'s</li></template></ul>`));
+  });
+
+  it("an apostrophe in the text of a condition's element converts", () => {
+    expect(lower("{a ? <li title={<b>don't</b>}>y</li> : null}").code).toBe(`<template is="if" condition="a"><li title={<b>don't</b>}>y</li></template>`);
+  });
+
+  const deep = (levels: number) => `${'{xs.map(x => <p>'.repeat(levels)}y${'</p>)}'.repeat(levels)}`;
+
+  it('preserves the reported 52,801-character nested map input with a nesting diagnostic', () => {
+    const source = '{xs.map(x => <p>'.repeat(2400) + 'x' + '</p>)}'.repeat(2400);
+    expect(source).toHaveLength(52_801);
+    expect(lower(source)).toEqual({
+      code: source,
+      lossy: true,
+      diagnostics: [{
+        rule: 'nested-too-deep',
+        message: expect.stringContaining('100'),
+        fragment: source.slice(0, 80),
+      }],
+    });
+  });
+
+  it('converts 100 loops in one another', () => {
+    const { code, diagnostics } = lower(deep(100));
+    expect(code.match(/<template is="for-each"/g)).toHaveLength(100);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it.each([101, 2400])('leaves the source with %i loops in one another, with a word on it', (levels) => {
+    const source = `<b onClick={go}>z</b>${deep(levels)}`;
+    expect(lower(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'nested-too-deep' }] });
+  });
+
+  it('reads elements nested in attributes without running out of stack', () => {
+    expect(() => lower(`{xs.map(x => ${'<p a={'.repeat(20_000)}`)).not.toThrow();
   });
 });
 
@@ -925,7 +1240,7 @@ describe('a value is read as JavaScript reads it', () => {
     stays(`<template is="resource" from="${text}"><b>x</b></template>`, ['no-javascript-name']);
   });
 
-  it.each(['a b', 'name | upper', 'a & b', 'a = 1', 'a += 1', 'a++', 'a--b', 'a ** b', 'a ?? b || c', 'a, b', 'f(', "it's", '`${a`', "'\\x1'", 'x => { y }', '({a, a}) => a', 'a /* b */', 'a // b', '/a/.test(b)', 'class', 'new a', 'a?.', 'f`x`', '@a | b', 'f(@a..b)', 'f(@class)', 'f(@1st)', '@a.b-c + @d', '@rows.length-1 > 0', '@r.two-(1)', 'xs.map(x => @x.y)', 'xs.map(({x}) => ys.map(y => @x))', '10.a', '3in b', '...a', ''])(
+  it.each(['a b', 'name | upper', 'a & b', 'a = 1', 'a += 1', 'a++', ' n-- ', ' --n ', 'a--b','a ** b', 'a ?? b || c', 'a, b', 'f(', "it's", '`${a`', "'\\x1'", 'x => { y }', '({a, a}) => a', 'a /* b */', 'a // b', '/a/.test(b)', 'class', 'new a', 'a?.', 'f`x`', '@a | b', 'f(@a..b)', 'f(@class)', 'f(@1st)', '@a.b-c + @d', '@rows.length-1 > 0', '@r.two-(1)', 'xs.map(x => @x.y)', 'xs.map(({x}) => ys.map(y => @x))', '10.a', '3in b', '...a', ''])(
     'leaves {{%s}}, which it does not read, and says why', (text) => stays(`<b>{{${text}}}</b>`, ['no-javascript-name']));
 
   it.each([['format(@user.name)', 'format(user.name)'], ['@a.b + @d', 'a.b + d'], ['typeof@a', 'typeof a'], ['a in@b', 'a in b'], ['void@a.b', 'void a.b'], ['xs.map(x => @a.x + x)', 'xs.map(x => a.x + x)'], ['f(xs.map(x => x), @x)', 'f(xs.map(x => x), x)'], ['@a.b-c', 'a["b-c"]'], ['`${@item.x}`', '`${item.x}`'], ['xs.map((x, {y}) => x + y)', undefined], ['new Date(@at).getTime()', 'new Date(at).getTime()'],
@@ -1001,7 +1316,19 @@ describe('a tag is read as a whole', () => {
     }
   });
 
-  it.each([`on:click='item.go($event)'`, 'on:click=item.go($event)', 'on:click = "item.go($event)"', `bind-text='item'`, 'bind-text=item', 'bind-text = "item"', 'bind-text="item"'])('sees that a row would hide the page value in %s', (attribute) => {
+  // A name with "$" can't stand here: a loop written `type` refuses such a row.
+  it.each(['_Row', '_row'])('leaves a loop with a key whose row "%s" would hide the component of that name', (alias) => {
+    const loop = `<template type="for-each" items="rows as ${alias}" key="id"><${alias}/></template>`;
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
+    expect(lift(loop.replace(`as ${alias}`, 'as other')).lossy).toBe(false);
+  });
+
+  it.each(['x-\u{1F600}', 'x:y:z'])('writes no key on <%s>, which is no tag that JSX takes', (name) => {
+    const loop = `<template type="for-each" items="rows" key="id"><${name}/></template>`;
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'key-without-element' }] });
+  });
+
+  it.each([`on:click='item.go($event)'`,'on:click=item.go($event)', 'on:click = "item.go($event)"', `bind-text='item'`, 'bind-text=item', 'bind-text = "item"', 'bind-text="item"'])('sees that a row would hide the page value in %s', (attribute) => {
     const loop = `<template type="for-each" items="rows"><b ${attribute}></b></template>`;
     expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
     expect(lift(loop.replace('"rows"', '"rows as row"')).code).toContain('rows.map(row =>');
