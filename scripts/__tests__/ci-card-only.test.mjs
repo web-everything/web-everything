@@ -541,7 +541,37 @@ describe('spec tier (opt-in)', () => {
     }
   }));
 
-  it('queue group: a code change that the last entry takes back still means the full suite', () => fixture(({ git, write, commit, cli }) => {
+  // A merge group of backlog cards alone takes the short way, like a group that holds a standards file.
+  it.each([
+    ['two new cards', 'light=true\ntier=standards\n', 'light=true\n', ({ write, commit }) => { write('backlog/2-y.md', 'card'); const first = commit(); write('backlog/3-z.md', 'card'); commit(); return first; }],
+    ['a deleted card', 'light=true\ntier=standards\n', 'light=true\n', ({ git, commit }) => { const first = git('rev-parse', 'HEAD'); git('rm', '-q', 'backlog/1-x.md'); commit(); return first; }],
+    ['cards and a doc', 'light=false\n', 'light=false\n', ({ write, commit }) => { write('docs/a.md', 'x'); const first = commit(); write('backlog/2-y.md', 'card'); commit(); return first; }],
+    ['cards and one script', 'light=false\n', 'light=false\n', ({ write, commit }) => { write('scripts/code.mjs', 'x'); const first = commit(); write('backlog/2-y.md', 'card'); commit(); return first; }],
+    ['nothing at all', 'light=false\n', 'light=false\n', ({ git }) => { git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'empty'); return git('rev-parse', 'HEAD~1'); }],
+    // No tier: it keeps the light way of before, which runs the whole soak.
+    ['a card made executable', 'light=true\n', 'light=true\n',({ git }) => {
+      const first = git('rev-parse', 'HEAD');
+      git('update-index', '--chmod=+x', 'backlog/1-x.md');
+      git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'mode');
+      return first;
+    }],
+  ])('queue group, standards tier: %s', (_name, on, off, change) => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const earlier = change({ git, write, commit });
+    const answer = (enabled) => cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier, withStandardsTier(enabled));
+    expect(answer(true)).toBe(on);
+    expect(answer(false)).toBe(off); // the way back
+  }));
+
+  it('standards tier: a pull request of cards alone keeps its own light way', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('backlog/2-y.md', 'card'); commit();
+    expect(cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'pull_request', main, withStandardsTier(true))).toBe('light=true\n');
+  }));
+
+  it('queue group: a code change that the last entry takes back still means the full suite',() => fixture(({ git, write, commit, cli }) => {
     const main = git('rev-parse', 'HEAD');
     git('update-ref', 'refs/remotes/origin/main', main);
     write('scripts/code.mjs', 'x'); const earlier = commit();

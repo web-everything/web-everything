@@ -48,8 +48,9 @@ on:
     branches: [main, 'lane/**']  # lane/**: a GitHub-stacked PR runs its own required checks while its base is open (stack.reviewWhileBaseOpen)
   # GitHub merge queue (merge-delivery strategy `github-merge-queue`): the required checks `test`, `smoke` and
   # `daemon-soak` re-run on each merge-group commit (main + the entries ahead + this PR). Check names unchanged so
-  # the ruleset requires the same names. A merge_group can be light for a validated cards-only diff (full soak), or
-  # run the standards tier: no full suite and no soak in the group, main runs both after landing.
+  # the ruleset requires the same names. A merge_group can run the standards tier (standards side, or backlog cards
+  # alone): no full suite and no soak in the group, main runs both after landing. With that tier switched off, a
+  # validated cards-only group takes the light way (full soak).
   merge_group:
   workflow_dispatch:
   # Called only by ci-self.yml (manual dry run of a branch's own ci.yml). github.event_name stays the
@@ -72,7 +73,8 @@ jobs:
   # CARD-ONLY LIGHT PATH (actions-queue-relief, 2026-10-03). A PR that changes only `backlog/**` runs the
   # independent `standards` job's `check:standards` (the backlog/card guards) but NOT the unit shards, coverage merge,
   # integration suite, docs build or Playwright lane. Detection is `scripts/ci-card-only.mjs` (tested):
-  # PRs permit cards/docs; merge_group permits cards alone in the whole group from fresh main, or the standards tier.
+  # PRs permit cards/docs; merge_group permits cards alone in the whole group from fresh main (the standards tier
+  # takes such a group too), or the standards tier.
   # A push to main, manual dispatch, empty or unreadable diff runs the full suite. Fail closed: if this job fails, `light` is
   # empty (not 'true'), and `test` / `smoke` below fail on `needs.changes.result != 'success'`.
   #
@@ -281,7 +283,10 @@ jobs:
     # on a normal runner). Main went red at 8cd0b3d12 with no code cause: shard 2 needed ~14 min on a slow runner and the
     # 15-min cap cancelled it. 25 min = ~1.8x the slowest observed; a HUNG shard is still killed within the half hour.
     # 2026-11-18 RE-SIZED 25 -> 40: shard 3 now reaches 24 min (p90 ~24), leaving no headroom; 40 = ~1.6x p90.
-    timeout-minutes: 40
+    # 60 = room for two whole runs of the slowest shard: a crash with no failed test runs once more in the same job
+    # (scripts/ci/crash-rerun.mjs), and a lost worker shows only at the end of its run. Each run by itself is still
+    # stopped after 40 minutes (`timeout` in the steps); a stopped run is red and isn't repeated.
+    timeout-minutes: 60
     strategy:
       # Don't cancel sibling shards when one fails — the `test` aggregator reports the combined red, and
       # cancelling would hide which other shards also failed.
@@ -372,7 +377,15 @@ jobs:
           echo "unit shard ${{ matrix.shard }}/16: ${#files[@]} files"
           test_args=(npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs))
           rc=0
-          "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          # A crash of the test program with no failed test runs once more, whole (scripts/ci/crash-rerun.mjs: exit 75).
+          again=0
+          if [ "$rc" -ne 0 ]; then
+            node scripts/ci/crash-rerun.mjs --part="test-shard (${{ matrix.shard }})" --exit="$rc" --log="$RUNNER_TEMP/shard-${{ matrix.shard }}.log" --report=coverage/timing-unit-${{ matrix.shard }}.json --clean=coverage/coverage-final.json || again=$?
+          fi
+          if [ "$again" -eq 75 ]; then
+            rc=0; timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          fi
           if [ "$rc" -ne 0 ]; then
             node scripts/ci/shard-failure-summary.mjs --shard=${{ matrix.shard }} "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || true
             exit "$rc"
@@ -396,7 +409,14 @@ jobs:
           echo "unit no-coverage group: ${#files[@]} files"
           test_args=(npm run test:unit -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs))
           rc=0
-          "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          again=0
+          if [ "$rc" -ne 0 ]; then
+            node scripts/ci/crash-rerun.mjs --part="test-shard (${{ matrix.shard }})" --exit="$rc" --log="$RUNNER_TEMP/shard-${{ matrix.shard }}.log" --report=coverage/timing-unit-${{ matrix.shard }}.json || again=$?
+          fi
+          if [ "$again" -eq 75 ]; then
+            rc=0; timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          fi
           if [ "$rc" -ne 0 ]; then
             node scripts/ci/shard-failure-summary.mjs --shard=${{ matrix.shard }} "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || true
             exit "$rc"
@@ -712,17 +732,18 @@ jobs:
         group: [scan-chain, sim-scenarios, lane-pool-a, lane-pool-b, parallel]
         include:
           - group: scan-chain
-            timeout: 20
+            timeout: 30
           - group: sim-scenarios
-            timeout: 20
+            timeout: 30
           - group: lane-pool-a
-            timeout: 20
+            timeout: 30
           - group: lane-pool-b
-            timeout: 20
+            timeout: 30
           - group: parallel
-            timeout: 20
+            timeout: 30
     # Main raised the former unsplit job to 35 min after 19-minute runs.
-    # These smaller parts retain 20 min, at least 1.6x the observed 9.9-minute part.
+    # These smaller parts get 30 min: two whole runs of the observed 9.9-minute part (a crash with no failed
+    # test runs once more, scripts/ci/crash-rerun.mjs) plus setup. Each run by itself is still stopped after 20 min.
     timeout-minutes: ${{ matrix.timeout }}
     steps:
       - name: Gate on changes
@@ -790,8 +811,18 @@ jobs:
         env:
           WE_INTEGRATION_GROUP: ${{ matrix.group }}
         run: |
+          set -o pipefail
           test_args=(npm run test:integration:vitest -- --reporter=default --reporter=json --outputFile.json=coverage/timing-integration-${{ matrix.group }}.json $(node scripts/ci/quarantine-skip.mjs --job="integration"))
-          "${test_args[@]}"
+          rc=0
+          timeout --kill-after=30s 20m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/part.log" || rc=$?
+          again=0
+          if [ "$rc" -ne 0 ]; then
+            node scripts/ci/crash-rerun.mjs --part="integration-part (${{ matrix.group }})" --exit="$rc" --log="$RUNNER_TEMP/part.log" --report=coverage/timing-integration-${{ matrix.group }}.json || again=$?
+          fi
+          if [ "$again" -eq 75 ]; then
+            rc=0; timeout --kill-after=30s 20m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/part.log" || rc=$?
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
           case " ${test_args[*]} " in
             *" --exclude"*|*" --quarantined"*) ;;
             *) echo "full=true" >> "${GITHUB_OUTPUT:-/dev/null}" ;;
@@ -1008,9 +1039,10 @@ jobs:
     # 15m15s mid-`scorecard-dirt` with no assertion failing, which reddened the required `daemon-soak` aggregate.
     # Shard 1's 50-tick baseline also took 550s on the last green run and hit the old 10-min Vitest cap at 615s
     # on main at 8cd0b3d12. Its new 17-min timeout (`vitest.soak.config.ts`) must stay below this job cap.
-    # 30 min leaves real headroom for a slow runner while still killing a HUNG shard long before GitHub's 360-min
-    # default would.
-    timeout-minutes: 40
+    # The cap still kills a HUNG shard long before GitHub's 360-min default would.
+    # 60 = room for two whole runs of the slowest shard (~20 min): a crash with no failed test runs once more
+    # (scripts/ci/crash-rerun.mjs). Each run by itself is still stopped after 40 min.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1040,8 +1072,18 @@ jobs:
       - name: Soak shard ${{ matrix.shard }}/12
         id: suite
         run: |
+          set -o pipefail
           test_args=(npm run test:soak:shard -- --shard=${{ matrix.shard }}/12 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (${{ matrix.shard }})"))
-          "${test_args[@]}"
+          rc=0
+          timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/part.log" || rc=$?
+          again=0
+          if [ "$rc" -ne 0 ]; then
+            node scripts/ci/crash-rerun.mjs --part="soak-shard (${{ matrix.shard }})" --exit="$rc" --log="$RUNNER_TEMP/part.log" || again=$?
+          fi
+          if [ "$again" -eq 75 ]; then
+            rc=0; timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/part.log" || rc=$?
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
           case " ${test_args[*]} " in
             *" --exclude"*|*" --quarantined"*) ;;
             *) echo "full=true" >> "${GITHUB_OUTPUT:-/dev/null}" ;;

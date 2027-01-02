@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+/**
+ * A CRASH OF THE TEST PROGRAM IS NOT A RED TEST. `ci.yml` asks this after a part of the tests (test-shard,
+ * integration-part, soak-shard) ended red. In exactly two forms, and only when no test failed, the step runs the
+ * same command once more, whole, and that second result counts:
+ *   - node-v8-module: exit 133 after V8's `# Fatal error`, the frame under `V8_Fatal` being
+ *     `SourceTextModule::AsyncModuleExecutionFulfilled` or `SourceTextModule::ExecuteAsyncModule`. Vitest dies
+ *     with it: no summary, no report.
+ *   - vitest-lost-worker: exit 1, every unhandled error is `[vitest-worker]: Timeout calling "onTaskUpdate"`, and
+ *     the summary names no failed file or test (the lost file is simply missing from the passed count).
+ * In doubt it stays red. The shell around it has no loop, so a part runs twice at most.
+ *
+ * Usage: node scripts/ci/crash-rerun.mjs --part=<name> --exit=<code> --log=<file> [--report=<json>] [--clean=<file>]...
+ * Exit 75 = run the part once more (the report and every --clean file of the first run are removed first). Any
+ * other exit = the first result stands. Nothing from the log or the report is ever printed.
+ *
+ * COUNTING: each repetition writes one summary line and one notice annotation, both beginning `CRASH-RERUN `.
+ * One GitHub API call per run lists them (GraphQL, with the run's `check_suite_node_id`):
+ *   node(id: $suite) { ... on CheckSuite { checkRuns(first: 100) { nodes { name annotations(first: 50) { nodes { message } } } } } }
+ */
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
+
+export const RERUN_EXIT = 75;
+export const MARK = 'CRASH-RERUN';
+const MAX_BYTES = 64 * 1024 * 1024;
+
+const LOST_WORKER = 'Error: [vitest-worker]: Timeout calling "onTaskUpdate"';
+const V8_MODULE_FRAME = /^\s*\d+: 0x[0-9a-f]+ v8::internal::SourceTextModule::(?:AsyncModuleExecutionFulfilled|ExecuteAsyncModule)\(v8::internal::Isolate\*, /;
+const ERROR_HEADER = /^⎯+ *(?:Unhandled Rejection|Unhandled Error|Uncaught Exception) *⎯+$/;
+// What the default reporter prints for a failed test or a failed suite file. A passing line never looks like this.
+const FAILED_LINES = [
+  /^\s*×\s/u,
+  /^\s*❯\s+\S.*\(\d+ tests?\b/u,
+  /^\s*FAIL\s+\S/,
+  /\bFailed (?:Tests|Suites) \d+\b/,
+  /^\s*(?:Test Files|Tests)\s.*\bfailed\b/,
+];
+
+// What Vitest's JSON reporter writes for a test that did not fail (`pending`: not finished, as in a lost file).
+const NOT_FAILED = new Set(['passed', 'skipped', 'todo', 'pending']);
+
+/** True only for a report that reads as a JSON run with no failed test and no failed suite file. */
+function reportIsClean(text) {
+  try {
+    const report = JSON.parse(text);
+    return report?.numFailedTests === 0 && report.numFailedTestSuites === 0 && report.success === true
+      && Array.isArray(report.testResults) && report.testResults.every((file) => file?.status === 'passed' && !file.message
+        && Array.isArray(file.assertionResults) && file.assertionResults.every((test) => NOT_FAILED.has(test?.status)));
+  } catch {
+    return false;
+  }
+}
+
+function nodeCrashed(lines) {
+  const fatal = lines.flatMap((line, i) => (line.startsWith('# Fatal error in ') ? [i] : []));
+  return fatal.length > 0 && fatal.every((start) => {
+    const frames = lines.slice(start, start + 20);
+    const v8 = frames.findIndex((line) => /^\s*\d+: 0x[0-9a-f]+ V8_Fatal\(/.test(line));
+    return v8 !== -1 && V8_MODULE_FRAME.test(frames[v8 + 1] ?? '');
+  }) && !lines.some((line) => /Vitest caught \d+ unhandled error/.test(line) || ERROR_HEADER.test(line.trim()));
+}
+
+function workerLost(lines) {
+  if (lines.some((line) => line.startsWith('# Fatal error'))) return false;
+  const only = (pattern) => {
+    const hits = lines.flatMap((line) => pattern.exec(line) ?? []);
+    return hits.length === 2 ? hits[1] : null; // one matching line: the match and its one group
+  };
+  const caught = only(/^Vitest caught (\d+) unhandled errors? during the test run\./);
+  const counted = only(/^\s*Errors\s+(\d+) errors?\s*$/);
+  const files = only(/^\s*Test Files\s+(\d+) passed\b/);
+  const tests = only(/^\s*Tests\s+(\d+) passed\b/);
+  const headers = lines.flatMap((line, i) => (ERROR_HEADER.test(line.trim()) ? [i] : []));
+  return Boolean(caught && files && tests) && Number(caught) > 0 && counted === caught && headers.length === Number(caught)
+    && headers.every((i) => lines.slice(i + 1).find((line) => line.trim())?.trim() === LOST_WORKER);
+}
+
+/**
+ * @param {{exit: number, log: string, report?: string|null}} run `report`: its text; null = expected but not
+ *   there; undefined = this part writes none.
+ * @returns {'node-v8-module'|'vitest-lost-worker'|null} the crash form, or null: the first result stands.
+ */
+export function crashForm({ exit, log, report } = {}) {
+  if ((exit !== 133 && exit !== 1) || typeof log !== 'string') return null;
+  const lines = stripVTControlCharacters(log).split(/\r?\n/);
+  if (lines.some((line) => FAILED_LINES.some((pattern) => pattern.test(line)))) return null;
+  if (typeof report === 'string' && !reportIsClean(report)) return null;
+  if (exit === 133) return nodeCrashed(lines) ? 'node-v8-module' : null;
+  // A lost worker leaves Vitest alive, so its report must be there when the part writes one.
+  return report !== null && workerLost(lines) ? 'vitest-lost-worker' : null;
+}
+
+function readBounded(path) {
+  if (statSync(path).size > MAX_BYTES) throw new Error('too large');
+  return readFileSync(path, 'utf8');
+}
+
+export function main(argv, { env = process.env, write = (text) => process.stdout.write(text) } = {}) {
+  const all = (name) => argv.filter((a) => a.startsWith(`--${name}=`)).map((a) => a.slice(name.length + 3));
+  const [part] = all('part'), [exit] = all('exit'), [logPath] = all('log'), [reportPath] = all('report');
+  try {
+    if (!part || !/^[A-Za-z0-9 ()_-]{1,80}$/.test(part) || !/^\d{1,3}$/.test(exit ?? '') || !logPath) return 0;
+    let report;
+    if (reportPath !== undefined) report = existsSync(reportPath) ? readBounded(reportPath) : null;
+    const form = crashForm({ exit: Number(exit), log: readBounded(logPath), report });
+    if (!form) {
+      write(`crash-rerun: ${part} stays red (exit ${Number(exit)}): not a known crash without a failed test.\n`);
+      return 0;
+    }
+    // Nothing of the first run may be taken for the second one's.
+    for (const file of [reportPath, ...all('clean')]) if (file) rmSync(file, { force: true });
+    const line = `${MARK} part=${part} form=${form} exit=${Number(exit)}`;
+    write(`::notice title=${MARK}::${line}\n`);
+    try {
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
+    } catch { /* the annotation stands */ }
+    return RERUN_EXIT;
+  } catch {
+    write('crash-rerun: the run could not be read; it stays red.\n');
+    return 0;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = main(process.argv.slice(2));
+}

@@ -122,7 +122,7 @@ describe('TT3 CI integration gate', () => {
     expect(parts['timeout-minutes']).toBe('${{ matrix.timeout }}');
     for (const entry of parts.strategy.matrix.include) expect(entry.timeout).toBeGreaterThanOrEqual(16);
     for (const entry of parts.strategy.matrix.include.filter((entry) => entry.group.startsWith('lane-pool-'))) {
-      expect(entry.timeout).toBe(20);
+      expect(entry.timeout).toBe(30);
     }
     expect(parts.needs).toBe('changes');
     const step = parts.steps.find((step) => step.run?.includes('npm run test:integration:vitest'));

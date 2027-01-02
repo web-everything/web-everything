@@ -359,7 +359,7 @@ function ciWorkflowProblems(workflows = ciWorkflows(), scripts = ciScripts()) {
     const run = step?.run?.trim() ?? '';
     const hasCommand = suite.array
       ? run.split('\n').some((line) => line.trim().startsWith(`test_args=(npm run ${suite.script} -- `))
-        && /^\s*"\$\{test_args\[@\]\}"(?:\s|$)/m.test(run)
+        && /^\s*timeout --kill-after=30s [24]0m "\$\{test_args\[@\]\}"(?:\s|$)/m.test(run)
       : run === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
     return job && step && !disabled(job.if) && !disabled(step.if) && hasCommand
       && (!suite.script || scripts?.[suite.script] === suite.command) ? []
@@ -676,7 +676,7 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
         ]),
       ];
       if (suite.array) mutations.push(['unexecuted argument array', (_workflows, _job, step) => {
-        step.run = step.run.replace(/^\s*"\$\{test_args\[@\]\}".*$/m, 'true');
+        step.run = step.run.replace(/^\s*timeout --kill-after=30s [24]0m "\$\{test_args\[@\]\}".*$/m, 'true');
       }]);
       for (const [variant, mutate] of mutations) {
         const workflows = structuredClone(original);

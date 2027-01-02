@@ -62,6 +62,7 @@ export function isSpecOnlyRawDiff(raw) {
 /**
  * STANDARDS TIER (operator delivery.weStandardsOnlyFastQueue20261230): a change to the standards side only lands
  * without the tests of our delivery tools, on the request and in the merge queue; main runs the full suite after.
+ * In the merge queue a group of backlog cards alone counts the same way.
  * THE WAY BACK: set this to false. (The older WE_SPEC_LIGHT_TIER repository variable is separate and unchanged.)
  */
 export const STANDARDS_TIER_ENABLED = true;
@@ -116,13 +117,16 @@ export function onlyInventoryChanged(before, after) {
  * agents work from. Any doubt is false.
  * `queueEntry`: the last entry of a merge group. It may hold standards paths and cards, and needs none of the former.
  * Of the documents only the top AGENTS.md passes, which the caller holds to new counts, as for the whole group.
+ * `queueGroup`: a whole merge group. A group of backlog cards alone needs no standards path either; with anything
+ * else beside the cards, it does.
  */
-export function isStandardsOnlyRawDiff(raw, { queueEntry = false } = {}) {
+export function isStandardsOnlyRawDiff(raw, { queueEntry = false, queueGroup = false } = {}) {
   if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw, 'utf8') > SPEC_DIFF_MAX_BYTES || !raw.endsWith('\0')) return false;
   const fields = raw.slice(0, -1).split('\0');
   if (fields.length % 2 || fields.length > 1000) return false;
   const modes = { A: '000000 100644', M: '100644 100644', D: '100644 000000' };
   let hasStandards = false;
+  let cardsAlone = true;
   for (let i = 0; i < fields.length; i += 2) {
     const header = /^:(\d{6} \d{6}) ([a-f0-9]{40}|[a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64}) ([AMD])(?![\s\S])/.exec(fields[i]);
     if (!header || header[2].length !== header[3].length || header[1] !== modes[header[4]]) return false;
@@ -133,8 +137,9 @@ export function isStandardsOnlyRawDiff(raw, { queueEntry = false } = {}) {
     const standards = isStandardsPath(path);
     if (!standards && !isCardPath(path) && !(queueEntry ? path === 'AGENTS.md' : isDocsPath(path))) return false;
     hasStandards ||= standards;
+    cardsAlone &&= isCardPath(path);
   }
-  return queueEntry || hasStandards;
+  return queueEntry || hasStandards || (queueGroup && cardsAlone);
 }
 
 /**
@@ -293,7 +298,7 @@ function main() {
           if (tier) {
             const countsOnly = (raw, since) => !raw.includes('\0AGENTS.md\0') || onlyInventoryChanged(agents(since), agents(head));
             const last = entry && diff(entry, limits);
-            if (accepts(output) && countsOnly(output, from)
+            if (accepts(output, { queueGroup: flags.event === 'merge_group' }) && countsOnly(output, from)
               && (!entry || (accepts(last, { queueEntry: true }) && countsOnly(last, flags.base)))) {
               process.stderr.write(`ci-card-only: ${accepted}\n`);
               process.stdout.write(`light=true\ntier=${tier}\n`);

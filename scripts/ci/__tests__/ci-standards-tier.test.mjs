@@ -63,7 +63,21 @@ describe('standards tier diff: any doubt means full', () => {
   it('needs at least one standards path: cards and docs alone stay on their own light path', () => {
     expect(isStandardsOnlyRawDiff(record('backlog/12-a-card.md') + record('AGENTS.md'))).toBe(false);
   });
-  it.each(['docs/agent/reviewer-expectations.md', 'docs/agent/a/b.md', 'docs/Agent/a.md', 'CLAUDE.md'])('%s beside it means full, changed or gone', (page) => {
+  it('a whole merge group of backlog cards alone needs none: added, changed or deleted', () => {
+    const cards = record('backlog/12-a-card.md', 'A') + record('backlog/13-b.md') + record('backlog/14-c.md', 'D');
+    expect(isStandardsOnlyRawDiff(cards, { queueGroup: true })).toBe(true);
+    expect(isStandardsOnlyRawDiff(cards)).toBe(false);
+  });
+  it.each([
+    ['a doc', record('docs/a/b.md')], ['a script', record('scripts/a.mjs')], ['the top AGENTS.md', record('AGENTS.md')],
+    ['a skill page', record('skills-src/a/SKILL.md')], ['a workflow', record('.github/workflows/ci.yml')],
+    ['a package file', record('package.json')], ['test settings', record('vitest.config.ts')],
+    ['an agent page among the cards', record('backlog/AGENTS.md')], ['a card made executable', record('backlog/13-b.md', 'M', '100644', '100755')],
+  ])('a merge group of cards and %s stays out', (_name, other) => {
+    expect(isStandardsOnlyRawDiff(record('backlog/12-a-card.md') + other, { queueGroup: true })).toBe(false);
+  });
+  it('an empty merge group stays out', () => expect(isStandardsOnlyRawDiff('', { queueGroup: true })).toBe(false));
+  it.each(['docs/agent/reviewer-expectations.md', 'docs/agent/a/b.md','docs/Agent/a.md', 'CLAUDE.md'])('%s beside it means full, changed or gone', (page) => {
     expect(isStandardsOnlyRawDiff(good + record(page))).toBe(false);
     expect(isStandardsOnlyRawDiff(good + record(page, 'D'))).toBe(false);
   });
