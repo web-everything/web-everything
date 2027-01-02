@@ -300,7 +300,12 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
       }
       if (!Array.isArray(prs) || prs.some(p => !Array.isArray(p.labels) || !Array.isArray(p.statusCheckRollup)
         || !/^[a-f0-9]{40}$/i.test(p.headRefOid ?? ''))) throw Error('PR facts incomplete');
-      return withListedAuthorAccountsPerPr(prs, { gh: readGh, repo }).map(p => ({ ...p, repo }));
+      // Only the data-refresh step reads the author's account, so it is looked up for its candidates alone and only with
+      // a validator wired in: a failed or budget-spending lookup holds no other PR.
+      const candidates = typeof adapters.validateDataRefresh === 'function' ? prs.filter(p => p.files?.length === 1
+        && (p.files[0].path ?? p.files[0]) === 'scripts/ci/test-timings.json') : [];
+      const numbered = new Map(withListedAuthorAccountsPerPr(candidates, { gh: readGh, repo }).map(p => [p.number, p]));
+      return prs.map(p => ({ ...(numbered.get(p.number) ?? p), repo }));
     },
     readEvidence,
     async checkAdmission(pr) {

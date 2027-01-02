@@ -38,7 +38,7 @@ import { appendScorecard as appendScorecardRow } from '../conveyor/run-scorecard
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../lib/constellation-repos.mjs';
 import { hookSurfaceChanged, resetHookSurface, snapshotHookSurface, withHooksDisabled } from '../lib/git-hook-surface.mjs';
 import { keepCallerRestrictions, laneGitHardeningEnv, launcherPushEnv, scrubInheritedGitEnv } from '../lib/lane-git-hardening.mjs';
-import { launcherPush } from '../lib/launcher-push-guard.mjs';
+import { launcherPush, pushUnderLease } from '../lib/launcher-push-guard.mjs';
 import {
   buildCheckerArgv, buildCheckerTask, buildCiHealTask, buildHealCommitMessage, buildWorkerArgv,
   healDiffPathsAllowed, healDiffWithinEnvelope, launchScorecardRow, newUntrackedPaths, parseCheckerVerdict, summarizeNumstat, workerNeeded,
@@ -58,6 +58,7 @@ import { releaseFixDispatchClaim } from '../conveyor/fix-dispatch-claim.mjs';
 import { buildCiHealComment, handBackCiHealReview, redactSecrets } from '../conveyor/ci-heal-mark.mjs';
 import { recordOwedWrite, clearOwedWrite, owedWriteAlreadyLive, postPrComment } from '../conveyor/ci-heal-owed.mjs';
 import { fetchFresh } from '../lib/git-fetch-fresh.mjs';
+import { wholeThreadIfCapped } from '../conveyor/pr-comments-complete.mjs';
 import { parsedGh, withCommentAccounts } from '../lib/comment-accounts.mjs';
 
 const LISTING_GRACE_MS = DISPATCH_LISTING_GRACE_MINUTES * 60_000;
@@ -120,7 +121,11 @@ export function bindHealAttempt(id, handle, { dir = healAttemptsDir() } = {}) {
 }
 
 /** Publication is confirmed by a trusted read; an ambiguous write remains owed and blocks new attempts. */
-export function publishHealAttempt(row, { readComments = r => withCommentAccounts(JSON.parse(execFileSyncThrottled('gh', ['pr', 'view', String(r.pr), '--repo', REPO_SLUG, '--json', 'comments'], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] })).comments, { gh: parsedGh(execFileSyncThrottled) }),
+export function readHealThread(r, exec = execFileSyncThrottled) {
+  const listed = JSON.parse(exec('gh', ['pr', 'view', String(r.pr), '--repo', REPO_SLUG, '--json', 'comments'], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] })).comments;
+  return wholeThreadIfCapped(listed, Number(r.pr), { repo: REPO_SLUG, exec }) ?? withCommentAccounts(listed, { gh: parsedGh(exec) });
+}
+export function publishHealAttempt(row, { readComments = r => readHealThread(r),
   post = args => postPrComment({ ...args, exec: execFileSyncThrottled }), owe = recordOwedWrite, clear = clearOwedWrite } = {}) {
   const body = buildCiHealComment({ attemptId: row.attemptId, headSha: row.headSha,
     // Structured fields only: the raw worker/log tail stays in the local attempt row (a denylist redactor cannot
@@ -583,7 +588,9 @@ export function realIo({ session, env = process.env, run = trySh } = {}) {
       // The lane is checked first, and signing in is only as `launcherPush` hands it out.
       const push = launcherPush({ laneDir: dir, branch: ref, env: workerEnv, remote: 'origin' });
       if (push.refusal) { console.error(`push-refused: ${push.refusal}`); return false; }
-      return trySh('git', ['-C', dir, 'push', `--force-with-lease=refs/heads/${ref}:${examinedHead}`, 'origin', `HEAD:refs/heads/${ref}`], { env: push.env }).ok;
+      try {
+        return pushUnderLease(dir, () => trySh('git', ['-C', dir, 'push', `--force-with-lease=refs/heads/${ref}:${examinedHead}`, 'origin', `HEAD:refs/heads/${ref}`], { env: push.env }).ok);
+      } catch (error) { console.error(`push-refused: ${error.message}`); return false; }
     },
     markHealed: ({ pr, reason, attemptId, headSha, cwd }) => attemptId
       ? handBackCiHealReview({ pr, repo: REPO_SLUG, headSha, cwd, exec: execFileSyncThrottled })

@@ -383,7 +383,7 @@ describe('portable feed IO and settings', () => {
       mergeable: 'MERGEABLE', statusCheckRollup: [], files: [{ path: 'scripts/ci/test-timings.json' }],
       author: { login: 'app/web-everything', is_bot: true } });
     const account = (id, databaseId) => ({ id, author: { __typename: 'Bot', databaseId } });
-    const { io } = await localIo({ readGhText: args => JSON.stringify(args[0] === 'pr'
+    const { io } = await localIo({ validateDataRefresh: () => ({ ok: true }), readGhText: args => JSON.stringify(args[0] === 'pr'
       ? [row(1, 'PR_timings_ours'), row(2, 'PR_timings_stranger')]
       : { data: { repository: { nameWithOwner: pr().repo },
         nodes: [account('PR_timings_ours', 332649731), account('PR_timings_stranger', 999)] } }) });
@@ -395,8 +395,9 @@ describe('portable feed IO and settings', () => {
   });
   it('continues readable PR actions when another author account is unreadable', async () => {
     const row = number => ({ number, id: `PR_part_read_${number}`, headRefOid: 'a'.repeat(40), labels: [{ name: 'review:pending' }],
-      isDraft: false, mergeable: 'MERGEABLE', statusCheckRollup: [], author: { login: 'app/web-everything', is_bot: true } });
-    const { io } = await localIo({ readGhText: args => {
+      isDraft: false, mergeable: 'MERGEABLE', statusCheckRollup: [], files: [{ path: 'scripts/ci/test-timings.json' }],
+      author: { login: 'app/web-everything', is_bot: true } });
+    const { io } = await localIo({ validateDataRefresh: () => ({ ok: true }), readGhText: args => {
       if (args[0] === 'pr') return JSON.stringify([row(1), row(2)]);
       if (args.includes('ids[]=PR_part_read_1')) throw new Error('gh down');
       return JSON.stringify({ data: { repository: { nameWithOwner: pr().repo },
@@ -407,6 +408,18 @@ describe('portable feed IO and settings', () => {
     expect(result.actions.filter(a => a.phase === 'did').map(a => [a.pr, a.action])).toEqual([[2, 'review-dispatch']]);
     expect(result.held).toContainEqual({ pr: 1, reason: expect.stringContaining('author account unreadable') });
     expect(h.io.execute).toHaveBeenCalledTimes(1);
+  });
+  it('looks up no author account, and holds nothing on it, where no account is read', async () => {
+    const calls = [];
+    const row = (number, files) => ({ number, id: `PR_no_lookup_${number}`, headRefOid: 'a'.repeat(40), labels: [], isDraft: false,
+      mergeable: 'MERGEABLE', statusCheckRollup: [], files, author: { login: 'app/web-everything', is_bot: true } });
+    const rows = [row(1, [{ path: 'a.mjs' }]), row(2, [{ path: 'scripts/ci/test-timings.json' }])];
+    const readGhText = args => { calls.push(args[0]); if (args[0] !== 'pr') throw new Error('gh down'); return JSON.stringify(rows); };
+    const without = await localIo({ readGhText });
+    expect(without.io.listPRs().filter(p => p.accountsUnreadable)).toEqual([]);
+    expect(calls).toEqual(['pr']);
+    const wired = await localIo({ readGhText, validateDataRefresh: () => ({ ok: true }) });
+    expect(wired.io.listPRs().filter(p => p.accountsUnreadable).map(p => p.number)).toEqual([2]);
   });
   it('reads the existing human + JSON feed format as a byte tail', () => {
     const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'live-owner-')); dirs.push(dir);

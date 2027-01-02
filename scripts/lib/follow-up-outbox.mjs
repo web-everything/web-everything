@@ -37,6 +37,11 @@ export const outboxKey = ({ repo, pr, head = null, part }) =>
   createHash('sha256').update(JSON.stringify([String(repo), String(pr), head ?? '', String(part)])).digest('hex');
 
 const text = (v) => typeof v === 'string';
+const absentOr = (v, is) => v === undefined || v === null || is(v);
+/** Is this in the form of a receipt? */
+const receiptShaped = (r) => Boolean(r) && typeof r === 'object' && !Array.isArray(r) && text(r.at)
+  && absentOr(r.fingerprint, text) && absentOr(r.head, text) && absentOr(r.path, text)
+  && absentOr(r.queued, (v) => typeof v === 'boolean') && absentOr(r.identities, (v) => Array.isArray(v) && v.every(text));
 const valid = (r) => Boolean(r) && text(r.repo) && text(r.part) && Array.isArray(r.runs)
   && Number.isInteger(r.pr) && (r.head === null || text(r.head))
   && (r.keys === undefined || (Array.isArray(r.keys) && r.keys.length > 0 && r.keys.every(text)))
@@ -62,6 +67,13 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
     return Boolean(next);
   });
   const carries = (record, token) => Boolean(record.claim) && record.claim.token === token;
+  /** Does a live claim hold one of these findings of the same request and commit under another name? */
+  const heldElsewhere = (key, { repo, pr, head, keys }) => Boolean(keys) && backend.keys().some((other) => {
+    if (other === key) return false;
+    let r;
+    try { r = backend.read(other); } catch { return false; }
+    return Boolean(r) && r.repo === repo && r.pr === pr && r.head === head && live(r.claim) && Boolean(r.keys?.some((k) => keys.includes(k)));
+  });
   return {
     live,
     pathFor: (key) => backend.pathFor(key),
@@ -73,17 +85,18 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
       return key;
     },
     /**
-     * The one step that decides who files: refused while a live claim stands, and for a `spent` record (a card may
-     * exist, so it is not repeated); otherwise ours. Throws when it cannot write.
+     * The one step that decides who files: refused while a live claim stands on this record or on one of its findings,
+     * and for a `spent` record (a card may exist, so it is not repeated); otherwise ours. Throws when it cannot write.
+     * `overlapping`: the claim only writes down a job that is already at work, so the other records do not refuse it.
      */
-    claim(ident, runId, { limit = Infinity } = {}) {
+    claim(ident, runId, { limit = Infinity, overlapping = false } = {}) {
       const key = outboxKey(ident);
       // The time of this try; the record's own `at` is the time of the debt.
       const self = { ...identity(pid), token: randomUUID(), at: now() };
       return backend.locked(() => {
         const record = withRun(backend.read(key) ?? fresh(ident), runId);
         const spent = record.spent === true || record.tries >= limit;
-        const ok = !spent && !live(record.claim);
+        const ok = !spent && !live(record.claim) && (overlapping || !heldElsewhere(key, record));
         backend.write(key, ok ? { ...record, claim: self, tries: record.tries + 1 } : record);
         return { ok, spent, key, first: ok && record.tries === 0, token: ok ? self.token : null, alerted: record.alerted };
       });
@@ -124,7 +137,7 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
       backend.keep(digest(runId), digest(JSON.stringify(receipt)), receipt);
     },
     /** The receipts kept for a run, oldest first. */
-    kept: (runId) => backend.kept(digest(runId)).sort((a, b) => String(a.at).localeCompare(String(b.at))),
+    kept: (runId) => backend.kept(digest(runId)).filter(receiptShaped).sort((a, b) => a.at.localeCompare(b.at)),
     /** A durable destination has the card. */
     remove(key) { backend.locked(() => backend.remove(key)); },
     /** For a caller that only looked at the record: removed unless a live claim holds it now. */
@@ -153,14 +166,17 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
     },
     /**
      * The filing job ends with its card: the runs get the card's own receipt, under the claim the job held, and the
-     * record goes. With no card path there is nothing to show, and only the record goes.
+     * record goes. `mentioned`: no card was needed, every finding is recorded already, and the receipt says so.
+     * With neither there is nothing to show, and only the record goes. Only the process that holds the claim does this.
      */
-    carded(key, { num = null, path = null } = {}) {
+    carded(key, { num = null, path = null, mentioned = false, token } = {}) {
       backend.locked(() => {
         const record = backend.read(key);
-        for (const runId of record && path ? record.runs : []) {
+        if (!record || !carries(record, token) || record.claim.pid !== pid) return;
+        for (const runId of path || mentioned ? record.runs : []) {
           const receipt = { head: record.head, fingerprint: record.part, num, path, queued: false, handle: null, at: now(),
-            ...(record.keys ? { identities: record.keys } : {}), owed: true, claim: record.claim?.token ?? null };
+            ...(record.keys ? { identities: record.keys } : {}), ...(path ? {} : { mentioned: true }), owed: true,
+            claim: record.claim.token ?? null };
           backend.keep(digest(runId), digest(JSON.stringify(receipt)), receipt);
         }
         backend.remove(key);
@@ -239,9 +255,13 @@ export function createFileOutbox(dir, o) {
     kept: (group) => {
       let names;
       try { names = readdirSync(join(dir, 'receipts', group)); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
-      // One that cannot be read is left where it is and answers nothing.
-      return names.filter((n) => n.endsWith('.json'))
-        .flatMap((n) => { try { return [JSON.parse(readFileSync(join(dir, 'receipts', group, n), 'utf8'))]; } catch { return []; } });
+      // Only a file with the name form and the content `keep` wrote. Any other is left where it is and answers nothing.
+      return names.filter((n) => RECEIPT_FILE_RE.test(n)).flatMap((n) => {
+        try {
+          const value = JSON.parse(readFileSync(join(dir, 'receipts', group, n), 'utf8'));
+          return n === `${digest(JSON.stringify(value))}.json` ? [value] : [];
+        } catch { return []; }
+      });
     },
   }, o);
 }

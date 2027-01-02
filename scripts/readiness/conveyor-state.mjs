@@ -251,7 +251,7 @@ export function ciRollup(statusCheckRollup) {
  * gave up and a human is the intended next step" apart. Shaping it into the row (rather than leaving every
  * consumer to re-scan `comments` itself) keeps the marker single-sourced at `stand-down.mjs`.
  * @param {Array<object>|null|undefined} prList
- * @returns {Array<{num:(string|null), prNumber:(number|null), state:string, ci:string, labels:string[], mergeStateStatus:string, stoodDown:boolean}>}
+ * @returns {Array<{num:(string|null), prNumber:(number|null), state:string, ci:string, labels:string[], mergeStateStatus:string, stoodDown:(boolean|null)}>}
  */
 export function shapePrs(prList) {
   const rows = Array.isArray(prList) ? prList : [];
@@ -266,7 +266,8 @@ export function shapePrs(prList) {
       : [],
     // Raw gh mergeable-state (e.g. `BEHIND`) — the CI-heal loop's BEHIND branch reads this (#2666/#2738).
     mergeStateStatus: String(p?.mergeStateStatus || ''),
-    stoodDown: standDownComments(p?.comments).length > 0,
+    // null: not known, because the comments could not be read.
+    stoodDown: p?.accountsUnreadable === true ? null : standDownComments(p?.comments).length > 0,
     // Set only when this PR's comment accounts could not be read: `planTick` starts no repair for it.
     ...(p?.accountsUnreadable === true && { accountsUnreadable: true }),
   }));

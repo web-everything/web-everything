@@ -36,7 +36,8 @@ function isHumanOperatorComment(c) {
   const a = typeof c === 'string' ? null : (c?.author ?? c?.user);
   const login = String((typeof c === 'string' ? '' : (c?.author?.login ?? c?.user?.login)) ?? '').toLowerCase();
   return login.length > 0 && String(a?.type ?? '') !== 'Bot' && !login.includes('[bot]')
-    // Where the read carries the account number, `isOperatorAuthored` decides by it and the login plays no part.
+    // Both must hold: the login is on the operator list, and `isOperatorAuthored` agrees, which decides by the account
+    // number where the read carries one. A renamed account is not recognised until the list has its new login.
     && a?.is_bot !== true && OPERATOR_LOGINS.includes(login) && isOperatorAuthored(c);
 }
 

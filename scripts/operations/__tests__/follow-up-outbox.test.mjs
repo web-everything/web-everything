@@ -183,14 +183,14 @@ describe('what the outbox promises', () => {
 
 /** One start of the loop over a shared run store and record folder, as process `pid`. */
 async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = null, outbox = open(pid), label, publishNeedsYou = vi.fn(), findHeld = () => [], answer = null, failing = null, first = BLOCKING,
-  findFiled = () => null, thread = () => ({ headRefOid: head, comments: [] }), log = () => {}, pr = 1234, extra = {}, readResumePr }) {
+  findFiled = () => null, thread = () => ({ headRefOid: head, comments: [] }), log = () => {}, pr = 1234, extra = {}, readResumePr, acceptPolicy }) {
   const declaration = reviewPrOperation({ readPr: input => ({ ...reader()(input), ...extra }), minNonClaudeSeats: 0 });
   const registry = createRegistry();
   registry.register(declaration);
   const seen = [];
   let calls = 0;
   const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? [`--resume=${resume}`, ...(answer ? [`--answer=${answer}`] : [])] : [`--pr=${pr}`, `--repo=${repo}`], store,
-    outbox, fileItem, publishNeedsYou, appendLearning: vi.fn(), mintRunId: () => id,
+    outbox, fileItem, publishNeedsYou, ...(acceptPolicy ? { acceptPolicy } : {}), appendLearning: vi.fn(), mintRunId: () => id,
     sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => {
       if (type === REVIEW_EFFECTS.LABEL && label) await label();
       if (type === failing) throw new Error('not written');
@@ -589,7 +589,8 @@ describe('a refused claim counts only the job that holds it', () => {
     vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
     const fileItem = vi.fn(async (input) => {
       const at = outboxAt(input.outbox, probes(2001));
-      at.outbox.carded(at.key, { path: 'backlog/x-1.md' });
+      at.outbox.adopt(at.key, input.outboxToken);
+      at.outbox.carded(at.key, { path: 'backlog/x-1.md', token: input.outboxToken });
       return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:2001' })] };
     });
     const { seen } = await loop({ store: createMemoryRunStore(), extra, fileItem });
@@ -994,8 +995,12 @@ describe('each check on its own', () => {
     expect(record.keys).toHaveLength(2);
     processes.set(2001, 'start-job');
     box.handOver(record.key, 2001, box.claim(record, null).token);
-    await loop({ store, fileItem: filed(), id: 'review-pr-o2' });
-    expect(records()).toMatchObject([{ part: record.part, runs: ['review-pr-o1', 'review-pr-o2'] }]);
+    const second = filed();
+    await loop({ store, fileItem: second, id: 'review-pr-o2' });
+    expect(records().find(r => r.part === record.part).runs).toEqual(['review-pr-o1', 'review-pr-o2']);
+    // The job holds that finding, so the later run starts no second filing of it; its own debt waits, unclaimed.
+    expect(second).not.toHaveBeenCalled();
+    expect(records().filter(r => r.part !== record.part)).toMatchObject([{ claim: null, runs: ['review-pr-o2'] }]);
   });
 
   it('the head marker counts only in the opening sentence', () => {
@@ -1133,7 +1138,8 @@ describe('a record that overlaps only part of another debt', () => {
     processes = new Map([[300, 'start-c']]);
     // The other job ends: its card is on the way to this checkout, and its record is gone.
     const box = open(300);
-    box.carded(box.claim({ ...ident, part: 'other', keys: [keys[0]] }, 'review-pr-o1').key, { path: 'backlog/7-other.md' });
+    const other = box.claim({ ...ident, part: 'other', keys: [keys[0]] }, 'review-pr-o1');
+    box.carded(other.key, { path: 'backlog/7-other.md', token: other.token });
     const fileItem = filed();
     await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN });
     expect(fileItem).toHaveBeenCalledTimes(1);
@@ -1166,8 +1172,8 @@ describe('receipts that nothing can ask for any more', () => {
     expect(all()).toHaveLength(3);
     expect(all()).toContain(join(group, 'notes.json'));
     expect(all()).toContain('stray.json');
-    // What is left there is the file it did not write.
-    expect(box.kept('review-pr-gone')).toEqual([{}]);
+    // What is left there is the file it did not write, and it is not read back.
+    expect(box.kept('review-pr-gone')).toEqual([]);
     expect(box.kept('review-pr-new')).toEqual([{ at: 'y' }]);
   });
 
@@ -1319,5 +1325,92 @@ describe('the filing job', () => {
   it('takes only a record path', () => {
     expect(outboxAt(join(dir, 'other.json'))).toBeNull();
     expect(outboxAt('')).toBeNull();
+  });
+});
+
+describe('a queued card and the accept that leans on it', () => {
+  const extra = { roundBudget: 3, reviewRound: 4 };
+  const strict = () => vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+  const off = { value: { unattendedAcceptRequiresCleanReferrals: false } };
+
+  it('is checked also with the referral setting off', async () => {
+    strict();
+    const { seen } = await loop({ store: createMemoryRunStore(), extra, fileItem: queued(2001), acceptPolicy: off });
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+  });
+
+  it('is checked again after the live reads', async () => {
+    strict();
+    processes.set(2001, 'start-job');
+    const { seen } = await loop({ store: createMemoryRunStore(), extra, fileItem: queued(2001),
+      thread: () => { processes.delete(2001); return { headRefOid: head, comments: [] }; } });
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+  });
+
+  it('counts a job that ended with every finding already recorded', async () => {
+    strict();
+    const fileItem = vi.fn(async (input) => {
+      const at = outboxAt(input.outbox, probes(2001));
+      at.outbox.adopt(at.key, input.outboxToken);
+      at.outbox.carded(at.key, { token: input.outboxToken, mentioned: true });
+      return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:2001' })] };
+    });
+    const { seen } = await loop({ store: createMemoryRunStore(), extra, fileItem });
+    expect(seen).toContain(REVIEW_EFFECTS.LABEL);
+  });
+});
+
+describe('one job for each finding', () => {
+  it('the claim is refused while a live claim holds one of the findings under another part', () => {
+    processes.set(200, 'start-b');
+    expect(open(100).claim({ ...ident, part: 'a', keys: ['k1', 'k2'] }, 'r1').ok).toBe(true);
+    expect(open(200).claim({ ...ident, part: 'b', keys: ['k2'] }, 'r2').ok).toBe(false);
+    expect(open(200).claim({ ...ident, part: 'c', keys: ['k3'] }, 'r2').ok).toBe(true);
+    processes.delete(100);
+    expect(open(200).claim({ ...ident, part: 'b', keys: ['k2'] }, 'r2').ok).toBe(true);
+  });
+
+  it('a job that no longer holds its claim writes no receipt and removes nothing', () => {
+    const first = open(100).claim(ident, 'r1');
+    processes.delete(100);
+    processes.set(200, 'start-b');
+    open(200).claim(ident, 'r2');
+    open(100).carded(first.key, { path: 'backlog/x-1.md', token: first.token });
+    expect(records()).toHaveLength(1);
+    expect(open().kept('r1')).toEqual([]);
+  });
+});
+
+describe('what is read back as a receipt', () => {
+  it('only a file the outbox wrote, unchanged and in the form of a receipt', () => {
+    const box = open(100);
+    box.keep('r1', { at: '1', fingerprint: 'a', path: 'backlog/1-a.md' });
+    const [group] = readdirSync(join(dir, 'receipts'));
+    const at = name => join(dir, 'receipts', group, name);
+    writeFileSync(at('notes.json'), 'null');
+    writeFileSync(at(`${'0'.repeat(64)}.json`), JSON.stringify({ at: '2', fingerprint: 'b', path: 'backlog/2-b.md' }));
+    box.keep('r1', null);
+    box.keep('r1', { at: 3, path: 7 });
+    expect(box.kept('r1').map(r => r.fingerprint)).toEqual(['a']);
+  });
+
+  it('is not written back onto the run', async () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const store = createMemoryRunStore();
+    await loop({ store, extra: { roundBudget: 3, reviewRound: 4 }, fileItem: filed() });
+    expect(open().kept('review-pr-o1')).toHaveLength(1);
+    expect(store.read('review-pr-o1').input.roundCardsParts ?? []).toEqual([]);
+  });
+
+  it('is looked for only beside runs of the same request', async () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const store = createMemoryRunStore();
+    await loop({ store, extra: { roundBudget: 3, reviewRound: 4 }, fileItem: filed(), pr: 999, id: 'review-pr-else' });
+    const box = open(100);
+    const asked = [];
+    await loop({ store, extra: { roundBudget: 3, reviewRound: 4 }, fileItem: filed(),
+      outbox: { ...box, kept: (id) => { asked.push(id); return box.kept(id); } } });
+    expect(asked).toContain('review-pr-o1');
+    expect(asked).not.toContain('review-pr-else');
   });
 });

@@ -269,8 +269,11 @@ export async function probeAndOwnMainCi({
     combine = planCombinedFix({ mainFailingJobs: probe.failing?.jobs ?? [], fixPrs, summaryJobs: settings.mainCiRedSummaryJobs });
     if (combine.owedElsewhere.length || combine.deadlock) priority.combine = combine;
   }
-  // With nobody readable and a possible owner held, the published priority is left as it is, never cleared.
-  if (prs !== null && !dryRun && !(ownersHeld && !priority)) publishPriority(priority);
+  // With nobody readable and a possible owner held, the published priority is left as it is. One of another red window
+  // is no owner of this one: it is cleared.
+  const standing = ownersHeld && !priority ? readPriority() : null;
+  const keep = ownersHeld && !priority && !(standing && standing.firstRedSha !== state.firstRed.sha);
+  if (prs !== null && !dryRun && !keep) publishPriority(priority);
   base.priority = priority;
   // One read of the dispatch gates per tick, shared by the combine session and the owner.
   let gateRead = null;

@@ -351,10 +351,12 @@ function readingOnce(store, outbox) {
   };
   const view = {
     list: () => (ids ??= store.list()),
-    read: (id) => { if (!records.has(id)) records.set(id, store.read(id)); return withReceipts(records.get(id)); },
+    // The run as it is stored, without the receipts kept beside the outbox: what may be written back.
+    raw: (id) => { if (!records.has(id)) records.set(id, store.read(id)); return records.get(id); },
+    read: (id) => withReceipts(view.raw(id)),
     write: writeTo(store),
-    // Past the once-per-start copy, for a run another process may have written since.
-    reread: (id) => { records.delete(id); return view.read(id); },
+    // Past the once-per-start copy, for a run another process may have written since. Raw: the caller writes it.
+    reread: (id) => { records.delete(id); return view.raw(id); },
     // For a run the drive handed back, which did not come through `read`.
     withReceipts,
   };
@@ -437,16 +439,22 @@ export function findRetainedRoundCardsReceipt({ store, repo, pr, head = null, fi
   return retainedReceiptsOfRuns({ store, repo, pr, head, fingerprint, op, nowMs })[0] ?? null;
 }
 
+/** The runs of this request and operation. A run is matched before the receipts kept beside it are read. */
+function runsOfRequest(store, ids, { repo, pr, op }) {
+  return ids.flatMap((id) => {
+    let run;
+    try { run = store.raw ? store.raw(id) : store.read(id); } catch { return []; }
+    if (run?.op !== op || String(run.input?.repo) !== String(repo) || String(run.input?.pr) !== String(pr)) return [];
+    try { return [store.withReceipts ? store.withReceipts(run) : run]; } catch { return []; }
+  });
+}
+
 /** Every receipt that the runs of this request keep for this head and finding set. */
 function retainedReceiptsOfRuns({ store, repo, pr, head, fingerprint, op, nowMs }) {
   let ids;
   try { ids = store.list(); } catch { return []; }
-  return ids.filter((id) => id.startsWith(`${op}-`)).flatMap((id) => {
-    let prior;
-    try { prior = store.read(id); } catch { return []; }
-    if (prior?.op !== op || String(prior.input?.repo) !== String(repo) || String(prior.input?.pr) !== String(pr)) return [];
-    return runReceipts(prior, { head, fingerprint, nowMs });
-  });
+  return runsOfRequest(store, ids.filter((id) => id.startsWith(`${op}-`)), { repo, pr, op })
+    .flatMap((prior) => runReceipts(prior, { head, fingerprint, nowMs }));
 }
 
 /** The receipts a run keeps for this finding set: its own, and those of single parts of a split filing. PURE. */
@@ -514,7 +522,7 @@ function oweQueuedReceipts({ outbox, runId, repo, pr, head, receipts }) {
     const key = outbox.owe(ident, runId);
     const job = detachedHandlePid(receipt.handle);
     if (!job || !outbox.live({ pid: job })) continue;
-    const claim = outbox.claim(ident, runId);
+    const claim = outbox.claim(ident, runId, { overlapping: true });
     if (claim.ok) outbox.handOver(key, job, claim.token);
   }
 }
@@ -861,8 +869,7 @@ export function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
   if (!head) return [];
   let ids = [];
   try { ids = store.list().filter((id) => id.startsWith(`${op}-`)); } catch { /* the run's own are still read */ }
-  const runs = [run, ...ids.map((id) => { try { return store.read(id); } catch { return null; } })
-    .filter((r) => r?.op === op && String(r.input?.repo) === String(repo) && String(r.input?.pr) === String(pr))];
+  const runs = [run, ...runsOfRequest(store, ids, { repo, pr, op })];
   return runs.flatMap((r) => [r?.input?.roundCardsFiling, ...(r?.input?.roundCardsParts ?? [])]).flatMap((receipt) => {
     if (!Array.isArray(receipt?.identities)) return [];
     const hit = retainedRoundCardsReceipt(receipt, { head, fingerprint: receipt.fingerprint, nowMs });
@@ -1394,25 +1401,29 @@ async function driveReviewRound({
   const requiresCleanReferrals = acceptPolicy.value.unattendedAcceptRequiresCleanReferrals;
   // `filed: true` (an accept about to be recorded) admits a round-cards `changes` round only once its card is filed:
   // the run's own filing receipt names this reviewed head and this finding set. A bare `--answer=accept` has none.
+  // A card only queued stands while its job does, or once that job has left its own receipt. No setting turns this off.
+  const queuedJobHold = (run) => {
+    const receipt = run?.input?.roundCardsFiling;
+    if (!receipt || !queuedOnly(receipt)) return null;
+    const kept = outbox.kept(run.id);
+    const gone = (receipt.jobs ?? [receipt]).some((j) => !jobHolds(j, outbox)
+      && !kept.some((k) => (k.path || k.mentioned === true) && j.claim && k.claim === j.claim));
+    return gone ? 'the follow-up card is only queued and its job is not at work' : null;
+  };
   const acceptHold = (run, { filed = false } = {}) => {
-    if (!requiresCleanReferrals) return null;
     try {
+      if (!requiresCleanReferrals) return filed ? queuedJobHold(run) : null;
       // A `changes` round the round-cards rule cards and accepts goes through the same live-referral gate.
       const decision = roundCardsDecision(run);
       const receipt = run?.input?.roundCardsFiling;
       const roundCards = decision.apply === true && (!filed || (Boolean(receipt?.head)
         && receipt.head === run.findings?.read?.netBasis?.rev
         && receipt.fingerprint === roundCardsFilingKey(decision.cards)));
-      // A card only queued stands while its job does, or once that job has left the card's own receipt.
-      if (filed && roundCards && queuedOnly(receipt)) {
-        const kept = outbox.kept(run.id);
-        const gone = (receipt.jobs ?? [receipt]).some((j) => !jobHolds(j, outbox)
-          && !kept.some((k) => k.path && j.claim && k.claim === j.claim));
-        if (gone) return 'the follow-up card is only queued and its job is not at work';
-      }
       const live = unattendedAcceptableVerdict(run?.verdict, { roundCards }) ? readAcceptancePr(run.input) : {};
-      return unattendedAcceptHold({ ...run.input, verdict: run.verdict, ...live, head: live.headRefOid,
+      const held = unattendedAcceptHold({ ...run.input, verdict: run.verdict, ...live, head: live.headRefOid,
         expectedHead: run.findings?.read?.netBasis?.rev, roundCards, cardReadable });
+      // The job is asked about last: the live reads take a while, and it may end meanwhile.
+      return held ?? (filed ? queuedJobHold(run) : null);
     } catch (error) { return `live referrals unavailable: ${describeErrorClass('live-referrals', error)}`; }
   };
   const drive = (o) => {

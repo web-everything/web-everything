@@ -36,6 +36,7 @@ import { ghThrottleLockRoot, isRateLimitShaped } from '../lib/gh-throttle.mjs';
 import { CONSTELLATION_REPOS, repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { parsedGh, withCommentAccounts } from '../lib/comment-accounts.mjs';
+import { wholeThreadIfCapped } from './pr-comments-complete.mjs';
 
 /** The only kinds that may be recorded owed. Frozen — adding one is a design decision, not a call-site tweak. */
 export const OWED_KINDS = Object.freeze(['ci-heal', 'ci-heal-escalation']);
@@ -185,7 +186,9 @@ function readPrState({ pr, slug, exec }) {
     stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
   });
   const state = JSON.parse(String(raw || '{}'));
-  const comments = withCommentAccounts(state?.comments, { gh: parsedGh(exec) });
+  // A marker past the first page is on the thread too.
+  const comments = wholeThreadIfCapped(state?.comments, Number(pr), { repo: slug, exec })
+    ?? withCommentAccounts(state?.comments, { gh: parsedGh(exec) });
   return comments === state?.comments ? state : { ...state, comments };
 }
 

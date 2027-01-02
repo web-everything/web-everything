@@ -250,7 +250,7 @@ export function renderBoard(state) {
         extra = ` (${i.cause} · retry ${Number.isFinite(i.attempt) ? i.attempt : '?'}${tail})`;
       } else if (l.marker === 'parked') {
         const pr = prByNum.get(numKey(l.num));
-        if (pr?.prNumber != null) extra = ` (PR #${pr.prNumber}${pr.stoodDown ? ' · stood down' : ''})`;
+        if (pr?.prNumber != null) extra = ` (PR #${pr.prNumber}${pr.stoodDown ? ' · stood down' : pr.stoodDown === null ? ' · stand-down unknown' : ''})`;
       }
       lines.push(`  lane-${String(l.lane).padEnd(3)} ${MARKERS[l.marker]} ${who} ${LANE_STATE_WORD[l.marker]}${extra}`);
     }
@@ -280,7 +280,8 @@ export function renderBoard(state) {
     const lines = ['NEEDS YOU'];
     for (const { p, label } of parked) {
       const who = p.num != null ? hash(p.num) : `PR #${p.prNumber}`;
-      lines.push(`  ${who.padEnd(8)} ${MARKERS.parked} PR #${p.prNumber} ${label} → /review ${p.prNumber}`);
+      const unknown = p.stoodDown === null ? ' · stand-down unknown (comments unread)' : '';
+      lines.push(`  ${who.padEnd(8)} ${MARKERS.parked} PR #${p.prNumber} ${label}${unknown} → /review ${p.prNumber}`);
     }
     blocks.push(lines.join('\n'));
   }

@@ -729,10 +729,13 @@ export function readDrainCarryEvidence({ comments = [], readComments, readReview
  * The clearance read of the gate below: accounts are added once, and the clearance and the carry step both see those
  * rows. An unreadable thread or account is explicitly unknown, never evidence of an absent clearance.
  */
-export function readTamperClearance({ comments, gh }) {
+export function readTamperClearance({ comments, gh, readComments }) {
   try {
     if (!Array.isArray(comments)) return { read: false, comments: null, humanClearedSha: null };
-    const rows = withCommentAccounts(comments, { gh });
+    // A full first page may be cut, and a clearance past it must not read as absent.
+    const thread = comments.length >= PR_COMMENTS_PAGE_SIZE ? readComments() : comments;
+    if (!Array.isArray(thread)) return { read: false, comments: null, humanClearedSha: null };
+    const rows = withCommentAccounts(thread, { gh });
     return { read: true, comments: rows, humanClearedSha: parseLatestHumanClearedSha(rows) };
   } catch { return { read: false, comments: null, humanClearedSha: null }; }
 }
@@ -7079,6 +7082,7 @@ async function runPass(argv, { env, stdout, exit }) {
           const cd = JSON.parse(readGh(['pr', 'view', String(v.num), ...repoFlag(v.repo), '--json', 'headRefOid,comments'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() || '{}');
           tamperHeadSha = typeof cd.headRefOid === 'string' ? cd.headRefOid : null;
           const clearance = readTamperClearance({ comments: cd.comments,
+            readComments: () => ghLines(GH_ARGV.readComments(slug, v.num)),
             gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) });
           tamperClearanceRead = clearance.read && tamperHeadSha !== null;
           humanClearedSha = clearance.humanClearedSha;

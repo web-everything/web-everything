@@ -97,15 +97,35 @@ export function withListedCommentAccounts(prs, o) {
   });
 }
 
+/** What the one-row-at-a-time reads may take together; each call may itself take up to its own time limit. */
+export const ONE_BY_ONE_BUDGET_MS = 30_000;
+
+/**
+ * `o` with a `gh` that stops: no call after one timed out, and none once the time for the one-by-one reads is used.
+ * A row that still needs a lookup then is unreadable at once. `oneByOne()` starts that time.
+ */
+function bounded(o) {
+  const now = o.now ?? Date.now;
+  let until = Infinity, timedOut = false;
+  const gh = (args) => {
+    if (timedOut || now() >= until) throw new Error('comment accounts unreadable: no time left');
+    try { return o.gh(args); } catch (e) { timedOut ||= e?.code === 'ETIMEDOUT'; throw e; }
+  };
+  return { o: { ...o, gh }, oneByOne: () => { until = now() + ONE_BY_ONE_BUDGET_MS; } };
+}
+
 /**
  * As {@link withListedCommentAccounts}, but an account that cannot be read holds only its own PR: that row stays in
- * the list without its comments, marked `accountsUnreadable: true`, so nothing is decided on a login.
+ * the list without its comments, marked `accountsUnreadable: true`, so nothing is decided on a login. After a
+ * timeout, or when the reads row by row take too long, every row that still needs a lookup is held so.
  */
 export function withListedCommentAccountsPerPr(prs, o) {
   if (!Array.isArray(prs)) return prs;
-  try { return withListedCommentAccounts(prs, o); } catch { /* one row at a time below */ }
+  const limit = bounded(o);
+  try { return withListedCommentAccounts(prs, limit.o); } catch { /* one row at a time below */ }
+  limit.oneByOne();
   return prs.map((pr) => {
-    try { return withListedCommentAccounts([pr], o)[0]; } catch {
+    try { return withListedCommentAccounts([pr], limit.o)[0]; } catch {
       const { comments, ...row } = pr;
       return { ...row, accountsUnreadable: true };
     }
@@ -162,8 +182,10 @@ export function withListedAuthorAccountsPerPr(prs, o) {
   requireRepo(o?.repo);
   if (!Array.isArray(prs)) return prs;
   const held = (pr) => (unnumberedListedAuthor(pr) ? { ...pr, accountsUnreadable: true } : pr);
-  try { return withAuthorAccounts(prs, o).map(held); } catch { /* one row at a time below */ }
+  const limit = bounded(o);
+  try { return withAuthorAccounts(prs, limit.o).map(held); } catch { /* one row at a time below */ }
+  limit.oneByOne();
   return prs.map((pr) => {
-    try { return held(withAuthorAccounts([pr], o)[0]); } catch { return { ...pr, accountsUnreadable: true }; }
+    try { return held(withAuthorAccounts([pr], limit.o)[0]); } catch { return { ...pr, accountsUnreadable: true }; }
   });
 }

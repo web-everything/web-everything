@@ -203,12 +203,18 @@ function runCli() {
   try {
     const out = execFileSync('gh', [
       'pr', 'view', pr, '--repo', repo, '--json', 'number,title,url,body,labels,comments,files',
-    ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
     view = JSON.parse(out);
-    view.comments = withCommentAccounts(view.comments, { gh: parsedGh(execFileSync) });
   } catch (e) {
-    const msg = String((e && (e.stderr || e.message)) || e).split('\n').filter(Boolean).pop() || 'gh pr view failed';
-    writeAllSync(1, `${JSON.stringify({ error: msg })}\n`);
+    // Nothing of what `gh` printed is passed on.
+    const exit = Number.isInteger(e?.status) ? ` (exit ${e.status})` : '';
+    writeAllSync(1, `${JSON.stringify({ error: `gh pr view failed${exit}` })}\n`);
+    process.exit(1);
+  }
+  try {
+    view.comments = withCommentAccounts(view.comments, { gh: parsedGh(execFileSync) });
+  } catch {
+    writeAllSync(1, `${JSON.stringify({ error: 'review detail: comment accounts unreadable' })}\n`);
     process.exit(1);
   }
 

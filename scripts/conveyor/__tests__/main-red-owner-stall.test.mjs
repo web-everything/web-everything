@@ -54,6 +54,13 @@ describe('card 302 stalled red-main owner replay', () => {
     expect(publishPriority).not.toHaveBeenCalled();
   });
 
+  it('clears a priority of another red window when the only possible owner is unreadable', async () => {
+    const publishPriority = vi.fn();
+    await replay('07:28:00', { dryRun: false, publishPriority, published: { repo: 'we', pr: 5269, prs: [5269], firstRedSha: 'f'.repeat(40) },
+      pr: { ...facts.pr, author: null, accountsUnreadable: true } });
+    expect(publishPriority.mock.calls).toEqual([[null]]);
+  });
+
   const second = { ...facts.pr, number: 5270, headRefName: `${facts.pr.headRefName}-b` };
   const held = { ...facts.pr, number: 5271, headRefName: `${facts.pr.headRefName}-c`, author: null, accountsUnreadable: true };
   const publishedFor = (firstRedSha) => ({ repo: 'we', pr: 5269, prs: [5269, 5271], firstRedSha });

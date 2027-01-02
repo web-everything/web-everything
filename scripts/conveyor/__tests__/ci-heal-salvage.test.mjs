@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { LEASE_FILENAME } from '../../lib/lane-lease.mjs';
+import { lockLaneLeaseMutation, releaseLaneLeaseMutation } from '../../lib/lane-lease-io.mjs';
 import { protectedBranchNames } from '../../guard-prototype-tracker.mjs';
 import { readRegistry } from '../../lib/poc-branches.mjs';
 import { tmpdir } from 'node:os';
@@ -109,6 +110,12 @@ describe("the salvage push runs without the lane's hooks", () => {
     run(f.laneDir, 'config', 'core.hooksPath', '.githooks');
     return mark;
   };
+  it('pushes nothing while another process is changing the lease of the lane', () => {
+    const f = fixture();
+    const lock = lockLaneLeaseMutation(join(f.laneDir, '.git', '.lane-lease'));
+    try { expect(pushSalvage({ ...f, headRefName: 'lane/x' })).toMatchObject({ ok: false, detail: expect.stringContaining('lease mutation lock held') }); }
+    finally { releaseLaneLeaseMutation(lock); }
+  });
   it('pushes and leaves no hook mark', () => {
     const f = fixture(); const mark = plant(f);
     expect(pushSalvage({ ...f, headRefName: 'lane/x' }).ok).toBe(true);

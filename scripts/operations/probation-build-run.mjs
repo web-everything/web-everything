@@ -90,7 +90,7 @@ import { appendScorecard as appendScorecardRow, resolveScorecardStorePath } from
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../lib/constellation-repos.mjs';
 import { hookSurfaceChanged, resetHookSurface, snapshotHookSurface, withHooksDisabled } from '../lib/git-hook-surface.mjs';
 import { keepCallerRestrictions, laneGitHardeningEnv, launcherPushEnv, scrubInheritedGitEnv } from '../lib/lane-git-hardening.mjs';
-import { launcherPush } from '../lib/launcher-push-guard.mjs';
+import { launcherPush, pushUnderLease } from '../lib/launcher-push-guard.mjs';
 import { AGY_CLAUDE_MODEL_BY_TIER, PROBATION_ROSTER, PROBATION_WORKERS, PROVEN_TASK_ENVELOPES, probationWorkerForRoute, isStatuteTierPath } from '../lib/provider-routing.mjs';
 import { resolveBuildArgonModel } from '../lib/build-argon-settings.mjs';
 import { isDocScopePath } from '../lib/dispatch-task-type.mjs';
@@ -1060,7 +1060,9 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
           if (push.refusal) throw new Error(`push-refused: ${push.refusal}`);
           env = push.env;
         }
-        return sh(bin, argv, { cwd, env, timeout: timeoutMs, killSignal: 'SIGKILL' });
+        const call = () => sh(bin, argv, { cwd, env, timeout: timeoutMs, killSignal: 'SIGKILL' });
+        // The open-pr child holds the lease for its own push.
+        return bin === 'git' && argv[0] === 'push' ? pushUnderLease(dir, call) : call();
       },
     }),
     readCommittedCard: (dir, path) => sh('git', ['-C', dir, 'show', `HEAD:${path}`], { cwd: dir, env: laneEnv }),

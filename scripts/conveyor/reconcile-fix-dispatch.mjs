@@ -1012,7 +1012,8 @@ export function fetchCardScopeAtRef(path, ref, { exec = execFileSyncThrottled, r
     const { data } = matter(decoded);
     // Raw authored entries, unsplit: resolvePrWorkUnit splits each one and keeps it only when EVERY piece is
     // safe and in the PR's diff, so one bad piece never leaves a sibling alone in the fence (#6424).
-    return Array.isArray(data?.scope) ? data.scope.map(String) : [];
+    // Only entries written as text: anything else names no path.
+    return Array.isArray(data?.scope) ? data.scope.filter((entry) => typeof entry === 'string') : [];
   } catch {
     return [];
   }

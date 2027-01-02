@@ -3,7 +3,7 @@ import { constants, openSync, fstatSync, readSync, closeSync, readdirSync } from
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { withHooksDisabled } from '../lib/git-hook-surface.mjs';
-import { launcherPush } from '../lib/launcher-push-guard.mjs';
+import { launcherPush, pushUnderLease } from '../lib/launcher-push-guard.mjs';
 import { launcherLaneRefusal } from '../lib/launcher-lane-check.mjs';
 import { launcherGitEnv } from '../lib/lane-git-hardening.mjs';
 
@@ -94,7 +94,8 @@ export function pushSalvage({ sha, laneDir, headRefName, repo = null, home, git 
   try {
     const push = launcherPush({ laneDir, branch: headRefName, sha, repo, home });
     if (push.refusal) return { ok: false, detail: push.refusal };
-    const result = git(laneDir, ['push', 'origin', `${sha}:refs/heads/${headRefName}`], push.env);
+    // A pooled lane is not acquired here, so its lease is held still for the push itself.
+    const result = pushUnderLease(laneDir, () => git(laneDir, ['push', 'origin', `${sha}:refs/heads/${headRefName}`], push.env));
     return { ok: result.status === 0,
       detail: String(result.stderr || result.stdout || result.error?.message || `git push exited ${result.status}`).trim() };
   } catch (error) { return { ok: false, detail: String(error.message ?? error) }; }

@@ -98,7 +98,7 @@ import { producerBuildContext, checkpointBuildPr } from './operations/build-pr-a
 import { execFileSync } from 'node:child_process';
 import { realpathSync as laneRealPath } from 'node:fs';
 import { isLaneRoot as isLanePath } from './guard-git-identity.mjs';
-import { launcherPush } from './lib/launcher-push-guard.mjs';
+import { launcherPush, pushUnderLease } from './lib/launcher-push-guard.mjs';
 import { parsedGh, withCommentAccounts } from './lib/comment-accounts.mjs';
 import { judgeChange, loadReviewAfterMerge, readRequestFacts } from './lib/change-kind.mjs';
 import { readPinnedChangedFiles } from './lib/merge-queue-enqueue.mjs';
@@ -547,6 +547,19 @@ export function liveBodyLandGuard({ viewPr, prNum, base }) {
 }
 
 /**
+ * The review label this run gives a request, and whether it still has to be set. A head that is accepted already gets
+ * no hold again. An acceptance that cannot be read counts as none: the hold is set, whatever older label is there.
+ * @param {{label: string|null, currentLabels: string[], sha: string, humanRequired: boolean, reasons: string[], readComments: () => object[]}} facts
+ */
+export function producerReviewVerdict({ label, currentLabels, sha, humanRequired, reasons, readComments }) {
+  let acceptedAtHead = false;
+  try { acceptedAtHead = isAcceptedAtHead(currentLabels, readComments(), sha); } catch { /* read miss: keep the hold */ }
+  return acceptedAtHead && !!label && isReviewHoldLabel(label) && !humanRequired
+    ? { label: null, apply: false, reasons: [], humanRequired, acceptedAtHead: true }
+    : { label, apply: shouldApplyReviewLabel(label, currentLabels), reasons, humanRequired };
+}
+
+/**
  * #2832 / #984 findings 4+5 (+ R4/minor-1) — the producer's hold/go-ahead decision, as a pure function so the
  * write-time invariant is unit-testable without the `gh` write. Given the escalation VERDICT label, the PR's
  * OBSERVED labels, and whether THIS run just applied the go-ahead, decide two things:
@@ -940,7 +953,8 @@ async function runCli() {
   const gitC = (args) => {
     // Local reads can fetch missing promisor objects too, so every call uses the checked settings.
     const env = pushEnv(REF);
-    const output = execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
+    const call = () => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
+    const output = args[0] === 'push' && inLane() ? pushUnderLease(REPO, call) : call();
     return args.includes('-z') ? output : output.trim();
   };
   // #2217 — pr-land is a SANCTIONED main-writer (fallback-git merge, post-land heal/regen). Those pushes go to
@@ -980,7 +994,11 @@ async function runCli() {
       fetchMain: () => { execFileSync('git', ['fetch', '--no-recurse-submodules', 'origin', 'main'], { cwd: REPO, env: pushEnv(REF), encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000 }); },
     };
   };
-  const gitPushMain = (args) => execFileSync('git', ['push', ...args], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...pushEnv(BASE, { override: true }), MAIN_PUSH_OK: '1' } }).toString().trim();
+  const gitPushMain = (args) => {
+    const env = { ...pushEnv(BASE, { override: true }), MAIN_PUSH_OK: '1' };
+    const call = () => execFileSync('git', ['push', ...args], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).toString().trim();
+    return inLane() ? pushUnderLease(REPO, call) : call();
+  };
   const tryGit = (args) => { try { return gitC(args); } catch { return null; } };
   // A lane's own hooks are off, so what they check before a commit is asked here, by this checkout's copies.
   const commitInLane = (message) => {
@@ -1743,12 +1761,8 @@ async function runCli() {
     const humanRequired = rubric.humanRequired || roster.humanAlignmentRequired;
     const finalLabel = humanRequired ? REVIEW_LABELS.human : rubric.label;
     const reasons = [...rubric.reasons, ...roster.reasons];
-    let acceptedAtHead = false;
-    try { acceptedAtHead = isAcceptedAtHead(currentLabels, withCommentAccounts(forge.viewPr(prNum, 'comments').comments || [], { gh: parsedGh(execFileSync) }), refSha); } catch { /* read miss: keep today's hold */ }
-    const carried = acceptedAtHead && !!finalLabel && isReviewHoldLabel(finalLabel) && !humanRequired;
-    const verdict = carried
-      ? { label: null, apply: false, reasons: [], humanRequired, roster, acceptedAtHead: true }
-      : { label: finalLabel, apply: shouldApplyReviewLabel(finalLabel, currentLabels), reasons, humanRequired, roster };
+    const verdict = { roster, ...producerReviewVerdict({ label: finalLabel, currentLabels, sha: refSha, humanRequired, reasons,
+      readComments: () => withCommentAccounts(forge.viewPr(prNum, 'comments').comments || [], { gh: parsedGh(execFileSync) }) }) };
 
     if (verdict.label && verdict.apply) {
       const meta = REVIEW_LABEL_META[verdict.label];

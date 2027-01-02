@@ -331,7 +331,8 @@ export function gatherPrFacts({ repo, num, cwd, defaultBranch, groupDuplicateIds
   catch (e) { facts.prReadError = firstLine(e); return facts; }
   // The account GitHub names for the author. Unreadable leaves the row without it, so it owns no red-main fix.
   try { [facts.pr] = withAuthorAccounts([facts.pr], { gh: (args) => ghJson(args, exec), repo }); }
-  catch (e) { process.stderr.write(`merge-gate-check: PR author account unreadable: ${firstLine(e)}\n`); }
+  // This line goes to the CI log: nothing of what `gh` printed is in it.
+  catch (e) { process.stderr.write(`merge-gate-check: PR author account unreadable (exit ${Number.isInteger(e?.status) ? e.status : 'unknown'})\n`); }
   facts.defaultBranch = defaultBranch;
   const pr = facts.pr;
   const gitExec = (cmd, args, opts) => exec(cmd, args, { cwd, maxBuffer: 256 * 1024 * 1024, ...opts });

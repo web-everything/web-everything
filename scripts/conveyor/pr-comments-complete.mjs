@@ -36,6 +36,14 @@ export function readCompletePrComments(number, { repo = null, exec = execRead, g
   return comments;
 }
 
+/**
+ * A thread listed by `gh pr view` that fills a page may be cut: then the whole thread is read. Null when the listed
+ * one is short enough to be whole. A failed read throws.
+ */
+export function wholeThreadIfCapped(listed, number, o) {
+  return Array.isArray(listed) && listed.length >= LIST_COMMENTS_PAGE_SIZE ? readCompletePrComments(number, o) : null;
+}
+
 /** One tick's open-PR discovery. Short threads stay in the list call; capped threads
  * use the complete reader. All repositories, pages and count proofs share a budget.
  * Exhaustion or unreadable evidence throws, allowing the caller to retain prior alerts.
