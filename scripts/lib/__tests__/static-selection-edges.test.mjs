@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { stripComments, staticEdgesOf, shadowSelection, MAX_INPUT_BYTES, readShadowFile } from '../static-selection-edges.mjs';
 import { resolvedImportsOf, isGraphSourceFile, isVitestTestFile, testDepths } from '../related-test-selection.mjs';
-import { selectTests, SELECTION_FLAG, validateVitestReport, isLocalFullSuiteTrigger, isSensitivePath } from '../../readiness/test-selection.mjs';
+import { selectTests, SELECTION_FLAG, validateVitestReport, isLocalFullSuiteTrigger, isSensitivePath, measureShadow } from '../../readiness/test-selection.mjs';
 
 /**
  * Does the time grow with the size, or with its square? A fixed limit in milliseconds also measures how busy the machine is, so this compares
@@ -694,6 +694,36 @@ describe('static-selection-edges: import-only superset', () => {
     }
     expect(reached).toBeGreaterThan(0);
   }, 120000);
+});
+
+describe('measured choice: tests that read the whole repository', () => {
+  const types = 'conformance-vectors/__tests__/types.test.ts';
+  const shards = 'scripts/ci/__tests__/shard-assign.test.mjs';
+  const scanner = 'scripts/__tests__/multi-repo-checks.test.mjs';
+  const soak = 'scripts/conveyor/soak/breaks/y.soak.test.mjs';
+  const files = ['docs/a.md', 'scripts/lib/x.mjs', types, shards, scanner, soak];
+  const measure = (changedFiles) => measureShadow({ changedFiles, files, readFile: () => '' });
+
+  it('are chosen whatever changed, and only when the checkout has them', () => {
+    const r = measure(['docs/a.md']);
+    expect(r.staticTests).toEqual(expect.arrayContaining([types, shards]));
+    expect(r.staticTests).not.toContain('scripts/operations/__tests__/audit-verdict.test.mjs');
+    expect(r.staticTests).not.toContain(scanner);
+    expect(r.staticTests).not.toContain(soak);
+  });
+
+  it('a script change adds the scanner that reads it and every soak test', () => {
+    expect(measure(['scripts/lib/x.mjs']).staticTests).toEqual(expect.arrayContaining([types, shards, scanner, soak]));
+  });
+
+  it('only adds to what the static edges choose', () => {
+    const contents = { 'scripts/lib/__tests__/a.test.mjs': 'import "../x.mjs"', 'scripts/lib/x.mjs': '', [types]: '' };
+    const options = { changedFiles: ['scripts/lib/x.mjs'], files: Object.keys(contents), readFile: (f) => contents[f] };
+    const without = shadowSelection(options);
+    const withAll = measureShadow(options);
+    expect(without.staticTests).toEqual(['scripts/lib/__tests__/a.test.mjs']);
+    expect(withAll.staticTests).toEqual([types, 'scripts/lib/__tests__/a.test.mjs']);
+  });
 });
 
 describe('static-selection-edges: weakening mutations', () => {
