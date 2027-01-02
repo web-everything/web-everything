@@ -136,6 +136,8 @@ export default {
       mainEvery: 0,
       fleet: false,
       scorecards: false,
+      // These pretend requests hold no red-team record; the wait for one has its own tests (direct-merge-red-team.test.mjs).
+      env: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off' },
       setup: seedCouple,
       perRound(w, round, ctx, api) {
         if (round !== 1) return;
