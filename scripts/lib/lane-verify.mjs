@@ -854,12 +854,8 @@ export function readCiWorkflowRuns({ repo, headSha, runGh = (args) => execFileSy
   } catch { return null; }
 }
 
-/** Canonical `owner/repo` from a github remote URL (scp-like, https, ssh:// with or without a port). `null` otherwise. */
-export function repoSlugFromRemote(url) {
-  if (typeof url !== 'string') return null;
-  const m = url.trim().match(/^(?:git@github\.com:|(?:https?|ssh|git):\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
-  return m ? `${m[1]}/${m[2]}` : null;
-}
+// Where a checkout's remote points: defined with the repo table, which a caller can import alone.
+export { repoSlugFromRemote } from './constellation-repos.mjs';
 
 /** #4161 — a fresh lease is sufficient unless the same-host holder is provably dead. */
 export function verifyServerVerdict({ leaseStatus, pidLiveness }) {

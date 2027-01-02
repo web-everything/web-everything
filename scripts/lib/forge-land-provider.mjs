@@ -27,7 +27,8 @@ import { assertMachineTitle } from '../operations/machine-pr-title.mjs';
  * NO `--repo` FLAG, unlike `review-label-provider.mjs`. Every `pr-land.mjs` call site ran `gh` with `cwd: REPO`
  * (never an explicit `--repo`) and relies on `gh` inferring the repo from the git remote — so `createGhLandProvider`
  * takes `cwd` at construction instead of a `repo` argument per call. Byte-identical to what `ghC` executed
- * before: adding a `--repo` flag here would NOT be byte-identical.
+ * before: adding a `--repo` flag here would NOT be byte-identical. A caller whose `cwd` can be changed under it
+ * passes `repo` at construction, which reaches `gh` as `GH_REPO`.
  *
  * `merge`/`mergeMethodFlag` stay PURE-ONLY, same as `review-label-provider.mjs`'s `currentRepo` staying outside
  * its adapter's write path: `pr-land.mjs` no longer merges (#2290 — the drain is the sole writer to `main`), so
@@ -145,6 +146,8 @@ export const GH_ARGV = Object.freeze({
  */
 export function createGhLandProvider({
   cwd,
+  // A slug, or a function that gives one: `gh` is then told the repository instead of reading it from `cwd`.
+  repo,
   beforeBodyWrite, onBodyError,
   // The DEFAULT `exec` now routes through `runGhSync` (#3383) rather than a bare `execFileSync` — every
   // method gets the shared concurrency cap + rate-limit retry for free, with IDENTICAL success-return shape
@@ -152,13 +155,17 @@ export function createGhLandProvider({
   // `create()`) passes to opt that one call into extra `throttle` config (e.g. header self-calibration) —
   // every other call site here still invokes `exec(args)` with no second argument, so `callOpts` defaults to
   // `{}` and those calls are unaffected beyond gaining the throttle itself.
-  exec = (args, callOpts = {}) => runGhSync(args, {
-    // Leave timeout and killSignal to ghExecOptions and the operator's shared hold policy.
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024,
-    throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders,
-      ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}),
-      ...(callOpts?.throttle?.noMemo === true ? { noMemo: true } : {}) },
-  }).trim(),
+  exec = (args, callOpts = {}) => {
+    const bound = typeof repo === 'function' ? repo() : repo;
+    return runGhSync(args, {
+      // Leave timeout and killSignal to ghExecOptions and the operator's shared hold policy.
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024,
+      ...(bound ? { env: { ...process.env, GH_REPO: bound } } : {}),
+      throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders,
+        ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}),
+        ...(callOpts?.throttle?.noMemo === true ? { noMemo: true } : {}) },
+    }).trim();
+  },
 } = {}) {
   return {
     name: 'gh',

@@ -4,9 +4,10 @@
  * the drain (#2138 Fork 5, #2153; #2290).
  *
  * SOLE WRITER TO MAIN (#2290). pr-land NO LONGER merges: the drain is the only route that runs `gh pr merge`.
- * The default path opens the self-approved PR, waits for required checks, labels it `ready-to-merge` when green,
- * then triggers a single-couple FAST DRAIN (`merge-ai-prs.mjs --only=<pr>`) so `/pr` still feels instant — the
- * drain lands it. The trigger is best-effort: if it can't land (e.g. review parks the PR), pr-land still exits
+ * The default path opens the self-approved PR, waits for required checks, labels it `ready-to-merge` when green
+ * and no review hold is on it, then, from a checkout that is not a lane, triggers a single-couple FAST DRAIN
+ * (`merge-ai-prs.mjs --only=<pr>`) so `/pr` still feels instant — the drain lands it. A request made from a lane is
+ * left to the standalone drain. The trigger is best-effort: if it can't land (e.g. review parks the PR), pr-land still exits
  * success with the PR labelled and the standalone drain picks it up later. The retained `--fallback-git` local
  * merge is ALSO a write to main, so it now routes through the shared gate (`scripts/lib/pr-merge-gate.mjs`,
  * caller 'pr-land') and is BLOCKED unless the documented `WE_MERGE_BREAK_GLASS=1` admin override is set.
@@ -99,6 +100,8 @@ import { execFileSync } from 'node:child_process';
 import { realpathSync as laneRealPath } from 'node:fs';
 import { isLaneRoot as isLanePath } from './guard-git-identity.mjs';
 import { launcherPush } from './lib/launcher-push-guard.mjs';
+import { launcherLaneRefusal } from './lib/launcher-lane-check.mjs';
+import { poolNameFromLanePath } from './lib/lane-alternates.mjs';
 import { parsedGh, withCommentAccounts } from './lib/comment-accounts.mjs';
 import { judgeChange, loadReviewAfterMerge, readRequestFacts } from './lib/change-kind.mjs';
 import { readPinnedChangedFiles } from './lib/merge-queue-enqueue.mjs';
@@ -996,7 +999,8 @@ async function runCli() {
   const repoSlug = () => (slugRead ??= { slug: originSlugOf(REPO, { env: pushEnv(REF) }) }).slug;
   const blockers = [];
   const collect = (gate, reason, detail, sha) => blockers.push(blocker(gate, reason, detail, sha));
-  const forge = createGhLandProvider({ cwd: REPO });
+  // From a lane, every forge call names the repository read under the check, not the one the folder names by then.
+  const forge = createGhLandProvider({ cwd: REPO, repo: () => (inLane() ? slugRead?.slug : null) });
   // Activate body guards only for the held-draft transaction; ordinary callers retain their port contract.
   if (DRAFT_HOLD) forge.guardBodyWrites({
     beforeBodyWrite: pr => draftPreWrite(pr),
@@ -1010,11 +1014,13 @@ async function runCli() {
   // Best-effort: a non-zero drain (e.g. review parks the PR, or gh hiccups) NEVER fails the land — the PR is
   // already labelled `ready-to-merge`, so the standalone drain lands it on a later pass. Inherits stderr so the
   // drain's own land/park narration surfaces under /pr.
+  // The drain commits and signs in by the caller's own settings and hooks. A lane is used without them, so from a lane
+  // the standalone drain lands the request.
+  const fastDrainSkip = () => (!LABEL ? 'no label (nothing for the drain to collect)'
+    : inLane() ? 'the standalone drain lands a request made from a lane' : null);
   const triggerSingleCoupleDrain = (prNum) => {
-    if (!LABEL) return { triggered: false, reason: 'no label (nothing for the drain to collect)' };
-    // The drain commits and signs in by the caller's own settings and hooks. A lane is used without them, so from a lane
-    // the standalone drain lands the request.
-    if (inLane()) return { triggered: false, reason: 'the standalone drain lands a request made from a lane' };
+    const skip = fastDrainSkip();
+    if (skip) return { triggered: false, reason: skip };
     try {
       execFileSync('node', [DRAIN_SCRIPT, `--only=${prNum}`, `--label=${LABEL}`, '--this-repo'], { cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'] });
       return { triggered: true };
@@ -1118,6 +1124,9 @@ async function runCli() {
 
   if (DRAFT_HOLD && DRAFT_OPT_OUT) emit({ repo: REPO, merged: false, reason: 'draft-conflict', detail: '--draft conflicts with --no-draft' }, 3);
   if (DRAFT_HOLD && PLAN.mode !== 'park') emit({ repo: REPO, merged: false, reason: 'draft-needs-park', detail: '--draft requires --park; no write attempted' }, 3);
+  // This command sets the go-ahead label and takes it off again, so that label is never one of the review labels.
+  const reviewNamed = Object.values(REVIEW_LABELS).find((name) => name === LABEL?.trim().toLowerCase());
+  if (reviewNamed) emit({ repo: REPO, merged: false, reason: 'bad-label', detail: `--label names the review label ${reviewNamed}; give the go-ahead another name — no write attempted` }, 3);
 
   const ciOnly = ciOnlyDecision({ verify: flags.verify, mode: PLAN.mode });
   if (ciOnly && !ciOnly.ok) emit({ repo: REPO, merged: false, reason: ciOnly.reason, detail: ciOnly.detail }, 3);
@@ -1142,6 +1151,7 @@ async function runCli() {
     } catch { /* ledger miss never changes a hold */ }
   };
   if (!refSha) emit({ repo: REPO, merged: false, reason: 'no-such-src', detail: `source commit "${SRC}" not found — pass --sha=<commit> or run from a checkout whose HEAD carries the lane work` }, 3);
+  if (inLane()) repoSlug(); // before the first forge call, which is bound to this name
 
   admitCanonicalAudit({ repo: REPO, ref: REF, sha: refSha, refreshMain: CHECK, ...auditAccess() }, {
     refuse: DRY_RUN ? emit : result => collect('canonical-audit', result.reason, result.detail, refSha),
@@ -1299,25 +1309,30 @@ async function runCli() {
         `git push ${REMOTE} ${SRC}:refs/heads/${REF}   # publish the lane clone's ${SRC} (${refSha.slice(0, 8)}) to the lane ref`,
         prCreateBodyGuard(BODY).ok ? `gh ${createArgs.join(' ')}` : `REFUSE (if no PR exists yet): ${prCreateBodyGuard(BODY).reason}  # #2332 fail-fast — an existing PR for this head is exempt`,
         PLAN.waitForChecks ? 'poll: gh pr view <pr> mergeStateStatus + gh pr checks <pr> --required  (wait until green; abort on red)'
-          : PLAN.mode === 'park' ? '(--park: skip check-wait — the PR is HELD for review, not landed by this run)'
-          : '(--no-wait: skip check-wait, leave for a later drain pass)',
-        // #2199 — the label is applied ONLY after the required checks are green, never eagerly at open.
-        LABEL && PLAN.labelWhenGreen ? `gh pr edit <pr> --add-label ${LABEL}   # #2196 label — applied ONLY once required checks pass (#2199)`
           : PLAN.mode === 'park' ? `gh pr edit <pr> --add-label ${PLAN.parkLabel}   # #2622 PARK — the review label applied AT OPEN; the PR is HELD (no ready-to-merge, no wait, no drain)`
-          : PLAN.mode === 'open-only' ? '(--no-wait: PR opened UNLABELLED — CI not confirmed green; use --label-on-green)'
-          : '(--no-label)',
-        // #2307 — score the SAME deterministic rubric the drain uses and apply review:human/review:pending
-        // AT OPEN when it escalates, so a PR needing review is never indistinguishable from a plain ready PR.
-        PLAN.labelWhenGreen ? 'score scoreEscalation(net-diff, .lane-manifest.json) → gh pr edit <pr> --add-label review:human|review:pending (#2307, only when it escalates)' : null,
+          : '(--no-wait: skip check-wait, leave for a later drain pass)',
+        // #2307 — score the SAME deterministic rubric the drain uses and apply review:human/review:pending when it
+        // escalates. It runs before the go-ahead; a parked request is scored only when its size asks for review.
+        PLAN.mode === 'park' ? '(--park: skip check-wait; the score runs only for a request over the size limit)'
+          : 'score scoreEscalation(net-diff, .lane-manifest.json) → gh pr edit <pr> --add-label review:human|review:pending (#2307, only when it escalates)',
+        // #2199 — the label is applied ONLY after the required checks are green, never eagerly at open.
+        LABEL && PLAN.labelWhenGreen ? `gh pr edit <pr> --add-label ${LABEL}   # #2196 label — applied ONLY once required checks pass (#2199), and only while no review hold is on the PR`
+          : PLAN.mode === 'open-only' ? '(--no-wait: no go-ahead label — CI not confirmed green; use --label-on-green)'
+          : PLAN.mode === 'park' ? null : '(--no-label)',
         // #2290 — pr-land NEVER merges (the drain is the sole writer to main). The default path triggers a
-        // single-couple fast drain so /pr stays instant; --label-on-green stops (a standalone drain lands it).
+        // single-couple fast drain so /pr stays instant; --label-on-green and a lane leave it to the standalone drain.
         PLAN.triggerDrain
-          ? `node scripts/merge-ai-prs.mjs --only=<pr> --label=${LABEL || 'ready-to-merge'} --this-repo   # #2290 single-couple FAST DRAIN (the drain lands it — pr-land never merges)`
+          ? (fastDrainSkip() ? `(no fast drain: ${fastDrainSkip()})`
+            : `node scripts/merge-ai-prs.mjs --only=<pr> --label=${LABEL} --this-repo   # #2290 single-couple FAST DRAIN (the drain lands it — pr-land never merges)`)
           : PLAN.mode === 'park' ? '(--park: STOP — the PR is HELD review:*; a human clears it via /review, then the drain lands it)'
+          : PLAN.mode === 'open-only' ? '(--no-wait: STOP — the standalone drain picks it up later)'
           : '(label-on-green: STOP after labelling — the standalone drain lands it; no direct merge here)',
         FALLBACK_GIT ? `fallback on failure (BREAK-GLASS only, WE_MERGE_BREAK_GLASS=1): git merge --no-ff ${REMOTE}/${REF} + push ${REMOTE} ${BASE}` : null,
       ].filter(Boolean),
-      detail: `would open+label ${SRC} (${refSha.slice(0, 8)}) as a self-approved PR from ${REF}${PLAN.triggerDrain ? ' and trigger a single-couple drain' : ''} — the drain lands it onto ${BASE}`,
+      detail: `would open ${SRC} (${refSha.slice(0, 8)}) as a self-approved PR from ${REF}`
+        + (PLAN.mode === 'park' ? ` held ${PLAN.parkLabel}` : PLAN.labelWhenGreen ? ', label it when green unless it is held for review' : ' with no go-ahead label')
+        + (PLAN.triggerDrain && !fastDrainSkip() ? ' and trigger a single-couple drain' : '')
+        + ` — the drain lands it onto ${BASE}`,
     }, 0);
   }
 
@@ -1625,11 +1640,35 @@ async function runCli() {
   // `held:true` lets that parser leave a held strand alone (it is held for review ON PURPOSE, not un-labelled by a
   // gh hiccup).
   let held = false;
+  // The labels as they are now, never from the read cache. Null when they cannot be read.
+  const liveLabels = () => {
+    try { return forge.viewPr(prNum, 'labels', { fresh: true }).labels.map((l) => l.name); } catch { return null; }
+  };
+  // The go-ahead and a hold never stay together: the holds are read right before the label and once after it.
+  // Where they cannot be read, the request is left without the go-ahead.
   const applyLabel = () => {
     if (!LABEL || prNum == null) return; // same guard buildAddLabelArgs applies internally — don't run it twice
+    const strip = () => {
+      try { forge.removeLabel(prNum, LABEL); labelApplied = false; }
+      catch (e) { if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not remove "${LABEL}" from #${prNum} (${String(e.message || e).split('\n')[0]}) — remove it by hand\n`); }
+    };
+    const before = liveLabels();
+    if (!before) {
+      if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · the labels of #${prNum} cannot be read — "${LABEL}" not applied\n`);
+      return;
+    }
+    if (hasUnclearedReviewLabel(before)) {
+      held = true;
+      if (before.includes(LABEL)) strip();
+      return;
+    }
     try { forge.ensureLabel(LABEL, { color: '0E8A16', description: 'Producer-certified: required checks green, safe for the label lander (/drain) to merge' }); } catch { /* already exists — fine */ }
     try { forge.addLabel(prNum, LABEL); labelApplied = true; }
     catch (e) { if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not apply label "${LABEL}" to #${prNum} (${String(e.message || e).split('\n')[0]}) — land continues\n`); }
+    const after = liveLabels();
+    if (after && !hasUnclearedReviewLabel(after)) return;
+    if (after) held = true;
+    strip();
   };
 
   // #2307 — the deterministic REVIEW-ESCALATION label, applied AT PRODUCER TIME (never left for a later drain
@@ -1753,7 +1792,9 @@ async function runCli() {
     if (verdict.label && verdict.apply) {
       const meta = REVIEW_LABEL_META[verdict.label];
       try { forge.ensureLabel(verdict.label, { color: meta.color, description: meta.description }); } catch { /* already exists — fine */ }
-      ledgerProducerHold(verdict.label, verdict.reasons.join('; ') || 'producer review escalation', prNum);
+      // The ledger keeps the last hold: a weaker score is not written over a park for a person.
+      if (!(PLAN.parkLabel === REVIEW_LABELS.human && verdict.label !== REVIEW_LABELS.human))
+        ledgerProducerHold(verdict.label, verdict.reasons.join('; ') || 'producer review escalation', prNum);
       // A park label that already went on is not set a second time.
       if (verdict.label !== parkAddedForScore) try { forge.addLabel(prNum, verdict.label); }
       catch (e) { if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not apply review label "${verdict.label}" to #${prNum} (${String(e.message || e).split('\n')[0]}) — land continues\n`); }
@@ -1847,6 +1888,14 @@ async function runCli() {
   let sizeOpenVerdict = null;
   if (sizeAdmission.reviewLabel) {
     try { sizeOpenVerdict = applyReviewEscalationLabel(); } catch { /* best-effort forge IO, as for other review labels */ }
+    // The score takes time: a park label that is gone, or cannot be read, is set again.
+    if (PLAN.mode === 'park' && !DRAFT_HOLD && parkApplied && !liveLabels()?.includes(PLAN.parkLabel)) {
+      try { forge.addLabel(prNum, PLAN.parkLabel); ledgerProducerHold(PLAN.parkLabel, `producer --park ${PLAN.parkLabel}`, prNum); }
+      catch (e) {
+        parkApplied = false;
+        if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · park label "${PLAN.parkLabel}" is gone from #${prNum} and could not be set again (${String(e.message || e).split('\n')[0]}) — set it by hand\n`);
+      }
+    }
   }
 
   if (PLAN.mode === 'open-only') {
@@ -1987,9 +2036,9 @@ async function runCli() {
     ...(reviewVerdict.roster && reviewVerdict.roster.effective.length ? { juryRoster: reviewVerdict.roster.effective, rosterExpanded: reviewVerdict.roster.expanded, ...(reviewVerdict.roster.added.length ? { rosterAdded: reviewVerdict.roster.added } : {}) } : {}),
     ...(drainTrigger ? { drainTriggered: !!drainTrigger.triggered } : {}),
     ...(primarySynced !== null ? { primarySynced } : {}),
-    detail: `PR #${prNum} (${REF}) required checks green${labelApplied ? ` — labelled ${LABEL}` : ''}`
+    detail: `PR #${prNum} (${REF}) required checks green${labelApplied ? ` — labelled ${LABEL}` : held ? ` — held for review, not labelled ${LABEL}` : ''}`
       + (reviewVerdict.label ? `${reviewVerdict.apply ? ' — labelled' : ' — already labelled'} ${reviewVerdict.label} (${reviewVerdict.reasons.join('; ')})` : '')
-      + (drainTrigger?.triggered ? '; triggered a single-couple drain (the drain lands it — pr-land never merges)' : '; left for the drain to land'),
+      + (drainTrigger?.triggered ? '; triggered a single-couple drain (the drain lands it — pr-land never merges)' : held ? '; the drain waits for the review' : '; left for the drain to land'),
   }, 0);
 
   // ff-sync the user's PRIMARY checkout after a land. The drain (a separate process, shelled by the trigger, or
@@ -1997,10 +2046,11 @@ async function runCli() {
   // drifts behind origin/main on every land (the "N behind" a human then has to pull by hand). The lane→primary
   // link is the clone's git alternates: a lane is `git clone --reference <primary>`, so
   // `<REPO>/.git/objects/info/alternates` points at `<primary>/.git/objects` — strip the two trailing segments
-  // to get the primary root. Returns:
-  //   null  — nothing to sync (REPO is not a lane clone, or IS the primary)
+  // to get the primary root. The lane can write that file, so the path is taken only when it is the known primary:
+  // the checkout named as the pool, beside the `.lanes` folder. The lane is checked first. Returns:
+  //   null  — nothing to sync (REPO borrows from no checkout, or IS the primary)
   //   true  — primary fast-forwarded (or already up-to-date)
-  //   false — skipped/failed (primary not on BASE, or a genuine divergence) — REPORTED, never fatal.
+  //   false — skipped/failed (lane refused, not the known primary, primary not on BASE, divergence) — REPORTED, never fatal.
   // ff-only + --autostash: advance main, preserve the user's dirty/session-state edits, never force/rebase.
   function syncPrimaryMain() {
     let primary;
@@ -2011,6 +2061,18 @@ async function runCli() {
     } catch { return null; }                       // no alternates file → REPO is not a lane clone
     try { if (realpathSync(primary) === realpathSync(REPO)) return null; } // running FROM the primary — already synced
     catch { return null; }
+    const skipped = (why) => {
+      if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · ${why} — skipped primary ff-sync; pull it by hand\n`);
+      return false;
+    };
+    const refusal = refusedAfterMerge || launcherLaneRefusal(REPO, { remote: REMOTE });
+    if (refusal) return skipped(redactPushStderr(refusal));
+    const lane = realpathSync(REPO);
+    const pool = poolNameFromLanePath(lane);
+    let known = null;
+    try { if (pool) known = realpathSync(resolve(lane, '..', '..', '..', pool)); } catch { /* no such checkout */ }
+    if (!known || realpathSync(primary) !== known) return skipped('the lane borrows from a folder that is not its primary checkout');
+    primary = known;
     const atPrimary = (args) => execFileSync('git', ['-C', primary, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     // Only fast-forward a primary that is actually on BASE — never yank a detached / feature checkout out from under the user.
     let branch = null; try { branch = atPrimary(['rev-parse', '--abbrev-ref', 'HEAD']); } catch { /* unknown */ }
@@ -2141,8 +2203,9 @@ async function runCli() {
     try {
       gitC(['add', ...changed]);
       commitInLane(`backlog: heal new-item id collision(s) on land (${tag}) (#2071)`);
-      gitPushMain([REMOTE, `HEAD:${BASE}`]);
-    } catch (e) { return { healed: false, renumbered, warning: `id collision healed + committed but push to ${BASE} failed (${firstLine(e)}) — re-run pr-land or push by hand (no force-push)` }; }
+    } catch (e) { return { healed: false, renumbered, warning: `id collision healed (${tag}) but the commit was refused (${firstLine(e)}) — the changes remain in ${REPO}, not committed and not pushed` }; }
+    try { gitPushMain([REMOTE, `HEAD:${BASE}`]); }
+    catch (e) { return { healed: false, renumbered, warning: `id collision healed + committed but push to ${BASE} failed (${firstLine(e)}) — re-run pr-land or push by hand (no force-push)` }; }
     return { healed: true, renumbered };
   }
 
@@ -2173,8 +2236,9 @@ async function runCli() {
     try {
       gitC(['add', ...changed]);
       commitInLane(`chore: regen derived artifacts post-land (#2182) [${done.map((c) => c.replace('npm run ', '')).join(', ')}]`);
-      gitPushMain([REMOTE, `HEAD:${BASE}`]);
-    } catch (e) { return { done, failed, warning: `derived-artifact regen committed but push to ${BASE} failed (${firstLine(e)}) — re-run gen:inventory + gen:reference-index on ${BASE} by hand` }; }
+    } catch (e) { return { done, failed, warning: `derived-artifact regen: the commit was refused (${firstLine(e)}) — the changes remain in ${REPO}, not committed and not pushed` }; }
+    try { gitPushMain([REMOTE, `HEAD:${BASE}`]); }
+    catch (e) { return { done, failed, warning: `derived-artifact regen committed but push to ${BASE} failed (${firstLine(e)}) — re-run gen:inventory + gen:reference-index on ${BASE} by hand` }; }
     return { done, failed };
   }
 }

@@ -79,6 +79,13 @@ export function siblingKeys(selfKey) {
   return Object.keys(CONSTELLATION_REPOS).filter((k) => k !== selfKey);
 }
 
+/** Canonical `owner/repo` from a github remote URL (scp-like, https, ssh:// with or without a port). `null` otherwise. */
+export function repoSlugFromRemote(url) {
+  if (typeof url !== 'string') return null;
+  const m = url.trim().match(/^(?:git@github\.com:|(?:https?|ssh|git):\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
 /**
  * Map a `gh` slug (or an already-internal key) to its internal repo KEY. Accepts either vocabulary so a caller can
  * pass whatever `--repo` carried. Returns `null` for an unknown value — the caller decides (fail-closed: never
