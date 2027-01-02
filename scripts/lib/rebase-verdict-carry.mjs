@@ -230,7 +230,7 @@ export function findClearedHeadCarriableVerdict({ comments, headSha, pr, unedite
   if (!source || source.carriedFrom !== undefined || source.commentIndex >= i0 || source.comment.id == null
     || source.comment.body !== prior.advisoryBody) return refuse('source result is not the original direct advisory');
   const parsed = source.parsed;
-  if (parsed.findings.length || parsed.shapedLines.length || parsed.completedReview !== true || parsed.policyClear === true)
+  if (parsed.findings.length || !isPublishableRedTeamResult(parsed) || parsed.policyClear === true)
     return refuse('source is not a completed zero-finding review');
   if ([...gateOutcomesForHead(comments, pr, prior.sha)].some(outcome => outcome !== 'no-send-back')) return refuse('source gate does not permit carry');
   if (redTeamResultCommentForHead(comments, pr, headSha)) return refuse('live head already has a result');

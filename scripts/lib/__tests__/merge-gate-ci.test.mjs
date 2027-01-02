@@ -912,6 +912,13 @@ describe('evaluatePrGates', () => {
     check(facts({ netSignals: { netDiffText }, acceptance: { humanClearedSha: HEAD } }), 'test-gaming', 'hold');
   });
 
+  it('holds a patch larger than the review reads until a person clears this head', () => {
+    const netDiffText = { text: `diff --git a/docs/a.md b/docs/a.md\n@@ -0,0 +1 @@\n+${'d'.repeat(drainReaders.REVIEWABLE_DIFF_BYTES)}\n`, scored: true, rev: HEAD };
+    check(facts({ netSignals: { netDiffText } }), 'review-acceptance', 'hold');
+    check(facts({ netSignals: { netDiffText }, acceptance: { humanClearedSha: 'b'.repeat(40) } }), 'review-acceptance', 'hold');
+    check(facts({ netSignals: { netDiffText }, acceptance: { humanClearedSha: HEAD } }), 'review-acceptance', 'pass', true);
+  });
+
   it('preserves matching human clearance for genuine test findings', () => {
     const text = "diff --git a/x.test.mjs b/x.test.mjs\n@@ -0,0 +1 @@\n+it.skip('x', () => {});\n";
     check(facts({ netSignals: { netDiffText: { text, scored: true, rev: HEAD } },

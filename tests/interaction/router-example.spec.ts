@@ -4351,7 +4351,7 @@ test.describe('a view that is taken out of the document', () => {
    * /app/y, with a leave guard, is being drawn over /app/x: a component of the old page navigates as it goes, and runs
    * `after` once that call has returned. The guard of /app/y moves the view, runs `within`, and says no.
    */
-  const refusedWhileDrawn = async (page: Page, within: string, after: string) => {
+  const refusedWhileDrawn = async (page: Page, within: string, after: string, { guarded = '', options = {} } = {}) => {
     await open(page);
     await page.evaluate((code) => {
       let once = true;
@@ -4365,7 +4365,7 @@ test.describe('a view that is taken out of the document', () => {
         }
       });
     }, after);
-    await add(page, '<template route="/app/x"><h1>x</h1><goes-on></goes-on></template><template route="/app/y" route:guard-leave="leave"><h1>y</h1></template>');
+    await add(page, `<template route="/app/x"><h1>x</h1><goes-on></goes-on></template><template route="/app/y" route:guard-leave="leave"${guarded}><h1>y</h1></template>`);
     await go(page, '/app/x');
     await page.evaluate(() => { (window as any).t.events.length = 0; });
     await set(page, 'leave', `() => {
@@ -4375,7 +4375,7 @@ test.describe('a view that is taken out of the document', () => {
       ${within};
       return false;
     }`);
-    await start(page, '/app/y');
+    await start(page, '/app/y', options);
   };
   const moved = 'document.body.append(view)';
   const cancelled = "navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true }); navigation.navigate('/app/b').committed.catch(() => {})";
@@ -4383,11 +4383,15 @@ test.describe('a view that is taken out of the document', () => {
 
   for (const [what, step] of [['a step that a listener cancels', cancelled], ['a download', downloaded]]) {
     test(`a page whose drawing a no has interrupted is drawn to the end, also after another address was written: ${what}`, async ({ page }) => {
-      await refusedWhileDrawn(page, `view.remove(); history.pushState(null, '', '/app/b'); ${moved}; ${step}`, '');
+      const told = 't.told = []; document.addEventListener(\'route-change\', ({ detail }) => t.told.push([detail.to.url.pathname, detail.to.path, detail.matched.url.pathname, view.route.path, view.route.state]))';
+      await refusedWhileDrawn(page, `${told}; view.remove(); history.pushState(null, '', '/app/b'); ${moved}; ${step}`, '', { options: { state: { cart: 1 } } });
       await shows(page, 'y');
       await settled(page);
       expect([await views(page), await path(page)]).toEqual([['y'], '/app/b']);
       expect(await changes(page)).toEqual(['y']);
+      // The event and the route speak of the page that is drawn, not of the address shown, and its state comes with it.
+      expect(await read(page, 'told')).toEqual([['/app/y', '/app/y', '/app/y', '/app/y', { cart: 1 }]]);
+      expect(await state(page)).toEqual({ cart: 1 });
     });
 
     test(`a page that a no has kept is still drawn when ${what} follows before it is`, async ({ page }) => {
@@ -4396,6 +4400,46 @@ test.describe('a view that is taken out of the document', () => {
       await settled(page);
       expect([await views(page), await path(page)]).toEqual([['y'], '/app/y']);
       expect(await changes(page)).toEqual(['y']);
+    });
+  }
+
+  test('a page that a no has kept, moved once it is drawn and told, gives way to the page of the present address', async ({ page }) => {
+    const moves = "view.addEventListener('route-change', () => document.body.append(view), { once: true })";
+    await refusedWhileDrawn(page, `${moves}; view.remove(); history.pushState(null, '', '/app/b'); ${moved}; ${downloaded}`, '');
+    await shows(page, 'b');
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+    expect(await changes(page)).toEqual(['y', 'b']);
+  });
+
+  for (const [says, comes] of [['yes', true], ['no', false]] as const) {
+    test(`a page whose drawing a no has interrupted waits for its own guard again, which answers ${says}`, async ({ page }) => {
+      await refusedWhileDrawn(page, `t.answer = t.wait; ${moved}`, '', { guarded: ' route:guard="asked"' });
+      await poll(() => opened(page)).toBeGreaterThan(0);
+      await settled(page);
+      expect([(await views(page)).includes('y'), (await changes(page)).includes('y')]).toEqual([false, false]);
+      await answerOthers(page, -1, comes);
+      await settled(page);
+      await poll(async () => (await views(page)).includes('y')).toBe(comes);
+      expect((await changes(page)).includes('y')).toBe(comes);
+    });
+  }
+
+  for (const [when, waits] of [['taken out by the guard that says no', false], ['taken out while that page waits for its own guard', true]] as const) {
+    test(`a view that stays out forgets the page that a no has kept, and draws the present address once it is back: ${when}`, async ({ page }) => {
+      await refusedWhileDrawn(page, `t.view = view; ${waits ? `t.answer = t.wait; ${moved}` : 'view.remove()'}`, '', waits ? { guarded: ' route:guard="asked"' } : {});
+      if (waits) {
+        await poll(() => opened(page)).toBeGreaterThan(0);
+        await page.evaluate(() => { (window as any).t.view.remove(); });
+      }
+      await shows(page);
+      await settled(page);
+      await page.evaluate(() => { history.pushState(null, '', '/app/b'); document.body.append((window as any).t.view); });
+      await shows(page, 'b');
+      await answerOthers(page, -1, true); // an answer that comes late changes nothing
+      await settled(page);
+      expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+      expect(await changes(page)).toEqual(['b']);
     });
   }
 

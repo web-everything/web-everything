@@ -20,7 +20,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, RED_TEAM_RELEASE_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence, recordedBreak, headRedTeamRows } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, RED_TEAM_RELEASE_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence, recordedBreak, headRedTeamRows, isListedReadPath, storedRowEvidence } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -1569,7 +1569,7 @@ export function buildRecheckRequest({ pr, repo, title, diffText, findings, reads
 function publishableFilesRead(files, clone = null) {
   const root = clone ? realpathSync(clone) : null;
   return [...new Set((Array.isArray(files) ? files : []).slice(0, 100).filter(p => {
-    if (!isRepoPath(p) || p.length > MAX_TEXT) return false;
+    if (!isListedReadPath(p)) return false;
     if (publishable(p) !== p) return false;
     if (!root) return true;
     try {
@@ -1866,10 +1866,8 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   if (prior.findings.some(conflictingBreakFlags)) {
     return { status: 'error', reason: 'completed red-team row has conflicting confirmation flags; inspect stored evidence — no call launched' };
   }
-  // The publisher's check. An older row may name no miss count and no verdict: its list then speaks for both. A verdict
-  // written as null is not a missing one.
-  if (!publishableEvidence({ findings: prior.findings, foldedVerdict: prior.foldedVerdict === undefined ? 'accept' : prior.foldedVerdict,
-    confirmedMissCount: prior.confirmedMissCount === undefined ? prior.findings.filter(recordedBreak).length : prior.confirmedMissCount })) {
+  // The publisher's check, with the defaults of an older row.
+  if (!publishableEvidence(storedRowEvidence(prior))) {
     return { status: 'error', reason: 'completed red-team row has incomplete verdict evidence; inspect stored evidence — no call launched' };
   }
   const findings = prior.findings.map((f) => withFileReadEvidence({
@@ -2483,6 +2481,12 @@ export function buildRedTeamDiscardRow({ pr, repo, pass = null, reserved = null,
     effort: src.effort ?? null, completed: pass?.status === 'speculated', callStatus: pass?.call?.status ?? null,
     ...(pass?.call?.rawAnswerPath ? { rawAnswerPath: pass.call.rawAnswerPath } : {}),
     durationMs: pass?.durationMs ?? null, findingsCount: Array.isArray(pass?.findings) ? pass.findings.length : null,
+    // What a finished pass said, so throwing its result away does not lose it. The field is not `findings`: nothing
+    // reads a discarded pass as a result.
+    ...(pass?.status === 'speculated' && pass.findings?.length ? { discardedFindings: pass.findings.map(f => ({
+      summary: publishable(f.summary), category: publishable(f.category), file: publishable(f.file), line: f.line ?? null,
+      impactIfUnfixed: publishable(f.impactIfUnfixed), failure_scenario: publishable(f.failure_scenario),
+      confirmedByRecheck: f.confirmedByRecheck === true })) } : {}),
     reason: String(reason ?? '').slice(0, 300), scoredAt: new Date(now).toISOString(),
   };
 }
@@ -2491,8 +2495,10 @@ export function buildRedTeamDiscardRow({ pr, repo, pass = null, reserved = null,
 export function recordDiscardedRedTeam({ pr, repo, pass = null, reserved = null, reason }, io = createRedTeamIo()) {
   const row = buildRedTeamDiscardRow({ pr, repo, pass, reserved, reason, now: io.now() });
   if (!row) return { status: 'nothing-spent' };
-  try { io.append(row); return { status: 'recorded', callId: row.callId, provider: row.provider, completed: row.completed }; } catch (e) {
-    return { status: 'error', reason: String(e?.message ?? e).slice(0, 300) };
+  // The text goes back to the caller too, which keeps it in the run record even when the row cannot be written.
+  const text = row.discardedFindings ? { findings: row.discardedFindings } : {};
+  try { io.append(row); return { status: 'recorded', callId: row.callId, provider: row.provider, completed: row.completed, ...text }; } catch (e) {
+    return { status: 'error', reason: String(e?.message ?? e).slice(0, 300), ...text };
   }
 }
 

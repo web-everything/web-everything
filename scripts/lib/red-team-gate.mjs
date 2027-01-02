@@ -2,7 +2,7 @@ import { FINDING_CLASSES, allClasses, classAction, readFindingClassPolicy } from
 import { breakKey, flatText, isRepoPath, sealedBreakKeys } from './red-team-shared.mjs';
 export { isRepoPath, sealedBreakKeys };
 import { readSealedStatus } from './red-team-sealed-status.mjs';
-import { publishableEvidence, recordedBreak } from './review-red-team-policy.mjs';
+import { answerCouldBeSecurity, publishableEvidence, recordedBreak } from './review-red-team-policy.mjs';
 /**
  * @file scripts/lib/red-team-gate.mjs
  * @description CONFIRMED POST-ACCEPT RED-TEAM BREAKS GO BACK TO THE FIXER (card x1b8hlo, operator go 2026-10-10).
@@ -145,20 +145,39 @@ export function isWriterRedTeamComment(body) {
   return writerShape(body) !== null;
 }
 
+/** A `not confirmed` finding that says something the writer never does: an unknown extra class, or no security beside
+ *  files read that say security. */
+const contradictsItself = subs => subs.some(line => line.startsWith('   - Also class: ') && !REFUTED_ALSO_LINE_RE.test(line))
+  || (subs.includes('   - Security: none') && answerCouldBeSecurity({ filesRead: subs.flatMap(line => filesReadOf(line) ?? []) }));
+
+const readShape = body => (String(body ?? '').length > COMMENT_LIMIT ? null : writerShape(body));
+
+/** Do the head line and the findings agree? The second check is named exactly when there are findings, and a ruled
+ *  finding needs one that ran; with nothing confirmed the verdict is `accept`; no `not confirmed` finding contradicts
+ *  itself. */
+const agreesWithItself = ({ head: [, , recheck, verdict], count, confirmed, refuted }) => (recheck !== undefined) === count > 0
+  && ((confirmed === 0 && refuted.length === 0) || recheck === 'ok')
+  && (confirmed > 0 || verdict === 'accept')
+  && !refuted.some(contradictsItself);
+
 /**
- * The only red-team comment a "no" may be read from: the writer's layout, whole and agreeing with itself. The head line
- * names the marker's head; the second check is named exactly when there are findings, and a ruled finding needs one
- * that ran; with nothing confirmed the verdict is `accept`; every `not confirmed` finding has all its sub-lines. PURE.
+ * THE check of a posted red-team result, for the merge check and every carry reader: the writer's layout, and with
+ * nothing confirmed it agrees with itself too (a confirmed break holds by itself). The head line is not compared with
+ * the marker: a carried result still shows the head it was read on. PURE.
+ */
+export function isSoundRedTeamComment(body) {
+  const shape = readShape(body);
+  return shape !== null && (shape.confirmed > 0 || agreesWithItself(shape));
+}
+
+/**
+ * The only red-team comment a "no" may be read from: the writer's layout, agreeing with itself, whose head line names
+ * the marker's head and whose every `not confirmed` finding has all its sub-lines. PURE.
  */
 export function isWholeRedTeamComment(body) {
-  if (String(body ?? '').length > COMMENT_LIMIT) return false;
-  const shape = writerShape(body);
-  if (!shape) return false;
-  const { rev, head: [, shown, recheck, verdict], count, confirmed, refuted } = shape;
-  return shown === rev.slice(0, 12) && (recheck !== undefined) === count > 0
-    && ((confirmed === 0 && refuted.length === 0) || recheck === 'ok')
-    && (confirmed > 0 || verdict === 'accept')
-    && refuted.every(isRefutedSubLines);
+  const shape = readShape(body);
+  return shape !== null && agreesWithItself(shape) && shape.head[1] === shape.rev.slice(0, 12)
+    && shape.refuted.every(isRefutedSubLines);
 }
 // The reason excludes every control and line/paragraph separator, so a line other readers split never counts as one.
 // It must say something; that is asked separately, so each test is one pass over the line.
@@ -235,6 +254,10 @@ export function parseRedTeamComment(body) {
   const policyClear = !findings.length && !shapedLines.length && /^[0-9a-f]{40}$/.test(parsed.rev) && lines.length === 2
     && lines[0] === redTeamMarker(parsed.pr, parsed.rev) && isPolicyClearLine(lines[1]);
   Object.defineProperty(parsed, 'policyClear', { value: policyClear, enumerable: false });
+  // A list of findings with nothing confirmed is a clean reading only when the comment is sound: nothing else shows
+  // that the list is whole. An empty list has its closing sentence for that, and a confirmed break holds by itself.
+  const damaged = findings.length > 0 && !findings.some(f => f.confirmed) && !isSoundRedTeamComment(text);
+  Object.defineProperty(parsed, 'damaged', { value: damaged, enumerable: false });
   return parsed;
 }
 
@@ -262,7 +285,7 @@ export function redTeamResultId(parsed) {
  * completed review or the canonical policy-clear result. A carry decides with this same rule, so it never carries a
  * result whose check no retry could publish. PURE; null and unparsed input are not publishable. */
 export function isPublishableRedTeamResult(parsed) {
-  return Boolean(parsed) && Array.isArray(parsed.shapedLines) && parsed.shapedLines.length === 0
+  return Boolean(parsed) && Array.isArray(parsed.shapedLines) && parsed.shapedLines.length === 0 && parsed.damaged !== true
     && (parsed.completedReview === true || parsed.policyClear === true) && Boolean(redTeamResultId(parsed));
 }
 

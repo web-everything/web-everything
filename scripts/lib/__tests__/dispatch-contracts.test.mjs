@@ -186,7 +186,7 @@ describe('session names and new provenance fields', () => {
     for (const extra of [{ mode: 'x' }, { storyTaskType: 'x' }, { supervisorRef: 'old' }]) expect(c.validateSupervisorVerdict(verdict(extra)).ok).toBe(false);
   });
   it('keeps every dispatch module pure with annotated exports', () => {
-    for (const name of ['dispatch-contracts', 'dispatch-thresholds', 'dispatch-supervisor-contract', 'dispatch-supervision-tree']) {
+    for (const name of ['dispatch-contracts', 'dispatch-thresholds']) {
       const source = readFileSync(`scripts/lib/${name}.mjs`, 'utf8');
       for (const forbidden of ['node:fs', 'Date.now', 'new Date', 'process.env', 'Math.random']) expect(source).not.toContain(forbidden);
       const lines = source.split('\n');
@@ -211,7 +211,7 @@ it('#3996 preserves plan size provenance for a planned build', () => {
   }
 });
 
-// The planner only ever emits planned `build` tasks (`dispatch-supervisor-contract.mjs#buildTasks`). A caller-supplied
+// The planner only ever emits planned `build` tasks. A caller-supplied
 // `sizeSource: 'plan'` on a repair kind would otherwise skip `resolveFixSize` and turn a repair that defaults to the
 // largest band into a small, in-envelope one.
 it.each([
