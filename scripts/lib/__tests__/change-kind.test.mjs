@@ -537,6 +537,23 @@ describe('credentials a change adds', async () => {
     expect(introducedCredentials(text)).toEqual([]);
   });
 
+  describe.each(["'", '"', '`', '<', '>'])('a password with an at sign and then %s', (sign) => {
+    const login = (user, password) => `DB=${['postgres', '://'].join('')}${user}:${password}@db.example/x`;
+    it.each([
+      ['swapped', login('app', `p@o${sign}${word}`), login('app', `p@o${sign}ld`)],
+      ['beside a placeholder', login('app', `\${x}@${sign}${word}`), ''],
+      ['at its start', login('app', `@${sign}${word}`), ''],
+      ['after a user with a server', login('user@server', `${sign}${word}`), ''],
+    ])('is a value: %s', (_, now, before) => {
+      expect(introducedCredentials(now, before)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    });
+  });
+
+  it.each([["'", "'"], ['"', '"'], ['`', '`'], ['<', '>']])('ends an address between %s and %s there', (open, close) => {
+    const text = `[${open}${['postgres', '://'].join('')}user@db.example${close},{a:1,b:${open}x@y${close}}]`;
+    expect(introducedCredentials(text)).toEqual([]);
+  });
+
   it('reads a long text of dots once', () => {
     const started = performance.now();
     for (const text of ['a.'.repeat(4000) + '://', ['ab', "://x:${'"].join('').repeat(2000)]) introducedCredentials(text);
