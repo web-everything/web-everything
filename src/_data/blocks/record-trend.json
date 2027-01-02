@@ -15,7 +15,7 @@
   "attributes": [
     { "name": "label", "type": "string", "description": "What the number is; the name starts with it." },
     { "name": "unit", "type": "string", "description": "The unit written after numbers." },
-    { "name": "format", "type": "'number' | 'largest' | 'two' | 'clock'", "description": "number (the default), or largest, two or clock for readings that are seconds." },
+    { "name": "format", "type": "'number' | 'largest' | 'two' | 'clock'", "default": "number", "description": "number (the default), or largest, two or clock for readings that are seconds." },
     { "name": "summary", "type": "string", "description": "Words that stand in the name in place of the lowest and the highest; the label, the last reading and what the part itself knows stay." },
     { "name": "max", "type": "string", "description": "Fixes the upper end of the range." },
     { "name": "min", "type": "string", "description": "Fixes the lower end of the range." },

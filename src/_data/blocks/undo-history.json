@@ -3,7 +3,7 @@
   "name": "Undo History",
   "status": "draft",
   "type": "Module",
-  "summary": "Navigable mutation history (the #011 navigable-time facet of webstates, symmetric to draft-persistence's storage facet): a past/present/future cursor over Change Patches that undoes via CustomChangeStrategy.applyInverse and redoes by forward re-apply, with bounded stacks, a transact() grouping/coalescing API for undo-step granularity, per-scope selection read from CustomChangeStrategyRegistry, and a bridge from the native historyUndo/historyRedo InputEvent for editable surfaces. A history layer COMPOSING the Change Tracking Protocol — it does not extend CustomChangeStrategy or mint a new inverse contract (#1394 ratified). Shares the reversible-op primitive with optimistic mutation (#1395) but runs a SEPARATE runtime: an optimistic rollback must never land on the user's undo stack.",
+  "summary": "Undo and redo for the changes in an editor or a form, step by step. Several small changes can count as one step.",
   "dependsOn": [],
   "exports": [],
   "webStandards": {

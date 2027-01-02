@@ -3,7 +3,7 @@
   "name": "Collection Operations Coordinator",
   "status": "active",
   "type": "Module",
-  "summary": "The headless coordinator that owns one collection and runs the WHOLE collection-operations pipeline — filter -> sort -> group -> **page** — over it, then hands the current page slice to the data-table for rendering and the totals to the pagination block. The two stage-owning blocks (data-table: filter/sort/group; pagination: page) each run one stage; until this existed no one ran the pipeline as a whole, so the obvious consumer wiring (page-then-render) sorted only the current page, not the whole book (surfaced by the loan-origination app, #317). This coordinator applies filter/sort/group across the entire set first (reusing the data-table's verified `applyPipeline`, whose `page` stage is a deliberate no-op), then windows the result — order is always collection-wide and the page is just the visible slice. Re-feeding the already-ordered slice back through the data-table is safe (filter/sort/group are idempotent on a processed slice). Ships a standalone `CollectionOperationsBehavior` and an optional headless `<collection-operations>` element that routes descendant `data-table-change` / `pagination-change` events and emits `collection-operations-change` — not a documented composition and not a rendered block (#452 ruling A/A).",
+  "summary": "Filters, sorts, groups and pages a whole collection in the right order, so that sorting covers every record and not only those on the page. It draws nothing itself: a table and a pagination show the result.",
   "exports": [
     "CollectionOperationsModule",
     "CollectionOperationsBehavior",

@@ -32,7 +32,7 @@
   "exports": ["RadioGroupElement"],
   "status": "draft",
   "type": "Component",
-  "summary": "A field for choosing one of a few choices that need a sentence each: the platform's own radio buttons under one label, with help, an error and, for each choice, words of help (not built yet). The page's rules RG-1 to RG-7 hold. It realizes the Selection Intent (model: single, not deselectable) and composes Focus Delegation (roving: the group is one stop for Tab, the arrow keys move and choose). Plain radio buttons that share a name in a <fieldset> need no script. Sliced from #468 (form-control inventory).",
+  "summary": "A field for choosing one of a few choices that need a sentence each: the browser's own radio buttons under one label, with help, an error and words of help for each choice.",
   "implementsIntent": "selection",
   "composesIntents": [
     "selection",

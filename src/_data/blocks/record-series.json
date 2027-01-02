@@ -14,7 +14,7 @@
   "dependsOn": [],
   "attributes": [
     { "name": "label", "type": "string", "description": "The name of what is measured. Required. Not shown in the small form." },
-    { "name": "form", "type": "string", "description": "small, for the small line." },
+    { "name": "form", "type": "'small'", "description": "small, for the small line." },
     { "name": "from", "type": "string", "description": "Start of the period." },
     { "name": "to", "type": "string", "description": "End of the period." },
     { "name": "unit", "type": "string", "description": "The unit written after numbers." },

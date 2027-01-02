@@ -3,7 +3,7 @@
   "name": "Checkbox",
   "status": "draft",
   "type": "Component",
-  "summary": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the box above a group says all, none or some, with `aria-checked=\"mixed\"` for some. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group. Sliced from #468 (form-control inventory).",
+  "summary": "The browser's own checkbox, for one yes or no or for several choices from a group. A box above a group says whether all, none or some are chosen.",
   "implementsIntent": "input",
   "composesIntents": [
     "selection"

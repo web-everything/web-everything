@@ -4,7 +4,7 @@
   "status": "draft",
   "implementedBy": "@frontierui/blocks/input-family/index.ts",
   "type": "Component",
-  "summary": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it; a select field, the platform's own `<select>` with the same words (not built yet); and a large text box for several lines, the platform's own `<textarea>` with the same words (not built yet). Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
+  "summary": "Fields for text, longer text, numbers and one choice from a list, each the browser's own control with a label, help and an error. Keyboard, checking and sending with a form work as in any native field.",
   "implementsIntent": "input",
   "exports": [
     "TextFieldElement",

@@ -16,13 +16,13 @@
     { "name": "label", "type": "string", "description": "The name of the tree map." },
     { "name": "unit", "type": "string", "description": "The unit written after amounts." },
     { "name": "level", "type": "string", "description": "The key of the box that one is in. None is the whole." },
-    { "name": "max-boxes", "type": "string", "description": "How many boxes a level may have; the rest goes into one box for the others." },
+    { "name": "max-boxes", "type": "number", "description": "How many boxes a level may have; the rest goes into one box for the others." },
     { "name": "own-label", "type": "string", "description": "The words for what an open box has itself." },
     { "name": "root-label", "type": "string", "description": "The name of the whole in the trail." },
     { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only." },
     { "name": "table-hidden", "type": "boolean", "description": "Leaves out the own table of the part, for a page that shows the records of the level as a table itself." },
     { "name": "empty", "type": "string", "description": "What to say when there is nothing to show. Without it the part uses its own words." },
-    { "name": "number", "type": "string", "description": "The word compact draws the amounts in the boxes and in the sum in the short form of the page's language." },
+    { "name": "number", "type": "'compact'", "description": "The word compact draws the amounts in the boxes and in the sum in the short form of the page's language." },
     { "name": "sum-hidden", "type": "boolean", "description": "Hides the sum above the map from sight only, except where something below it is missing or hidden." }
   ],
   "properties": [
