@@ -33,7 +33,7 @@ const record = ({ head = sha, body = 'Update the readme.', labels = [] } = {}) =
  * the request record holds once the label is written (null: the read fails). `files` is the change list git gives; null
  * makes that read fail. `couple` adds an impl half (#42) ahead of its WE carrier (#43).
  */
-async function pass({ unmarkable = [], later, files, couple = false, impls = 1, sweep = null, labels = [], additions = 900 } = {}) {
+async function pass({ unmarkable = [], later, files, couple = false, impls = 1, sweep = null, labels = [], additions = 900, mergeEnd = 0, asked = false } = {}) {
   const written = new Set(), merged = [], edits = [];
   const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }), gh: (args, env, input) => {
     const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
@@ -52,14 +52,17 @@ async function pass({ unmarkable = [], later, files, couple = false, impls = 1, 
     }
     const labelRead = /\/issues\/(\d+)\/labels\?per_page=100$/.exec(args[1] ?? '');
     if (args[0] === 'api' && labelRead) return ok(written.has(Number(labelRead[1])) ? [{ name: LABEL }] : []);
-    if (args[0] === 'pr' && args[1] === 'merge') { merged.push(Number(args[2])); return ok(''); }
+    if (args[0] === 'pr' && args[1] === 'merge') { merged.push(Number(args[2])); return mergeEnd === 0 ? ok('') : { status: mergeEnd, stdout: '', stderr: 'merge call ended' }; }
     return prestagePorts.gh(args, env, input);
   }, git: (args, env, input) => (files === null && args.includes('--no-relative')
     ? { status: 128, stdout: '', stderr: 'fatal: the list was cut off' } : prestagePorts.git(args, env, input)) };
   let out;
   // A bare sweep names no label, so the harness's `--label` is taken out.
   const argvFor = (argv) => (sweep === 'bare' ? argv.filter((a) => !a.startsWith('--label=')) : argv);
-  await createPrestageWorld((argv, options) => runInProcess(argvFor(argv), { ...options, ports }))(async ({ pr, run, dir }) => {
+  // With `asked`, a made-up merge owner command names this service, so the call is one it was asked about.
+  const withOwner = (options) => (asked ? { ...options, ports: { ...ports, owner: () => ({ status: 0, stdout: 'drain\n', stderr: '' }) },
+    env: { ...options.env, WE_MERGE_OWNER_COMMAND: JSON.stringify(['/invented/owner']) } } : { ...options, ports });
+  await createPrestageWorld((argv, options) => runInProcess(argvFor(argv), withOwner(options)))(async ({ pr, run, dir }) => {
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy: 'drain-direct' } }));
     pr.labels = ['ready-to-merge', ...labels].map((name) => ({ name }));
     pr.comments = [];
@@ -135,6 +138,22 @@ describe('a direct merge of a request that owes its review', () => {
     const out = await pass({ files: null });
     expect(out.stderr).toContain('kind B — file list missing or cut off');
     expect([out.merged, out.written], out.stderr).toEqual([[], []]);
+  });
+});
+
+describe('how a direct merge call ended', () => {
+  it('with no clear answer is not a failed merge, and the call is made once', async () => {
+    // Nothing is known to have landed, so the pass exits 2, which the world reports with the whole output.
+    const said = await pass({ mergeEnd: 124, asked: true }).then(() => 'the pass exited 0', (error) => error.message);
+    expect(said).toContain('"failed":[]');
+    expect(said).toMatch(/"unanswered":\[\{"num":42,[^\]]*no clear answer/);
+    expect(said).toMatch(/"kind":"merge-unanswered"/);
+    expect(said.match(/no clear answer; GitHub is read again at the next pass\n/g)).toHaveLength(1);
+  });
+
+  it('with a refusal is a failed merge', async () => {
+    // A pass with a failed merge and nothing landed exits 2, which the world reports with the whole output.
+    await expect(pass({ mergeEnd: 1, asked: true })).rejects.toThrow('"failed":[{"num":42,');
   });
 });
 

@@ -157,6 +157,9 @@ describe('#4389 merge failure isolation', () => {
     [{ dup: null, mergedCount: 1 }, 2],
     [{ failed: [{}], mergedCount: 0 }, 2],
     [{ failed: [], mergedCount: 0 }, 0],
+    [{ unanswered: [{}], mergedCount: 0 }, 2],
+    [{ unanswered: [{}], mergedCount: 1 }, 0],
+    [{ dup: [1], unanswered: [{}], mergedCount: 0 }, 3],
     [{}, 0],
   ])('passExitCode(%j) returns %i', (input, expected) => {
     expect(drain.passExitCode(input)).toBe(expected);

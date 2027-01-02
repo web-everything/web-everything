@@ -102,10 +102,13 @@ export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1, mainO
     active.runGhSync = throttle.runGhSync;
     const { main } = await import('../../merge-ai-prs.mjs');
     for (let call = 0; call < mainCalls; call++) {
+      const ghRepo = process.env.GH_REPO;
       try {
         await main(argv, { env: mainOnly ? { ...process.env, ...mainOnly } : process.env, stdout: { write(value) { stdout += value; } },
           exit(code) { status = code; throw stopped; } });
       } catch (error) { if (error !== stopped) throw error; }
+      // A pass may set GH_REPO for its own calls; the caller's value is there again when it has ended.
+      if (process.env.GH_REPO !== ghRepo) throw new Error(`main() left GH_REPO as ${process.env.GH_REPO}, not ${ghRepo}`);
     }
     if (active.unexpected.length) throw new AggregateError(active.unexpected, 'Unported CLI subprocess');
     return { status, stdout, stderr };

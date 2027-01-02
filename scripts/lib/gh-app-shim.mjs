@@ -96,7 +96,7 @@ import { readSettings, SETTINGS_DIR, LEGACY_SETTINGS_PATH } from './settings-fil
 import { primaryCheckout } from '../bootstrap-session.mjs';
 import { DEFAULT_CALLER_ROLES, roleForCaller, readDeliveryIdentity, shimRoleTable, ROLE_ENV } from './github-app-identity.mjs';
 import { controlClonePath } from './automation-home.mjs';
-import { stripGhDebug, rateLimitRecords, ghAuthIdentity } from './gh-throttle.mjs';
+import { stripGhDebug, rateLimitRecords, ghAuthIdentity, GH_ENDED_UNANSWERED_EXIT } from './gh-throttle.mjs';
 import { renderGhResourceClassifier } from './gh-argv.mjs';
 
 /**
@@ -514,6 +514,9 @@ const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 
 const REAL_GH = ${JSON.stringify(realGhPath)};
+// The exit for a gh that was ended before it answered (gh-throttle.mjs). A spawn result ended by a signal has one.
+const ENDED_UNANSWERED = ${GH_ENDED_UNANSWERED_EXIT};
+const exitOf = (result) => result.status ?? (result.signal ? ENDED_UNANSWERED : 1);
 const CACHE_PATH = ${JSON.stringify(cachePath)};
 const CACHE_VERSION = ${JSON.stringify(SHIM_CACHE_VERSION)};
 // Per-owner App installations (we:scripts/lib/github-app-installations.mjs): the token is chosen by the target
@@ -730,7 +733,7 @@ async function runThrottled(argv, env) {
       return { status: r.status, stdout: Buffer.concat([...out, r.stdout || Buffer.alloc(0)]), stderr: Buffer.concat([...err, r.stderr || Buffer.alloc(0)]) };
     } catch (e) {
       capture(false);
-      return { status: 1, stdout: Buffer.concat(out), stderr: Buffer.concat([...err, Buffer.from('✗ gh-throttle error: ' + String(e && e.stack || e) + '\\n')]) };
+      return { status: e && e.ghEndedUnanswered ? ENDED_UNANSWERED : 1, stdout: Buffer.concat(out), stderr: Buffer.concat([...err, Buffer.from('✗ gh-throttle error: ' + String(e && e.stack || e) + '\\n')]) };
     } finally { capture(false); }
   } finally { setEnv(saved); }
 }
@@ -856,12 +859,12 @@ async function runInherited(env, reason, rejectedStderr) {
   const result = await runThrottled(inheritedApp ? appTokenArgv(process.argv.slice(2)) : process.argv.slice(2), env);
   if (result.error) {
     process.stderr.write(String(result.error && result.error.message || result.error) + '\\n');
-    process.exitCode = 1;
+    process.exitCode = result.signal ? ENDED_UNANSWERED : 1;
     return;
   }
   if (result.stdout && result.stdout.length) process.stdout.write(result.stdout);
   if (result.stderr && result.stderr.length) process.stderr.write(result.stderr);
-  process.exitCode = result.status == null ? 1 : result.status;
+  process.exitCode = exitOf(result);
 }
 
 // \`gh auth status\` also validates every stored account (TokenForUser) and every configured host
@@ -1136,7 +1139,7 @@ if (!token) {
   const withToken = await runThrottled(appTokenArgv(process.argv.slice(2)), Object.assign({}, process.env, { GH_TOKEN: token }));
   if (withToken.error) {
     process.stderr.write(String(withToken.error.message || withToken.error) + '\\n');
-    process.exitCode = 1;
+    process.exitCode = withToken.signal ? ENDED_UNANSWERED : 1;
   } else {
     const stderrText = withToken.stderr ? withToken.stderr.toString('utf8') : '';
     if (withToken.status !== 0 && looksLikeAppTokenAuthFailure(stderrText)) {
@@ -1145,7 +1148,7 @@ if (!token) {
     } else {
       if (withToken.stdout && withToken.stdout.length) process.stdout.write(withToken.stdout);
       if (withToken.stderr && withToken.stderr.length) process.stderr.write(withToken.stderr);
-      process.exitCode = withToken.status == null ? 1 : withToken.status;
+      process.exitCode = exitOf(withToken);
     }
   }
 }

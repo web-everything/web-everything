@@ -372,6 +372,7 @@ export function summarizeFastDrain(json, num) {
   const hit = (list) => (Array.isArray(list) ? list.find((x) => Number(x?.num) === Number(num)) : null);
   const failed = hit(json.failed);
   if (failed) return 'failed: unknown';
+  if (hit(json.unanswered)) return 'unanswered: the merge call ended with no clear answer';
   const outcome = hit(json.enqueueOutcomes);
   if (outcome?.outcome === 'not-enqueued') {
     const code = outcome.kind === 'mq-same-head-failed' ? mqSameHeadHoldCode(String(outcome.reason ?? '')) : null;
@@ -420,7 +421,7 @@ export function fastDrainOutcome({ summary = '', timedOut = false, error } = {})
 function fastDrainUsedNoRoom(json, num) {
   if (!isObj(json) || json.ok === false) return false;
   const hit = (list) => Array.isArray(list) && list.some((p) => Number(p?.num) === Number(num));
-  if (hit(json.merged) || hit(json.failed)) return false;
+  if (hit(json.merged) || hit(json.failed) || hit(json.unanswered)) return false;
   if ([json.revalidationAborted, json.deferred, json.coupleHeld, json.parked].some(hit)) return true;
   // toMerge is the planned set, so explicit non-enqueue outcomes above take precedence.
   // toMerge also appears in skipReasons after a successful enqueue (ready-not-reached).
