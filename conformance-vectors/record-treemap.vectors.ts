@@ -208,6 +208,14 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       sumSeenBefore: full(123519), sumSeen: full(50000), sumSeenSays: ['hidden'], sumTold: full(50000),
       sumToldSays: ['hidden'], nowhere: [...hiddenNumbers, '123519', '123,519'], sameWhateverHidden: true,
     }),
+    // Both rows have a link first; the row of the amount that is hidden later loses its one (RM-8).
+    vector('hidden/a-link-goes-with-an-amount-hidden-later', [
+      render(flat([50000, 73519], { links: ['/search', '/pay/zed-5521'] })),
+      set({ properties: { absences: [null, { reason: 'hidden' }] } }),
+    ], {
+      linkTargetsBefore: { 0: search, 1: 'https://app.example/pay/zed-5521' }, linkTargets: { 0: search },
+      aside: { 1: 'hidden' }, nowhere: ['zed-5521', ...hiddenNumbers], sameWhateverHidden: true,
+    }),
     map('amounts/the-open-box-says-what-it-lacks', tree({ absences: at(2, { reason: 'unknown' }) }), {
       boxes: [5, 6], aside: { 2: 'unknown' }, asideRecords: [2], amounts: { 2: null, 5: 4, 6: 1 },
     }, { attributes: { level: 'zq-c' } }),
@@ -696,7 +704,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       parents: [null, 'zq-a'], absences: at(1, { reason: 'unknown' }),
     }), {
       boxes: [0], atLeast: [0], boxAmounts: { 0: cut(999999) }, sumSeen: cut(999999), sumSeenSays: ['at-least'],
-    }, { ...roomy, attributes: compact }),
+    }, { fit: { 0: 'all' }, attributes: compact }),
     map('short/what-is-missing-below-cuts-the-box-for-others-down', flat([3000000, 2000000, 600000, 399999, null], {
       parents: [null, null, null, null, 'zq-d'], absences: at(4, { reason: 'unknown' }),
     }), {
@@ -776,7 +784,8 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('colour/other-and-the-unassigned-stay-neutral', flat([3, 9, 2, 1], {
       labels: ['Search', 'no team', 'Billing', 'Reports'], unassigned: at(1, true), series: [2, 5, 3, 4],
     }), {
-      boxes: [0, 'other', 1], boxColours: { 0: 2, other: 'neutral', 1: 'neutral' }, boxSeries: { 0: 1 },
+      boxes: [0, 'other', 1], boxColours: { 0: 2, other: 'neutral', 1: 'neutral' }, boxSeries: { 0: 1, 1: 4 },
+      rowSeries: { 0: 1, 1: 4, 2: 2, 3: 3 },
     }, { attributes: { 'max-boxes': '3' } }),
     map('colour/no-number-anywhere', flat([9, 7, 5], { series: [null, null, null] }), {
       boxes: [0, 1, 2], looksAsWithoutSeries: true, warnings: 0,

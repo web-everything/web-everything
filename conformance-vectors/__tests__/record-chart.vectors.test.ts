@@ -100,7 +100,7 @@ const lines = contract
 describe('split bars, columns and records that open of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(215);
+    expect(cases).toHaveLength(223);
   });
 
   it('no list or object of one case is shared with its expected values or with another case', () => {
@@ -158,7 +158,11 @@ describe('split bars, columns and records that open of record chart on the model
         const inShort = /^([\d.]+)(?:k| thousand)$/i.exec(text)?.[1];
         const inShare = /^([\d.]+)(?: ?%| percent)$/.exec(text)?.[1];
         const counts = [...given.matchAll(/"used":(\d+),"of":(\d+)/g)].map(([, used, of]) => (Number(used) / Number(of)) * 100);
-        const stands = given.includes(text) || given.includes(text.replaceAll(',', ''))
+        const places = /^0\.(\d+)$/.exec(text)?.[1]?.length;
+        // A fraction may be cut or rounded, of what is there or of what is missing.
+        const fraction = places !== undefined && counts.flatMap((share) => [share / 100, 1 - share / 100])
+          .some((one) => one.toFixed(places) === text || (Math.floor(one * 10 ** places) / 10 ** places).toFixed(places) === text);
+        const stands = fraction || given.includes(text) || given.includes(text.replaceAll(',', ''))
           || counts.flatMap((share) => [share, 100 - share]).some((share) => share.toFixed(inShare?.split('.')[1]?.length ?? 0) === inShare)
           || (given.match(/\d{4,}/g) ?? []).some((n) => thousands(Number(n), inShort?.split('.')[1]?.length ?? 0).includes(inShort ?? ''));
         expect(stands, `${short(v.id)} ${text}`).toBe(true);
@@ -204,6 +208,7 @@ describe('split bars, columns and records that open of record chart on the model
         const share = written(n, { style: 'percent', ...digits });
         return [share, share.replaceAll('%', ' %'), share.replaceAll('%', ' percent')];
       })),
+      ...[40095 / 70154, 30059 / 70154].flatMap((n) => [2, 3, 4].map((digits) => n.toFixed(digits))),
     ];
     const keeping = cases.filter((v) => (v.expect as { nowhere?: string[] }).nowhere?.includes('40095'));
     expect(keeping.length).toBeGreaterThan(20);

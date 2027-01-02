@@ -15,7 +15,11 @@ const spelled = (...counts: [whole: string, ...short: string[]][]) => counts.fla
   whole, `${whole.slice(0, -3)},${whole.slice(-3)}`, ...short.flatMap((one) => [`${one}K`, `${one}k`, `${one} thousand`]),
 ]);
 /** What a count says as a share of the whole, too. */
-const shares = ['57', '57.2', '57.15', '57.153', '43', '42.8', '42.85', '42.847'].flatMap((one) => [`${one}%`, `${one} %`, `${one} percent`]);
+const shares = [
+  ...['57', '57.2', '57.15', '57.153', '43', '42.8', '42.85', '42.847'].flatMap((one) => [`${one}%`, `${one} %`, `${one} percent`]),
+  // The same as a decimal fraction, cut or rounded to two, three and four places.
+  '0.57', '0.571', '0.572', '0.5715', '0.43', '0.42', '0.428', '0.4285', '0.4284',
+];
 const keptBack = () => [...spelled(
   ['40095', '40', '40.1', '40.10', '40.09', '40.095'], ['70154', '70', '70.2', '70.15', '70.154'], ['30059', '30', '30.1', '30.06', '30.059'],
 ), ...shares];
@@ -256,6 +260,11 @@ const linkVectors = [
     saysOpensBeside: true,
   }, [put({ links: linkDays })], linkedBeside),
   // In the same turn the first record gets another address and the second one is refused.
+  // A value hidden by a later `set`, with no new list of links (RC-20, RV-16).
+  ...every.map((form) => link('the-link-goes-when-its-value-is-hidden-later', form, { links: secret }, {
+    linkNamesBefore: allNames, focusBefore: ['link', 1], focusOn: 'part', linkNames: outerNames, linkTargets: outerTargets,
+    nowhere: ['zed-5521'], ...hiddenSpace(form),
+  }, [focusOn(1), put({ absences: [null, { reason: 'hidden' }, null] })])),
   ...both.map((form) => link('a-link-refused-later', form, {}, {
     linkNamesBefore: allNames, linkNames: outerNames, linkTargets: { 0: `${origin}/days/thu`, 2: toDays[2] },
     rowRefused: [1], markPressSafe: true,
@@ -758,6 +767,7 @@ export const recordChartSuite: ConformanceVectorSuite = {
     }, {
       partial: [null, [1, 2], null], covered: [null, null, null], summaryOwnPartial: [], nowhere: keptBack(), scaleKept: true,
       marks: gapMarks, lengths: [1, 0.36, 0.55], totals: [11, 4, 6],
+      rows: gapRows, whyNot: ['hidden'], summarySums: [18, 3], summaryPartial: [null, [2, 3]],
     })),
     // A host that keeps a hidden number to itself gives null in its place: the count is withheld all the same.
     split('a-hidden-null-shows-no-count', 'bars', {
@@ -815,6 +825,16 @@ export const recordChartSuite: ConformanceVectorSuite = {
         values: [8, 777, 6], absences: [null, [null, { hidden: true }], [{ reason: 'unknown' }]],
       }, {
         rows: [['Mon', 8], ['Tue', null], ['Wed', 6]], whyNot: ['hidden'], nowhere: ['777'], ...hiddenSpace(form),
+      })),
+    // The item that says hidden stands behind one with another reason.
+    ...([['', 'bars'], ['-on-columns', 'columns'], ['-on-a-line', 'line'], ['-on-parts', 'parts']] as const).map(([on, form]) =>
+      split(`a-hidden-item-behind-another-reason-hides-the-value${on}`, form, {
+        partLabels: form === 'bars' || form === 'columns' ? [] : names,
+        values: [8, 777, 6], absences: [null, [{ reason: 'unknown' }, { reason: 'hidden' }], null],
+        coverage: [null, withheldCount(), null],
+      }, {
+        rows: [['Mon', 8], ['Tue', null], ['Wed', 6]], whyNot: ['hidden'], covered: [null, null, null], nowhere: ['777', ...keptBack()],
+        ...hiddenSpace(form),
       })),
     split('a-list-without-a-hidden-item-gives-no-reason', 'bars', {
       partLabels: [], values: [8, null, 6], absences: [null, [{ reason: 'unknown' }], null],

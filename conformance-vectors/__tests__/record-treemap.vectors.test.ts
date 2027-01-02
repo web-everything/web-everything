@@ -52,23 +52,22 @@ describe('record treemap on the model', () => {
 
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTreemapSuite)).not.toThrow();
-    expect(cases).toHaveLength(187);
+    expect(cases).toHaveLength(188);
   });
 
   it('reports the series on an unassigned box instead of filtering it out', () => {
     const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
     const got = runVector(v, 'colours the unassigned by its number');
     expect(got.boxSeries).toEqual({ 0: 1, 1: 4 });
-    expect(broken(v, got)).toContain('boxSeries');
+    expect(broken(v, got)).toContain('boxColours');
   });
 
-  it('takes a zero-based series on an unassigned box whose colour stays neutral, and none', () => {
+  it('asks for the zero-based series on an unassigned box whose colour stays neutral', () => {
     const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
-    for (const taken of [[], ['says the number of something unassigned'] as const]) {
-      const got = runVector(v, undefined, asTheContractSays, taken);
-      expect(got.boxSeries).toEqual({ 0: 1 });
-      expect(broken(v, got)).toEqual([]);
-    }
+    const got = runVector(v);
+    expect([got.boxSeries, got.rowSeries]).toEqual([{ 0: 1, 1: 4 }, { 0: 1, 1: 4, 2: 2, 3: 3 }]);
+    expect(broken(v, got)).toEqual([]);
+    expect(broken(v, runVector(v, 'leaves the number off beside something unassigned'))).toContain('boxSeries');
   });
 
   it.each([...choices])('a right part that %s passes every case', (choice) => {
