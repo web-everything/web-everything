@@ -83,7 +83,7 @@ describe('ci.yml test-shard steps — no fail-open list construction', () => {
     const run = stepRun(prefix);
     expect(run.trimStart()).toMatch(/^set -o pipefail\n/);
     expect(run).toMatch(/test_args=\(npm run test:(?:coverage:shard|unit) -- [^\n]+\)\n\s*rc=0/);
-    expect(run).toMatch(/rc=0\n\s*"\$\{test_args\[@\]\}" 2>&1 \| tee "\$RUNNER_TEMP\/shard-2\.log" \|\| rc=\$\?/);
+    expect(run).toMatch(/rc=0\n\s*timeout --kill-after=30s 40m "\$\{test_args\[@\]\}" 2>&1 \| tee "\$RUNNER_TEMP\/shard-2\.log" \|\| rc=\$\?/);
     expect(run).toMatch(/if \[ "\$rc" -ne 0 \]; then\n\s*node scripts\/ci\/shard-failure-summary\.mjs --shard=2 "\$RUNNER_TEMP\/shard-2\.log" \|\| true\n\s*exit "\$rc"\n\s*fi/);
   });
 });

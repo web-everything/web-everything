@@ -56,17 +56,37 @@ const jobSetupRuns = {
 };
 const fullTestReceipt = 'echo "All assigned tests ran without quarantine exclusions"';
 // Independently pin the invocation and receipt producer; never accept arbitrary new workflow shell text.
-const fullTestInvocation = (command, shardDiagnostics = false) => `test_args=(${command})
-${shardDiagnostics ? `rc=0
-"\${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-\${{ matrix.shard }}.log" || rc=$?
+// The one repetition after a crash (scripts/ci/crash-rerun.mjs) is CI-only: the local run does not repeat.
+const fullTestInvocation = (command, { part, report, log, clean = '', limit, after }) => `test_args=(${command})
+rc=0
+timeout --kill-after=30s ${limit} "\${test_args[@]}" 2>&1 | tee "${log}" || rc=$?
+again=0
 if [ "$rc" -ne 0 ]; then
-node scripts/ci/shard-failure-summary.mjs --shard=\${{ matrix.shard }} "$RUNNER_TEMP/shard-\${{ matrix.shard }}.log" || true
-exit "$rc"
-fi` : '"${test_args[@]}"'}
+node scripts/ci/crash-rerun.mjs --part="${part}" --exit="$rc" --log="${log}" --report=${report}${clean} || again=$?
+fi
+if [ "$again" -eq 75 ]; then
+rc=0; timeout --kill-after=30s ${limit} "\${test_args[@]}" 2>&1 | tee "${log}" || rc=$?
+fi
+${after}
 case " \${test_args[*]} " in
 *" --exclude"*|*" --quarantined"*) ;;
 *) echo "full=true" >> "\${GITHUB_OUTPUT:-/dev/null}" ;;
 esac`;
+const unitRerun = (clean) => ({
+  part: 'test-shard (${{ matrix.shard }})',
+  report: 'coverage/timing-unit-${{ matrix.shard }}.json',
+  log: '$RUNNER_TEMP/shard-${{ matrix.shard }}.log',
+  clean,
+  limit: '40m',
+  after: 'if [ "$rc" -ne 0 ]; then\nnode scripts/ci/shard-failure-summary.mjs --shard=${{ matrix.shard }} "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || true\nexit "$rc"\nfi',
+});
+const integrationRerun = {
+  part: 'integration-part (${{ matrix.group }})',
+  report: 'coverage/timing-integration-${{ matrix.group }}.json',
+  log: '$RUNNER_TEMP/part.log',
+  limit: '20m',
+  after: '[ "$rc" -eq 0 ] || exit "$rc"',
+};
 const mirroredRuns = {
   changes: ["SPEC_TIER_ARG=0\nif [ \"$SPEC_TIER\" = \"pr\" ] && [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    SPEC_TIER_ARG=1\n  fi\nfi\nSTANDARDS_TIER_ARG=0\nDECIDERS_SAME=0\nif [ \"$EVENT_NAME\" = \"pull_request\" ] || [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    DECIDERS_SAME=1\n  fi\nfi\nFRESH_MAIN_SHA=\"\"\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  BASE_SHA=\"$MG_BASE_SHA\"\n  if [ \"$MG_BASE_REF\" = \"refs/heads/main\" ]; then BASE_REF=main; fi\nfi\n# No script of the checkout runs where what decides differs: nothing but full could be accepted there.\nif [ \"$BASE_REF\" = \"main\" ] && [ \"$DECIDERS_SAME\" = \"1\" ]; then\n  fetched=0\n  if [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n    if timeout 240 git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin +refs/heads/main:refs/remotes/origin/main; then fetched=1; fi\n  elif sh scripts/ci/fetch-main-history.sh; then\n    fetched=1\n  fi\n  if [ \"$fetched\" = \"1\" ]; then\n    FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=\"\"\n  else\n    echo \"ci-card-only: main fetch failed; full suite\" >&2\n  fi\nfi\nif [ \"$DECIDERS_SAME\" = \"1\" ] && [ -n \"$FRESH_MAIN_SHA\" ]; then\n  MAIN_BASE=$(git merge-base --all \"$FRESH_MAIN_SHA\" HEAD) || MAIN_BASE=\"\"\n  if [[ \"$MAIN_BASE\" =~ ^[0-9a-f]{40}$ ]]; then\n    if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"$MAIN_BASE\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n      STANDARDS_TIER_ARG=1\n    fi\n  fi\nfi\n# In the queue the first parent covers only the last entry: the plain light way needs the whole group clean too.\nif [ \"$EVENT_NAME\" = \"merge_group\" ] && [ \"$STANDARDS_TIER_ARG\" != \"1\" ]; then\n  DECIDERS_SAME=0\nfi\n# The answer counts only in one of its known forms, and a tier only where this step allowed it.\n# The \"x\" keeps every line end of the answer: $() would drop them, and the whole answer is compared.\nDECIDED=$'light=false\\nx'\nif [ \"$DECIDERS_SAME\" = \"1\" ]; then\n  DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event=\"$EVENT_NAME\" --base=\"$BASE_SHA\" --base-ref=\"$BASE_REF\" --fresh-main-sha=\"$FRESH_MAIN_SHA\" --head=HEAD --spec-tier=\"$SPEC_TIER_ARG\" --standards-tier=\"$STANDARDS_TIER_ARG\" && printf x)\nelse\n  echo \"ci-card-only: the deciding files differ, or this event decides nothing; full suite\" >&2\nfi\nANSWER_ALLOWED=0\ncase \"$DECIDED\" in\n  $'light=false\\nx') ANSWER_ALLOWED=1 ;;\n  $'light=true\\nx') ANSWER_ALLOWED=\"$DECIDERS_SAME\" ;;\n  $'light=true\\ntier=spec\\nx') ANSWER_ALLOWED=\"$SPEC_TIER_ARG\" ;;\n  $'light=true\\ntier=standards\\nx') ANSWER_ALLOWED=\"$STANDARDS_TIER_ARG\" ;;\nesac\nDECIDED=${DECIDED%$'\\nx'}\nif [ \"$ANSWER_ALLOWED\" != \"1\" ]; then\n  echo \"ci-card-only: answer not allowed here; full suite\" >&2\n  DECIDED=light=false\nfi\nprintf '%s\\n' \"$DECIDED\" >> \"$GITHUB_OUTPUT\"",
     // PR ownership admission is checked by GitHub; local urgent runs have no PR event.
@@ -83,7 +103,7 @@ list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=\${
 files=()
 while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
 echo "unit shard \${{ matrix.shard }}/${UNIT_COVERED_GROUPS}: \${#files[@]} files"
-${fullTestInvocation('npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', true)}
+${fullTestInvocation('npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', unitRerun(' --clean=coverage/coverage-final.json'))}
 `,
     `
 set -o pipefail
@@ -92,7 +112,7 @@ list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=nocov --shard=1/1) 
 files=()
 while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
 echo "unit no-coverage group: \${#files[@]} files"
-${fullTestInvocation('npm run test:unit -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', true)}
+${fullTestInvocation('npm run test:unit -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', unitRerun(''))}
 `,
     // Non-failing measurement step (index 3): nproc, memory.peak, wall time. Never gates a shard.
     `
@@ -154,7 +174,7 @@ else
 echo "run=true" >> "$GITHUB_OUTPUT"
 fi
 `,
-    fullTestInvocation('npm run test:integration:vitest -- --reporter=default --reporter=json --outputFile.json=coverage/timing-integration-${{ matrix.group }}.json $(node scripts/ci/quarantine-skip.mjs --job="integration")'),
+    `set -o pipefail\n${fullTestInvocation('npm run test:integration:vitest -- --reporter=default --reporter=json --outputFile.json=coverage/timing-integration-${{ matrix.group }}.json $(node scripts/ci/quarantine-skip.mjs --job="integration")', integrationRerun)}`,
     fullTestReceipt,
   ],
   integration: [
@@ -399,7 +419,7 @@ export function ciGatePlan(workflow) {
     || jobs.integration?.if !== '${{ always() }}' || jobs.integration?.strategy !== undefined
     || jobs['integration-part']?.needs !== 'changes' || jobs['integration-part']?.if !== '${{ !cancelled() }}'
     || !isDeepStrictEqual(jobs['integration-part']?.strategy, {
-      'fail-fast': false, matrix: { group: integrationGroups, include: integrationGroups.map(group => ({ group, timeout: 20 })) },
+      'fail-fast': false, matrix: { group: integrationGroups, include: integrationGroups.map(group => ({ group, timeout: 30 })) },
     })) throw new Error('unreadable-ci-gates: integration layout; update the urgent verification mirror');
   for (const job of requiredJobs) {
     const mirrored = mirroredRuns[job];
