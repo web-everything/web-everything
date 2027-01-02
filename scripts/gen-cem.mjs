@@ -236,11 +236,13 @@ const weExtension = (b) => {
  * also has an element, like master-detail) keeps the declaration of that export; its element stands beside it.
  * `tokenGroups` is the webtheme component-token tier (`resolvedComponentGroups()`), for a block that names
  * `componentTokens` (#802).
+ * A block that is a stylesheet alone has no module: there is no class and nothing to import.
  */
 export const cemModules = (b, tokenGroups) => {
   checkReadonly(b);
   if (!tokenGroups && componentTokenGroups(b.componentTokens).length) throw new Error(`${b.id} names component tokens: give cemModules() their groups`);
   const path = b.implementedBy || `@frontierui/blocks/${b.id}/index.ts`;
+  if (path.endsWith('.css')) return [];
   const declName = (b.exports && b.exports[0]) || b.name.replace(/\s+/g, '');
   const tags = elementTags(b, declName);
   const primary = tags[0];

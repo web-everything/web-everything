@@ -89,6 +89,13 @@ describe('gen:cem', () => {
     expect(link.members.map((m) => m.name)).toContain('isActive');
   });
 
+  it('writes no module and no export for a block that is a stylesheet alone', () => {
+    expect(cemModules({ id: 'lay', name: 'Lay', implementedBy: 'pkg/lay.css', attributes: ['data-lay'] })).toEqual([]);
+    const arrange = loadBlocks().find((block) => block.id === 'arrange');
+    expect(arrange.implementedBy).toMatch(/\.css$/);
+    expect(cemModules(arrange, {})).toEqual([]);
+  });
+
   it('asks for the token groups of a block that names component tokens', () => {
     const block = { ...coordinator, componentTokens: 'card' };
     expect(() => cemModules(block)).toThrow('pair names component tokens');
