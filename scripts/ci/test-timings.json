@@ -1910,8 +1910,6 @@
   "scripts/operations/__tests__/http-adapter.test.mjs": 13.17,
   "scripts/operations/__tests__/import-graph.test.mjs": 0.04,
   "scripts/operations/__tests__/install-scheduled-sweeps.test.mjs": 1.19,
-  "scripts/operations/__tests__/item-activity-io-real.test.mjs": 0.06,
-  "scripts/operations/__tests__/item-activity.test.mjs": 0.03,
   "scripts/operations/__tests__/job-record.test.mjs": 0.03,
   "scripts/operations/__tests__/judge-provider-port.test.mjs": 0.02,
   "scripts/operations/__tests__/judge-provider-selection.test.mjs": 0.68,

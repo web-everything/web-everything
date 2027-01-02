@@ -38,9 +38,9 @@
  * other kind lands in `unmatched`.
  *
  * A PR-kind match records `pr: {repo, number}` even when `prToCard` has no entry for it — the card mapping
- * is the CALLER's (Plateau's `/wip` snapshot already builds one; the follow-up `item-activity` operation,
- * backlog x0uad06, may call this before one exists at all) — so the run still says "reviewing PR 2267", card
- * `null`, rather than falling all the way to `unmatched` for a PR we can plainly name.
+ * is the CALLER's (Plateau's `/wip` snapshot already builds one; a caller may also call this before one exists
+ * at all) — so the run still says "reviewing PR 2267", card `null`, rather than falling all the way to
+ * `unmatched` for a PR we can plainly name.
  */
 import { op } from './registry.mjs';
 import { compute } from './step-kinds.mjs';
@@ -257,7 +257,7 @@ export function agentActivityOperation({ readActivity } = {}) {
   return op(AGENT_ACTIVITY_OP, {
     // `prToCard` is the CALLER's map (§1.3: "through a PR→card map passed in" — epic #3931's addendum: "the
     // pr-ownership read needs the SAME PR→card map this card takes as input"). This operation never derives
-    // it — a `/wip` snapshot or the follow-up `item-activity` operation (backlog x0uad06) owns that lookup.
+    // it — the caller (a `/wip` snapshot) owns that lookup.
     input: {
       all: { type: 'boolean', required: false, default: false },
       prToCard: { type: 'object', required: false, default: {} },

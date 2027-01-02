@@ -20,7 +20,6 @@ import { ADOPTION_MATRIX_OP } from './adoption-matrix.mjs';
 import { JUDGE_SWEEP_FACTS_OP } from './judge-sweep-facts.mjs';
 import { STALE_STATE_OP } from './stale-state.mjs';
 import { HEALTH_RESPOND_OP } from './health-respond.mjs';
-import { ITEM_ACTIVITY_OP } from './item-activity.mjs';
 import { WHY_OP } from './operator-why.mjs';
 import { PR_SWEEP_OP } from './pr-sweep.mjs';
 import { PR_SIZE_OP } from './pr-size.mjs';
@@ -65,7 +64,7 @@ if (IS_CLI) {
   try {
     cliPreflight(name);
     assertRunnerFreshness({ declaration, moduleUrl: import.meta.url,
-      zeroWrites: controlPolicy.zeroWrites || [HOST_GATE_DRYRUN_OP, DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, ITEM_ACTIVITY_OP, WHY_OP, PR_SWEEP_OP].includes(name) }, name === HOST_GATE_DRYRUN_OP ? { diagnostic: line => { recordHostGateDryrunWarning(declaration, line); writeAllSync(2, `${line}\n`); } } : undefined); if (name === HOST_GATE_DRYRUN_OP) { const parsed = parseOperationArgv(declaration, rest); if (!parsed.errors.length) await prepareHostGateDryrun(declaration, parsed.input); }
+      zeroWrites: controlPolicy.zeroWrites || [HOST_GATE_DRYRUN_OP, DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, WHY_OP, PR_SWEEP_OP].includes(name) }, name === HOST_GATE_DRYRUN_OP ? { diagnostic: line => { recordHostGateDryrunWarning(declaration, line); writeAllSync(2, `${line}\n`); } } : undefined); if (name === HOST_GATE_DRYRUN_OP) { const parsed = parseOperationArgv(declaration, rest); if (!parsed.errors.length) await prepareHostGateDryrun(declaration, parsed.input); }
   } catch (e) {
     writeAllSync(2, `${String(e?.message ?? e)}\n`);
     process.exit(1);
@@ -75,7 +74,7 @@ if (IS_CLI) {
   const controlPreview = controlPolicy.memoryStore;
   const cliStores = controlPreview ? { store: createMemoryRunStore(), callLog: undefined }
     : name === RUNNER_ACTIVITY_OP ? createRunnerActivityCliStores()
-    : [HOST_GATE_DRYRUN_OP, DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, ITEM_ACTIVITY_OP, WHY_OP, PR_SWEEP_OP, PR_SIZE_OP].includes(name) ? { store: createMemoryRunStore(), callLog: undefined }
+    : [HOST_GATE_DRYRUN_OP, DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, WHY_OP, PR_SWEEP_OP, PR_SIZE_OP].includes(name) ? { store: createMemoryRunStore(), callLog: undefined }
     : { store: createFileRunStore(), callLog: createFileCallLogStore() };
   runOperationCli({
     declaration,

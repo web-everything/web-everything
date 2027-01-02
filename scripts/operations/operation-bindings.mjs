@@ -208,8 +208,6 @@ import { canonicalRoot as landAdvanceCanonicalRoot } from './land-advance-gate.m
 // `runner-activity`/`pr-status`: every step is `compute`.
 import { agentActivityOperation, AGENT_ACTIVITY_OP } from './agent-activity.mjs';
 import { createAgentActivityReader } from './agent-activity-io.mjs';
-import { itemActivityOperation, ITEM_ACTIVITY_OP } from './item-activity.mjs';
-import { createItemActivityReader } from './item-activity-io.mjs';
 
 /**
  * THE OPERATION TABLE — the only per-operation code in the command line. Each entry builds its declaration and
@@ -528,10 +526,6 @@ export const OPERATIONS = Object.freeze({
   // plans without dispatching.
   [PR_OWNERSHIP_OP]: () => ({
     declaration: prOwnershipOperation({ readOwnership: createPrOwnershipReader() }),
-    sinks: {},
-  }),
-  [ITEM_ACTIVITY_OP]: () => ({
-    declaration: itemActivityOperation({ readActivity: createItemActivityReader() }),
     sinks: {},
   }),
   [AGENT_ACTIVITY_OP]: () => ({
