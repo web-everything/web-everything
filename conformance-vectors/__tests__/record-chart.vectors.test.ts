@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordChartSuite } from '../record-chart.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { holds, limits, rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
+import { holds, limits, onlyNumber, rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
 
 const short = (id: string) => id.replace('record-chart/split/', '').replace('record-chart/', '');
 const cases = recordChartSuite.vectors;
@@ -173,6 +173,22 @@ describe('split bars, columns and records that open of record chart on the model
     ['157 percent', '57 percent', false], ['140095', '40095', true],
   ])('"%s" holds "%s": %s', (words, text, due) => {
     expect(holds(words, text)).toBe(due);
+  });
+
+  it.each([
+    ['207', true], ['77,777', true], ['57.15%', true], ['-4', true], ['Tue', false], ['zed-5521', false], ['/days/extra', false],
+    ['40K', false], ['40.1 thousand', false], ['57 percent', false], ['Zed clinic', false], ['', false],
+  ])('"%s" is only a number: %s', (text, due) => {
+    expect(onlyNumber(text)).toBe(due);
+  });
+
+  it('a number that must be nowhere comes from a value, a part, a partial count or a wording, never from a name, a key or a link', () => {
+    const found = cases.flatMap((v) => ((v.expect.nowhere ?? []) as string[]).filter(onlyNumber).flatMap((text) => {
+      const others = (v.steps as unknown as { properties?: Record<string, unknown> }[]).map(({ properties = {} }) =>
+        ['labels', 'links', 'keys', 'notes', 'partLabels', 'tones'].map((name) => properties[name]));
+      return JSON.stringify(others).includes(text) ? [`${short(v.id)}: ${text}`] : [];
+    }));
+    expect(found).toEqual([]);
   });
 
   it('a case that keeps a count back looks for it whole, in short and as a share', () => {

@@ -58,7 +58,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `signOrName` | whether RC-16 holds for small marks, sign or name: every mark shows its sign whole, as `signsMatch` counts it, or is named beside the drawing with its record and part; a part with such marks in more than three records is named once instead, with their number and where their numbers are read; and no words name a mark that is not there |
 | `noElement` | the expected element names of which the chart has no element made from a host text, in the page or inside a drawing (SVG) |
 | `images` | how many images assistive technology finds in the chart |
-| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws, nor where one of its links goes (the full address that a press would follow); what assistive technology is told, as a name, a description or an announcement, counts as words; a text that ends in `%` or `percent` counts only where no other digit or decimal sign stands before it. A right chart may hold any number in a coordinate, a length, a path or an identifier that the part makes up itself. So where a text is found only in one of these, the driver builds the same chart once more, with `null` in the place of each hidden value, part and partial count: what stands at the same place there too doesn't count, and what is gone or changed does |
+| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws, nor where one of its links goes (the full address that a press would follow); what assistive technology is told, as a name, a description or an announcement, counts as words; a text that ends in `%` or `percent` counts only where no other digit or decimal sign stands before it. A right chart may hold any number in a coordinate, a length, a path or an identifier that the part makes up itself. So where an expected text that is only a number (digits, with signs, separators or `%`) is found only in one of these, the driver builds the same chart once more, on a new page that never held a build with the hidden input and with nothing left in script state or storage, with `null` in the place of each hidden value, part and partial count and of every entry in `texts`, whatever it holds: what stands at the same place there too doesn't count, and what is gone or changed does. Any other text, such as a name, an address, a wording or `40K`, counts in these places as everywhere else |
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
@@ -1464,6 +1464,19 @@ records that open for which it has no line here.
 | does not mark a value alone between two gaps | `a-hidden-number-keeps-its-partial-count-back-line` | `strokes` |
 | does not mark a value alone between two gaps | `a-hidden-item-keeps-the-partial-count-back-line` | `strokes` |
 | does not mark a value alone between two gaps | `a-value-hidden-later-takes-its-partial-count-along-line` | `strokes` |
+| puts a hidden name into an identifier of its own | `link/a-hidden-name-has-no-link-bars` | `nowhere` |
+| puts a hidden name into an identifier of its own | `link/a-hidden-name-has-no-link-columns` | `nowhere` |
+| puts a hidden name into an identifier of its own | `link/a-name-flagged-hidden-takes-its-tone-and-link-bars` | `nowhere` |
+| puts a hidden name into an identifier of its own | `link/a-name-flagged-hidden-takes-its-tone-and-link-columns` | `nowhere` |
+| puts a hidden name into an identifier of its own | `a-missing-name-is-said-with-its-reason` | `nowhere` |
+| puts a hidden name into an identifier of its own | `a-hidden-name-is-not-said-among-those-not-drawn` | `nowhere` |
+| puts a hidden name into an identifier of its own | `a-hidden-name-is-not-said-beside-the-latest-value` | `nowhere` |
+| puts a hidden name into an identifier of its own | `a-hidden-name-is-not-said-among-those-with-a-missing-value` | `nowhere` |
+| puts a hidden name into an identifier of its own | `parts-do-not-say-a-hidden-name-among-those-with-a-missing-value` | `nowhere` |
+| puts a hidden name into an identifier of its own | `only-a-hidden-name-takes-the-record-tone-bars` | `nowhere` |
+| puts a hidden name into an identifier of its own | `only-a-hidden-name-takes-the-record-tone-parts` | `nowhere` |
+| puts a hidden name into an identifier of its own | `only-a-hidden-name-takes-the-record-tone-columns` | `nowhere` |
+| puts a hidden name into an identifier of its own | `only-a-hidden-name-takes-the-record-tone-line` | `nowhere` |
 
 A case name that starts with `link/` is short for `record-chart/<name>`; every other one is short for
 `record-chart/split/<name>`. The sample "says nothing of opening, whatever words it adds for records with links" may,
