@@ -40,7 +40,9 @@ function main(argv) {
   process.stdout.write(`soak shard ${shard}/${total}: running ${files.length} file(s):\n${files.map((f) => `  ${f}`).join('\n')}\n`);
   // heavy-enforce: takes a heavy-admission slot itself, so a direct `node run-shard.mjs` is queued too; under
   // `npm run test:soak:shard` (already admitted) the wrapper sees WE_HEAVY_ADMISSION_HELD and passes through.
-  const admitted = admittedArgv('npx', ['vitest', 'run', '--config', 'vitest.soak.config.ts', ...files]);
+  // CI asks for a JSON report next to the default output (scripts/ci/crash-rerun.mjs reads it).
+  const reporting = argv.filter((a) => a.startsWith('--reporter=') || a.startsWith('--outputFile.json='));
+  const admitted = admittedArgv('npx', ['vitest', 'run', '--config', 'vitest.soak.config.ts', ...reporting, ...files]);
   const result = spawnSync(admitted.file, admitted.args, {
     stdio: 'inherit',
     cwd: REPO_ROOT,

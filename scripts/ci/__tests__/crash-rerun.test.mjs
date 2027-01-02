@@ -198,6 +198,93 @@ describe('the two forms, and no other', () => {
   });
 });
 
+const timedOut = (ms = 5000, kind = 'Test', knob = 'testTimeout') => `${kind} timed out in ${ms}ms.\nIf this is a long-running ${kind.toLowerCase()}, pass a timeout value as the last argument or configure it globally with "${knob}".`;
+const slowReport = ({ messages = [timedOut()], file = {}, ...top } = {}) => JSON.stringify({
+  numFailedTests: 1, numFailedTestSuites: 2, success: false,
+  testResults: [{ status: 'failed', message: '', assertionResults: [{ status: 'passed' }, { status: 'failed', failureMessages: messages }], ...file },
+    { status: 'passed', message: '', assertionResults: [{ status: 'skipped' }] }],
+  ...top,
+});
+// The end of a real run with one test over its limit.
+const SLOW = [
+  ' ❯ scripts/conveyor/soak/daemon-soak.soak.test.mjs  (6 tests | 1 failed) 1582978ms',
+  '     → Test timed out in 1560000ms.',
+  '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯',
+  ' FAIL  scripts/conveyor/soak/daemon-soak.soak.test.mjs > 50 real daemon ticks',
+  'Error: Test timed out in 1560000ms.',
+  ' Test Files  1 failed (1)',
+  '      Tests  1 failed | 5 passed (6)',
+].join('\n');
+const teardown = (error) => `error during global teardown of /home/${'runner'}/work/we/we/vitest.globalSetup.mjs Error: ${error}`;
+const STILL_WRITING = teardown("ENOTEMPTY: directory not empty, rmdir '/tmp/we-vitest-1001/2475-QWIDyx/sim-world-ltodOw'");
+
+describe('a run in which only time limits ran out', () => {
+  const form = (overrides = {}) => crashForm({ exit: 1, log: SLOW, report: slowReport(), attempt: '1', ...overrides });
+  it('asks for a second run', () => {
+    expect(form()).toBe('test-timeout');
+  });
+  it('also with the temp folder still being written to at teardown', () => {
+    expect(form({ log: `${SLOW}\n${STILL_WRITING}\n    at Object.rmdirSync (node:fs:1193:11)` })).toBe('test-timeout');
+  });
+  it.each(['2', '3', undefined, ''])('only on the first attempt of a workflow run, not attempt %j', (attempt) => {
+    expect(crashForm({ exit: 1, log: SLOW, report: slowReport(), attempt })).toBeNull();
+  });
+  it.each([0, 124, 133, 137])('only for exit 1, not %i', (exit) => {
+    expect(form({ exit })).toBeNull();
+  });
+
+  it.each([
+    ['another failed test', slowReport({ numFailedTests: 2, messages: [timedOut()], file: { assertionResults: [{ status: 'failed', failureMessages: [timedOut()] }, { status: 'failed', failureMessages: ['expected 1 to be 2'] }] } })],
+    ['a second error in the timed out test', slowReport({ messages: [timedOut(), 'expected 1 to be 2'] })],
+    ['a hook that timed out', slowReport({ messages: [timedOut(10000, 'Hook', 'hookTimeout')] })],
+    ['the sentence inside a longer message', slowReport({ messages: [`child said: ${timedOut()}`] })],
+    ['text after the sentence', slowReport({ messages: [`${timedOut()}\nexpected 1 to be 2`] })],
+    ['the first line alone', slowReport({ messages: ['Test timed out in 5000ms.'] })],
+    ['no message', slowReport({ messages: [] })],
+    ['a suite that failed to load', slowReport({ numFailedTestSuites: 2, testResults: [
+      { status: 'failed', message: '', assertionResults: [{ status: 'failed', failureMessages: [timedOut()] }] },
+      { status: 'failed', message: 'Cannot find module', assertionResults: [] }] })],
+    ['a failed file without a failed test', slowReport({ testResults: [
+      { status: 'failed', message: '', assertionResults: [{ status: 'failed', failureMessages: [timedOut()] }] },
+      { status: 'failed', message: '', assertionResults: [] }] })],
+    ['a failed test the count leaves out', slowReport({ numFailedTests: 2 })],
+    ['an unfinished test', slowReport({ file: { assertionResults: [{ status: 'failed', failureMessages: [timedOut()] }, { status: 'pending' }] } })],
+    ['no failed test', report()], ['success', slowReport({ success: true })], ['cut short', slowReport().slice(0, -20)],
+    ['empty', ''], ['another shape', '[]'], ['not there', null],
+  ])('stays red with a report of %s', (_name, text) => {
+    expect(form({ report: text })).toBeNull();
+  });
+  it('stays red without a report, whatever the log says', () => {
+    expect(crashForm({ exit: 1, log: SLOW, attempt: '1' })).toBeNull();
+    expect(form({ report: report({ success: false, numFailedTests: 1 }) })).toBeNull();
+  });
+
+  it.each([
+    ['an unhandled error', `${SLOW}\nVitest caught 1 unhandled error during the test run.\n     Errors  1 error`],
+    ['an unhandled rejection block', `${SLOW}\n⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯`],
+    ['an errors count', `${SLOW}\n     Errors  2 errors`],
+    ['a fatal error', `# Fatal error in , line 0\n${SLOW}`],
+    ['a failed suite', `⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯\n${SLOW}`],
+    ['a failing temp-file check', `${SLOW}\n[tmp-leak] tests left 94 temp entries (max 50, mode fail): 2× x.`],
+    ['a coverage error', `${SLOW}\nERROR: Coverage for lines (1%) does not meet global threshold (2%)`],
+    ['another teardown error', `${SLOW}\n${teardown('EACCES: permission denied')}`],
+    ['a folder outside the temp root', `${SLOW}\n${teardown(`ENOTEMPTY: directory not empty, rmdir '/home/${'runner'}/work/x'`)}`],
+    ['both kinds of teardown error', `${SLOW}\n${STILL_WRITING}\n${teardown('boom')}`],
+    ['a failed close', `${SLOW}\nerror during close Error: made up`],
+    ['no summary (cut log)', SLOW.split('\n').slice(0, -2).join('\n')],
+    ['a summary cut short', SLOW.replace('      Tests  1 failed | 5 passed (6)', '      Tes')],
+    ['a summary with more failures', SLOW.replace('Tests  1 failed', 'Tests  2 failed')],
+    ['nothing', ''],
+  ])('stays red with %s in the log', (_name, log) => {
+    expect(form({ log })).toBeNull();
+  });
+  it('a test that prints the sentence and a summary cannot ask for a repeat', () => {
+    const printed = `${timedOut()}\n      Tests  1 failed (1)\n${STILL_WRITING}`;
+    expect(form({ log: `${printed}\n${SLOW}`, report: slowReport({ messages: ['expected 1 to be 2'] }) })).toBeNull();
+    expect(form({ log: printed, report: report({ success: false }) })).toBeNull();
+  });
+});
+
 let dir;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'crash-rerun-')); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -222,6 +309,21 @@ describe('the command', () => {
     const r = call('   × fails\n' + FULFILLED, { reportText: report() });
     expect(r).toMatchObject({ status: 0, report: true, clean: true, summary: '' });
     expect(r.out).not.toContain('::notice');
+  });
+  it('records a time-limit repeat the same way, and says nothing of the log or report when it refuses one', () => {
+    const logFile = join(dir, 'part.log'), reportFile = join(dir, 'report.json');
+    const run = (text, attempt) => {
+      writeFileSync(logFile, SLOW); writeFileSync(reportFile, text);
+      let out = '';
+      const status = main(['--part=soak-shard (1)', '--exit=1', `--log=${logFile}`, `--report=${reportFile}`], { env: { GITHUB_RUN_ATTEMPT: attempt }, write: (t) => { out += t; } });
+      return { status, out };
+    };
+    expect(run(slowReport(), '1')).toEqual({ status: RERUN_EXIT, out: '::notice title=CRASH-RERUN::CRASH-RERUN part=soak-shard (1) form=test-timeout exit=1\n' });
+    for (const secret of ['token = "made up secret value"', 'api_key=made-up-lowercase-value', 'KEY="made up\nvalue over\nlines"', 'password: "made up cut sho']) {
+      const r = run(slowReport({ messages: [secret] }), '1');
+      expect(r.status).toBe(0);
+      expect(r.out).not.toMatch(/made.up/);
+    }
   });
   it('an unreadable log or a bad call stays red', () => {
     const write = () => {};
@@ -249,7 +351,7 @@ describe('ci.yml: a part runs once more after a crash, and only then', () => {
     ['test-shard', 'Unit suite shard', 'test-shard (1)', true, '40m'],
     ['test-shard', 'Unit suite no-coverage group', 'test-shard (1)', true, '40m'],
     ['integration-part', 'Real-git integration suite', 'integration-part (parallel)', true, '20m'],
-    ['soak-shard', 'Soak shard', 'soak-shard (1)', false, '40m'],
+    ['soak-shard', 'Soak shard', 'soak-shard (1)', true, '40m'],
   ];
 
   /** `runs`: [exit code, output] of the first call and of every later one. */
@@ -258,8 +360,7 @@ describe('ci.yml: a part runs once more after a crash, and only then', () => {
     const script = step.run.replaceAll('${{ matrix.shard }}', '1').replaceAll('${{ matrix.group }}', 'parallel');
     const bin = join(dir, 'bin');
     mkdirSync(bin, { recursive: true }); mkdirSync(join(dir, 'coverage'), { recursive: true });
-    runs.forEach(([code, out], i) => { writeFileSync(join(dir, `out${i}`), `${out}\n`); writeFileSync(join(dir, `code${i}`), String(code)); });
-    writeFileSync(join(dir, 'report.src'), report());
+    runs.forEach(([code, out, json = report()], i) => { writeFileSync(join(dir, `out${i}`), `${out}\n`); writeFileSync(join(dir, `code${i}`), String(code)); writeFileSync(join(dir, `report${i}`), json); });
     writeFileSync(join(bin, 'node'), [
       '#!/bin/bash',
       'case "$1" in',
@@ -274,7 +375,7 @@ describe('ci.yml: a part runs once more after a crash, and only then', () => {
       'n=0; [ -f calls ] && n=$(wc -l < calls); n=$((n)); printf "%s\\n" "$*" >> calls',
       '[ "$n" -gt 1 ] && n=1',
       'code=$(cat "code$n"); cat "out$n"',
-      'for a in "$@"; do case "$a" in --outputFile.json=*) [ "$code" = 133 ] || cp report.src "${a#*=}" ;; esac; done',
+      'for a in "$@"; do case "$a" in --outputFile.json=*) [ "$code" = 133 ] || cp "report$n" "${a#*=}" ;; esac; done',
       'exit "$code"',
     ].join('\n'));
     // Stands in for coreutils' `timeout`, which macOS doesn't have; records how long the one run may take.
@@ -284,7 +385,7 @@ describe('ci.yml: a part runs once more after a crash, and only then', () => {
     const output = join(dir, 'output'), summary = join(dir, 'summary');
     writeFileSync(output, '');
     const r = spawnSync('bash', ['-e', '-c', script], { cwd: dir, encoding: 'utf8', timeout: 20_000,
-      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary } });
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ATTEMPT: '1' } });
     const calls = readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n');
     return { status: r.status, stderr: r.stderr, calls, limits: readFileSync(join(dir, 'limits'), 'utf8').trim().split('\n'), full: readFileSync(output, 'utf8'),
       summary: existsSync(summary) ? readFileSync(summary, 'utf8') : '', hasReport };
@@ -303,6 +404,19 @@ describe('ci.yml: a part runs once more after a crash, and only then', () => {
       expect(r.limits).toEqual([`--kill-after=30s ${limit}`, `--kill-after=30s ${limit}`]);
       expect(r.full).toBe('full=true\n');
       expect(r.summary).toBe(`CRASH-RERUN part=${part} form=${form} exit=${code}\n`);
+    });
+    it('a run over a time limit, then green: green, the same command and limit twice', () => {
+      const r = runStep(job, prefix, [[1, SLOW, slowReport()], [0, 'all passed']], hasReport);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.calls).toHaveLength(2);
+      expect(r.calls[1]).toBe(r.calls[0]);
+      expect(r.limits).toEqual([`--kill-after=30s ${limit}`, `--kill-after=30s ${limit}`]);
+      expect(r.summary).toBe(`CRASH-RERUN part=${part} form=test-timeout exit=1\n`);
+    });
+    it('a second run over a time limit is red, with no third run', () => {
+      const r = runStep(job, prefix, [[1, SLOW, slowReport()], [1, SLOW, slowReport()]], hasReport);
+      expect(r.status).toBe(1);
+      expect(r.calls).toHaveLength(2);
     });
     it('the second result counts, also a red one', () => {
       const r = runStep(job, prefix, [[133, FULFILLED], [1, '   × fails']], hasReport);
