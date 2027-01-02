@@ -152,7 +152,8 @@ the whole run), reads `abortedReads` and `liveReads` over the reads that the pag
 `Enter` as the `activate` step says, and listens for the event twice, one time on the window in the capture phase. Either
 is proven again with the faulty samples added to the tables, in the first table with every key of
 a line. One that knows no `also`, `fields`, `fragment`, `own`, `set`, `set-size` or `sort` adds them, and returns
-`boxTicked`, `listChoice` and `fileName`.
+`boxTicked`, `listChoice` and `fileName`. One that knows no `changed` for an `answer-read` step adds it, and until then
+reports the case as incomplete, naming `changed`.
 
 ## Steps
 
@@ -229,7 +230,9 @@ a line. One that knows no `also`, `fields`, `fragment`, `own`, `set`, `set-size`
   (`held`), or fail at once with an ordinary failure (`failing`). A read already held stays held until an `answer-read`
   step, whatever is set after it.
 - `answer-read`: answer every read of record `row` that is held, also one the part has given up on, and any later read
-  of it, the same way: `with` the record, a `failure`, or `nobody` (there is no such record). With `which` (`first` or
+  of it, the same way: `with` the record, a `failure`, or `nobody` (there is no such record). `with`: `changed` answers with the record as it stands
+  now, changed since: its title is `Report on job N, changed` and the value of its field Note is `changed note`, where
+  `record` gives `Report on job N` and `old note`. With `which` (`first` or
   `last`), answer only one read: of the reads of the record that have no answer yet, the one the part asked for first, or
   last. Every other read stays held. A driver that cannot answer one read alone reports the case as incomplete, naming
   `which`.
@@ -585,6 +588,16 @@ against a logic model, which draws nothing and proves no driver.
 | a record opened a second time is not read again | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
 | a part that reads the next record ahead stops every read and then shows the one it has just stopped | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
 | `reload()` does nothing | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
+| the words for loading stay when the record is there | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `stillLoading` |
+| a late answer is drawn when it is for the record shown | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `title`, `noteText` |
+| a late record is drawn when it is for the record shown, and a late failure is not | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `title`, `noteText` |
+| the record's own content is left out | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `contentOf` |
+| the row's words stay as the title | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `title` |
+| the default prefix is another than `item-` | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `shown`, `title`, `contentOf`, `noteText`, `stillLoading`, `readAnew` |
+| a row chosen shows another record than its own | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `shown`, `title`, `contentOf`, `noteText`, `stillLoading` |
+| a record opened a second time is not read again | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `readAnew` |
+| a part that reads the next record ahead stops every read and then shows the one it has just stopped | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `readAnew` |
+| `reload()` does nothing | `loading/late-answer-cannot-replace-current/older-record-of-the-same-record` | `readAnew` |
 | the words are drawn but are no status message | `loading/title-and-status/while-loading`, `loading/title-and-status/failed`, `loading/title-and-status/not-there` | `statusHas` |
 | the whole panel scrolls, head and all | `content/header-and-list-stay-put/pane`, `content/header-and-list-stay-put/drawer`, `content/header-and-list-stay-put/sheet` | `titleInSight`, `closeInSight` |
 | scrolling past the end moves the list | `content/header-and-list-stay-put/pane`, `content/header-and-list-stay-put/drawer`, `content/header-and-list-stay-put/sheet` | `listStill` |

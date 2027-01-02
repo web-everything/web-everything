@@ -87,10 +87,12 @@ pass every case for which it has no line.
 | names what a hidden reading would show | `gap/missing-value-breaks` | `nowhere` |
 | names what a hidden reading would show | `gap/one-of-several-entries-says-hidden` | `nowhere` |
 | names what a hidden reading would show | `gap/hidden-before-another-entry` | `nowhere` |
+| names what a hidden reading would show | `gap/hidden-over-an-unreadable-value` | `nowhere` |
 | shows a hidden value | `name/newest-hidden-is-said` | `nameHas` `nameTimes` `newestSaid` `nowhere` |
 | shows a hidden value | `gap/missing-value-breaks` | `strokes` `places` `missingCount` `reasonsSaid` `nowhere` `highInUpperHalf` |
 | shows a hidden value | `gap/one-of-several-entries-says-hidden` | `strokes` `missingCount` `reasonsSaid` `nowhere` |
 | shows a hidden value | `gap/hidden-before-another-entry` | `strokes` `missingCount` `reasonsSaid` `nowhere` |
+| shows a hidden value | `gap/hidden-over-an-unreadable-value` | `missingCount` `reasonsSaid` `leftOutCount` |
 | pins the limit to the top | `limit/drawn-and-named` | `limitOverHigh` |
 | scales by a hidden value | `gap/missing-value-breaks` | `highInUpperHalf` |
 | calls every missing reading hidden | `gap/unknown-value-says-why` | `reasonsSaid` |
@@ -239,6 +241,7 @@ pass every case for which it has no line.
 | joins across a missing value | `gap/missing-value-breaks` | `strokes` |
 | joins across a missing value | `gap/one-of-several-entries-says-hidden` | `strokes` |
 | joins across a missing value | `gap/hidden-before-another-entry` | `strokes` |
+| joins across a missing value | `gap/hidden-over-an-unreadable-value` | `strokes` |
 | joins across a missing value | `gap/unknown-value-says-why` | `strokes` |
 | joins across a missing value | `gap/a-number-that-is-not-finite-breaks` | `strokes` |
 | joins across a missing value | `gap/unreadable-value-breaks` | `strokes` |
@@ -246,12 +249,14 @@ pass every case for which it has no line.
 | says nothing of missing readings | `gap/missing-value-breaks` | `missingCount` `reasonsSaid` |
 | says nothing of missing readings | `gap/one-of-several-entries-says-hidden` | `missingCount` `reasonsSaid` |
 | says nothing of missing readings | `gap/hidden-before-another-entry` | `missingCount` `reasonsSaid` |
+| says nothing of missing readings | `gap/hidden-over-an-unreadable-value` | `missingCount` `reasonsSaid` |
 | says nothing of missing readings | `gap/unknown-value-says-why` | `missingCount` `reasonsSaid` |
 | says nothing of missing readings | `gap/a-reason-that-is-neither-hidden-nor-unknown` | `missingCount` `reasonsSaid` |
 | says nothing of missing readings | `empty/every-value-missing` | `missingCount` |
 | gives no reason | `gap/missing-value-breaks` | `reasonsSaid` |
 | gives no reason | `gap/one-of-several-entries-says-hidden` | `reasonsSaid` |
 | gives no reason | `gap/hidden-before-another-entry` | `reasonsSaid` |
+| gives no reason | `gap/hidden-over-an-unreadable-value` | `reasonsSaid` |
 | gives no reason | `gap/unknown-value-says-why` | `reasonsSaid` |
 | gives no reason | `gap/a-reason-that-is-neither-hidden-nor-unknown` | `reasonsSaid` |
 | joins across a long silence | `gap/long-silence-breaks` | `strokes` `visibleWords` `wordsRead` `wordsBelow` |
@@ -389,6 +394,7 @@ pass every case for which it has no line.
 | leaves out a reading at the end of the period | `left-out/a-reading-at-the-end` | `strokes` `leftOutCount` `nameHas` `nameTimes` |
 | places readings by the clock written in their times | `name/in-the-readers-zone` | `across` |
 | places readings by the clock written in their times | `left-out/times-with-other-offsets` | `across` |
+| takes a hidden value that cannot be read for an unreadable one | `gap/hidden-over-an-unreadable-value` | `missingCount` `reasonsSaid` `leftOutCount` `nowhere` |
 
 ## Not graded
 
@@ -409,7 +415,7 @@ Case names stand after `record-series/`.
 | SS-1 | a reading’s time without an offset cannot be read | `small/left-out/time-without-an-offset` |
 | SS-1 | `from`, `to` or `until` without an offset cannot be read | `small/input/start-without-an-offset` `small/input/end-without-an-offset` `small/input/until-without-an-offset` |
 | SS-1 | times are written in the zone given, else the reader’s; readings are placed and joined by their instants, also where the clock changes (RV-12) | `small/name/in-the-readers-zone` `small/name/in-the-readers-zone-from-another-offset` `small/name/in-the-zone-of-the-part` |
-| SS-1 | an entry that says hidden wins, wherever it stands among the entries (RV-1) | `small/gap/one-of-several-entries-says-hidden` `small/gap/hidden-before-another-entry` |
+| SS-1 | an entry that says hidden wins, wherever it stands among the entries (RV-1) | `small/gap/one-of-several-entries-says-hidden` `small/gap/hidden-before-another-entry` `small/gap/hidden-over-an-unreadable-value` |
 | SS-1, SS-3, SS-9 | a reading at `to` is in the period: drawn, not counted, and the latest | `small/left-out/a-reading-at-the-end` |
 | SS-1 | a wording of the wrong kind, a zone name that isn’t known (RV-12) | Not graded: no case yet |
 | SS-2 | one line, 56 pixels high; no axis, tick, key or table, nothing to focus, no other words | `small/look/nothing-but-the-line` `small/limit/drawn-and-named` `small/limit/empty-is-no-limit` |

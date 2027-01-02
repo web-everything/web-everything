@@ -385,6 +385,9 @@ export const pressAreaSuite: ConformanceVectorSuite = {
     part('words-on-two-lines-with-a-mouse', [inRow('', [], { pointer: 'mouse' }, broken), probe(...ends, lineOne)], {
       opens: { ...notCovered, [lineOne]: 'a' },
     }),
+    part('words-on-two-lines-with-a-mouse-and-always', [
+      inRow('always', [], { pointer: 'mouse' }, broken), probe(...ends, lineOne, lineTwo),
+    ], { opens: { ...covered, [lineOne]: 'a', [lineTwo]: 'a' }, warned: false }),
     part('press-in-the-row-follows-once', [inRow(''), press('row end')], { followed: ['a'], clicks: ['a'], openedByScript: [] }),
     part('the-row-is-the-link-itself', [
       inRow('always', [], { pointer: 'mouse' }), probe('row end'), press('row end', 'middle'),

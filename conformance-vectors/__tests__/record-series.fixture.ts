@@ -26,6 +26,7 @@ export const samples = [
   'draws two series as one line', 'takes the last readable reading as the newest', 'names a limit that is not drawn',
   'writes its words over the line', 'hides its words from assistive technology', 'takes a silence of zero as none',
   'names both times without saying that the newest has no value', 'shows a hidden value',
+  'takes a hidden value that cannot be read for an unreadable one',
   'makes each reading an image of its own', 'draws ticks without text', 'takes an endless silence as given',
   'takes a number that is not finite as a reading', 'leaves zero out when all readings are below it',
   'pins the limit to the top', 'scales by a hidden value', 'calls every missing reading hidden',
@@ -135,7 +136,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   };
   const all = p.values.map((given, place) => {
     const { absence, says } = entriesAt(place);
-    const hidden = says && !is('shows a hidden value');
+    const hidden = says && !is('shows a hidden value')
+      && !(typeof given === 'string' && given !== '' && is('takes a hidden value that cannot be read for an unreadable one'));
     const value = hidden || given === '' ? null : given;
     const readable = typeof value === 'number' &&
       (Number.isFinite(value) || is('takes a number that is not finite as a reading'));
@@ -319,7 +321,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   // A part that does not hide a value writes it beside its point too.
   const pointLabels = image && (is('shows a hidden value') || is('looks only at the first of several entries')
     || is('looks only at the last of several entries')) ? drawable.map(words) : [];
-  const written = [name, text, ...pointLabels].join(' ');
+  // The value that a part of that fault takes for unreadable, which it writes out.
+  const readFirst = is('takes a hidden value that cannot be read for an unreadable one')
+    ? all.filter((r) => r.unreadable && entriesAt(r.place).says).map((r) => String(p.values[r.place])) : [];
+  const written = [name, text, ...pointLabels, ...readFirst].join(' ');
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const pixels = kind === 'margins and whole pixels';

@@ -10,7 +10,7 @@ export type Fault =
   | 'neverAsks' | 'keepIgnored' | 'keepReads' | 'keepStep' | 'discardNothing' | 'staysDrawn' | 'discardStep'
   | 'questionStays' | 'rowAdds' | 'linkReplaces' | 'twice' | 'touchedCounts' | 'anyDifference' | 'alwaysAsks'
   | 'savedNotHeard' | 'firstStays' | 'noRegion' | 'reloadReads' | 'reloadAsks' | 'questionOverList' | 'discardToList'
-  | 'lateSameId' | 'lastFieldOnly' | 'failStaysLoading' | 'noRetry' | 'retryNothing' | 'retryCloses' | 'loadingStays' | 'lastWins' | 'lateContent'
+  | 'lateSameId' | 'lateSuccessDrawn' | 'lastFieldOnly' | 'failStaysLoading' | 'noRetry' | 'retryNothing' | 'retryCloses' | 'loadingStays' | 'lastWins' | 'lateContent'
   | 'olderClears' | 'noRowTitle' | 'rowTitleStays' | 'saysNothing' | 'noStatusRole' | 'headScrolls' | 'chains'
   | 'noContent' | 'titleFirst' | 'linkFirst' | 'stateLast' | 'emptyLeftOut' | 'noPageLink' | 'pageLinkAlways'
   | 'wrongDefault' | 'prefixIgnored' | 'noPrefixWritten' | 'closeNothing' | 'listAlone' | 'recordAlone' | 'recordDropped'
@@ -446,11 +446,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       title = `Job ${id}`;
       contentOf = note = region = null;
     }
-    if (what === 'record') {
+    // `changed`: the record as it stands now, changed since the page first held it.
+    if (what === 'record' || what === 'changed') {
       says = f('loadingStays') ? 'loading' : null;
-      if (!f('rowTitleStays')) title = `Report on job ${id}`;
+      if (!f('rowTitleStays')) title = `Report on job ${id}${what === 'changed' ? ', changed' : ''}`;
       contentOf = f('noContent') ? null : id;
-      note = 'old note';
+      note = what === 'changed' ? 'changed note' : 'old note';
       region = 'old text';
       fresh();
     } else if (what === 'failure') {
@@ -974,7 +975,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         if (!target) break;
         // A read asked later has had its answer: this one is late.
         const late = reads.slice(reads.indexOf(target) + 1).some((one) => one.id === step.row && one.answered);
-        if (late && !f('lateSameId')) target.answered = true;
+        if (late && !f('lateSameId') && !(f('lateSuccessDrawn') && step.with === 'record')) target.answered = true;
         else answer(step.row, step.with, [target]);
         break;
       }
@@ -1313,6 +1314,7 @@ export const samples: Record<string, Fault> = {
   'the answer that comes last is drawn and put in the address, with its row\'s words as the title': 'lastWins',
   'a late answer replaces only the content': 'lateContent',
   'a late answer is drawn when it is for the record shown': 'lateSameId',
+  'a late record is drawn when it is for the record shown, and a late failure is not': 'lateSuccessDrawn',
   'only the field changed last says whether there is unsaved text': 'lastFieldOnly',
   'the record\'s own content is left out': 'noContent',
   'an older answer takes away the words for loading': 'olderClears',

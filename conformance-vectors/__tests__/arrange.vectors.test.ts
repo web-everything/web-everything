@@ -38,7 +38,7 @@ describe('the layout roles on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(arrangeSuite)).not.toThrow();
     expect(conformanceSuites).toContain(arrangeSuite);
-    expect(cases).toHaveLength(184);
+    expect(cases).toHaveLength(185);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right implementation passes %s', (_, v) => {
@@ -87,6 +87,15 @@ describe('the layout roles on the model', () => {
         expect([list, less, broken(v, runVector(v, undefined, theme))]).toEqual([list, less, ['readings']]);
       }
     }
+  });
+
+  it('shows a switch that begins only above the size only where a swept width equals a threshold', () => {
+    const [first] = Object.values(otherThemes) as [NonNullable<Parameters<typeof runVector>[2]>];
+    const between = { ...first, thresholds: { xs: 200.5, sm: 320.5, md: 480.5, lg: 640.5, xl: 900.5 } };
+    const fails = (fault?: Sample, theme?: typeof first) => cases.filter((v) => broken(v, runVector(v, fault, theme)).length > 0);
+    expect(fails(undefined, between)).toEqual([]);
+    expect(fails('switches only above the threshold', between)).toEqual([]);
+    expect(fails('switches only above the threshold').length).toBeGreaterThan(0);
   });
 
   it('reports a key that it cannot read as incomplete, by its name', () => {

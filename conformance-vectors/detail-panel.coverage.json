@@ -239,7 +239,8 @@
       { "text": "A late answer never replaces a newer one.", "notGraded": "DP-9", "cases": [
         "loading/late-answer-cannot-replace-current/record", "loading/late-answer-cannot-replace-current/failure",
         "loading/late-answer-cannot-replace-current/not-there", "loading/late-answer-cannot-replace-current/older-comes-first",
-        "loading/late-answer-cannot-replace-current/older-failure-of-the-same-record"] },
+        "loading/late-answer-cannot-replace-current/older-failure-of-the-same-record",
+        "loading/late-answer-cannot-replace-current/older-record-of-the-same-record"] },
       { "text": "These words, and the words for loading, are given as status messages.", "cases": [
         "loading/title-and-status/while-loading", "loading/title-and-status/failed", "loading/title-and-status/not-there",
         "api/load-lifecycle/no-load-yet", "shared/plain-parts-and-record-rules/words-heard-refused-link"] },
