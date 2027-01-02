@@ -209,6 +209,11 @@ export const picturePairSuite: ConformanceVectorSuite = {
       file: null, drawn: [true, false], controls: 1, enlargeControl: false, largeText: [held], unseen,
       unseenAfterHold: unseen,
     }),
+    one('held/marked-while-out-of-view', [after, { ...secret, word: 'Before' }],
+      [press(1), choose(0), { do: 'hold', picture: 1, heldBack: held }, choose(1)], {
+        open: true, chosen: 'Before', choices: ['After', 'Before'], file: null, drawn: [true, false], controls: 1,
+        enlargeControl: false, largeText: [held], unseen, unseenAfterHold: unseen,
+      }),
     one('held/close-goes-to-the-other', [after, { ...secret, word: 'Before' }],
       [press(1), { do: 'hold', picture: 1, heldBack: held }, { do: 'close' }], { open: false, focus: 'picture:0', unseen, unseenAfterHold: unseen }),
     one('held/close-goes-to-the-part', [{ ...secret, word: 'Now' }],

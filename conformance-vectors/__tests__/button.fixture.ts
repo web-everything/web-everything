@@ -68,6 +68,7 @@ export const samples = [
   'starts every control closed',
   'says nothing of a closed control until it is pressed',
   'counts a click twice on a plain button',
+  'sets the property pressed only after it has told the page',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -114,6 +115,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   let clicks = 0;
   const told: Record<string, unknown>[] = [];
   const stateWhenTold: (boolean | null)[] = [];
+  const propertyWhenTold: (boolean | null)[] = [];
   /** The addresses that presses tried to open. */
   const followed: string[] = [];
 
@@ -153,9 +155,17 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     if (fault === 'makes a link with pressed a switch' && kind() === 'link' && attributes.pressed !== undefined) pressed = set('pressed');
   };
 
-  const tell = (detail: Record<string, unknown>, state: boolean | null): void => {
+  /** What the property `pressed` of the tag gives at this moment. */
+  const property = (): boolean | null => {
+    if (flipped && fault === 'keeps the property pressed as the page set it') return !pressed;
+    return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
+  };
+
+  /** `held`: what the property gives to the listener, where that is not what it gives now. */
+  const tell = (detail: Record<string, unknown>, state: boolean | null, held = property()): void => {
     told.push(detail);
     stateWhenTold.push(state);
+    propertyWhenTold.push(held);
   };
 
   const activate = (how: 'click' | 'Enter' | 'Space'): void => {
@@ -187,7 +197,9 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       pressed = !pressed;
       flipped = !flipped;
       attributes = { ...attributes, pressed: String(pressed) };
-      tell({ on: pressed }, fault === 'tells the page of a switch before turning it over' ? before : pressed);
+      const early = fault === 'tells the page of a switch before turning it over';
+      tell({ on: pressed }, early ? before : pressed,
+        early || fault === 'sets the property pressed only after it has told the page' ? before : property());
     }
   };
 
@@ -284,8 +296,8 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       case 'linkTo': return linkTo(expected);
       case 'followed': return followed;
       case 'pressedState': return element ? pressed : null;
-      case 'pressedProperty': if (flipped && fault === 'keeps the property pressed as the page set it') return !pressed;
-        return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
+      case 'pressedProperty': return property();
+      case 'propertyWhenTold': return propertyWhenTold;
       case 'expandedState':
         return element && !(open === false && !everPressed && fault === 'says nothing of a closed control until it is pressed')
           ? open : null;

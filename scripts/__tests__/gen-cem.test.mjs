@@ -144,8 +144,9 @@ describe('gen:cem', () => {
     }
     expect([...new Set(marked)].sort()).toEqual([
       'autocomplete.value', 'button.open', 'button.pressed', 'checkbox.checked', 'checkbox.indeterminate', 'dialog.open',
-      'disclosure.open', 'drawer.open', 'dropdown.value', 'file-field.value', 'input-family.value', 'menu.open',
-      'popover.open', 'radio-group.value', 'segmented-control.value', 'slider.value', 'stepper.step', 'temporal.value',
+      'disclosure.open', 'drawer.open', 'dropdown.value', 'file-field.value', 'input-family.selectionEnd',
+      'input-family.selectionStart', 'input-family.value', 'menu.open', 'popover.open', 'radio-group.value',
+      'record-plan.opened', 'segmented-control.value', 'slider.value', 'stepper.step', 'temporal.value',
       'toggle-switch.checked', 'view-switcher.open',
     ]);
   });

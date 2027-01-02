@@ -39,8 +39,8 @@
   "properties": [
     { "name": "value", "on": ["we-text-field"], "type": "string", "changedByUse": true, "description": "What the field holds. Setting it sends no event." },
     { "name": "value", "on": ["we-text-area"], "type": "string", "changedByUse": true, "description": "What the field holds, with `\\n` for each line break. Setting it sends no event." },
-    { "name": "selectionStart", "on": ["we-text-area"], "type": "number", "description": "Where the selection starts, or the place of the cursor: the control's own." },
-    { "name": "selectionEnd", "on": ["we-text-area"], "type": "number", "description": "Where the selection ends: the control's own." },
+    { "name": "selectionStart", "on": ["we-text-area"], "type": "number", "changedByUse": true, "description": "Where the selection starts, or the place of the cursor: the control's own." },
+    { "name": "selectionEnd", "on": ["we-text-area"], "type": "number", "changedByUse": true, "description": "Where the selection ends: the control's own." },
     { "name": "select", "on": ["we-text-area"], "kind": "method", "description": "Selects all of the text in the control." },
     { "name": "setSelectionRange", "on": ["we-text-area"], "kind": "method", "description": "Sets the selection or the place of the cursor in the control." },
     { "name": "value", "on": ["we-number-input"], "type": "number | null", "changedByUse": true, "description": "The number, or nothing when the field is empty or holds no number. Setting it sends no event." },

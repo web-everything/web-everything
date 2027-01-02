@@ -73,6 +73,7 @@ export const samples = [
   'sets both words under the first picture',
   'sets both words under the first picture until it has started',
   'closes with a movement',
+  'keeps the other figure as it was in the large view when it is held out of sight',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -167,6 +168,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let focus = 'page';
   let unread = false;
   let closed = false;
+  /** Figures as the large view keeps them from before a mark, by their place. */
+  const kept = new Map<number, Picture>();
+  const inView = (index: number): Picture => (kept.get(index) ?? pictures[index]) as Picture;
   for (const step of later) {
     const picture = step.picture as number;
     if (step.do === 'press') {
@@ -213,6 +217,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     } else if (step.do === 'remove') {
       gone = picture;
     } else if (step.do === 'hold' && !is('keeps a picture that is marked as held back while open')) {
+      if (open && picture !== shown && is('keeps the other figure as it was in the large view when it is held out of sight')) {
+        kept.set(picture, pictures[picture] as Picture);
+      }
       replace(picture, { heldBack: step.heldBack as string });
     } else if (step.do === 'scroll' && open && enlarged) {
       at = step.to as number[];
@@ -239,6 +246,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         focus = dropped ? 'page' : other < 0 ? 'part' : `picture:${other}`;
       }
       shown = marked = worded = null;
+      kept.clear();
     }
   }
 
@@ -258,14 +266,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   // The marked choice of the switch counts as the word.
   if (switchThere && marked !== null) largeWords.push(pictures[marked].word);
   if (open && worded !== null && !is('leaves the words out of the large view')) {
-    const p = pictures[worded];
+    const p = inView(worded);
     largeWords.push(p.word, p.alt && !isHeld(p) && !(read === 1 && is('describes a single picture not at all in the large view')) ? p.alt : '', difference ?? '');
     if (!is('hides the held-back words')) largeWords.push(p.heldBack ?? '');
   }
-  if (worded !== null && isHeld(pictures[worded]) && is('gives the description of a held picture')) {
-    largeWords.push(pictures[worded].alt ?? '');
+  if (worded !== null && isHeld(inView(worded)) && is('gives the description of a held picture')) {
+    largeWords.push(inView(worded).alt ?? '');
   }
-  const largeShownFails = shown !== null && !!pictures[shown] && failsNow(pictures[shown]);
+  const largeShownFails = shown !== null && !!pictures[shown] && failsNow(inView(shown));
 
   /** What assistive technology is told of a control: the word and the description of its picture. */
   const nameOf = (p: Picture) => [
@@ -280,7 +288,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return (nameOf(p).includes(p.alt) ? 1 : 0) + (is('reads the image beside its control') ? 1 : 0);
   };
   // Of the picture that is shown, also where the words beside it are another's.
-  const shownPicture = shown === null ? undefined : pictures[shown];
+  const shownPicture = shown === null ? undefined : inView(shown);
   const describedLarge = open && !!shownPicture?.alt && largeWords.includes(shownPicture.alt);
   const viewName = () => {
     if (!open || is('gives the large view no name')) return '';
@@ -308,7 +316,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return Math.round((w / h) * 10) / 10;
   };
 
-  const large = shown === null ? undefined : pictures[shown];
+  const large = shown === null ? undefined : inView(shown);
   const leaked = !!large && isHeld(large) && is('shows the held picture after a switch');
   const file = !large || (isHeld(large) && !leaked) ? null
     : page.colorScheme === 'dark' && large.darkSrc && !is('opens the light file in dark') ? large.darkSrc
@@ -389,9 +397,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         ? difference : onPage[onPage.length - 1]?.word,
     // A held picture has nothing to press.
     enlargeControl: open && !is('has no control to enlarge') && (!largeShownFails || is('offers to enlarge a failed picture'))
-      && (!(worded !== null && isHeld(pictures[worded])) || is('offers to enlarge a held picture')
+      && (!(worded !== null && isHeld(inView(worded))) || is('offers to enlarge a held picture')
         || is('offers a one-way enlarge control on a held picture')),
-    enlargeTurns: open && !is('has no control to enlarge') && !(worded !== null && isHeld(pictures[worded]))
+    enlargeTurns: open && !is('has no control to enlarge') && !(worded !== null && isHeld(inView(worded)))
       && !is('has an enlarge control that does not turn back') && !is('cannot go back to the whole picture'),
     enlarged: enlarged && !is('enlarges too little') && !is('enlarges to 195% of the whole width'),
     ownSize: enlarged && !is('enlarges too little') && !is('stops at twice the width of the whole picture'),

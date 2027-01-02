@@ -125,7 +125,7 @@ export const disclosureSuite: ConformanceVectorSuite = {
     // A count of 0, a `shown` that is left out, and counts that are no whole number of 0 or more (DC-3).
     vector('count/zero', [render({ summary: 'Jobs', count: '0' })], { missing: null, nameInOrder: ['Jobs', '0'] }),
     vector('count/shown-none', [render({ summary: 'Jobs', count: '12', shown: '0' })], {
-      missing: null, nameInOrder: ['Jobs', '0', '12'],
+      missing: null, nameInOrder: ['Jobs', '0', '12'], nameLacks: ['012', '0 12'],
     }),
     vector('count/shown-equal', [render({ summary: 'Jobs', count: '12', shown: '12' })], {
       nameInOrder: ['Jobs', '12'], nameLacks: ['of 12', '12 12', '1212'],

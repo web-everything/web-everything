@@ -26,8 +26,7 @@
     {
       "name": "value",
       "type": "string",
-      "changedByUse": true,
-      "description": "The selected option's value, reflected to the form-associated element so `<form>`/FormData/reset see it.",
+      "description": "The value of the option that is selected at the start, and again after a form reset. A selection by the reader changes the `value` property, not this attribute.",
       "fieldName": "value"
     },
     {
@@ -53,7 +52,6 @@
       "name": "value",
       "type": "string",
       "changedByUse": true,
-      "reflects": true,
       "attribute": "value",
       "description": "Gets or sets the current selection; setting updates the form value and re-emits the public `change` event."
     },
