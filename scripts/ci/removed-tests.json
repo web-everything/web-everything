@@ -158,5 +158,29 @@
   "scripts/operations/__tests__/graduate-chain.test.mjs": {
     "reason": "The script it tests was used by nothing and is gone.",
     "replacedBy": null
+  },
+  "scripts/auth-capture/__tests__/authCapture.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/ci-minutes/usage.test.ts": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/dispatch-supervision-tree.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/dispatch-supervisor-contract.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/package-manager.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/process-title.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
   }
 }
