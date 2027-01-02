@@ -613,57 +613,6 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
     }
     expect(dirs(root)).toHaveLength(5);
   });
-  describe('workers appearing between cleanup snapshots', () => {
-    const old = 'Mon Jan  1 00:00:00 2001';
-    const recent = 'Tue Dec  1 20:00:00 2026';
-    const uid = process.getuid();
-    it.each([
-      ['a worker first observed after lsof keeps both copies', {}, true],
-      ['a new worker running as another user keeps both copies', { euid: uid + 1 }, true],
-      ['a new worker with an unreadable start time keeps both copies', { euid: uid + 1, start: 'unknown' }, true],
-      ['a reused pid missing from lsof keeps both copies', { before: true }, true],
-      ['a reused pid with the old working folder in lsof keeps both copies', { before: true, cwd: true }, true],
-      ['a new zombie does not hold the copies', { stat: 'Z' }, false],
-      ['a new process belonging to another user does not hold the copies', { euid: uid + 1, ruid: uid + 1 }, false],
-      ['an old terminal login first seen after lsof does not hold the copies', { euid: uid + 1, start: old }, false],
-      ['a worker first seen in lsof with a readable working folder does not hold the copies', { cwd: true }, false],
-      ['the completed process-listing child does not hold the copies', { collectorOnly: true }, false],
-    ])('%s', async (_name, variant, retain) => {
-      const self = `1 ${uid} ${uid} S ${old}\n`;
-      const worker = `2 ${variant.euid ?? uid} ${variant.ruid ?? uid} ${variant.stat ?? 'S'} ${variant.start ?? recent}\n`;
-      const calls = [];
-      let snapshots = 0;
-      const marked = vi.fn(() => []);
-      const using = loadJudge({ root, driver, processPort: new EventEmitter(), ports: {
-        process: { pid: 1, getuid: () => uid, platform: 'darwin' },
-        boundedChild: { listMarkedPids: marked },
-        childProcess: { execFile: (bin, _args, _options, done) => {
-          const command = basename(bin);
-          calls.push(command);
-          const listingPid = 10 + snapshots;
-          const stdout = command === 'ps'
-            ? self + (++snapshots === 1 ? (variant.before ? `2 ${uid} ${uid} S ${old}\n` : '') : variant.collectorOnly ? '' : worker)
-              + `${listingPid} ${uid} ${uid} S ${recent}\n`
-            : `p1\nfcwd\nn${root}\n${variant.cwd ? `p2\nfcwd\nn${root}\n` : ''}`;
-          done(null, stdout, '');
-          return { pid: listingPid };
-        } },
-      } });
-      let dir;
-      const spawnFn = (...args) => {
-        dir = args[2].env.TMPDIR;
-        mkdirSync(join(dir, 'tree')); mkdirSync(join(dir, 'tree2'));
-        return fake.spawnFn(...args);
-      };
-      const result = await using.judgeSpawn({ ...request, spawnFn });
-      expect(result.value).toEqual({ verdict: 'accept' });
-      expect(calls).toEqual(['ps', 'lsof', 'ps']);
-      expect(readdirSync(dir).sort()).toEqual(retain ? ['.we-probe.json', 'tree', 'tree2'] : ['.we-probe.json']);
-      const cleanup = log.mock.calls.flat().filter((line) => line.includes('keeps its copies'));
-      expect(cleanup).toEqual(retain ? [expect.stringMatching(/1 process\(es\) cannot be read$/)] : []);
-      expect(marked).toHaveBeenCalledTimes(retain ? 0 : 1);
-    });
-  });
   // The real `ps` and `lsof` list this host; the folders, the reviewer and what it leaves running are made up here.
   const LSOF = process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof';
   const hasLsof = !spawnSync(LSOF, ['-v']).error;

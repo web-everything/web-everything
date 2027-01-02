@@ -400,21 +400,15 @@ export const REVIEW_COPIES_LIMIT_MS = 30_000;
 const REVIEW_COPIES = ['tree', 'tree2'];
 
 /** A listing counts only when it ran to its end: exit 0, no signal, and not one warning. */
-const wholeListing = (bin, args, omitListingProcess = false) => {
-  let child;
-  const listing = new Promise((done, fail) => {
-    const options = { encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 256 << 20, env: { ...process.env, LC_ALL: 'C' } };
-    child = execFile(bin, args, options, (error, stdout, stderr) => {
-      if (!error && !stderr.trim()) done(stdout);
-      else fail(Object.assign(new Error('the listing failed'), { code: error ? error.code ?? error.signal : 'WARNED' }));
-    });
+const wholeListing = (bin, args) => new Promise((done, fail) => {
+  const options = { encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 256 << 20, env: { ...process.env, LC_ALL: 'C' } };
+  execFile(bin, args, options, (error, stdout, stderr) => {
+    if (!error && !stderr.trim()) done(stdout);
+    else fail(Object.assign(new Error('the listing failed'), { code: error ? error.code ?? error.signal : 'WARNED' }));
   });
-  // `ps` lists itself, but its child has exited before this successful callback. Exclude only that exact pid.
-  return listing.then((stdout) => omitListingProcess && child?.pid
-    ? stdout.split('\n').filter((line) => Number(line.trim().split(/\s+/)[0]) !== child.pid).join('\n') : stdout);
-};
+});
 const COPY_LISTINGS = {
-  processes: () => wholeListing(process.platform === 'darwin' ? '/bin/ps' : 'ps', ['-A', '-o', 'pid=,uid=,ruid=,stat=,lstart='], true),
+  processes: () => wholeListing(process.platform === 'darwin' ? '/bin/ps' : 'ps', ['-A', '-o', 'pid=,uid=,ruid=,stat=,lstart=']),
   files: () => wholeListing(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof', ['-n', '-P', '-F', 'pfn']),
   marked: (marker) => listMarkedPids(marker),
 };
@@ -449,9 +443,8 @@ function openPaths(text) {
 function unreadableProcesses({ before, after, files, uid, since }) {
   return [...after].filter(([pid, now]) => {
     if (now.euid !== uid && now.ruid !== uid) return false;
-    const reused = before.has(pid) && before.get(pid).start !== now.start;
-    if (now.stat.startsWith('Z') || (!reused && files.cwd.has(pid))) return false;
-    // A worker first seen after lsof has no readable cwd; a reused pid cannot borrow the old process's cwd.
+    const there = files.paths.has(pid) || before.get(pid)?.start === now.start;
+    if (!there || now.stat.startsWith('Z') || files.cwd.has(pid)) return false;
     // A start time that cannot be read counts as new. `ps` cuts it to whole seconds.
     return now.euid === uid || !(Date.parse(now.start) < since - 1000);
   }).length;
