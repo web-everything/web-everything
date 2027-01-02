@@ -3,7 +3,9 @@ bornAs: xlhrix0
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2027-01-02"
 scope: ["we:scripts/conveyor/__tests__/hung-session-mutation-check.test.mjs", "we:scripts/conveyor/hung-session-mutation-check.mjs"]
 dateOpened: "2026-10-12"
 tags: []

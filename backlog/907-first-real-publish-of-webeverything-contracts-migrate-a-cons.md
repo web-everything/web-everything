@@ -8,7 +8,7 @@ dateStarted: "2026-06-18"
 tags: []
 scope:
   # First-real-publish half — bump the package off the placeholder and advance the release baseline
-  # (owner/CI-gated: the release-please Release PR merge, pinned Release-As: 0.1.0).
+  # (owner/CI-gated: a new version, never 0.1.0, by the four steps at the top of we:.github/workflows/release-please.yml).
   - we:contracts/package.json
   - we:.release-please-manifest.json
   # Consumer-migration half (agent-doable) — swap FUI off the #878 dev-time path-mapping/alias to the
@@ -44,8 +44,9 @@ consumer to a **pinned published** dependency. Verified the publish path is not 
 **Gate clears when** a person has published a new version by the four steps at the top of
 `we:.github/workflows/release-please.yml` and the registry has it. Then the consumer-pinning half is a small,
 agent-doable follow-up (swap FUI's alias/path-map for a pinned `dependencies` entry). No agent-doable slice
-remains until then; bumping the version locally without a publish would only arm the workflow and mislead
-the tree (a `0.x` in-tree with nothing on the registry). Left at `0.0.0` deliberately.
+remains until then. The files stand at `0.1.0`, which must not be published; release-please sets the next
+version, and the tag is set by an admin. Publishing really publishes only on a tag `contracts-v<version>`
+(corrected 2027-01-02).
 
 ## Publish mode (decided 2026-07-02): PUBLIC + provenance
 
