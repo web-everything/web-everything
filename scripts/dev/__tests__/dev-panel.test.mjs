@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import nunjucks from 'nunjucks';
 import { createServer } from 'vite';
 import { loadDevPanel } from '../dev-panel-plugins.mjs';
@@ -106,6 +108,37 @@ export const devPanel = () => ({
       writeFileSync(file, "export const answer: string = 'again';\n");
       await vi.waitFor(() => expect(restart).toHaveBeenCalled(), { timeout: 5000 });
     } finally {
+      await server.close();
+    }
+  }, 20_000);
+
+  it('give the new answer after a real restart, again after the next one', async () => {
+    const folder = panel();
+    const file = join(folder, 'answer.ts');
+    // A config file, so that a restart reads the panel again, as with vite.config.mts.
+    const root = panel();
+    const configFile = join(root, 'vite.config.mjs');
+    const plugins = pathToFileURL(join(ROOT, 'scripts/dev/dev-panel-plugins.mjs')).href;
+    writeFileSync(configFile, `import { loadDevPanel } from ${JSON.stringify(plugins)};
+export default async (env) => ({ plugins: await loadDevPanel(${JSON.stringify(folder)}, env), optimizeDeps: { noDiscovery: true } });
+`);
+    const server = await createServer({ configFile, logLevel: 'silent', root, server: { middlewareMode: true, hmr: false, ws: false } });
+    // A port that the system picks. Each request goes to the middleware that the server has at that moment.
+    const front = createHttpServer((req, res) => server.middlewares(req, res));
+    try {
+      await new Promise((done) => { front.listen(0, '127.0.0.1', done); });
+      const answer = async () => (await fetch(`http://127.0.0.1:${front.address().port}/__dev-panel/health`)).text();
+      expect(await answer()).toBe('the panel answers');
+      for (const words of ['the first new answer', 'the second new answer']) {
+        await new Promise((done) => { setTimeout(done, 500); }); // the watcher reads the files it was given
+        const gone = new Promise((done) => { server.watcher.on('unlink', (one) => { if (one.endsWith('answer.ts')) done(); }); });
+        unlinkSync(file);
+        await gone;
+        writeFileSync(file, `export const answer: string = '${words}';\n`);
+        await vi.waitFor(async () => expect(await answer()).toBe(words), { timeout: 5000, interval: 100 });
+      }
+    } finally {
+      await new Promise((done) => { front.close(done); });
       await server.close();
     }
   }, 20_000);

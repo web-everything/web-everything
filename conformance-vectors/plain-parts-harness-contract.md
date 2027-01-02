@@ -225,6 +225,7 @@ Each sample MUST fail the keys of its line, in every case of its line. The cases
 | empties the content at a change | `later/name-and-count-while-open` | `contentText` |
 | draws itself anew at a change | `later/name-and-count-while-open` | `expanded` `focused` |
 | keeps the old shown number | `later/name-and-count-while-open` | `nameLacks` |
+| puts the two numbers side by side when none is shown | `count/shown-none` | `nameLacks` |
 | does not look at a later count | `later/count-turns-unreadable` | `missing` `missingWords` |
 | reads the attribute open only at the start | `later/open-attribute-set` `later/open-attribute-taken-away` | `expanded` `openSaid` |
 | has no property open | `later/open-property-set` `later/opened-again-after-the-reader` | `expanded` `openSaid` |
@@ -603,6 +604,7 @@ element, `click` presses those words. In `children`, an entry with the element `
 | `controlsId` | the id that the native element names with `aria-controls`; `null`: none |
 | `told` | the `detail` of each `button-change` that reached a listener on the document, in order; `cancelable: true` is added to one that can be cancelled |
 | `stateWhenTold` | for each of those events, `pressedState` or `expandedState` as read inside the listener |
+| `propertyWhenTold` | for each of those events, the `pressed` property of the tag as read inside the listener |
 | `clicks` | how many native `click` events reached a listener on the document |
 | `pageUntouched` | whether the element of the `page` step has the same attributes and text as before, and is shown as before |
 | `drawingHidden` | whether the part holds the drawing given by the page and it is hidden from assistive technology |
@@ -632,9 +634,9 @@ pass every case for which it has no line. The names of the cases are those under
 | leaves a drawing open to assistive technology | `icon/drawing-is-hidden` | `drawingHidden` |
 | shows the label beside an icon that stands alone | `icon/variant-shows-the-icon-alone` | `noText` |
 | renames a switch when it is pressed | `switch/press-turns-it-over` | `name` |
-| tells the page of a switch before turning it over | `switch/press-turns-it-over` | `stateWhenTold` |
-| tells the page of a switch before turning it over | `switch/second-press-turns-it-off` | `stateWhenTold` |
-| tells the page of a switch before turning it over | `switch/press-turns-it-off` | `stateWhenTold` |
+| tells the page of a switch before turning it over | `switch/press-turns-it-over` | `stateWhenTold` `propertyWhenTold` |
+| tells the page of a switch before turning it over | `switch/second-press-turns-it-off` | `stateWhenTold` `propertyWhenTold` |
+| tells the page of a switch before turning it over | `switch/press-turns-it-off` | `stateWhenTold` `propertyWhenTold` |
 | reads false where it is no switch | `switch/plain-button-reads-null` | `pressedProperty` |
 | reads false where it is no switch | `switch/null-ends-the-switch` | `pressedProperty` |
 | reads false where it is no switch | `switch/open-makes-no-switch` | `pressedProperty` |
@@ -665,8 +667,8 @@ pass every case for which it has no line. The names of the cases are those under
 | lets a link with open show and hide | `kind/link-shows-and-hides-nothing` | `expandedState` `told` |
 | tells the page of a press while it draws nothing | `empty/nothing-to-press-without-a-name` | `told` |
 | tells the page of a press while it draws nothing | `empty/nothing-to-press-when-the-name-goes` | `told` |
-| turns a switch on but never off | `switch/second-press-turns-it-off` | `pressedState` `told` `stateWhenTold` `pressedProperty` |
-| turns a switch on but never off | `switch/press-turns-it-off` | `pressedState` `pressedProperty` `told` `stateWhenTold` |
+| turns a switch on but never off | `switch/second-press-turns-it-off` | `pressedState` `told` `stateWhenTold` `pressedProperty` `propertyWhenTold` |
+| turns a switch on but never off | `switch/press-turns-it-off` | `pressedState` `pressedProperty` `told` `stateWhenTold` `propertyWhenTold` |
 | ends the switch when the page sets false | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
 | makes a switch of a button that gets open | `switch/open-makes-no-switch` | `pressedState` `pressedProperty` `told` |
 | makes a switch of a button that gets open | `switch/open-true-makes-no-switch` | `pressedState` `pressedProperty` `told` |
@@ -737,10 +739,14 @@ pass every case for which it has no line. The names of the cases are those under
 | draws a button for an icon with no name | `empty/icon-alone-draws-nothing` | `drawn` `anyRole` |
 | draws a button for a drawing with no name | `empty/drawing-alone-draws-nothing` | `drawn` `anyRole` |
 | starts every switch off | `switch/on-from-the-start` | `pressedState` `pressedProperty` |
-| starts every switch off | `switch/press-turns-it-off` | `pressedState` `pressedProperty` `told` `stateWhenTold` |
+| starts every switch off | `switch/press-turns-it-off` | `pressedState` `pressedProperty` `told` `stateWhenTold` `propertyWhenTold` |
 | starts every control closed | `state/open-from-the-start` | `expandedState` |
 | says nothing of a closed control until it is pressed | `state/closed-from-the-start` | `expandedState` |
 | says nothing of a closed control until it is pressed | `state/open-false-as-a-property` | `expandedState` |
 | counts a click twice on a plain button | `press/click-counts-once` | `clicks` |
-| keeps the property pressed as the page set it | `switch/press-turns-it-over` | `pressedProperty` |
-| keeps the property pressed as the page set it | `switch/press-turns-it-off` | `pressedProperty` |
+| keeps the property pressed as the page set it | `switch/press-turns-it-over` | `pressedProperty` `propertyWhenTold` |
+| keeps the property pressed as the page set it | `switch/press-turns-it-off` | `pressedProperty` `propertyWhenTold` |
+| keeps the property pressed as the page set it | `switch/second-press-turns-it-off` | `propertyWhenTold` |
+| sets the property pressed only after it has told the page | `switch/press-turns-it-over` | `propertyWhenTold` |
+| sets the property pressed only after it has told the page | `switch/press-turns-it-off` | `propertyWhenTold` |
+| sets the property pressed only after it has told the page | `switch/second-press-turns-it-off` | `propertyWhenTold` |

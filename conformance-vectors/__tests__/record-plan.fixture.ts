@@ -107,6 +107,9 @@ export const samples = [
   'says the first source for a sum', 'never says that the times are sums', 'calls its own actions sums of inner steps',
   'gives no button for actions', 'gives a button for one action', 'works out the work from the actions',
   'warns when work and actions differ', 'leaves out the actions of a hidden name',
+  'trusts a link object with a script address', 'trusts a link object with a user name',
+  'trusts a link object with a password alone', 'keeps a piece two pixels wide with no room for it',
+  'drops the pieces that find no room', 'lists a step without a key as open by its place',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -460,8 +463,12 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
         const web = url.protocol === 'https:' || url.protocol === 'http:';
         const user = url.username !== '';
         const password = url.password !== '';
-        const allowed = (web || is('links a script address')) && (!user || is('links an address with a user name'))
-          && (!password || is('links an address with a password alone') || (user && is('links an address with a user name')));
+        const trusted = (sample: Sample) => object !== null && is(sample);
+        const anyUser = is('links an address with a user name') || trusted('trusts a link object with a user name');
+        const allowed = (web || is('links a script address') || trusted('trusts a link object with a script address'))
+          && (!user || anyUser)
+          && (!password || is('links an address with a password alone') || (user && anyUser)
+            || (!user && trusted('trusts a link object with a password alone')));
         if (allowed) {
           target = url.href;
           if (url.origin !== PAGE.origin && url.origin !== 'null' && !is('leads away without showing where')) origin = url.origin;
@@ -803,7 +810,14 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     }
     return found;
   };
-  const pieces2: Piece[] = noBar ? [] : shown.flatMap(piecesOf);
+  // The model takes the width of the box as that of the track. A step has no room when its pieces cannot all be 2 wide.
+  const room = Math.floor(step.width / 2);
+  const pieces2: Piece[] = noBar ? [] : shown.flatMap((r) => {
+    const found = piecesOf(r);
+    return is('drops the pieces that find no room') ? found.slice(0, room) : found;
+  });
+  const crowded = new Set(pieces2.map((piece) => piece.step)
+    .filter((place) => pieces2.filter((piece) => piece.step === place).length > room));
   const wide = (piece: Piece) => piece.to !== null && (piece.to - piece.from) * step.width >= 12;
   const signOf = (kind: Known): string => {
     if (kind.sign !== null) return kind.sign;
@@ -990,7 +1004,8 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     innerDone,
     needLook,
     lookSigned: needLook.map((found) => (found ? !is('shows the look by colour alone') : null)),
-    openedRead: [...state.opened].map(String).sort(),
+    openedRead: [...state.opened, ...(is('lists a step without a key as open by its place') ? state.keyless : [])]
+      .map(String).sort(),
     pageList: [...state.pageList],
     openedIsPageList: state.isPageList,
     events: state.events,
@@ -1019,8 +1034,11 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
       piece.to === null ? null : clip(piece.to)]),
     actionsBelow: !is('draws the actions above the times'),
     actionsThinner: !is('draws the actions as thick as the times'),
-    piecesSeen: !(is('draws a small piece too thin to see') && pieces2.some(thin)),
-    piecesInside: !(is('lets small pieces push past the track') && pieces2.some((piece) => piece.full && thin(piece))),
+    piecesSeen: !(is('draws a small piece too thin to see') && pieces2.some((piece) => thin(piece) && !crowded.has(piece.step))),
+    piecesInside: !(is('lets small pieces push past the track') && pieces2.some((piece) => piece.full && thin(piece)))
+      && !(is('keeps a piece two pixels wide with no room for it') && crowded.size > 0),
+    pieceCounts: [...new Set(pieces2.map((piece) => piece.step))].map((place) => [place,
+      pieces2.filter((piece) => piece.step === place && (piece.to === null || piece.to > piece.from)).length]),
     actionMarks: is('marks days and now on the bar of actions') && pieces2.length ? nowAt.length + latestAt.length : 0,
     actionBarHidden: !is('reads the bar of actions aloud'),
     unknownAlike: !(is('draws the unknown piece by the measure') && unknownPieces.length > 1),

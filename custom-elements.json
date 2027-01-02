@@ -4298,11 +4298,8 @@
               "type": {
                 "text": "string"
               },
-              "description": "The selected option's value, reflected to the form-associated element so `<form>`/FormData/reset see it.",
-              "fieldName": "value",
-              "x-webeverything": {
-                "changedByUse": true
-              }
+              "description": "The value of the option that is selected at the start, and again after a form reset. A selection by the reader changes the `value` property, not this attribute.",
+              "fieldName": "value"
             },
             {
               "name": "name",
@@ -4337,7 +4334,6 @@
                 "text": "string"
               },
               "description": "Gets or sets the current selection; setting updates the form value and re-emits the public `change` event.",
-              "reflects": true,
               "attribute": "value",
               "x-webeverything": {
                 "changedByUse": true
@@ -5442,7 +5438,10 @@
               "type": {
                 "text": "number"
               },
-              "description": "Where the selection starts, or the place of the cursor: the control's own."
+              "description": "Where the selection starts, or the place of the cursor: the control's own.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
@@ -5451,7 +5450,10 @@
               "type": {
                 "text": "number"
               },
-              "description": "Where the selection ends: the control's own."
+              "description": "Where the selection ends: the control's own.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "method",
@@ -9220,7 +9222,10 @@
               "type": {
                 "text": "readonly unknown[]"
               },
-              "description": "The keys of the steps that are open. The page can set it; a new list after the reader opens or closes a step."
+              "description": "The keys of the steps that are open. The page can set it; a new list after the reader opens or closes a step.",
+              "x-webeverything": {
+                "changedByUse": true
+              }
             },
             {
               "kind": "field",
