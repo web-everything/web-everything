@@ -133,7 +133,7 @@ export const NOT_A_WAY_IN = {
  * Files left out of the question, in one repository (operator ruling 2027-01-02): what only shows pages. Every other file
  * of the same change is still asked. A file is off when it is of a known page kind (`PAGE_FILE`) below `folders`, a style
  * sheet under `src/`, a test below `testsUnder`, or stands in `files`, and nothing keeps it: `stays` (also its own test and
- * what a folder of that name holds), `staysStartingWith`, tests below `testsStayUnder`, or a file name that is itself
+ * what a folder of that name holds), `staysNamed` within the page folders, `staysStartingWith`, tests below `testsStayUnder`, or a file name that is itself
  * behind a way in (`namedButOff` excepted).
  */
 export const OFF_THE_LIST = Object.freeze({
@@ -150,6 +150,9 @@ export const OFF_THE_LIST = Object.freeze({
     // The last two also test code that sends data.
     ...['feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts', 'reviews/open.test.ts',
       'capacity/capacity.test.ts'].map(name => `src/plateau/types/${name}`)],
+    // These modules also remove switched-off live records. Keep their names at any depth
+    // in either page tree, including co-named tests and modules split into folders.
+    staysNamed: ['data-screen', 'watch', 'detail', 'past'],
     // the reports load pictures from outside
     staysStartingWith: ['src/plateau/data/stored-keys', 'src/plateau/types/brief/report'],
     // Tests elsewhere under src/ guard servers, sign-in and older pages that write markup.
@@ -204,6 +207,8 @@ const PAGE_FILE = /(?:\.d\.mts|(?<!\.d)\.ts|\.css|\.json|\.md)$/;
 function isOff(repo, path) {
   if (!Object.hasOwn(OFF_THE_LIST, repo) || !PLAIN_PATH.test(path)) return false;
   const off = OFF_THE_LIST[repo], lower = path.toLowerCase();
+  if (off.folders.some(folder => lower.startsWith(folder)) && lower.split('/').some(part =>
+    off.staysNamed.some(name => [name, `${name}.ts`, `${name}.test.ts`].includes(part)))) return false;
   if (off.stays.some(name => [name, name.replace(/\.ts$/, '.test.ts')].includes(lower) || lower.startsWith(name.replace(/\.ts$/, '/')))
     || off.staysStartingWith.some(start => lower.startsWith(start))) return false;
   const covered = off.files.includes(path) || (path.startsWith('src/') && path.endsWith('.css'))

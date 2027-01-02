@@ -410,6 +410,51 @@ describe('Plateau files that are off the list', () => {
   const data = name => `src/plateau/data/${name}`;
   const types = name => `src/plateau/types/${name}`;
 
+  // The review names cleanup modules without their full paths. Retain those names
+  // throughout both page trees, including nested modules and their guard tests.
+  const cleanupPaths = ['data-screen', 'watch', 'detail', 'past'].flatMap(name =>
+    ['data', 'types'].flatMap(folder => ['', 'nested/'].flatMap(prefix =>
+      [`${name}.ts`, `${name}.test.ts`, `${name}/index.ts`]
+        .map(file => `src/plateau/${folder}/${prefix}${file}`))));
+  it.each(cleanupPaths)('retains switched-off data cleanup and its guards: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(waysIn({ repo: PL, paths: [path], complete: true }).ways['guard-on-one-of-these']).toContain(path);
+  });
+
+  it.each([data('Watch.ts'), types('nested/PAST.test.ts'), types('Detail/index.ts')])(
+    'retains cleanup names regardless of case: %s', path => {
+      expect(ask(PL, path).answer).toBe(true);
+      expect(waysIn({ repo: PL, paths: [path], complete: true }).ways['guard-on-one-of-these']).toContain(path);
+    },
+  );
+
+  it.each([data('watchwords.ts'), types('pastel.test.ts'), types('details/index.ts')])(
+    'does not mistake a longer page name for a cleanup module: %s', path => {
+      expect(ask(PL, path).answer).toBe(false);
+      expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toEqual([]);
+    },
+  );
+
+  // Real guard paths reported in the review, independent of the retention list.
+  const guardPaths = [
+    data('stored-requests.test.ts'), data('site-stream.test.ts'), data('text-only.test.ts'), data('dom-links.test.ts'),
+    data('things-store.ts'), 'src/return-to.test.ts', 'src/telemetry/telemetry-api.test.ts',
+    types('brief/reports.test.ts'), types('brief/reports-findings.test.ts'), types('reviews/open.test.ts'),
+    types('capacity/capacity.test.ts'),
+  ];
+  it.each([...cleanupPaths, ...guardPaths])('keeps review for guard edits and rename sources: %s', path => {
+    const read = {
+      repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true },
+    };
+    expect(redTeamPathsNoWayIn({ repo: PL, read: {
+      ...read, netChangedFiles: [data('page.ts'), path], netRenameSources: [],
+    } })).toBe(false);
+    expect(redTeamPathsNoWayIn({ repo: PL, read: {
+      ...read, netChangedFiles: [data('page.ts')], netRenameSources: [path],
+    } })).toBe(false);
+  });
+
   it.each(['data', 'types'].flatMap(folder => ['js', 'cjs', 'mjs', 'jsx', 'mts', 'cts', 'tsx', 'sh', 'py', 'html', 'wasm', 'd.ts', 'made-up']
     .flatMap(extension => [extension, extension.toUpperCase()])
     .map(extension => `src/plateau/${folder}/x/brand-new.${extension}`)))(
