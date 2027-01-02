@@ -157,9 +157,11 @@ import { pathToFileURL } from 'node:url';
 // Resource guarantee: 300 payloads of ~1 MiB each (~300 MiB in all) scanned in a child whose
 // old-space heap is 64 MiB. Each payload fits; keeping them all cannot. The `retain` control
 // proves the bound is tight enough to catch a scan that keeps what it read.
+// Without incremental marking: what is allocated while V8 marks beside the program outlives that
+// collection, so on a slow machine dead payloads alone could fill the heap.
 describe('finder releases nonmatching payloads between reads', () => {
   const lib = name => JSON.stringify(pathToFileURL(join(process.cwd(), 'scripts/lib', name)).href);
-  const scan = (mode, dir) => spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', `
+  const scan = (mode, dir) => spawnSync(process.execPath, ['--max-old-space-size=64', '--no-incremental-marking', '--input-type=module', '-e', `
     const { createNewestRunFinder } = await import(${lib('stream-filter-runs.mjs')});
     const { readDrainRedTeamEvidence } = await import(${lib('drain-red-team-evidence.mjs')});
     const ids = Array.from({ length: 300 }, (_, i) => 'review-pr-' + i);
