@@ -582,6 +582,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       postComment,
       ...(input.carry ? { carry: createRedTeamCarryIo({ env, readStatus, writeStatus, readEvidence,
         readLive: ({ repo, pr }) => provider.readPrState(repo, pr), readComments,
+        readReviews: ({ repo, pr }) => readCompletePrReviews({ repo, pr, env,
+          exec: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }),
         lanePath: input.carry.lanePath,
         skipPolicy: () => readRedTeamProbes({ env, log: line => process.stderr.write(`${line}\n`) }).value.skipCardOnly,
         proveMove: move => proveCardOnlyHeadMove({ ...move,

@@ -148,13 +148,122 @@ describe('card-only carry round publication', () => {
     const options = { env, lanePath: root, readLive: () => JSON.parse(gh(['pr', 'view', String(key.pr)])),
       readComments: () => JSON.parse(gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`])),
       readEvidence: () => state() ? drain() : sourceEvidence, writeStatus,
-      skipPolicy: () => true, proveMove: () => ({ ok: true }),
+      skipPolicy: () => true, proveMove: () => ({ ok: true }), readReviews: () => [],
       applyLabel: () => gh(['pr', 'edit', String(key.pr), '--add-label', 'red-team:clear', '--remove-label', 'red-team:pending']),
       postResult: ({ body }) => gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`, '--method', 'POST', '--input', '-'],
         { input: JSON.stringify({ body }) }) };
     const run = () => resumeRedTeamCarry(input, createRedTeamCarryIo(options));
     return { key, input, live, order, checks, publications, state, gh, drain, writeStatus, writerComments, options, run };
   }
+
+  it.each(['one numbering commit', 'two numbering commits'])('carry counts a review re-stamped over %s', kind => {
+    const f = carryFixture();
+    const from = f.input.loopPayload.carriedFrom, between = 'c'.repeat(40), head = f.key.head;
+    const ours = (body, n) => ({ id: `IC_n${n}`, body, createdAt: new Date(n * 1000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+    const restamp = (a, b, n) => ours(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${b} -->\n<!-- numbering-restamp: from=${a} to=${b} -->`, n);
+    f.live.comments.push(ours(`✅ review — accepted\n<!-- reviewed-sha: ${from} -->`, 1),
+      ...(kind === 'one numbering commit' ? [restamp(from, head, 2)] : [restamp(from, between, 2), restamp(between, head, 3)]));
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+  });
+
+  it.each([
+    ['another head', 'd'.repeat(40)],
+    ['a short form of the same head', 'b'.repeat(7)],
+    ['nothing else', null],
+  ])('carry takes a numbering step only when all its reviewed heads agree: beside %s', (_name, extra) => {
+    const f = carryFixture();
+    const from = f.input.loopPayload.carriedFrom, head = f.key.head;
+    const ours = (body, n) => ({ id: `IC_m${n}`, body, createdAt: new Date(n * 1000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+    f.live.comments.push(ours(`✅ review — accepted\n<!-- reviewed-sha: ${from} -->`, 1),
+      ours(`📌 review — acceptance re-stamped after a rebase (no new review)\n${extra ? `<!-- reviewed-sha: ${extra} -->\n` : ''}<!-- reviewed-sha: ${head} -->\n<!-- numbering-restamp: from=${from} to=${head} -->`, 2));
+    if (extra === null) return expect(f.run).not.toThrow();
+    expect(f.run).toThrow(/carry refused/);
+    expect(f.order).toEqual([]);
+  });
+
+  it.each(['a gap in the chain', 'a chain that stops short', 'a later send-back', 'a newer acceptance in the gap'])('carry refuses %s between numbering commits', kind => {
+    const f = carryFixture();
+    const from = f.input.loopPayload.carriedFrom, between = 'c'.repeat(40), other = 'd'.repeat(40), head = f.key.head;
+    const ours = (body, n) => ({ id: `IC_n${n}`, body, createdAt: new Date(n * 1000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+    const restamp = (a, b, n) => ours(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${b} -->\n<!-- numbering-restamp: from=${a} to=${b} -->`, n);
+    const thread = [restamp(from, between, 2), restamp(between, head, 5)];
+    if (kind === 'a gap in the chain') thread[0] = restamp(other, between, 2);
+    if (kind === 'a chain that stops short') thread.pop();
+    if (kind === 'a later send-back') thread.splice(1, 0, ours(`🔁 review — changes requested\n<!-- reviewed-sha: ${between} -->`, 3));
+    if (kind === 'a newer acceptance in the gap') thread.unshift(ours(`✅ review — accepted\n<!-- reviewed-sha: ${other} -->`, 2));
+    f.live.comments.push(ours(`✅ review — accepted\n<!-- reviewed-sha: ${from} -->`, 1), ...thread);
+    expect(f.run).toThrow(/carry refused/);
+    expect(f.order).toEqual([]);
+  });
+
+  it.each([
+    ['a plain re-stamp of the head after a step that stops short', false, false],
+    ['the same, with a plain re-stamp before the step', true, false],
+    ['a numbering step to the head that does not start where the chain stands', false, true],
+  ])('carry refuses %s', (_name, plainFirst, numberedLast) => {
+    const f = carryFixture();
+    const from = f.input.loopPayload.carriedFrom, between = 'c'.repeat(40), other = 'd'.repeat(40), head = f.key.head;
+    const ours = (body, n) => ({ id: `IC_n${n}`, body, createdAt: new Date(n * 1000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+    const plain = n => ours(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${head} -->`, n);
+    const step = (a, b, n) => ours(`${plain(n).body}\n<!-- numbering-restamp: from=${a} to=${b} -->`.replace(`reviewed-sha: ${head}`, `reviewed-sha: ${b}`), n);
+    f.live.comments.push(ours(`✅ review — accepted\n<!-- reviewed-sha: ${from} -->`, 1),
+      ...(plainFirst ? [plain(2), step(head, between, 3)] : [step(from, between, 3)]),
+      numberedLast ? step(other, head, 4) : plain(4));
+    expect(f.run).toThrow(/carry refused/);
+    expect(f.order).toEqual([]);
+  });
+
+  // Formal reviews are a channel of their own: one posted after the review that started the chain holds the carry.
+  const at = n => new Date(n * 1000).toISOString();
+  const formal = (state, n) => ({ state, submitted_at: at(n), user: { login: 'someone' } });
+  function restamped(shas) {
+    const f = carryFixture();
+    const from = f.input.loopPayload.carriedFrom, head = f.key.head;
+    const ours = (body, n) => ({ id: `IC_n${n}`, body, createdAt: at(n), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+    const names = { from, head, old: 'e'.repeat(40), between: 'c'.repeat(40) };
+    const chain = shas.map(s => names[s]);
+    f.live.comments.push(ours(`✅ review — accepted\n<!-- reviewed-sha: ${chain[0]} -->`, 10),
+      ...chain.slice(1).map((to, i) => ours(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${to} -->\n<!-- numbering-restamp: from=${chain[i]} to=${to} -->`, 20 + 10 * i)));
+    return f;
+  }
+
+  it.each([
+    ['a review that asks for changes before a re-stamp', ['from', 'head'], formal('CHANGES_REQUESTED', 15)],
+    ['a comment review between two re-stamps', ['from', 'between', 'head'], formal('COMMENTED', 25)],
+    ['a comment review before the re-stamp that names the reviewed head', ['old', 'from', 'head'], formal('COMMENTED', 15)],
+    ['a standing change request from before the acceptance', ['from', 'head'], formal('CHANGES_REQUESTED', 5)],
+  ])('carry refuses %s', (_name, shas, review) => {
+    const f = restamped(shas);
+    f.options.readReviews = () => [review];
+    expect(f.run).toThrow(/carry refused/);
+    expect(f.order).toEqual([]);
+  });
+
+  it.each([['nothing', undefined], ['null', null], ['not a list', {}]])('carry refuses formal reviews read as %s', (_name, read) => {
+    const f = restamped(['from', 'head']);
+    f.options.readReviews = () => read;
+    expect(f.run).toThrow(/carry refused/);
+    expect(f.order).toEqual([]);
+  });
+
+  it('carry does nothing when the formal reviews cannot be read', () => {
+    const f = restamped(['from', 'head']);
+    f.options.readReviews = () => { throw Error('made-up read failure'); };
+    expect(f.run).toThrow('made-up read failure');
+    expect(f.order).toEqual([]);
+  });
+
+  it('carry asks for the reviews of this request and passes over an approval and an older comment review', () => {
+    const f = restamped(['from', 'between', 'head']);
+    const readReviews = vi.fn(() => [formal('COMMENTED', 5), formal('APPROVED', 25)]);
+    f.options.readReviews = readReviews;
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+    expect(readReviews).toHaveBeenCalledWith(expect.objectContaining({ repo: f.key.repo, pr: f.key.pr }));
+  });
 
   it('carry posts its result before the round check (integration)', () => {
     const f = carryFixture();

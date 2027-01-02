@@ -172,7 +172,7 @@ function liveFixture() {
       return { published: posted.ok === true };
     }, readEvidence: () => live.evidence,
     readLive: () => ({ headRefOid: live.headRefOid, labels: live.labels }), readComments: () => live.comments,
-    skipPolicy: () => live.policy, proveMove: vi.fn(() => ({ ok: true })),
+    skipPolicy: () => live.policy, readReviews: () => [], proveMove: vi.fn(() => ({ ok: true })),
   };
   return { ...f, live, effects, options,
     run: () => resumeRedTeamCarry(f.input, createRedTeamCarryIo(options)) };
