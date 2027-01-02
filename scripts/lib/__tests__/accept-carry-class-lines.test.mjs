@@ -21,7 +21,7 @@ const advisory = (extra = '') => [
   '   - Also class: theoretical-race',
   ...(extra ? [extra] : []),
   '   - Scenario: a scenario',
-  '   - Re-check: insufficient evidence',
+  '   - Re-check: relevant code refutes claim',
   '   - Files read: scripts/lib/x.mjs',
   '',
   "A confirmed break is recorded as a miss for the accepting review and for the builder's model.",

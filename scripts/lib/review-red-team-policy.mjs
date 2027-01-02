@@ -4,7 +4,7 @@ import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
 import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
-import { completedRedTeamSeat, isRepoPath, isSecurityFinding, sealedBreakKeys } from './red-team-shared.mjs';
+import { completedRedTeamSeat, isRepoPath, isSecurityFinding, rulingIdentity, sealedBreakKeys } from './red-team-shared.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 import { FINDING_CLASSES } from './finding-class-policy.mjs';
 const named = value => typeof value === 'string' && value.trim() !== '';
@@ -34,8 +34,9 @@ export const seatFindingSaysNo = raw => inForm(raw, SEAT_FINDING) && !couldBeSec
 
 /** The one re-check reason that agrees with "not confirmed". */
 const REFUTED = 'relevant code refutes claim';
-/** The two that contradict it; a stored row carrying one is no "no". */
+/** The two that contradict it; a stored row or a comment carrying one is no "no". */
 const CONTRADICTS_REFUTAL = ['demonstrated break', 'insufficient evidence'];
+export const contradictsRefutal = reason => CONTRADICTS_REFUTAL.includes(reason);
 
 /** One re-check answer as written: every field of the answer shape, both negatives explicit. */
 const RECHECK_ENTRY = { index: Number.isInteger, confirmed: v => v === false, unverifiable: v => v === false, reason: v => v === REFUTED,
@@ -169,13 +170,14 @@ const missCountUnshown = r => r?.confirmedMissCount !== undefined && r.confirmed
 /** A row whose record of breaks cannot be trusted: a miss count not shown, a confirmation flag that is no boolean, or a
  *  verdict or outcome that says there is a break where no flag does. Beside a newer row it is read as holding a break,
  *  never as clean. PURE. */
-const damagedBreakRecord = r => !Array.isArray(r?.findings) || !Array.from(r.findings).every(plainObject)
+const damagedBreakRecord = (r, rows = []) => !Array.isArray(r?.findings) || !Array.from(r.findings).every(plainObject)
   || missCountUnshown(r)
   || (r?.foldedVerdict === 'changes' && !listed(r).some(recordedBreak))
   || listed(r).some(f => (f?.recheckOutcome === 'confirmed' && !recordedBreak(f))
     || [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'))
   // Counted as a finished and whole pass, and still not publishable: resume refuses such a row when it stands alone.
-  || (r.ruledResult == null && finishedWholeRedTeamSeat(r) && !publishableEvidence(storedRowEvidence(r)));
+  // A ruled rerun that releases its breaks is excused; any other `ruledResult` changes nothing.
+  || (!releasedBy(r, rows).length && finishedWholeRedTeamSeat(r) && !publishableEvidence(storedRowEvidence(r)));
 
 /** What a seat row says, as the publication check reads it. An older row may name no miss count and no verdict: its
  *  list then speaks for both. A verdict written as null is not a missing one. PURE. */
@@ -207,9 +209,6 @@ const releaseKey = key => {
 };
 /** A release list counts only whole: one unreadable key and it releases nothing. */
 const releaseKeys = list => (Array.isArray(list) && list.every(releaseKey) ? list : []);
-const rulingIdentity = v => plainObject(v) && (named(v.id) || Number.isSafeInteger(v.id))
-  && (Number.isFinite(v.at) || (named(v.at) && Number.isFinite(Date.parse(v.at))));
-
 /** The break keys one seat row releases: a completed ruled rerun only. A row that awaits publication releases the keys
  *  that both it and its publication proof name, and nothing without that proof. A row without the field names its keys
  *  itself. PURE. */
@@ -238,7 +237,7 @@ export const breakOnAnotherRow = (rows, last, releasedNow = []) => {
     if (r !== last && (isMissRow(r)
       ? unreadableMiss(r) || sealedBreakKeys(r.findings.map(missFinding))
         .filter(key => !releasedMisses.has(missKey(key))).some(key => !heldMisses.has(key))
-      : damagedBreakRecord(r) || sealedBreakKeys(listed(r))
+      : damagedBreakRecord(r, rows) || sealedBreakKeys(listed(r))
         .filter(key => !released.has(key)).some(key => !held.has(key)))) return true;
     if (!isMissRow(r)) release(releasedBy(r, rows));
   }

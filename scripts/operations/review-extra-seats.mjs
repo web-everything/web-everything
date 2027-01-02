@@ -1887,7 +1887,8 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   };
   const done = await finishRedTeamEffects({
     pr, repo, rev, title, callId: prior.callId, provider: prior.provider, model: prior.model, findings,
-    recheckStatus: publishableRecheckStatus(prior.recheckStatus ?? 'ok'), foldedVerdict: prior.foldedVerdict ?? null, builder, records, seatRow: null, post, record,
+    // The verdict that was checked above.
+    recheckStatus: publishableRecheckStatus(prior.recheckStatus ?? 'ok'), foldedVerdict: storedRowEvidence(prior).foldedVerdict, builder, records, seatRow: null, post, record,
     // No fresh diff on a resume (the model never re-runs) — carry the prior row's OWN stamped scope forward
     // rather than defaulting through a null seatRow.
     changedFiles: prior.changedFiles ?? null,
