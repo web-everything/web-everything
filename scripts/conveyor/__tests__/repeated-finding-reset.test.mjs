@@ -3,6 +3,9 @@ import { it, expect } from 'vitest';
 import { repeatedFindingPlan, applyScopeReset, resolveFixSafety } from '../repeated-finding-reset.mjs';
 import { buildFixEndComment } from '../fix-procedure.mjs';
 import { buildStandDownComment } from '../stand-down.mjs';
+import { renderPanelComment } from '../../lib/review-render.mjs';
+import { renderListedBlock } from '../../lib/listed-points.mjs';
+import { renderAdvisoryNote, renderVerdictWriteUp } from '../../operations/review-pr.mjs';
 const c = (body, login = 'chalbert') => ({ author: { login, ...gqlAccount(login) }, body });
 const finding = text => c(`🔁 review — changes requested\nRecorded by agent\n### Findings (1)\n**correctness/bug** (1)\n- \`a.mjs:10\` — ${text}`, 'web-everything');
 const comments = [finding('Same   BUG'), c('🔓 conveyor fix-end'), finding('same bug')];
@@ -18,7 +21,14 @@ it('review regressions: infrastructure-stalled fixes remain eligible for repair'
 it('review regressions: complete summaries distinguish findings containing em dashes', () => {
   for (const prefix of [[], [c(`scope-baseline: ${'a'.repeat(40)}`)]]) {
     for (const separator of [' — ', '\n', '\r\n', '\n\n', '\u2028', '\u2029', ' — detail — ',
-      '\n### Detail\n', '\n---\n', '\nNet basis: ', '\n### Findings (1)\n', '\n- `extra.mjs:20` — ']) {
+      '\n### Detail\n', '\n---\n', '\nNet basis: ', '\n### Findings (1)\n', '\n- `extra.mjs:20` — ',
+      '\n<!-- listed-points -->\n#### ', '\n\n<!-- listed-points -->\n#### Listed points (1)\n']) {
+      // The same marker shapes closed again, so the differing text sits between them.
+      for (const open of ['\n<!-- listed-points -->\n#### my text\n',
+        '\n<!-- listed-points -->\n#### Listed points (1)\nThese points are not part of this repair: don\'t repair these, and don\'t make them worse. They are on the repair list.\n\n**correctness/bug** (1)\n- x\n  - _What can happen:_ ']) {
+        const marked = detail => finding(`ID validation is wrong${open}${detail}\n<!-- /listed-points -->`);
+        expect(repeatedFindingPlan([...prefix, marked('- whitespace'), c(buildFixEndComment({ who: 'fix-7' })), marked('- Unicode')]).action).toBe('patch');
+      }
       const first = `ID validation is wrong${separator}whitespace-only IDs are accepted`;
       const second = `ID validation is wrong${separator}valid Unicode IDs are rejected`;
       expect(repeatedFindingPlan([...prefix, finding(first),
@@ -46,6 +56,38 @@ it('requires an operator baseline and ignores line movement and whitespace', () 
   expect(repeatedFindingPlan([...comments, c(`scope-baseline: ${baseline}`, 'stranger')]).action).toBe('stand-down');
   expect(repeatedFindingPlan([c(`scope-baseline: ${baseline}`), ...comments])).toMatchObject({ action: 'reset', baseline });
   expect(repeatedFindingPlan([finding('same bug'), finding('same bug')]).action).toBe('patch');
+});
+it('a category of several lines cannot pass asked text off as the listed part', () => {
+  const end = c(buildFixEndComment({ who: 'fix-7' }));
+  const review = (detail) => {
+    const block = renderListedBlock([{ summary: detail, file: 'b.mjs', line: 1, category: 'correctness/logs' }]);
+    return c(renderPanelComment({ verdict: 'changes', findings: [{ summary: `same bug\n\n${block}\n\nend`, file: 'a.mjs', line: 10,
+      category: 'correctness/bug** (1) \nx', impactIfUnfixed: 'broken', verdict: 'PLAUSIBLE' }] }), 'web-everything');
+  };
+  expect(repeatedFindingPlan([review('whitespace'), end, review('Unicode')]).action).toBe('patch');
+  expect(repeatedFindingPlan([review('whitespace'), end, review('whitespace')]).action).toBe('stand-down');
+});
+it('does not count a listed point: the same asked finding is a repeat whatever is listed beside it', () => {
+  const listed = title => c(`${finding('same bug').body.replace('Findings (1)', 'Findings (2)')}\n\n`
+    + renderListedBlock([{ summary: title, file: 'b.mjs', line: 1, category: 'correctness/logs' }]), 'web-everything');
+  const end = c(buildFixEndComment({ who: 'fix-7' }));
+  expect(repeatedFindingPlan([listed('one'), end, listed('another')]).action).toBe('stand-down');
+});
+it.each([
+  ['the verdict', (read, verdict) => renderVerdictWriteUp({ read, verdict, answer: 'changes', actor: 'chalbert' })],
+  ['the advisory note', (read, verdict) => renderAdvisoryNote({ read, verdict })],
+])('%s as it is really written: what is listed makes no difference, what is asked does', (_name, render) => {
+  const read = { pr: 7, repo: 'web-everything/web-everything', labels: [], reviewClass: 'pending', netBasis: { base: 'b'.repeat(40), rev: 'a'.repeat(40), ref: 'main', scored: true }, netChangedFiles: ['a.mjs', 'b.mjs'] };
+  const asked = summary => ({ summary, file: 'a.mjs', line: 10, category: 'correctness/bug', impactIfUnfixed: 'broken', disposition: 'blocker', verdict: 'PLAUSIBLE' });
+  const listed = (summary, n = 1) => ({ summary, file: 'b.mjs', line: n, category: 'correctness/logs', failure_scenario: `${summary} happens`, impactIfUnfixed: 'cosmetic',
+    sendBackCase: 'none', securityReachableToday: false, introduced: true, worseThanBase: true, parallelizable: false });
+  const review = (...findings) => c(render(read, { verdict: 'changes', lenses: ['correctness'], lensVerdicts: { correctness: 'changes' }, findings }), 'web-everything');
+  const end = c(buildFixEndComment({ who: 'fix-7' }));
+  expect(review(asked('same bug'), listed('one')).body).toContain('#### Listed points (1)');
+  const plan = (one, two) => repeatedFindingPlan([one, end, two]).action;
+  expect(plan(review(asked('same bug'), listed('one')), review(asked('same bug'), listed('another'), listed('a third', 2)))).toBe('stand-down');
+  expect(plan(review(asked('same bug'), listed('one')), review(asked('same bug')))).toBe('stand-down');
+  expect(plan(review(asked('same bug'), listed('one')), review(asked('another bug'), listed('one')))).toBe('patch');
 });
 it('defaults both safety switches on and records sources', () => {
   expect(resolveFixSafety({ env: {}, tool: {}, platform: {} })).toMatchObject({ value: { alertAtRoundCap: true, resetOnRepeatedFinding: true } });

@@ -119,6 +119,8 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   // Added on main after the list above: the finding-class policy and the care-exempt path list decide which findings
   // defer or need a fix, and jury-core.mjs / review-escalation.mjs import them directly.
   'scripts/lib/finding-class-policy.mjs', 'scripts/lib/review-care-exempt-paths.mjs',
+  // The words that jury-core.mjs and review-red-team-policy.mjs ask a finding for: a direct import of both.
+  'scripts/lib/finding-security-text.mjs',
   // Also added on main since: direct imports of the family (the card dedupe and the citation check).
   'scripts/lib/card-dedupe.mjs', 'scripts/lib/citation-check.mjs',
   'scripts/lib/human-clearance-mechanical-carry-setting.mjs',

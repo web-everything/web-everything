@@ -768,6 +768,13 @@ function invitePrompt(item, careLevel, seatedLenses, jurorsPerLens, invite) {
  *  INTO the comment payload so the headline matches the reduced verdict. `round`/`roundCap` drive
  *  `deriveNegotiationOutcome` — the ONE round-cap decision, single-sourced through the CLI. No judgement is
  *  hand-rolled. The step also returns the FLATTENED outstanding findings so the editor round revises against them. */
+/** An answer of `none` from the security seat is not read. MIRRORS `withoutUnreadAnswers` in
+ *  scripts/lib/jury-core.mjs (a sandbox body cannot import it; see the header). */
+function withoutUnreadAnswers(findings, lens) {
+  if (lens !== 'security' || !Array.isArray(findings)) return findings;
+  return findings.map((f) => (f?.sendBackCase === 'none' ? { ...f, sendBackCase: undefined } : f));
+}
+
 function reducePrompt(pr, repo, okLenses, failedLenses, escalationReason, humanRequired, round, roundCap) {
   const slug = slugFor(repo);
   return [
@@ -1065,7 +1072,7 @@ async function reducePanelRound(pr, repo, lensResults, escalationReason, fetchOk
     log(`  ${repo}#${pr}: round ${round} DEGRADING to needs-human — ${reasons.join('; ')} (a reviewer that did not run NEVER reads as accept).`);
   }
 
-  const okLenses = lensResults.filter((r) => r.ok).map((r) => ({ lens: r.lens, findings: r.findings }));
+  const okLenses = lensResults.filter((r) => r.ok).map((r) => ({ lens: r.lens, findings: withoutUnreadAnswers(r.findings, r.lens) }));
   const r = await agent(reducePrompt(pr, repo, okLenses, failedLenses, escalationReason, degrade, round, roundCap), { label: `reduce:${repo}#${pr}:r${round}`, phase: 'Converge', schema: VERDICT_SCHEMA }).catch(() => null);
 
   let verdict = (r && r.verdict) || (degrade ? 'needs-human' : 'unknown');

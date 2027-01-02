@@ -53,6 +53,7 @@ import {
   materializeRoster,
   resolveRoster,
   normalizeFinding,
+  deriveVerdict,
 } from '../../../scripts/lib/jury-core.mjs';
 // #3187 — the inherited per-seat default, imported so the declared-total assertion below DERIVES from the
 // constant instead of restating a number that only happened to be true while the default was 0.5.
@@ -352,15 +353,28 @@ describe('it adds NO second reducer — the defect AGGREGATION exists to prevent
     expect(out).not.toHaveProperty('findings');
   });
 
+  it('leaves out an answer of none of the security seat, so its point sends back; other seats keep theirs', async () => {
+    const point = { summary: 'the log line is vague', category: 'logs', failure_scenario: 'Whenever the run ends, the line names no file.', impactIfUnfixed: 'degraded',
+      verdict: 'CONFIRMED', introduced: true, worseThanBase: true, parallelizable: false, securityReachableToday: false, sendBackCase: 'none' };
+    const { fn } = panelSpawn((sessionId) => ({ stdout: okJson(sessionId, { lens: 'correctness', findings: [point] }) }));
+    const out = await panelFanout({ payload: PAYLOAD, ...CEILINGS, spawnFn: fn });
+    for (const seat of out.seats) {
+      const own = seat.lens === 'security';
+      expect(seat.findings).toHaveLength(1);
+      expect('sendBackCase' in seat.findings[0]).toBe(!own);
+      expect(deriveVerdict({ findings: seat.findings.map((f) => normalizeFinding(f)) })).toBe(own ? 'changes' : 'accept');
+    }
+  });
+
   it('the source imports no reducer and names no verdict', () => {
     const code = codeOf(readFileSync(SHIM, 'utf8'));
     for (const banned of ['derivePanelVerdict', 'buildPanelFindings', 'deriveVerdict', 'deriveNegotiationOutcome']) {
       expect(code).not.toContain(banned);
     }
-    // The only jury-core import is the impact vocabulary — no roster logic, no dial, no reduction.
+    // Of jury-core only the impact vocabulary and the rule on one seat's unread answer — no roster logic, no dial, no reduction.
     const imports = [...code.matchAll(/import \{([^}]*)\} from '([^']*jury-core\.mjs)'/g)];
     expect(imports).toHaveLength(1);
-    expect(imports[0][1].trim()).toBe('IMPACT_LEVELS');
+    expect(imports[0][1].trim()).toBe('IMPACT_LEVELS, withoutUnreadAnswers');
   });
 
   it('does not re-derive the care→rigor dial — jurorsPerLens is COUNTED off the roster it was given', () => {

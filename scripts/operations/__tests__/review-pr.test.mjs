@@ -235,7 +235,8 @@ function atConfirm({ registry, input, answer = CLEAN_ANSWER, answers = {}, id = 
  */
 async function atConfirmDrainingAdvisory({ registry, input, answer = CLEAN_ANSWER, answers = {}, id = 'run-rp' }) {
   const store = createMemoryRunStore();
-  const sinks = { [REVIEW_EFFECTS.ADVISORY_NOTE]: async () => ({ ok: true }), [REVIEW_EFFECTS.ADVISORY_LABEL]: async () => ({ ok: true }) };
+  const sinks = { [REVIEW_EFFECTS.ADVISORY_NOTE]: async () => ({ ok: true }), [REVIEW_EFFECTS.ADVISORY_LABEL]: async () => ({ ok: true }),
+    [REVIEW_EFFECTS.REPAIR_LIST]: async () => ({ ok: true }) };
   let run = advanceWhileRunning(startRun({ op: REVIEW_PR_OP, id, input, registry }), { registry });
   const requests = {};
   for (;;) {
@@ -5193,5 +5194,85 @@ describe('mode B correctness request through the real judge boundary', () => {
     await expect(judge(request)).resolves.toBeDefined();
     expect(provider).toHaveBeenCalledTimes(1);
     await expect(judge({ ...request, allowedTools: ['Read'] })).rejects.toThrow();
+  });
+});
+
+describe('listed points are on the repair list before an accept or a send-back', () => {
+  const head = 'b'.repeat(40);
+  const listed = { summary: 'log line is vague', file: NET_PATHS[0], line: 2, impactIfUnfixed: 'cosmetic', sendBackCase: 'none',
+    securityReachableToday: false, introduced: true, worseThanBase: false, parallelizable: true };
+  const asked = { summary: 'guard is inverted', file: NET_PATHS[0], line: 40, impactIfUnfixed: 'broken', sendBackCase: '4', preventionCaptured: true };
+  function reviewed(findings, answer = 'changes') {
+    const { declaration, registry } = registryFor({ netRev: head });
+    const { run } = atConfirm({ registry, input: BASE_INPUT, answers: { judge: { summary: 'points', findings } } });
+    const view = { input: { ...BASE_INPUT, actor: 'op' }, verdict: run.findings.referralVerdict ?? run.findings.reduce,
+      findings: { read: run.findings.read, confirm: answer } };
+    return { view, effects: declaration.steps.find(s => s.name === 'record').step.effects(view) };
+  }
+
+  it('declares the write first, ahead of the label', () => {
+    const { view, effects } = reviewed([listed, asked]);
+    expect(view.verdict.verdict).toBe('changes');
+    expect(effects.map(e => e.type).slice(0, 2)).toEqual([REVIEW_EFFECTS.REPAIR_LIST, REVIEW_EFFECTS.LABEL]);
+    expect(effects[0]).toMatchObject({ idempotent: true, payload: { pr: BASE_INPUT.pr, repo: BASE_INPUT.repo, head,
+      points: [expect.objectContaining({ summary: listed.summary })] } });
+  });
+
+  it('accepts a change whose only point is listed, with the write ahead of the accept', () => {
+    const { view, effects } = reviewed([listed], 'accept');
+    expect(view.verdict.verdict).toBe('accept');
+    expect(effects[0].type).toBe(REVIEW_EFFECTS.REPAIR_LIST);
+  });
+
+  it('declares the write first on a request a person must clear, ahead of the advisory note', async () => {
+    const { registry } = registryFor({ netRev: head, labels: ['review:human'] });
+    const { run } = await atConfirmDrainingAdvisory({ registry, input: BASE_INPUT, id: 'run-listed-advise',
+      answers: { judge: { summary: 'points', findings: [listed, asked] } } });
+    expect(run.effects.filter(e => e.step === 'advise').map(e => e.type).slice(0, 2))
+      .toEqual([REVIEW_EFFECTS.REPAIR_LIST, REVIEW_EFFECTS.ADVISORY_NOTE]);
+  });
+
+  it('declares the write first on a stacked accept, ahead of the stack hold', () => {
+    const stackBase = { pr: 4624, ref: 'lane/x', head: 'c'.repeat(40), contained: 'd'.repeat(40), tree: 'e'.repeat(40), fingerprint: 'f'.repeat(64) };
+    const { declaration, registry } = registryFor({ netRev: head, stackBase });
+    const { run } = atConfirm({ registry, input: BASE_INPUT, answers: { judge: { summary: 'points', findings: [listed] } } });
+    const view = { input: { ...BASE_INPUT, actor: 'op' }, verdict: run.findings.referralVerdict ?? run.findings.reduce,
+      findings: { read: run.findings.read, confirm: 'accept' } };
+    const effects = declaration.steps.find(s => s.name === 'record').step.effects(view);
+    expect(effects.map(e => e.type)).toEqual([REVIEW_EFFECTS.REPAIR_LIST, REVIEW_EFFECTS.STACK_HOLD]);
+  });
+
+  it('declares no write when every point sends back', () => {
+    expect(reviewed([asked]).effects.map(e => e.type)).not.toContain(REVIEW_EFFECTS.REPAIR_LIST);
+  });
+
+  it('writes through the sink, and a list that cannot be written is a failure that landed nothing', async () => {
+    const dir = mkdtempSync(joinPath(tmpdir(), 'repair-list-sink-'));
+    try {
+      const payload = { repo: 'o/r', pr: 1, head, points: [listed] };
+      const sink = repairListDir => createReviewPrSinks({ repairListDir, out: () => {} })[REVIEW_EFFECTS.REPAIR_LIST];
+      await expect(sink(dir)(payload, { runId: 'run-9' })).resolves.toEqual({ listed: 1, added: 1 });
+      expect(JSON.parse(readFileSync(joinPath(dir, 'repair-list', 'o-r.jsonl'), 'utf8'))).toMatchObject({ runId: 'run-9', title: listed.summary });
+      const blocked = joinPath(dir, 'not-a-folder');
+      writeFileSync(blocked, 'x');
+      const error = await sink(blocked)(payload, { runId: 'run-9' }).catch(e => e);
+      expect(error.message).toMatch(/^blocked-on-infra: the repair list was not written \(E[A-Z]+\)$/);
+      expect(error.message).not.toContain(listed.summary);
+      expect(error.notApplied).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('lets a seat give the answer: the schema of its findings takes it', () => {
+    const read = { pr: 1, repo: 'o/r', title: 't', body: '', netChangedFiles: [], diffText: 'whole' };
+    const { shape } = buildReviewJudgeRequest({ read, lens: 'security' });
+    expect(shape.properties.findings.items.properties.sendBackCase).toEqual({ type: 'string', enum: ['1', '2', '3', '4', 'tests', 'purpose', 'late', 'none'] });
+    expect(shape.properties.findings.items.properties.securityReachableToday).toMatchObject({ type: 'boolean' });
+    expect(shape.properties.findings.items.required).toContain('securityReachableToday');
+  });
+
+  it('tells a later round that a way in outside the repair is rated by the normal rules', () => {
+    const read = { pr: 1, repo: 'o/r', title: 't', body: '', netChangedFiles: [], diffText: 'whole',
+      deltaReview: { priorHead: 'a', head: 'b', text: 'the repair', priorFindings: 'the findings' } };
+    expect(buildReviewJudgeRequest({ read, lens: 'security' }).input).toContain('also outside this delta, and rated by the normal rules.');
   });
 });

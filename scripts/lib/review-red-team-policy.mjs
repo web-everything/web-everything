@@ -7,6 +7,8 @@ import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
 import { completedRedTeamSeat, isRepoPath, isSecurityFinding, sealedBreakKeys } from './red-team-shared.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 import { FINDING_CLASSES } from './finding-class-policy.mjs';
+import { hasSecurityText } from './finding-security-text.mjs';
+export { SECURITY_TEXT_LIMIT } from './finding-security-text.mjs';
 const named = value => typeof value === 'string' && value.trim() !== '';
 
 const plainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -354,62 +356,11 @@ export function redTeamCardOnly(read) {
 /** The recorded reason code of a red team skipped because no fault here could let somebody in. */
 export const NO_WAY_IN = 'no-way-in';
 
-/** Words that make a finding one about security. Matched on lower-cased text with `-`, `_`, `/` and `.` read as blanks,
- *  once as written and once with camelCase taken apart. Too many hits only cost time; a miss costs security. */
-const SECURITY_WORDS = new RegExp([
-  'secur', 'withheld', 'xss', 'xsrf', 'csrf', 'ssrf', 'cross ?site', 'inject', 'auth(?!or(?!i[sz]))', 'bypass',
-  'access ?control', 'permission', 'privilege', 'secret', 'token', 'credential', 'password', 'api ?key', 'private ?key',
-  'travers', 'escap', 'sand ?box', 'redirect', 'deseriali[sz]', 'vulnerab', 'exploit', 'attack', 'malicious', 'untrusted',
-  'saniti[sz]', 'spoof', 'forg(?:e|ing)', 'tamper', 'leak', 'disclos', 'remote ?code', 'code ?execution', '\\brce\\b',
-  'prototype ?pollution', 'cookie',
-  'login', '\\blog(?:s|ged|ging)? ?ins?\\b', '\\bsign(?:s|ed|ing)? ?(?:in|out)s?\\b', 'session', 'impersonat', 'hijack', 'admin',
-  'expos', 'inner ?html', 'wrong ?origin', 'post ?message', 'click ?jack', 'sym ?link', 'allow ?list', 'signature', 'unsigned',
-  'certificate', 'another ?user', 'another ?tenant', 'who ?calls', 'authority', 'shell', 'command ?execution', 'plain ?text',
-  'clear ?text', 'unencrypt', 'denial ?of ?service', 'toctou', 'race ?condition', 'overflow', 'use ?after ?free',
-  'anyone', 'any ?visitor', 'publicly', 'arbitrary', 'user ?input', '(?:another|other) ?customer', 'unvalidated',
-  '\\beval\\b', '\\bacls?\\b', '\\bcaller\\b',
-  // Effects said in plain words, taken from reviews.
-  'another ?account',
-  'different ?user',
-  'raw ?html',
-  'without (?:an? )?approval',
-  'to every ?one',
-  'ownership',
-  'javascript ?:',
-  'fail(?:s|ed|ing)? ?open',
-  ...['cors', 'csp', 'jwt', 'sso', 'sqli', 'sql injection', 'xxe', 'idor', 'redos', 'dos', 'roles?'].map(w => `\\b${w}\\b`),
-].join('|'));
-
-/** The most text of one finding that is looked at; a finding with more counts as security. */
-export const SECURITY_TEXT_LIMIT = 20_000;
-
-/** Every text field of a finding, nested ones included, or null when there is too much to look at. PURE. */
-function findingText(finding) {
-  const parts = [];
-  let length = 0;
-  const walk = (v, depth) => {
-    if (typeof v === 'string') { length += v.length; parts.push(v); return length <= SECURITY_TEXT_LIMIT; }
-    if (v === null || typeof v !== 'object') return true;
-    return depth < 6 && Object.values(v).every(x => walk(x, depth + 1));
-  };
-  // The re-check's own words (`recheck` as read from a comment, `recheckReason` as stored) may be replaced by the comment
-  // writer's placeholder, which says nothing about the finding. In any other field, withheld text holds.
-  const seen = Object.entries(finding).filter(([k, v]) => !(['recheck', 'recheckReason'].includes(k) && v === 'reason withheld'));
-  return walk(Object.fromEntries(seen), 0) ? parts.join(' \n ') : null;
-}
-
-/**
- * THE ONE SECURITY TEST of a finding, for the follow-up rule, the comment's mark and the exemption alike: its category,
- * classes and every text field. Unsure is yes: no category, too much text, or anything that cannot be read. PURE.
- */
+/** One security question for follow-ups, marks and exemptions; unreadable category/class evidence holds. */
 export function couldBeSecurity(f) {
   if (isSecurityFinding(f)) return true;
   if (typeof f.category !== 'string' || !f.category.trim()) return true;
-  const text = findingText(f);
-  if (text === null) return true;
-  // Both splits look a fixed distance ahead, so a long run of capitals costs one pass.
-  const apart = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])(?=[A-Z][a-z])/g, '$1 ');
-  return [text, apart].some(t => SECURITY_WORDS.test(t.toLowerCase().replace(/[-_./\s]+/g, ' ')));
+  return hasSecurityText(f);
 }
 
 /** The same question of a finding as its reviewer wrote it, every field still on it; the lens is part of its category,
@@ -473,10 +424,10 @@ const harmlessCategory = f => HARMLESS_CATEGORIES.has(String(f?.category ?? '').
 
 /**
  * Does this finding still hold a change with no way in? A security finding, one whose category is not plainly harmless,
- * one with no stated impact, and a broken or unrecoverable one that is more than a missing test. PURE.
+ * one with a send-back answer other than `none`, one with no stated impact, and a broken or unrecoverable one that is more than a missing test. PURE.
  */
 export function holdsNoWayIn(f) {
-  return couldBeSecurity(f) || !harmlessCategory(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
+  return couldBeSecurity(f) || !harmlessCategory(f) || ![undefined, null, 'none'].includes(f?.sendBackCase) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
     || (['broken', 'unrecoverable'].includes(f.impactIfUnfixed) && !missingTestOnly(f));
 }
 

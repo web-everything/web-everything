@@ -26,8 +26,9 @@
  *
  *   from we:scripts/lib/jury-core.mjs   — `deriveVerdict` (findings → one lens verdict), `derivePanelVerdict`
  *     (lens verdicts + findings → one panel verdict, by diversity-selection), `deriveNegotiationOutcome`
- *     (verdict + round + cap + requiredTestGreen → land|continue|escalate), `normalizeFindings` (raw juror
- *     output → the canonical finding shape), `buildPanelFindings` (findings → findings stamped with their
+ *     (verdict + round + cap + requiredTestGreen → land|continue|escalate), `normalizeReviewerFindings` (raw juror
+ *     output → the canonical finding shape), `withoutUnreadAnswers` (one seat's answers before they are read),
+ *     `buildPanelFindings` (findings → findings stamped with their
  *     originating lens as `category: '<lens>/<cat>'`), `redTeamRequired` + `foldRedTeamVerdict` (the #2707
  *     pre-LAND ratification pair), `MANDATORY_LENSES`, `NEGOTIATION_ROUND_CAP`, `VERDICTS`,
  *     `NEGOTIATION_OUTCOMES`.
@@ -54,7 +55,8 @@ import {
   deriveVerdict,
   derivePanelVerdict,
   deriveNegotiationOutcome,
-  normalizeFindings,
+  normalizeReviewerFindings,
+  withoutUnreadAnswers,
   buildPanelFindings,
   redTeamRequired,
   foldRedTeamVerdict,
@@ -346,12 +348,12 @@ export function reducePanelRound(state, obs, { conflict } = {}) {
   const allFindings = [];
   for (const r of obs.panel.lensResults) {
     if (!r.ok) continue;
-    const findings = normalizeFindings(r.findings);
+    const findings = normalizeReviewerFindings(withoutUnreadAnswers(r.findings, r.lens));
     lensVerdicts[r.lens] = deriveVerdict({ findings });
     // Provenance comes from the shared `buildPanelFindings` (the `category: '<lens>/<cat>'` stamp), not from an
     // inline `{...f, lens}` re-implementation (PR #1064 review). `lens` is kept alongside it because the
     // escalation packet and the editor prompt read that field directly.
-    for (const f of buildPanelFindings({ [r.lens]: r.findings })) allFindings.push({ ...f, lens: r.lens });
+    for (const f of buildPanelFindings({ [r.lens]: findings })) allFindings.push({ ...f, lens: r.lens });
   }
 
   // FAIL-CLOSED: missing signal is a FAILING signal. A failed read means nothing was judged; an absent mandatory
@@ -508,7 +510,7 @@ export function convergeStep(state, obs, { conflict = false, requiredTestGreen =
     const ratified = foldRedTeamVerdict({ ran: obs.redTeam.ran, findings: obs.redTeam.findings });
     if (ratified !== VERDICTS.ACCEPT) {
       verdict = ratified;
-      findings = [...findings, ...normalizeFindings(obs.redTeam.findings).map((f) => ({ ...f, lens: 'red-team' }))];
+      findings = [...findings, ...normalizeReviewerFindings(obs.redTeam.findings).map((f) => ({ ...f, lens: 'red-team' }))];
       outcome = deriveNegotiationOutcome({ verdict, round: state.round, roundCap: state.roundCap, requiredTestGreen: testGreen });
       if (!obs.redTeam.ran) redTeamReason = ESCALATION_REASONS.RED_TEAM_UNRUN;
     }

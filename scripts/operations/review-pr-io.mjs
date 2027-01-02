@@ -89,6 +89,7 @@ import { siblingsFor } from '../bootstrap-session.mjs';
 import { PR_VIEW_FIELDS, prViewFileName } from '../lib/pr-view-transport.mjs';
 import { defaultOriginRepo } from './record-verdict-io.mjs';
 import { REVIEW_EFFECTS, FULL_REVIEW_ANCHOR } from './review-pr.mjs';
+import { writeRepairList } from '../lib/repair-list.mjs';
 import { canonicalizeSlug } from '../lib/constellation-repos.mjs';
 import { EFFECT_DEADLINE_DEFERRED, isValidRunId } from './run-record.mjs';
 // mechanical-dispatcher — the `AWAITING_ADVISORY_CLEAR` sink's own label name, imported rather than restated.
@@ -1228,6 +1229,8 @@ export function createReviewPrSinks({
   // — sees only the JSON it asked for. `process.stderr.write` is synchronous in Node (`we:scripts/lib/
   // write-all-sync.mjs`'s own header), so this needs none of that module's drain-before-exit machinery either.
   out = (line) => (json ? process.stderr : process.stdout).write(`${line}\n`),
+  // The folder the repair list is written under; unset, it is the run-record folder (`resolveRunsDir()`).
+  repairListDir,
   runNode = (argv, opts) => execFileSync(process.execPath, argv, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...opts }),
   postComment = createGhProvider().postComment,
   // The forge port the ADVISORY_LABEL sink reads live PR state and writes labels through — injectable so the sink
@@ -1368,6 +1371,16 @@ export function createReviewPrSinks({
     return state;
   };
   const sinks = {
+    // It is the first effect of its step, so a failure halts the run before any label. `notApplied`: a line already
+    // there is not written twice, so running it again is safe.
+    [REVIEW_EFFECTS.REPAIR_LIST]: async ({ repo, pr, head, points }, ctx) => {
+      try {
+        const { added } = writeRepairList({ repo, pr, head, points, runId: ctx?.runId, dir: repairListDir, at: new Date(now()).toISOString() });
+        return { listed: points.length, added };
+      } catch (error) {
+        throw notApplied(`blocked-on-infra: the repair list was not written (${error?.code ?? 'not read back'})`);
+      }
+    },
     [REVIEW_EFFECTS.MANDATORY_REFERRALS]: async (payload, ctx) => {
       const { read } = payload;
       const { recheckCarriedReferrals } = resolveReviewSettings({ env });

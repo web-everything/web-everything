@@ -39,6 +39,7 @@ import { readSettings } from '../lib/settings-files.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { readCompletePrComments } from './pr-comments-complete.mjs';
+import { splitListedPoints } from '../lib/listed-points.mjs';
 
 export const CONTEXT_PACK_DEFAULTS = Object.freeze({
   contextPack: true, contextLines: 30, contextMaxBytes: 8000, localTests: 'proof-only',
@@ -268,10 +269,17 @@ export function renderFixPack({ findings = [], refs = [], fileText = () => null,
     ...(removed.length ? [`Brief sections not in play for this dispatch were removed: ${removed.map((r) => `"${r.replace(/^#+\s*/, '')}"`).join(', ')}.`] : []),
   ].join('\n');
   const tests = localTestsSection(localTests, 'fix');
+  // The listed points (titles only) are set aside before anything is cut, so a long finding can't push them out.
+  const split = findings.map((f) => ({ ...f, ...splitListedPoints(f.body) }));
+  // The repairer gets titles: the sub-lines of a listed point (guard, consequence) stay in the comment.
+  const listed = split.filter((f) => f.listed).map((f) => f.listed.split('\n').filter((l) => !l.startsWith('  - _'))
+    .map((l) => (l ? `> ${l}` : '>')).join('\n'));
   let budget = maxBytes - bytes(header) - (tests ? bytes(tests) + 2 : 0) - 4;
   if (budget <= 0) return '';
+  const listedBlock = listed.length ? clip(`### Listed points — don't repair these, and don't make them worse\n\n${listed.join('\n\n')}`, Math.floor(budget * 0.25)) : '';
+  if (listedBlock) budget -= bytes(listedBlock) + 2;
   const parts = [header];
-  for (const f of findings) {
+  for (const f of split) {
     const title = `### Finding (verbatim — ${f.kind === 'advisory' ? 'latest advisory review' : 'latest changes-requested comment'}${f.createdAt ? `, ${f.createdAt}` : ''})\n\n`;
     const room = Math.min(budget, Math.max(400, Math.floor(budget * (findings.length > 1 ? 0.35 : 0.55))));
     if (room <= bytes(title) + 80) break;
@@ -281,6 +289,7 @@ export function renderFixPack({ findings = [], refs = [], fileText = () => null,
     parts.push(block);
     budget -= bytes(block) + 2;
   }
+  if (listedBlock) parts.push(listedBlock);
   const filesReserve = files.length ? Math.min(1200, Math.floor(budget * 0.25)) : 0;
   let codeBudget = budget - filesReserve;
   const code = [];
@@ -393,7 +402,7 @@ export function readFixPackInputs({ repoSlug, pr, exec, maxRefs = 4, readComment
   const comments = readComments(pr, { repo: repoSlug, exec });
   const { findings, advisory } = extractFindings(comments ?? [], { labels: pv.labels ?? null, isTrusted });
   const files = (pv.files ?? []).map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions }));
-  const refs = extractFileRefs(findings.map((f) => f.body).join('\n'), { changedPaths: files.map((f) => f.path), max: maxRefs });
+  const refs = extractFileRefs(findings.map((f) => splitListedPoints(f.body).body).join('\n'), { changedPaths: files.map((f) => f.path), max: maxRefs });
   const cache = new Map();
   const fileText = (path) => {
     if (cache.has(path)) return cache.get(path);

@@ -237,7 +237,7 @@ import {
   fenceUntrusted,
   MUTATION_PROBE_RULE,
 } from '../lib/review-core.mjs';
-import { CITATION_SCOPES, DISPOSITIONS, VERDICTS, scopeFindingsToCitedFiles } from '../lib/jury-core.mjs';
+import { CITATION_SCOPES, DISPOSITIONS, SEND_BACK_ANSWERS, VERDICTS, isFindingOutstanding, isListedPoint, scopeFindingsToCitedFiles, withoutUnreadAnswers, withoutWrittenMarks } from '../lib/jury-core.mjs';
 import { normalizeFinding as normalizeOneFinding } from '../lib/jury-core.mjs';
 // Card 5469 — the scoped re-review rule's "did this finding hold the live verdict" test (pure).
 import { findingHeldVerdict } from '../lib/review-round-rules.mjs';
@@ -1177,7 +1177,7 @@ export const REVIEW_JUDGE_SHAPE = Object.freeze({
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['summary'],
+        required: ['summary', 'securityReachableToday'],
         properties: {
           summary: { type: 'string' },
           file: { type: 'string' },
@@ -1187,6 +1187,8 @@ export const REVIEW_JUDGE_SHAPE = Object.freeze({
           verdict: { type: 'string', enum: ['CONFIRMED', 'PLAUSIBLE'] },
           impactIfUnfixed: { type: 'string', enum: Object.values(IMPACT_LEVELS) },
           disposition: { type: 'string', enum: Object.values(DISPOSITIONS) },
+          sendBackCase: { type: 'string', enum: [...SEND_BACK_ANSWERS] },
+          securityReachableToday: { type: 'boolean', description: 'Could somebody get in by this, or a secret get out?' },
           introduced: { type: 'boolean' },
           worseThanBase: { type: 'boolean' },
           parallelizable: { type: 'boolean' },
@@ -1547,7 +1549,7 @@ export function renderJudgeInput(read) {
       : ['## Net diff vs current main', '']),
     ...(read.deltaReview ? [
       `## Delta review: ${read.deltaReview.priorHead}..${read.deltaReview.head}`,
-      'Judge only this delta and whether it resolves the prior findings below. Use surrounding code as context; do not reopen unrelated code. One exception: a way in, or something secret or held back getting out, is reported wherever you see it, also outside this delta. A prior finding below that is not resolved, and a fault that this delta causes, are rated by the normal rules, wherever they stand. Any other point outside the delta can be repaired after the merge: its `parallelizable` is true, unless its harm cannot be put right after the merge.',
+      'Judge only this delta and whether it resolves the prior findings below. Use surrounding code as context; do not reopen unrelated code. One exception: a way in, or something secret or held back getting out, is reported wherever you see it, also outside this delta, and rated by the normal rules. A prior finding below that is not resolved, and a fault that this delta causes, are rated by the normal rules, wherever they stand. Any other point outside the delta can be repaired after the merge: its `parallelizable` is true, unless its harm cannot be put right after the merge.',
       read.deltaReview.text, '## Prior findings to verify', read.deltaReview.priorFindings,
     ] : [read.diffText?.trim() || '_(the net diff could not be resolved — see the degraded note)_']),
   ];
@@ -2035,6 +2037,8 @@ export function renderVerdictWriteUp({ read, verdict, answer, actor, reason = ''
     // both are present and would print `mandatory` beside a lens with no row if a caller ever seats only one.
     mandatoryLenses: MANDATORY_LENSES.filter((l) => lenses.includes(l)),
     heading: `Human review verdict — ${read.repo}#${read.pr}`,
+    // Only where the send-back is the panel's own: an override or a ruled block keeps every point in full.
+    sortListed: answer === 'changes' && verdict.verdict === VERDICTS.CHANGES && !verdict.blockedReferrals?.length,
   });
   const basis = read.degraded
     ? `⚠️ DEGRADED BASIS (\`${read.degradedReason}\`) — the net diff vs current main could not be resolved, so the `
@@ -2315,6 +2319,15 @@ export function listRetirementReasons(retirements) {
   return list.length > RETIREMENT_REASONS_SHOWN ? [...shown, `and ${list.length - RETIREMENT_REASONS_SHOWN} more`] : shown;
 }
 
+/** The write of the listed points, ahead of whatever accepts or sends back. None listed, no effect. PURE. */
+function repairListEffects(view) {
+  const { listedPoints } = view.verdict;
+  if (!listedPoints?.length) return [];
+  const read = view.findings.read;
+  return [{ type: REVIEW_EFFECTS.REPAIR_LIST, idempotent: true,
+    payload: { repo: view.input.repo, pr: view.input.pr, head: read.netBasis?.rev ?? null, points: listedPoints } }];
+}
+
 /**
  * THE PRE-HUMAN-CEREMONY ADVISORY NOTE (#xlw02hw) — the `advise` step's comment body. PURE.
  *
@@ -2367,6 +2380,7 @@ export function renderAdvisoryNote({ read, verdict } = {}) {
     lenses,
     mandatoryLenses: MANDATORY_LENSES.filter((l) => lenses.includes(l)),
     heading: `⚠️ Advisory review (informational only) — ${read.repo}#${read.pr}`,
+    sortListed: outcome === ADVISORY_OUTCOMES.CHANGES && !v.blockedReferrals?.length,
   });
   const basis = read.degraded
     ? `⚠️ DEGRADED BASIS (\`${read.degradedReason}\`) — the net diff vs current main could not be resolved, so `
@@ -3044,7 +3058,8 @@ export function reviewPrOperation({
         // A seat that gave no findings list did not say "no".
         let everyListGiven = true;
         for (const seat of seats) {
-          const answer = seat.answer && typeof seat.answer === 'object' ? seat.answer : {};
+          const given = seat.answer && typeof seat.answer === 'object' ? seat.answer : {};
+          const answer = Array.isArray(given.findings) ? { ...given, findings: withoutUnreadAnswers(withoutWrittenMarks(given.findings), seat.lens) } : given;
           everyListGiven &&= Array.isArray(answer.findings);
           securityRaised ||= Array.isArray(answer.findings) && answer.findings.some((f) => rawCouldBeSecurity(f, seat.lens));
           if (answer.skipped && !ADVISORY_SEAT_STEPS.includes(seat.step)) {
@@ -3239,8 +3254,12 @@ export function reviewPrOperation({
           && (judged === VERDICTS.ACCEPT || judged === VERDICTS.PREVENTION_OUTSTANDING);
         const verdict = acceptHeld && judged === VERDICTS.ACCEPT ? VERDICTS.NEEDS_HUMAN : judged;
         const humanRequired = read.humanRequired === true || acceptHeld;
+        // Every point this review does not send the change back for; the next effect step writes them on the repair list.
+        const listedPoints = (followUp ? followUps : [...findings, ...deferredAdvisory])
+          .filter((f) => isFindingOutstanding(f) && isListedPoint(f));
         return {
           verdict,
+          ...(listedPoints.length ? { listedPoints } : {}),
           referrals: followUp || judged === VERDICTS.CHANGES ? referred : referrals,
           ...(followUp && followUps.length ? { followUps } : {}),
           // Every lone-answer retirement on this head, held or not; `acceptHeld` says it is the only reason for `needs-human`.
@@ -3391,7 +3410,7 @@ export function reviewPrOperation({
         if (read.humanRequired !== true) return shadow;
         if (view.verdict.pendingReferrals?.length && process.env.WE_REVIEW_ADVISE_ON_PENDING_REFERRALS === '0') return shadow;
         const outcome = advisoryLabelOutcome({ read, verdict: view.verdict });
-        const effects = [{
+        const effects = [...repairListEffects(view), {
           type: REVIEW_EFFECTS.ADVISORY_NOTE,
           payload: {
             pr: view.input.pr,
@@ -3534,7 +3553,7 @@ export function reviewPrOperation({
         // label: no `review:accepted`, no `reviewed-sha`/`reviewed-diff` stamp, no ledger clearance row.
         // IDEMPOTENT: FALSE, for the same reason as the label swap: a replay would post a second comment.
         if (plan.stackHold) {
-          return [{
+          return [...repairListEffects(view), {
             type: REVIEW_EFFECTS.STACK_HOLD,
             payload: { pr, repo, bodyFile, reviewedHead: read.netBasis?.rev,
               redTeamOwed: to === 'accepted' && acceptanceRedTeamOwed(view),
@@ -3544,6 +3563,8 @@ export function reviewPrOperation({
         }
 
         return [
+          // THE REPAIR LIST, before the swap: a point that cannot be listed means no accept and no send-back.
+          ...repairListEffects(view),
           // 0 — THE LABEL SWAP, via `decideSetLabel` and through the SINGLE HOME (`review-set-label.mjs`), which
           //     posts the write-up `stageVerdict` staged with the `reviewed-sha` / `reviewed-diff` /
           //     `reviewed-contribution` markers and applies the label in the #2964-correct order. Splitting the
@@ -3711,9 +3732,14 @@ export function scopedRereviewFacts(read, reduce, final = reduce) {
   const pick = (f) => {
     const n = normalizeOneFinding(f);
     return n ? { file: n.file, line: n.line, category: n.category, summary: n.summary.slice(0, 300), verdict: n.verdict,
-      impactIfUnfixed: n.impactIfUnfixed, disposition: n.disposition, outcome: n.outcome } : null;
+      impactIfUnfixed: n.impactIfUnfixed, disposition: n.disposition, sendBackCase: n.sendBackCase, outcome: n.outcome,
+      // `none` is only kept beside the answers it rests on.
+      securityReachableToday: n.securityReachableToday,
+      introduced: n.introduced, worseThanBase: n.worseThanBase, parallelizable: n.parallelizable } : null;
   };
-  const admitted = (Array.isArray(reduce?.admittedFindings) ? reduce.admittedFindings : []).map(pick).filter(Boolean);
+  // Whether a finding held the verdict is asked of it as written: the picked fields drop the text that can name a case.
+  const admitted = (Array.isArray(reduce?.admittedFindings) ? reduce.admittedFindings : [])
+    .map((f) => ({ finding: pick(f), heldVerdict: findingHeldVerdict(f, { basisLenses }) })).filter((x) => x.finding);
   const deferred = (Array.isArray(reduce?.deferredAdvisory) ? reduce.deferredAdvisory : []).map(pick).filter(Boolean);
   const verdictOf = (v) => (typeof v?.verdict === 'string' ? v.verdict : typeof v === 'string' ? v : '');
   const cardPaths = [...new Set(String(read?.body ?? '').match(/backlog\/[\w.-]+\.md/g) ?? [])].slice(0, 3);
@@ -3721,7 +3747,7 @@ export function scopedRereviewFacts(read, reduce, final = reduce) {
     head: read?.netBasis?.rev ?? null,
     basisLenses,
     findings: [
-      ...admitted.map((finding) => ({ finding, heldVerdict: findingHeldVerdict(finding, { basisLenses }), deferred: false })),
+      ...admitted.map(({ finding, heldVerdict }) => ({ finding, heldVerdict, deferred: false })),
       ...deferred.map((finding) => ({ finding, heldVerdict: false, deferred: true })),
     ],
     latestFix: read?.latestFix ?? null,

@@ -79,7 +79,7 @@ export function buildRoundHistory({ comments = [], commits = [] } = {}) {
     const end = mine.filter((t) => t.type === 'end' && t.sha).at(-1) ?? null;
     return {
       round: r.round, head: r.head, at: r.at, triggers: r.triggers,
-      findings: r.findings.map((f) => ({ file: f.file ?? null, line: f.line ?? null, claim: f.claim ?? '', ruling: f.ruling ?? null, reRaised: Boolean(f.reRaised) })),
+      findings: r.findings.map((f) => ({ file: f.file ?? null, line: f.line ?? null, claim: f.claim ?? '', ruling: f.ruling ?? null, reRaised: Boolean(f.reRaised), ...(f.listed ? { listed: true } : {}) })),
       fix: evidence || end ? { sha: end?.sha ?? r.nextPush?.sha ?? null, summary: evidence?.summary ?? null } : (r.nextPush ? { sha: r.nextPush.sha, summary: null } : null),
     };
   });
@@ -99,12 +99,19 @@ export function renderRoundHistory(history, { previousOnly = true, maxChars = RO
     'Use them to avoid repeating a fix that already failed and to answer every finding that was raised again.', ''].join('\n');
   const roundBlock = (r) => {
     const lines = [`## Round ${r.round}${r.head ? ` — head \`${r.head}\`` : ''} (${(r.triggers ?? []).join(', ')})`];
-    const fs = r.findings.slice(0, ROUND_HISTORY_MAX_FINDINGS);
+    const asked = r.findings.filter((f) => !f.listed);
+    const listed = r.findings.filter((f) => f.listed);
+    const fs = asked.slice(0, ROUND_HISTORY_MAX_FINDINGS);
     for (const f of fs) {
       lines.push(safe(`- ${where(f)} — ${clip(f.claim, 220)}${f.ruling ? ` [ruling: ${f.ruling}]` : ''}${f.reRaised ? ' [raised again: an earlier round already flagged this spot]' : ''}`));
     }
-    if (r.findings.length > fs.length) lines.push(`- … and ${r.findings.length - fs.length} more finding(s)`);
+    if (asked.length > fs.length) lines.push(`- … and ${asked.length - fs.length} more finding(s)`);
     if (!r.findings.length) lines.push('- (no file:line findings parsed for this round)');
+    if (listed.length) {
+      lines.push('Listed points, not part of the repair — don\'t repair these, and don\'t make them worse:',
+        ...listed.slice(0, ROUND_HISTORY_MAX_FINDINGS).map((f) => safe(`- ${where(f)} — ${clip(f.claim, 160)}`)));
+      if (listed.length > ROUND_HISTORY_MAX_FINDINGS) lines.push(`- … and ${listed.length - ROUND_HISTORY_MAX_FINDINGS} more listed point(s)`);
+    }
     lines.push(r.fix
       ? safe(`- Fixer changed: ${r.fix.sha ? `\`${r.fix.sha}\`` : '(no sha recorded)'}${r.fix.summary ? ` — ${r.fix.summary}` : ''}`)
       : '- Fixer changed: nothing recorded (no fix evidence, no new head)');

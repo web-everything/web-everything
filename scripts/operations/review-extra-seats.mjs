@@ -95,6 +95,7 @@ import {
 } from '../lib/provider-routing.mjs';
 import {
   findingCorroboratedBy, foldRedTeamVerdict, IMPACT_LEVELS, normalizeFinding,
+  earnsRound, sendsBack, withoutUnreadAnswers,
 } from '../lib/jury-core.mjs';
 import { renameSourcePaths } from './review-pr.mjs';
 import { EXTRA_SEATS_ENV, RED_TEAM_ENV, extraSeatsEnabled, redTeamEnabled, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
@@ -303,7 +304,7 @@ export function claudeFindingsFromLoop(payload) {
   if (!f || typeof f !== 'object') return null;
   const judged = ['judge', 'judgeSecurity'].filter((s) => f[s] && Array.isArray(f[s].findings));
   if (!judged.length) return null;
-  return judged.flatMap((s) => f[s].findings);
+  return judged.flatMap((s) => withoutUnreadAnswers(f[s].findings, CLAUDE_SEAT_LENS[s]));
 }
 
 const lensDescription = (seat) => {
@@ -1469,8 +1470,13 @@ export function buildRedTeamTask({ pr, repo, title, dir, diffFile, bodyFile, inl
       files,
       'You MAY read any file and run read-only commands (for example a targeted `npx vitest run <file>` or `node -e` probe) to prove a break.',
     ];
-  const known = Array.isArray(claudeFindings) && claudeFindings.length
-    ? ['', 'Already raised by the reviewers (do NOT repeat these):', ...claudeFindings.slice(0, 20).map((f) => `- ${capText(f.summary, 300)}`)]
+  // A point that only its answer keeps from sending the change back is not named here: it may be found again.
+  const raised = (Array.isArray(claudeFindings) ? claudeFindings : []).filter((f) => {
+    const point = normalizeFinding(f) ?? f;
+    return !earnsRound(point) || sendsBack(point);
+  });
+  const known = raised.length
+    ? ['', 'Already raised by the reviewers (do NOT repeat these):', ...raised.slice(0, 20).map((f) => `- ${capText(f.summary, 300)}`)]
     : [];
   const example = { lenses: { [RED_TEAM_SEAT.key]: { verdict: 'accept', findings: [] } } };
   const ruled = ruledFindings.filter(f => !isSecurityFinding(f) && (f.confirmed || f.confirmedByRecheck))

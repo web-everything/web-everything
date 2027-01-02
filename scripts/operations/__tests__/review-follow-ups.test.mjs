@@ -10,17 +10,19 @@ import { RED_TEAM_MISS_DISPATCH_KIND } from '../../lib/review-red-team-policy.mj
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
-import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
+import { ADVISORY_SEATS, REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
 import { fileItemForPreventionViaLandingJob, runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
 import { createMemoryOutbox, outboxBeside } from '../../lib/follow-up-outbox.mjs';
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 import { validateEntry } from '../../conveyor/learnings-drop.mjs';
 import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
-import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { buildRedTeamTask, claudeFindingsFromLoop, renderRedTeamComment } from '../review-extra-seats.mjs';
 import { buildRoundCardsFilingInput, roundCardsByKeyLine, roundCardsFindingKeys, roundCardsFindingsFingerprint, roundCardsHeldKeys, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
-import { SECURITY_MARKS, couldBeSecurity, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { SECURITY_MARKS, couldBeSecurity, holdsNoWayIn, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { SEND_BACK_ANSWERS, normalizeFinding, sendsBack } from '../../lib/jury-core.mjs';
+import { WAYS_IN } from '../../lib/could-let-somebody-in.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
@@ -66,6 +68,29 @@ const CLEAN = { summary: 'nothing blocking', findings: [] };
 const finding = (o = {}) => ({ summary: 'the guard is inverted', file: PLAIN, line: 4, disposition: 'blocker', impactIfUnfixed: 'degraded', category: 'style', ...o });
 const BLOCKING = { summary: 'one blocker', findings: [finding()] };
 const BROKEN = { summary: 'one break', findings: [finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] };
+const ACCESS_WORDS = [
+  'anyone can read every customer record', 'any visitor can read the records',
+  'the list is publicly readable', 'arbitrary file read through the name',
+  'the ACL is not asked', 'the check of the caller is skipped', 'user input reaches eval',
+  'the page shows another customer record', 'the request uses unvalidated input',
+  'An attacker could get into the merge queue: an empty approver passes the new check',
+  'Somebody could gain access without a password', 'Authentication is bypassed when the header is empty',
+  'The new guard fails open on an empty value', 'The access token is written to the public log',
+  'There are two ways in through this port',
+  'A reviewer can approve their own change',
+  'A pull request merges without a human review',
+  'The approval check is skipped when the list is empty',
+  'The guard accepts a missing value',
+  'Any pull request can clear the label',
+  'A stranger can read the records',
+  'The port is reachable from outside',
+  'Held-back text shows up in the comment',
+  'An empty approver passes the new check, so the change merges',
+  'The held-back text is printed in the comment',
+];
+const noCasePoint = over => finding({ file: 'scripts/a.mjs', category: 'logs', summary: 'the log line is vague',
+  disposition: undefined, sendBackCase: 'none', securityReachableToday: false,
+  introduced: true, worseThanBase: true, parallelizable: false, ...over });
 // A referral with no category counts as security, so a claim that may be dropped or followed up names one.
 const MISSING_TEST = finding({ summary: 'COVERAGE: no test pins the refusal', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', category: 'coverage' });
 
@@ -78,6 +103,59 @@ function reduce({ correctness = BLOCKING, security = CLEAN, ...o } = {}) {
 }
 
 describe('review: ordinary findings become follow-ups', () => {
+  const plainWaysIn = {
+    'sign-in and access': 'A stranger can read the records',
+    'reachable from outside': 'The port is reachable from outside',
+    'keys and secrets': 'Held-back text shows up in the comment',
+    'who may approve or merge': 'A reviewer can approve their own change',
+    'guards on these': 'The guard accepts a missing value',
+  };
+  it.each(WAYS_IN)('the correctness seat sends back plain words for %s in every text location', way => {
+    expect(plainWaysIn[way]).toBeTypeOf('string');
+    for (const category of ['logs', 'guard', 'approval', 'access']) {
+      for (const field of ['summary', 'failure_scenario']) {
+        const f = noCasePoint({ category, [field]: plainWaysIn[way] });
+        expect(sendsBack(f)).toBe(true);
+        expect(sendsBack(normalizeFinding(normalizeFinding(f)))).toBe(true);
+        const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+        expect(v.verdict).toBe('changes');
+        expect(v.listedPoints ?? []).toHaveLength(0);
+      }
+    }
+  });
+
+  it.each([undefined, null, '', 'invented', 'guard', 'approval', 'access', 'correctness/guard',
+    'correctness', 'logs/guard', 'correctness/correctness/logs', 'invented/logs', 'Logs', ' logs', ['logs'], 'lo\u200bgs'])
+  ('none requires a known harmless category: %j', category => {
+    const f = noCasePoint({ category });
+    expect(sendsBack(f)).toBe(true);
+    expect(normalizeFinding(f)).not.toHaveProperty('sendBackCase');
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
+  });
+
+  it.each(ADVISORY_SEATS)('the declared advisory prefix $lens preserves only a harmless category', ({ lens }) => {
+    const f = noCasePoint({ category: `${lens}/logs` });
+    expect(normalizeFinding(normalizeFinding(f)).sendBackCase).toBe('none');
+    expect(sendsBack(f)).toBe(false);
+    for (const category of [`${lens}/guard`, `${lens}/unknown`, `${lens}/${lens}/logs`]) {
+      expect(normalizeFinding({ ...f, category })).not.toHaveProperty('sendBackCase');
+    }
+    expect(sendsBack({ ...f, summary: 'A reviewer can approve their own change' })).toBe(true);
+  });
+
+  it.each([
+    ['Links for repeated lines name a place in a list, not one entry.', 'When the list changes, a saved link can open another entry. The existing case checks one snapshot only.'],
+    ["The pagination model follows the current page's link despite PG-7 requiring that pressing it do nothing.", 'Whenever numbered pagination uses param, activate() handles links before checking whether the requested page is current, so pressing the current number records navigation. No case presses a number link.'],
+  ])('the correctness reduce step keeps the recorded harmless point listed: %s', (summary, failure_scenario) => {
+    const f = noCasePoint({ category: 'logic', summary, failure_scenario });
+    expect(sendsBack(f)).toBe(false);
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.listedPoints).toHaveLength(1);
+  });
+
   it.each([
     ['coverage: no test', 'broken', false],
     ['needs COVERAGE: no test', 'broken', false],
@@ -87,17 +165,109 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(missingTestOnly(finding({ category: 'logic', summary, impactIfUnfixed }))).toBe(expected);
   });
 
-  it.each([
-    'anyone can read every customer record', 'any visitor can read the records',
-    'the list is publicly readable', 'arbitrary file read through the name',
-    'the ACL is not asked', 'the check of the caller is skipped', 'user input reaches eval',
-    'the page shows another customer record', 'the request uses unvalidated input',
-  ])('keeps an effect-only access finding in the strict review: %s', summary => {
+  it.each(ACCESS_WORDS)('keeps an effect-only access finding in the strict review: %s', summary => {
     const f = finding({ category: 'correctness', summary });
     expect(couldBeSecurity(f)).toBe(true);
     const v = reduce({ correctness: { summary: 's', findings: [f] } });
     expect(v.verdict).toBe('changes');
     expect(v.followUps).toBeUndefined();
+  });
+
+  it.each(ACCESS_WORDS)('security text contradicts none before and after normalization: %s', summary => {
+    const f = noCasePoint({ summary });
+    expect(sendsBack(f)).toBe(true);
+    expect(sendsBack(normalizeFinding(f))).toBe(true);
+    expect(normalizeFinding(f)).not.toHaveProperty('sendBackCase');
+  });
+
+  it.each(ACCESS_WORDS.flatMap(summary => ['correctness', 'security'].map(seat => [seat, summary])))
+  ('the reduce step sends back none with security text from %s: %s', (seat, summary) => {
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN,
+      [seat]: { summary: 's', findings: [noCasePoint({ summary })] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it.each(['correctness', 'security'])('a harmless %s point still accepts with none', seat => {
+    const f = noCasePoint();
+    expect(sendsBack(f)).toBe(false);
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN, [seat]: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe(seat === 'security' ? 'changes' : 'accept');
+    expect(v.listedPoints ?? []).toHaveLength(seat === 'security' ? 0 : 1);
+  });
+
+  it.each([
+    'the log line is vague', 'A reviewer can approve their own change', 'A pull request merges without a human review',
+  ])('an answer of none from the security seat is not read: %s', summary => {
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN, security: { summary: 's', findings: [noCasePoint({ summary })] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
+  });
+
+  it.each([['judge', false], ['judgeCorrectnessAdvisory', true]])('the same point from %s is listed', (seat, correctnessAdvisory) => {
+    const readPr = reader({ paths: ['scripts/a.mjs'] });
+    const declaration = reviewPrOperation({ readPr, correctnessAdvisory, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, [seat]: { summary: 's', findings: [noCasePoint()] } } });
+    expect(v.verdict).toBe('accept');
+    expect(v.listedPoints).toHaveLength(1);
+  });
+
+  it.each([{ parallelizable: true }, { worseThanBase: false }])('a security point that is carved out is still listed: %j', over => {
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN, security: { summary: 's', findings: [noCasePoint(over)] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.listedPoints).toHaveLength(1);
+  });
+
+  it('the red team is not told to skip a point that only its answer keeps from sending back', () => {
+    const claudeFindings = claudeFindingsFromLoop({ findings: {
+      judge: { findings: [noCasePoint({ summary: 'listed title' }), noCasePoint({ summary: 'carved title', parallelizable: true })] },
+      judgeSecurity: { findings: [noCasePoint({ summary: 'security title' })] },
+    } });
+    const task = buildRedTeamTask({ pr: 7, repo, title: 't', dir: '/x', diffFile: '/x/d', bodyFile: '/x/b', claudeFindings });
+    expect(task).not.toContain('listed title');
+    expect(task).toContain('carved title');
+    expect(task).toContain('security title');
+  });
+
+  it.each(SEND_BACK_ANSWERS)('the follow-up route holds every answer but none: %s', answer => {
+    const f = finding({ impactIfUnfixed: 'cosmetic', sendBackCase: answer });
+    expect(holdsNoWayIn(normalizeFinding(f))).toBe(answer !== 'none');
+    const v = reduce({ correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe(answer === 'none' ? 'accept' : 'changes');
+    expect(v.followUps ?? []).toHaveLength(answer === 'none' ? 1 : 0);
+  });
+
+  it('does not join independent harmless fields into a security phrase', () => {
+    const f = noCasePoint({ failure_scenario: 'In any case none is lost.' });
+    expect(couldBeSecurity(f)).toBe(false);
+    expect(sendsBack(f)).toBe(false);
+    expect(couldBeSecurity(noCasePoint({ failure_scenario: 'The client logs in.' }))).toBe(true);
+  });
+
+  it.each([
+    ['scenario', { failure_scenario: 'anyone can read every customer record' }],
+    ['root cause', { rootCause: 'the guard fails open' }],
+    ['prevention', { prevention: 'check authorization', preventionCaptured: true }],
+    ['nested text', { extra: { why: ['the guard fails open'] } }],
+    ['own category', { category: 'authentication' }],
+    ['security category', { category: 'security' }],
+    ['prefixed own category', { category: 'security/authentication' }],
+    ['camel case', { detail: 'failsOpen' }],
+    ['separators', { detail: 'fails_open / access.control' }],
+    ['line endings', { detail: 'fails\r\nopen\u2028on an empty value' }],
+    ['quoted words', { detail: '`authentication` is bypassed' }],
+    ['oversized text', { detail: 'x'.repeat(20_001) }],
+    ['deep text', { extra: { a: { b: { c: { d: { e: { f: 'unread' } } } } } } }],
+  ])('checks %s before none can discard a point or normalization can discard text', (_name, over) => {
+    const f = noCasePoint(over);
+    expect(sendsBack(f)).toBe(true);
+    expect(sendsBack(normalizeFinding(f))).toBe(true);
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
   });
 
   it('a confirmed broken advisory claim beside a cosmetic correctness finding keeps its referral', () => {
@@ -117,6 +287,15 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(v.verdict).toBe('accept');
     expect(v.followUps).toEqual([expect.objectContaining({ summary: 'the guard is inverted', file: PLAIN, line: 4 })]);
     expect(v.loop.outcome).toBe('converged');
+  });
+
+  it.each(['judge', 'judgeSecurity'])('a blocker the %s seat wrote itself sends back, whatever mark it wrote beside it; one its answers alone make is listed', (seat) => {
+    const routed = finding({ file: 'scripts/a.mjs', category: 'logs', disposition: undefined, sendBackCase: 'none', securityReachableToday: false, introduced: true, worseThanBase: true, parallelizable: false });
+    const verdictOf = f => reduce({ paths: ['scripts/a.mjs'], [seat === 'judge' ? 'correctness' : 'security']: { summary: 's', findings: [f] },
+      ...(seat === 'judge' ? {} : { correctness: CLEAN }) }).verdict;
+    expect(verdictOf(routed)).toBe(seat === 'judge' ? 'accept' : 'changes');
+    expect(verdictOf({ ...routed, disposition: 'blocker' })).toBe('changes');
+    expect(verdictOf({ ...routed, disposition: 'blocker', routedBlocker: true })).toBe('changes');
   });
 
   const miss = { dispatchKind: RED_TEAM_MISS_DISPATCH_KIND, repo, pr: 7 };
