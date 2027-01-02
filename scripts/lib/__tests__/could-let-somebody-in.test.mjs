@@ -410,18 +410,21 @@ describe('Plateau files that are off the list', () => {
   const data = name => `src/plateau/data/${name}`;
   const types = name => `src/plateau/types/${name}`;
 
-  it.each(['data', 'types'].flatMap(folder => ['js', 'cjs', 'mjs', 'jsx', 'mts', 'cts', 'tsx']
+  it.each(['data', 'types'].flatMap(folder => ['js', 'cjs', 'mjs', 'jsx', 'mts', 'cts', 'tsx', 'sh', 'py', 'html', 'wasm', 'd.ts', 'made-up']
     .flatMap(extension => [extension, extension.toUpperCase()])
     .map(extension => `src/plateau/${folder}/x/brand-new.${extension}`)))(
-    'retains executable JavaScript and TypeScript in both page folders: %s', path => {
+    'retains every kind of file but the known page kinds in both page folders: %s', path => {
       expect(ask(PL, path).answer).toBe(true);
       expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
     },
   );
 
   it.each([
-    data('figures.ts'), data('format.ts'), data('stored-requests.test.ts'), data('site-stream.test.ts'), data('unsent.test.ts'),
+    data('figures.ts'), data('format.ts'), data('things-store.ts'), data('live/index.ts'), data('stored-requests.test.ts'), data('site-stream.test.ts'), data('unsent.test.ts'),
     'src/return-to.test.ts', 'src/diagnostics/transport.test.ts', 'src/mock-server/server.test.ts',
+    // they guard what may be shown, what a route tells and how older pages write markup
+    'src/telemetry/telemetry-api.test.ts', 'src/explorer-history/explorer-history.test.ts', 'src/explorer-runs/runsPage.test.ts',
+    'src/graduation/graduation-view.test.ts', types('brief/reports.test.ts'), types('brief/reports-findings.test.ts'),
   ])('retains sign-out cleanup and tests guarding kept modules: %s', path => {
     expect(ask(PL, path).answer).toBe(true);
     expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
@@ -446,8 +449,8 @@ describe('Plateau files that are off the list', () => {
     data('page.ts'), types('changes/views.ts'), types('sessions/views.ts'), types('backlog/documents/ready.view.json'), types('brief/shape.d.mts'),
     // style sheets under src/
     'src/styles/main.css', 'src/admin/page.css', 'src/backlog-view/board.css', 'src/plateau/view-docs/page.css',
-    // tests under src/
-    'src/plateau/delivery-dated.test.ts', 'src/admin/page.test.ts',
+    // tests of the pages
+    'src/plateau/delivery-dated.test.ts', types('plan/plan.test.ts'), data('words.test.ts'),
     // in scripts/
     'scripts/live-figures-accepted.json',
     ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-policy', 'live-usage-page']
@@ -472,7 +475,7 @@ describe('Plateau files that are off the list', () => {
     // tests of these folders stay
     ...['plateau/view-docs', 'plateau/standards', 'backlog-view', 'wip', 'signed-out'].map(folder => `src/${folder}/a.test.ts`),
     // all else as before
-    'scripts/live-adapter-auto.test.mjs', 'scripts/live-policy.mjs', 'tools/live-adapters/a.test.mjs', '.github/workflows/ci.yml',
+    'src/admin/page.test.ts', 'scripts/live-adapter-auto.test.mjs', 'scripts/live-policy.mjs', 'tools/live-adapters/a.test.mjs', '.github/workflows/ci.yml',
     'src/plateau/shell.ts', 'src/plateau/view-docs/document.ts', 'package.json',
   ])('stays: %s', path => {
     expect(ask(PL, path)).toMatchObject({ answer: true });
