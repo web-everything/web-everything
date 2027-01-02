@@ -119,7 +119,7 @@ import { raisedByFile, readRaisedBy, parseRaisedBy, raisedByKey } from '../lib/r
 import { removeFiledCards, salvageLaneCards } from '../lib/lane-card-salvage.mjs';
 import { LEASE_FILENAME } from '../lib/lane-lease.mjs';
 import { canonicalAcquireArgs } from '../lib/lane-acquire-origin.mjs';
-import { cardQueueFinding } from '../lib/card-queue-check.mjs';
+import { cardQueueFinding, shownPath } from '../lib/card-queue-check.mjs';
 import { renderItem, parseSize } from '../backlog/scaffold.mjs';
 import { slugFor } from './scaffold.mjs';
 
@@ -400,6 +400,8 @@ const FAILURE_KINDS = [['missing-text', /no text left/i], ['batch-cap', /batch-c
   ['permission', /permission|denied|forbidden|unauthori[sz]ed/i], ['not-found', /enoent|not found/i],
   ['lane', /\blane\b/i], ['check', /\bgate\b|\bcheck\b|verify|\bred\b/i]];
 export const failureKind = reason => FAILURE_KINDS.find(([, words]) => words.test(String(reason?.message ?? reason ?? '')))?.[0] ?? 'unclassified';
+/** What is printed for a failure. A card-text reason is printed whole: it is made of fixed words and a line number. */
+const saidOf = (step, reason) => step === 'card-text' ? reason : failureKind(reason);
 const stepName = step => /^[a-z][a-z-]{0,30}$/.test(step) ? step : 'unknown';
 const pendingPreventionDir = () => join(cardBatchStateDir(), 'pending-prevention');
 
@@ -416,6 +418,9 @@ function spoolPrevention(entry, pendingDir) {
 // Restoring the prior working-tree bytes keeps recovery content out of the run's own commit.
 async function withRecoveryCard(lane, rel, content, admit) {
   if (!cardOnlyEligibility([{ status: 'A', mode: '100644', path: rel }]).ok) throw new Error('invalid pending card path');
+  // A stored card is asked as a new one is, before it is written or admitted.
+  const stops = cardQueueFinding({ path: rel, text: content });
+  if (stops) throw Object.assign(new Error(stops.reason), { step: 'card-text' });
   const path = join(lane, rel);
   const previous = existsSync(path) ? readFileSync(path) : null;
   mkdirSync(dirname(path), { recursive: true });
@@ -465,7 +470,7 @@ export async function drainPendingPrevention({ lane }, {
       } else if (result.stopDrain) {
         stopped = /batch-cap-[\w-]+|batch-sealed|lease-held/.exec(result.reason)?.[0] ?? 'slot-refused';
       }
-    } catch (error) { write(`land-prevention-card: pending ${name} retained — ${failureKind(error)}\n`); }
+    } catch (error) { write(`land-prevention-card: pending ${shownPath(name)} retained — ${saidOf(error?.step, errorReason(error))}\n`); }
   }
   write(`land-prevention-card: pending spool drain: admitted=${admitted} pruned=${pruned} retained=${entries.length - admitted - pruned} stopped=${stopped ?? 'none'} ms=${clock() - started}\n`);
 }
@@ -478,7 +483,7 @@ export async function foldOpenSingles({ lane }, {
     '--state', 'open', '--limit', '200', '--json', 'number,headRefName,headRefOid,files'], {}));
   const summary = { folded: [], notFolded: [] };
   for (const pr of prs.filter(pr => /^lane\/.+-prevention-card$/.test(pr.headRefName))) {
-    let reason;
+    let reason, step;
     const rel = pr.files?.[0]?.path;
     try {
       if (pr.files?.length !== 1 || !/^backlog\/(?:x[a-z0-9]{6}|\d+)-[^/]+\.md$/.test(rel ?? '')) {
@@ -499,10 +504,10 @@ export async function foldOpenSingles({ lane }, {
         continue;
       }
       reason = result.reason;
-    } catch (error) { reason = errorReason(error); }
-    // The `--json` output carries the kind only, as the log line does: a reason can quote command text.
-    summary.notFolded.push({ pr: pr.number, reason: failureKind(reason) });
-    write(`land-prevention-card: not folded #${pr.number} — ${failureKind(reason)}\n`);
+    } catch (error) { step = error?.step; reason = errorReason(error); }
+    // The `--json` output carries what the log line does, never a reason that can quote command text.
+    summary.notFolded.push({ pr: pr.number, reason: saidOf(step, reason) });
+    write(`land-prevention-card: not folded #${pr.number} — ${saidOf(step, reason)}\n`);
   }
   return summary;
 }
@@ -572,7 +577,7 @@ export async function landPreventionCard(input, {
   const handedOn = new Map(); // card path → the exact text admitted to the batch or spooled
   let durable = false;
   const fail = (step, reason, extra = {}) => {
-    write(`land-prevention-card: FAILED at ${step} — ${failureKind(reason)}\n`);
+    write(`land-prevention-card: FAILED at ${step} — ${saidOf(step, reason)}\n`);
     return { ok: false, step, num: extra.num ?? null, rel: extra.rel ?? null, pr: extra.pr ?? null, url: extra.url ?? null, reason };
   };
   // EVERYTHING runs under ONE enclosing try/catch/finally — the #4317-review fix for the "PR-body prep throws and
@@ -1047,7 +1052,7 @@ export async function runLandPreventionCardCli(argv = [], {
   settle((outbox, key) => (result.ok ? outbox.carded(key, { num: result.num ?? null, path: result.rel ?? null })
     : outbox.release(key, failureKind(result.reason), { token, spent: result.pr != null || result.url != null })));
   if (!result.ok) {
-    writeErr(`land-prevention-card: did not land — ${stepName(result.step)}: ${failureKind(result.reason)}\n`);
+    writeErr(`land-prevention-card: did not land — ${stepName(result.step)}: ${saidOf(result.step, result.reason)}\n`);
     // The approval that spawned this job already posted its filing marker; retract it so the guard is retried on
     // the next approval of this head instead of being lost (#4317 advisory review, 2026-09-29).
     // Not when a PR may already exist (open-pr reported a number/url but not `opened`): retracting then would

@@ -1,16 +1,18 @@
 // @vitest-environment node
 // A card that would stop the merge queue is named when it is made and on its pull request.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { cardQueueFinding } from '../card-queue-check.mjs';
+import { cardQueueFinding, main } from '../card-queue-check.mjs';
 import { planScaffold } from '../../operations/scaffold.mjs';
 import { fileItemOperation } from '../../operations/file-item.mjs';
-import { landPreventionCard, queueStopReason } from '../../operations/land-prevention-card.mjs';
+import {
+  drainPendingPrevention, foldOpenSingles, landPreventionCard, queueStopReason, runLandPreventionCardCli,
+} from '../../operations/land-prevention-card.mjs';
 import { advanceWhileRunning, startRun } from '../../operations/engine.mjs';
 import { createRegistry } from '../../operations/registry.mjs';
 import { FILE_ITEM_OP } from '../../operations/file-item.mjs';
@@ -48,6 +50,115 @@ describe('cardQueueFinding', () => {
     for (const id of ['9999', 'x1abcde']) {
       expect(cardQueueFinding({ path: `backlog/${id}-a-choice.md`, text })).toMatchObject({ rule: 'decision-page' });
     }
+  });
+});
+
+describe('the line that is named', () => {
+  it('is the line of the rule that is named, not of another finding before it', () => {
+    const text = card(`One ${token}.\n\nTwo.\n\n${keyBlock}`);
+    const line = text.split('\n').findIndex((l) => l.includes('BEGIN')) + 1;
+    expect(cardQueueFinding({ path: flaggedPath, text })).toMatchObject({ rule: 'pem-header', line });
+  });
+
+  it('is found in the bytes as they are, for bytes that are no text', () => {
+    const text = Buffer.concat([Buffer.from('one\ntwo\n'), Buffer.from([0xff, 0xfe]), Buffer.from('\nfour\nfive\n')]);
+    expect(cardQueueFinding({ path: flaggedPath, text })).toMatchObject({ rule: 'unsupported-text-encoding', line: 3 });
+  });
+});
+
+describe('the check of a merge commit', () => {
+  const check = (add) => {
+    const dir = mkdtempSync(join(tmpdir(), 'card-queue-main-'));
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir, stdio: 'pipe' });
+    try {
+      mkdirSync(join(dir, 'backlog'));
+      git('init', '-q');
+      git('commit', '-q', '--allow-empty', '-m', 'base');
+      add(dir);
+      git('add', '-A');
+      git('commit', '-q', '-m', 'change');
+      let said = '';
+      const status = main({ root: dir, write: (line) => { said += `${line}\n`; } });
+      return { status, said };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  it('does not repeat a value that stands in the file name, and escapes the annotation', () => {
+    const { status, said } = check((dir) => writeFileSync(join(dir, `backlog/x1abcde-credential-100%-${token}.md`), card(token)));
+    expect(status).toBe(1);
+    expect(said).not.toContain(token);
+    expect(said).not.toContain(token.slice(4));
+    expect(said).toContain('100%25-');
+  });
+
+  it('does not follow a link', () => {
+    const { status, said } = check((dir) => {
+      writeFileSync(join(dir, 'elsewhere'), card(token));
+      symlinkSync('../elsewhere', join(dir, flaggedPath));
+    });
+    expect(status).toBe(1);
+    expect(said).toContain('not a plain file');
+    expect(said).not.toContain('line 7');
+  });
+
+  it('does not read a file over the size limit', () => {
+    const { status, said } = check((dir) => writeFileSync(join(dir, 'backlog/x1abcde-a-card.md'), card('x'.repeat(2 * 1024 * 1024))));
+    expect(status).toBe(1);
+    expect(said).toContain('not a plain file of at most');
+  });
+});
+
+describe('a stored card that is taken up again', () => {
+  const rel = 'backlog/x1abcde-the-credential-check.md';
+  const stored = card(`It lets ${token} through.`);
+
+  it('is not written or admitted from the spool, and the entry stays', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'card-queue-spool-'));
+    try {
+      writeFileSync(join(dir, 'x1abcde.json'), JSON.stringify({ cardId: 'x1abcde', rel, content: stored }));
+      const batch = vi.fn(async () => ({ batched: true, batchRef: 'lane/b' }));
+      let said = '';
+      await drainPendingPrevention({ lane: join(dir, 'lane') }, { pendingDir: dir, batch, exec: () => '', write: (line) => { said += line; } });
+      expect(batch).not.toHaveBeenCalled();
+      expect(existsSync(join(dir, 'x1abcde.json'))).toBe(true);
+      expect(existsSync(join(dir, 'lane', rel))).toBe(false);
+      expect(said).toContain('line 7');
+      expect(said).not.toContain(token);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('is not admitted from an open single, and says why without the value', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'card-queue-fold-'));
+    try {
+      const batch = vi.fn(async () => ({ batched: true, batchRef: 'lane/b' }));
+      const head = 'a'.repeat(40);
+      const exec = (cmd, args) => {
+        if (cmd === 'gh') return JSON.stringify([{ number: 1, headRefName: 'lane/x-prevention-card', headRefOid: head, files: [{ path: rel }] }]);
+        if (args.includes('diff')) return `A\t${rel}\n`;
+        return args.includes('show') ? stored : '';
+      };
+      let said = '';
+      const result = await foldOpenSingles({ lane: dir }, { exec, batch, write: (line) => { said += line; } });
+      expect(batch).not.toHaveBeenCalled();
+      expect(result.notFolded[0].reason).toContain('line 7');
+      expect(said).toContain('a GitHub token');
+      expect(said + JSON.stringify(result)).not.toContain(token);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('the job a review starts', () => {
+  it('prints the rule and the line of a refused card, without the value', async () => {
+    let said = '';
+    const out = (line) => { said += line; };
+    const { code } = await runLandPreventionCardCli([`--title=${filing.title}`, '--kind=story', '--size=3', `--digest=It lets ${token} through.`,
+      '--scope=we:scripts/a.mjs', '--parent=', '--queue=true', '--session=s'],
+    { write: out, writeErr: out, exec: () => { throw new Error('unexpected'); } });
+    expect(code).toBe(1);
+    expect(said).toMatch(/did not land — card-text: would stop the merge queue.*line \d+ holds what looks like a GitHub token/);
+    expect(said).toMatch(/FAILED at card-text — would stop the merge queue/);
+    expect(said).not.toContain(token);
+    expect(said).not.toContain(token.slice(4));
   });
 });
 

@@ -600,6 +600,14 @@ describe('spec tier (opt-in)', () => {
     expect(cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier, withStandardsTier(true))).toBe('light=false\n');
   }));
 
+  it('queue group, standards tier: a group that is cards alone needs a last entry of cards alone', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    write('custom-elements.json', '{}'); const main = commit();
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('custom-elements.json', '{"changed":true}'); write('backlog/2-y.md', 'card'); const earlier = commit();
+    write('custom-elements.json', '{}'); commit();
+    expect(cli(['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], 'merge_group', earlier, withStandardsTier(true))).toBe('light=false\n');
+  }));
+
   it.each(['adds nothing behind a card', 'takes back the only card'])('queue group: a last entry that %s means the full suite', (kind) => fixture(({ git, write, commit, cli }) => {
     const main = git('rev-parse', 'HEAD');
     git('update-ref', 'refs/remotes/origin/main', main);

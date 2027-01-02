@@ -119,8 +119,9 @@ export function onlyInventoryChanged(before, after) {
  * Of the documents only the top AGENTS.md passes, which the caller holds to new counts, as for the whole group.
  * `queueGroup`: a whole merge group. A group of backlog cards alone needs no standards path either; with anything
  * else beside the cards, it does.
+ * `cardsOnly`: nothing but backlog cards passes. The last entry of a group that is cards alone is held to this.
  */
-export function isStandardsOnlyRawDiff(raw, { queueEntry = false, queueGroup = false } = {}) {
+export function isStandardsOnlyRawDiff(raw, { queueEntry = false, queueGroup = false, cardsOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw, 'utf8') > SPEC_DIFF_MAX_BYTES || !raw.endsWith('\0')) return false;
   const fields = raw.slice(0, -1).split('\0');
   if (fields.length % 2 || fields.length > 1000) return false;
@@ -139,6 +140,7 @@ export function isStandardsOnlyRawDiff(raw, { queueEntry = false, queueGroup = f
     hasStandards ||= standards;
     cardsAlone &&= isCardPath(path);
   }
+  if (cardsOnly) return cardsAlone;
   return queueEntry || hasStandards || (queueGroup && cardsAlone);
 }
 
@@ -298,8 +300,10 @@ function main() {
           if (tier) {
             const countsOnly = (raw, since) => !raw.includes('\0AGENTS.md\0') || onlyInventoryChanged(agents(since), agents(head));
             const last = entry && diff(entry, limits);
+            // A group that passes only as cards alone needs a last entry of cards alone.
+            const lastRule = () => (accepts(output) ? { queueEntry: true } : { cardsOnly: true });
             if (accepts(output, { queueGroup: flags.event === 'merge_group' }) && countsOnly(output, from)
-              && (!entry || (accepts(last, { queueEntry: true }) && countsOnly(last, flags.base)))) {
+              && (!entry || (accepts(last, lastRule()) && countsOnly(last, flags.base)))) {
               process.stderr.write(`ci-card-only: ${accepted}\n`);
               process.stdout.write(`light=true\ntier=${tier}\n`);
               return;
