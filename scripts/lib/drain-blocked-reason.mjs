@@ -177,8 +177,20 @@ function gateDisposition({ pr, requiredChecks, repo, headSha, ledgerPath, ledger
 }
 
 // The test-gaming gate holds for several findings. This is its whole reason when every one is a test removal.
-const TEST_REMOVAL = String.raw`(?:tests-removed: [^;]+ \(net \d+ test case\(s\) removed\)|test-file-removed: [^;]+ \(a test file was (?:deleted|renamed outside test discovery)\))`;
-const ONLY_TEST_REMOVALS_RE = new RegExp(`^test-gaming suspected: ${TEST_REMOVAL}(?:; ${TEST_REMOVAL})*$`);
+const TEST_REMOVAL = String.raw`(?:tests-removed: [\s\S]+? \(net \d+ test case\(s\) removed\)|test-file-removed: [\s\S]+? \(a test file was (?:deleted|renamed outside test discovery)\))(?=; |$)`;
+function onlyTestRemovals(reason) {
+  const prefix = 'test-gaming suspected: ';
+  if (typeof reason !== 'string' || !reason.startsWith(prefix)) return false;
+  const removal = new RegExp(TEST_REMOVAL, 'y');
+  removal.lastIndex = prefix.length;
+  // A path can contain semicolons. Commit each match at its first complete detail suffix, so backtracking
+  // cannot absorb a later non-removal finding into that path. Ambiguous or trailing findings refuse the exemption.
+  while (removal.exec(reason)) {
+    if (removal.lastIndex === reason.length) return true;
+    removal.lastIndex += 2; // The lookahead proved the separator is "; ".
+  }
+  return false;
+}
 
 /**
  * True only when the request is accepted at this head, the failed merge-gate is the one red required check, and its
@@ -200,7 +212,7 @@ function onlyTestRemovalHold({ pr, requiredChecks, repo, headSha, readComments, 
       || String(verdict.head_sha).toLowerCase() !== headSha.toLowerCase() || !Array.isArray(verdict.results)) return false;
     const blocking = verdict.results.filter(r => r?.status === 'hold' || r?.status === 'fail-closed');
     return blocking.length > 0 && blocking.every(r => r.status === 'hold' && r.id === 'test-gaming'
-      && ONLY_TEST_REMOVALS_RE.test(String(r.reason)));
+      && onlyTestRemovals(r.reason));
   } catch { return false; }
 }
 

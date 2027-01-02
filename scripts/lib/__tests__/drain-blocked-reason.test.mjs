@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, utimesSync, chmodSync } from 'node:fs';
@@ -15,9 +16,10 @@ import soakBreak from '../../conveyor/soak/breaks/drain-blocked-reason-names-fai
 import { VERDICT_HEADINGS } from '../review-log-claims.mjs';
 import { scanTestTampering } from '../pr-merge-gate.mjs';
 import { formatPrResult } from '../merge-gate-verdict.mjs';
+import { evaluatePrGates } from '../merge-gate-ci.mjs';
 import { GATE_IDS } from '../merge-gate-inventory.mjs';
 import { readCompletePrComments } from '../../conveyor/pr-comments-complete.mjs';
-import { buildReviewedShaMarker, parseReviewedSha, decideReviewGate } from '../review-escalation.mjs';
+import { buildReviewedShaMarker, parseReviewedSha, parseLatestHumanClearedSha, decideReviewGate } from '../review-escalation.mjs';
 vi.mock('../../conveyor/pr-comments-complete.mjs', () => ({ readCompletePrComments: vi.fn(() => [{ id: 'IC_1', body: '✅ review — accepted', createdAt: '2026-11-25T15:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } }]) }));
 const head = 'a'.repeat(40), repo = 'web-everything/web-everything', requiredChecks = ['test', 'merge-gate'];
 const at = n => new Date(Date.UTC(2026, 10, 25, 15, n)).toISOString();
@@ -453,16 +455,27 @@ describe('restored HEAD coverage', () => {
   }));
   it.each([
     ['another hold beside it', verdictOf([gateHold('test-gaming'), gateHold('review-acceptance')])],
+    ['another fail-closed gate beside it', verdictOf([gateHold('test-gaming'), gateHold('review-acceptance', 'fail-closed')])],
     ['another gate alone', verdictOf([gateHold('manifest-tamper')])],
     ['an unread test-gaming gate', verdictOf([gateHold('test-gaming', 'fail-closed')])],
     ['no blocking row', verdictOf([gateHold('test-gaming', 'pass')])],
     ['another head', verdictOf([gateHold('test-gaming')], { head_sha: 'b'.repeat(40) })],
     ['another request', verdictOf([gateHold('test-gaming')], { num: 1 })],
     ['an unreadable verdict', { error: 'no log' }],
+    ['a readVerdict that throws', () => { throw Error('unreadable verdict'); }],
   ])('still sends back with %s', (_name, verdict) => fixture(f => {
     fresh(f);
-    expect(f.go({ readVerdict: () => verdict }).sent).toBe(true);
+    expect(f.go({ readVerdict: typeof verdict === 'function' ? verdict : () => verdict }).sent).toBe(true);
     expect(f.writes[0]).toContain('--to=changes');
+  }));
+  it('still sends back when acceptance comments throw on the exemption read', () => fixture(f => {
+    fresh(f);
+    let reads = 0;
+    sendsBack(f, { readComments: () => {
+      if (++reads === 1) return [acceptance()]; // The preceding rerun check can read its verdict.
+      throw Error('comments unreadable');
+    } });
+    expect(reads).toBe(2);
   }));
   it('still sends back when another required check failed too', () => fixture(f => {
     fresh(f); f.pr.statusCheckRollup[0].conclusion = 'FAILURE';
@@ -477,12 +490,37 @@ describe('restored HEAD coverage', () => {
     expect(result.reason).not.toMatch(/made.up|ghp_/i);
   }));
   // The verdict the real reader parses out of a job log, with the reason the real gate writes for a diff.
-  const file = (path, lines, header = []) => [`diff --git a/${path} b/${path}`, ...header, '@@', ...lines].join('\n');
+  const file = (path, lines, header = []) => [`diff --git ${JSON.stringify(`a/${path}`)} ${JSON.stringify(`b/${path}`)}`, ...header, '@@', ...lines].join('\n');
   const removedCase = file('a.test.mjs', ["-it('a', () => {});"]);
   const deletedFile = file('b.test.mjs', ["-it('b', () => {});"], ['deleted file mode 100644']);
   const addedSkip = file('c.test.mjs', ["+it.skip('c', () => {});"]);
+  const removalPaths = ['a;b.test.mjs', 'a; b.test.mjs', 'a; tests-removed: b.test.mjs', 'a"`b.test.mjs',
+    'a\\b.test.mjs', 'a\nb\r\t\u2028.test.mjs', '--a..é.test.mjs', 'ａ;é\u200b.test.mjs'];
+  const removalDiffs = path => [
+    ['removed case', file(path, ["-it('a', () => {});"])],
+    ['deleted file', file(path, ["-it('a', () => {});"], ['deleted file mode 100644'])],
+    ['renamed outside discovery', [`diff --git ${JSON.stringify(`a/${path}`)} b/a.mjs`,
+      `rename from ${JSON.stringify(path)}`, 'rename to a.mjs'].join('\n')],
+    ['multiple removals', `${file(path, ["-it('a', () => {});"])}\n${deletedFile}`],
+  ];
+  it.each(removalPaths.flatMap(path => removalDiffs(path).map(([kind, diffText]) => [path, kind, diffText])))
+    ('read from the job log, keeps delimiter-containing test removals held: %s (%s)', (_path, _kind, diffText) => fixture(f => {
+      fresh(f);
+      expect(throughLog(f, { diffText })).toMatchObject({ sent: false, reason: expect.stringMatching(/only for a test removal/) });
+      expect(f.writes).toHaveLength(0);
+    }));
+  it.each(removalPaths.flatMap(path => removalDiffs(path).flatMap(([kind, removalDiff]) => [
+    [path, kind, 'before', `${addedSkip}\n${removalDiff}`],
+    [path, kind, 'after', `${removalDiff}\n${addedSkip}`],
+  ])))('read from the job log, sends back mixed delimiter-containing findings: %s (%s, skip %s)', (_path, _kind, _order, diffText) => fixture(f => {
+    fresh(f);
+    expect(throughLog(f, { diffText }).sent).toBe(true);
+    expect(f.writes[0]).toContain('--to=changes');
+  }));
   const throughLog = (f, diff) => {
-    const reason = `test-gaming suspected: ${scanTestTampering(diff).reasons.join('; ')}`;
+    const gaming = scanTestTampering(diff);
+    expect(gaming.tampered).toBe(true);
+    const reason = `test-gaming suspected: ${gaming.reasons.join('; ')}`;
     const results = GATE_IDS.map(id => (id === 'test-gaming' ? { id, status: 'hold', reason } : { id, status: 'pass', reason: 'ok' }));
     const log = `${formatPrResult({ num: 7483, ok: false, results })}\nmerge-gate: HOLD — held\n`;
     const asked = [];
@@ -496,6 +534,42 @@ describe('restored HEAD coverage', () => {
     expect(asked).toHaveLength(2);
     return result;
   };
+  it('current-head human clearance lifts the test-removal hold', () => fixture(f => {
+    fresh(f);
+    const comments = [acceptance()];
+    const clearance = (sha, minute) => ({
+      ...comment(at(minute), buildVerdictComment({ to: 'clear-human', actor: 'chalbert', headSha: sha })),
+      id: `IC_clear_${minute}`, author: { login: 'chalbert', ...gqlAccount('chalbert') },
+    });
+    f.options.readComments = () => comments;
+    const evaluate = () => evaluatePrGates({
+      repo, num: f.pr.number, defaultBranch: 'main',
+      pr: { ...f.pr, title: 'Remove a test', body: 'A real body', baseRefName: 'main', headRefName: 'lane/removal', commits: [] },
+      manifest: { live: null }, bodyHistory: { bodies: ['A real body'], complete: true },
+      netSignals: { scored: true, changedFiles: ['a.test.mjs'], diffLines: 1, humanBasisFiles: ['a.test.mjs'],
+        cumulativeDiffLines: 1, basisNarrowed: true, diffHunks: '', netDiffText: { text: removedCase, scored: true, rev: head } },
+      acceptance: { headSha: head, acceptedSha: parseReviewedSha(comments), humanClearedSha: parseLatestHumanClearedSha(comments) },
+      pinnedHead: { sha: head }, gatePaths: { files: ['a.test.mjs'] },
+      redMain: { source: 'ops/red-main', frozen: false }, redTeamCheck: { ok: true, reason: 'passed on head' },
+      duplicateIds: { main: [] }, ledger: { authority: 'labels', folded: null, derived: null },
+    }, { write: () => {} });
+    expect(evaluate().results.find(r => r.id === 'test-gaming')).toMatchObject({ status: 'hold' });
+    expect(throughLog(f, { diffText: removedCase })).toMatchObject({ sent: false, reason: expect.stringMatching(/only for a test removal/) });
+    comments.push(clearance('b'.repeat(40), 1));
+    expect(parseLatestHumanClearedSha(comments)).toBe('b'.repeat(40));
+    const stale = evaluate();
+    expect(stale.ok).toBe(false);
+    expect(stale.results.find(r => r.id === 'test-gaming')).toMatchObject({ status: 'hold' });
+    comments.push(clearance(head, 2));
+    expect(parseLatestHumanClearedSha(comments)).toBe(head);
+    const cleared = evaluate();
+    expect(cleared.results.find(r => r.id === 'test-gaming')).toMatchObject({ status: 'pass', reason: 'tampering human-cleared at this head' });
+    expect(cleared.ok).toBe(true);
+    f.pr.statusCheckRollup[1].conclusion = 'SUCCESS';
+    expect(f.go()).toEqual({ sent: false });
+    expect(f.writes).toHaveLength(0);
+    expect(f.posts).toHaveLength(0);
+  }));
   it.each([
     ['a removed case', { diffText: removedCase }],
     ['a deleted test file', { diffText: deletedFile }],
@@ -510,10 +584,20 @@ describe('restored HEAD coverage', () => {
     ['incomplete diff evidence', { netDiffText: { text: removedCase, scored: false }, pinnedHeadSha: head }],
     ['a removal beside an added skip', { diffText: `${removedCase}\n${addedSkip}` }],
     ['a removal beside a binary test file', { diffText: `${removedCase}\n${file('__tests__/s.png', [], ['Binary files a/__tests__/s.png and b/__tests__/s.png differ'])}` }],
+    ['an ambiguous finding boundary in a filename', { diffText: file('a (net 1 test case(s) removed); test-skipped: b.test.mjs', ["-it('a', () => {});"]) }],
   ])('read from the job log, sends back %s', (_name, diff) => fixture(f => {
     fresh(f);
     expect(throughLog(f, diff).sent).toBe(true);
     expect(f.writes[0]).toContain('--to=changes');
+  }));
+  it.each([
+    `${removal}; `,
+    `${removal}; unknown-finding: a.test.mjs (not a removal)`,
+    `${removal}; test-file-removed: b.test.mjs (unrecognised detail)`,
+    'test-gaming suspected: ',
+  ])('still sends back malformed or unknown removal prose: %s', reason => fixture(f => {
+    fresh(f);
+    sendsBack(f, { readVerdict: () => verdictOf([gateHold('test-gaming', 'hold', reason)]) });
   }));
   it.each([0o300, 0o500])('refuses inaccessible ledger directory %s without external calls', mode => fixture(f => {
     try { chmodSync(f.dir, mode); expect(f.go().sent).toBe(false); expect(f.exec).not.toHaveBeenCalled(); } finally { chmodSync(f.dir, 0o700); }
