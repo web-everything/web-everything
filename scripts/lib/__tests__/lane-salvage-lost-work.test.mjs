@@ -28,6 +28,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { salvageLane, appendSalvageIndex, notInStore } from '../lane-salvage.mjs';
 import { updateSalvageIndex, salvageHintLine } from '../salvage-index.mjs';
 import { sweepPoolLeftovers } from '../pool-leftovers.mjs';
+import { fetchOriginBranches } from '../origin-proof.mjs';
 
 const NOW = new Date('2026-09-27T02:00:00Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -745,6 +746,54 @@ describe('a copied nested repository with a linked store', () => {
 });
 
 describe('the sweep asks origin itself before a clone goes', () => {
+  it('fetchOriginBranches leaves the borrowed repository unchanged', () => {
+    const borrowed = join(root, 'borrowed');
+    git(root, 'clone', '-q', '--no-hardlinks', origin, borrowed);
+    writeFileSync(join(lane, 'a.txt'), 'new objects needed by the proof\n');
+    git(lane, 'commit', '-qam', 'forward');
+    git(lane, 'push', '-q', 'origin', 'main');
+    const tip = git(lane, 'rev-parse', 'HEAD');
+    expect(() => git(borrowed, 'cat-file', '-e', tip)).toThrow();
+    // Include every file, including refs, logs, config, index and loose/packed objects.
+    const snapshot = (dir) => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+      .map((entry) => {
+        const path = join(dir, entry.name);
+        const stat = statSync(path);
+        return [entry.name, stat.mode, stat.mtimeMs, entry.isDirectory() ? snapshot(path) : readFileSync(path)];
+      });
+    const before = snapshot(borrowed);
+    const folder = join(root, 'proof');
+    mkdirSync(folder);
+    fetchOriginBranches(folder, { originUrl: origin, objects: join(borrowed, '.git', 'objects'), branches: ['main'] });
+    expect(snapshot(borrowed)).toEqual(before);
+    expect(git(folder, 'rev-parse', 'refs/heads/main')).toBe(tip);
+    expect(git(folder, 'show', `${tip}:a.txt`)).toBe('new objects needed by the proof');
+    expect(() => git(borrowed, 'cat-file', '-e', tip)).toThrow();
+  });
+
+  it('keeps a stray clone with a leading-dash origin and passes it after the option separator', () => {
+    const { dir } = strayClone();
+    const address = '--not-a-git-option:unused';
+    git(dir, 'config', 'remote.origin.url', address);
+    const fetches = [];
+    fault.exec = (real, file, args, opts) => {
+      if (args.includes('fetch')) {
+        fetches.push(args);
+        // Refuse this inert address without invoking any transport.
+        throw new Error('test transport unavailable');
+      }
+      return real(file, args, opts);
+    };
+    const [row] = sweep().actions;
+    expect(fetches).toHaveLength(1);
+    const args = fetches[0];
+    expect(args[args.indexOf(address) - 1]).toBe('--');
+    expect(row.error).toMatch(/origin could not be asked/);
+    expect(row.done).toBeUndefined();
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
   it.each([
     ['.', () => '.'],
     ['a relative path back to itself', () => '../stray'],

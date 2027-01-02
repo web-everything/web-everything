@@ -66,6 +66,7 @@ export default {
             commitsPresent: () => [],
             submoduleRepository: () => null, findRepositories: () => [], realpathSync: (path) => path, relative: () => '', leadsToOwnRecord: () => true,
             WORKTREE_WORK: 'linked worktree requires retention', OTHER_WORK: 'other work', UNCHECKED_SAVES: 'unchecked',
+            UNREADABLE_HISTORY: 'unreadable history',
             readRemovalLease: () => null, isReservedLease: () => false, laneHoldRefuses: () => null,
             damagedRefs: () => null, effectiveDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
             unseenContent: () => null, stoppedOperation: () => null, HIDING_SETTING: 'unsafe lane settings',
@@ -124,7 +125,16 @@ export default {
         violations.push(`removal discard=${discard}: missing preservation check or opt-out`);
       }
     }
-    return { violations, cases: cases.length * 4 + 3 };
+    const unreadable = 'history cannot be read in full';
+    const historyRecheck = runInNewContext(`(${functionSource('newWorkIn')})`, {
+      cmd: 'remove', laneDir: () => 'fixture/lane', effectiveDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
+      laneMayHideWork: () => false, damagedRefs: () => null, unseenContent: () => null,
+      stoppedOperation: () => null, holdsOtherWork: () => unreadable, UNREADABLE_HISTORY: unreadable,
+    });
+    if (historyRecheck({}, 3, { value: new Set() })?.reason !== unreadable) {
+      violations.push('removal re-check hid the unreadable-history retention reason');
+    }
+    return { violations, cases: cases.length * 4 + 4 };
   },
   judge(report) { return report.violations; },
 };

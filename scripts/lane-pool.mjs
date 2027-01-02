@@ -791,7 +791,7 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     const ref = cloneReferenceArgs(primary);
     log(`  clone ${name} sibling ← ${originUrl} ${ref.length ? `(--reference ${primary})` : '(no --reference: shallow)'} …`);
     try {
-      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, originUrl, dest]);
+      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, '--', originUrl, dest]);
     } catch (e) {
       // Unlike the old symlink (pure filesystem, no network), this is a real `git clone` of `originUrl` —
       // best-effort: a network blip / auth failure / moved remote must WARN and move on, not crash the
@@ -1227,7 +1227,7 @@ function cloneLane(repo, n) {
     mkdirSync(repo.poolDir, { recursive: true });
     const stage = mkdtempSync(join(repo.poolDir, '.clone-'));
     try {
-      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...args, repo.originUrl, stage]);
+      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...args, '--', repo.originUrl, stage]);
       renameSync(stage, dest);
     } catch (e) { rmSync(stage, { recursive: true, force: true }); throw e; }
   };
@@ -6072,7 +6072,7 @@ function newWorkIn(repo, n, remoteShasBox) {
   const work = laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas);
   if (remoteShasBox.failed) return { kind: 'unknown', reason: ORIGIN_UNASKED };
   return work
-    ? { kind: 'work', reason: `work appeared after ${cmd} evaluated it (uncommitted or unpushed), kept` } : null;
+    ? { kind: 'work', reason: work === UNREADABLE_HISTORY ? work : `work appeared after ${cmd} evaluated it (uncommitted or unpushed), kept` } : null;
 }
 
 const OTHER_WORK = 'a stash, another branch or another ref holds commits that are not on origin';

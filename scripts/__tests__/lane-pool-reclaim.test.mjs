@@ -462,6 +462,21 @@ describe('reclaim --salvage and the lane’s own settings', () => {
   });
 
   describe('a clean lane that is only behind main', () => {
+    it.each([['trim', ['trim', '--max=2']], ['remove', ['remove', '--lane=3']]])(
+      '%s keeps a lane whose tracking history has a missing loose ancestor', (_name, args) => {
+        const dir = lanePath(3);
+        const tree = git(['rev-parse', 'HEAD^{tree}'], dir);
+        const parent = git([...own, 'commit-tree', tree, '-p', 'HEAD', '-m', 'tracking ancestor'], dir);
+        const tip = git([...own, 'commit-tree', tree, '-p', parent, '-m', 'tracking tip'], dir);
+        git(['update-ref', 'refs/remotes/origin/side', tip], dir);
+        rmSync(join(dir, '.git', 'objects', parent.slice(0, 2), parent.slice(2)));
+        const r = runPool([...args, ...poolArgs()]);
+        expect(existsSync(dir), r.out + r.err).toBe(true);
+        expect(r.out + r.err).toContain('its history cannot be read in full (an object is missing or damaged)');
+        expect(git(['rev-parse', 'refs/remotes/origin/side'], dir)).toBe(tip);
+      },
+    );
+
     const ahead = () => {
       const other = join(base, 'elsewhere');
       git(['clone', '--quiet', '--branch', 'main', originDir, other], base);

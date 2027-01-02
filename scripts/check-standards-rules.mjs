@@ -34,6 +34,82 @@ import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 
+/** Git transport argv must end option parsing before a computed repository address.
+ * With a baseline, report newly introduced argv only, so existing callers migrate without an unrelated sweep. */
+export function scanGitRemoteOptionSeparators(docs) {
+  const ts = requireCjs('typescript');
+  const findings = [];
+  const commands = new Set(['fetch', 'ls-remote', 'clone']);
+  const valueOptions = new Set(['-c', '--config', '-o', '--server-option', '--upload-pack', '--exec',
+    '-b', '--branch', '--origin', '--depth', '--filter', '--shallow-since', '--shallow-exclude',
+    '--reference', '--reference-if-able', '--separate-git-dir', '--template', '--revision',
+    '--refmap', '--negotiation-tip', '-j', '--jobs']);
+  for (const { file, content, baseline } of docs) {
+    if (!/\.[cm]?[jt]s$/.test(file) || /__tests__|__fixtures__|\.test\.|\.spec\./.test(file)) continue;
+    const inspect = source => {
+      const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+      const hits = [];
+      const wrapped = node => ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
+        || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node);
+      const unwrap = node => wrapped(node) ? unwrap(node.expression) : node;
+      const literal = node => ts.isStringLiteralLike(unwrap(node)) ? unwrap(node).text : null;
+      const option = node => {
+        const text = literal(node);
+        if (text !== null) return text.startsWith('-') && text !== '--';
+        return ts.isConditionalExpression(node) && option(node.whenTrue) && option(node.whenFalse);
+      };
+      const visit = node => {
+        let parent = node.parent;
+        while (parent && wrapped(parent)) parent = parent.parent;
+        if (ts.isArrayLiteralExpression(node)
+          && (ts.isCallExpression(parent) || ts.isVariableDeclaration(parent))) {
+          const args = [...node.elements];
+          let index = literal(args[0] ?? node) === 'git' ? 1 : 0;
+          // Git's global options precede the subcommand.
+          while (index < args.length && option(args[index])) {
+            index += valueOptions.has(literal(args[index])) ? 2 : 1;
+          }
+          if (commands.has(literal(args[index] ?? node))) {
+            index++;
+            while (index < args.length) {
+              const text = literal(args[index]);
+              if (text === '--') break;
+              if (option(args[index])) {
+                index += valueOptions.has(text) ? 2 : 1;
+                continue;
+              }
+              // Option lists may be assembled separately; the address must still follow a literal separator.
+              if (ts.isSpreadElement(args[index]) && args.slice(index + 1).some(arg => literal(arg) === '--')) {
+                index++;
+                continue;
+              }
+              if (text === null) hits.push({
+                signature: node.getText(tree),
+                message: `${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1} must put -- before a computed Git transport address`,
+                descriptor: { id: 'git-remote-option-separator', file,
+                  line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 },
+              });
+              // Only the first positional argument is the repository, not branch names/refspecs/destinations.
+              break;
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(tree);
+      return hits;
+    };
+    const old = new Map();
+    for (const hit of baseline === undefined ? [] : inspect(baseline)) old.set(hit.signature, (old.get(hit.signature) ?? 0) + 1);
+    for (const hit of inspect(content)) {
+      const count = old.get(hit.signature) ?? 0;
+      if (count) old.set(hit.signature, count - 1);
+      else findings.push(hit);
+    }
+  }
+  return findings;
+}
+
 /** A failed salvage count must never become zero/NaN through a bare Number conversion. */
 export function scanUnsafeSalvageCounts(docs) {
   const ts = requireCjs('typescript');

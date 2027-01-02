@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { validateRaisedBy, scanUnrealpathedCliGuards } from './check-standards-rules.mjs';
+import { validateRaisedBy, scanUnrealpathedCliGuards, scanGitRemoteOptionSeparators } from './check-standards-rules.mjs';
 import { isTerminalStatus } from './lib/backlog-status.cjs';
 import { relatedReportRefs } from './lib/related-report.cjs';
 /**
@@ -1619,6 +1619,9 @@ try {
     // R972: a committed symlink contains its target text, never the destination's contents.
     const filePath = join(ROOT, file);
     const content = lstatSync(filePath).isSymbolicLink() ? readlinkSync(filePath, 'buffer') : readFileSync(filePath);
+    for (const finding of scanGitRemoteOptionSeparators([{ file, content: content.toString('utf8'), baseline: String(baseline) }])) {
+      err(finding.message, finding.descriptor);
+    }
     for (const finding of scanUnrealpathedCliGuards([{ file, content: content.toString('utf8') }])) {
       err(`${file}:${finding.line} compares a module URL with an unresolved CLI path; use pathToFileURL(realpathSync(process.argv[1])).href.`,
         { kind: 'cli-realpath', file });

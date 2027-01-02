@@ -49,7 +49,8 @@ export function fetchOriginBranches(folder, { originUrl, objects, branches }) {
   const options = { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: at.env };
   readGit(['init', '--quiet', '--bare'], { ...options, timeout: ASK_MS });
   writeFileSync(join(folder, 'objects', 'info', 'alternates'), `${realpathSync(objects)}\n`);
-  const fetch = boundedGitCommand(['-c', 'protocol.ext.allow=never', 'fetch', '--upload-pack=git-upload-pack', '--no-recurse-submodules', '--quiet', '--no-tags', at.remote,
+  // Unpacking duplicate loose objects freshens their mtimes in alternates. Keep the received pack here instead.
+  const fetch = boundedGitCommand(['-c', 'protocol.ext.allow=never', '-c', 'fetch.unpackLimit=1', 'fetch', '--upload-pack=git-upload-pack', '--no-recurse-submodules', '--quiet', '--no-tags', '--', at.remote,
     ...branches.map((branch) => `+refs/heads/${branch}:refs/heads/${branch}`)], FETCH_MS);
   execRead(fetch.file, fetch.args, { ...options, timeout: FETCH_MS + BOUNDED_GIT_GRACE_MS });
   return at.env;
