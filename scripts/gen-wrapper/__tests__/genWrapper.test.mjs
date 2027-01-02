@@ -103,7 +103,7 @@ describe('generateWrapper — Vue', () => {
   it('assigns properties through vnode hooks without Vue DOM coercion', () => {
     expect(src).toContain('["open", props.open],');
     expect(src).toContain('["value", props.value],');
-    expect(src).toContain('$element[name] = value;');
+    expect(src).toContain('$element[name] = $to;');
     expect(src).toContain('onVnodeBeforeMount: $setProperties,');
     expect(src).toContain('onVnodeUpdated: $setProperties,');
   });
@@ -732,7 +732,7 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       expect([element.value, element.size]).toEqual([9, 1]);
     });
 
-    it.each(ways)('a given value that the definition has replaced is written again, with an accessor on %s', async (_, way) => {
+    it.each(ways)('a given value that the definition has replaced is set again, with an accessor on %s', async (_, way) => {
       const element = { size: 1 };
       const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
       upgrade(way, element, 0);
@@ -741,7 +741,7 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       expect([element.value, element.size]).toEqual([5, 1]);
     });
 
-    it.each(ways)('a given value that the definition has replaced is written again though nothing is left out, with an accessor on %s', async (_, way) => {
+    it.each(ways)('a replaced value is set again once though nothing is left out, and a later change stays, with an accessor on %s', async (_, way) => {
       const element = { size: 1 };
       const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
       upgrade(way, element, 0);
@@ -753,7 +753,7 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       expect([element.value, element.size]).toEqual([9, 3]);
     });
 
-    it.each([[{ value: 5, size: 2 }, 2], [{ value: 5 }, 1]])('a given value that cannot be read until it is set is written again after the definition, then %j', async (next, size) => {
+    it.each([[{ value: 5, size: 2 }, 2], [{ value: 5 }, 1]])('a given value that cannot be read until it is set is set again after the definition, then %j', async (next, size) => {
       const element = { size: 1 };
       const update = mounted(['value', 'size'], element, { value: 5, size: 2 });
       const set = vi.fn();
@@ -804,6 +804,441 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       if (another) render().onVnodeUpdated({ el: {} });
       else render().onVnodeUnmounted();
       expect([held.has(first), held.size]).toEqual([false, another ? 1 : 0]);
+    });
+
+    /** A definition that takes the given values over into accessors of a class. */
+    const takeOver = (element, prototype) => {
+      const early = Object.fromEntries(Object.keys(element).filter((name) => name in prototype).map((name) => [name, element[name]]));
+      for (const name of Object.keys(early)) delete element[name];
+      Object.setPrototypeOf(element, prototype);
+      Object.assign(element, early);
+    };
+
+    it.each([['a changed given value', { step: 2 }], ['nothing changed', { step: 1 }]])('a getter that gives a copy at each read is not taken for replaced, with %s', async (_, next) => {
+      const list = ['a'];
+      const element = {};
+      const update = mounted(['selection', 'step'], element, { selection: list, step: 1 });
+      let kept = [];
+      takeOver(element, { get selection() { return [...kept]; }, set selection(to) { kept = [...to]; } });
+      await define();
+      element.selection = ['b', 'c'];
+      update({ selection: list, ...next });
+      expect(element.selection).toEqual(['b', 'c']);
+    });
+
+    it.each([
+      ['is a prop of the wrapper', ['items', 'chosen', 'size', 'step'], { chosen: 1 }],
+      ['is none', ['items', 'size', 'step'], {}],
+    ])('only what was replaced is written again, so a setter that resets a choice does not run, where the choice %s', async (_, names, more) => {
+      const items = ['a', 'b', 'c'];
+      const element = {};
+      const update = mounted(names, element, { items, ...more, size: 4, step: 1 });
+      const writes = [];
+      let kept = [];
+      let chosen = 0;
+      takeOver(element, {
+        get items() { return kept; }, set items(to) { writes.push('items'); kept = to; chosen = 0; },
+        get chosen() { return chosen; }, set chosen(to) { writes.push('chosen'); chosen = to; },
+      });
+      element.size = 1;
+      await define();
+      element.chosen = 2;
+      writes.length = 0;
+      update({ items, ...more, size: 4, step: 2 });
+      expect([element.chosen, element.size, element.step, writes]).toEqual([2, 4, 2, []]);
+    });
+
+    it.each([
+      ['an array', () => ['a'], (value) => value.push('b')],
+      ['a nested object', () => ({ selected: { id: 1 } }), (value) => { value.selected.id = 2; }],
+    ])('a supplied value mutated before definition keeps its identity without resetting a later choice: %s', async (_, make, mutate) => {
+      const items = make();
+      const element = {};
+      const update = mounted(['items', 'size', 'step'], element, { items, size: 4, step: 1 });
+      mutate(items);
+      let kept;
+      const setItems = vi.fn((to) => { kept = to; element.chosen = 0; });
+      takeOver(element, { get items() { return kept; }, set items(to) { setItems(to); } });
+      element.size = 1;
+      await define();
+      expect(element.items).toBe(items);
+      element.chosen = 2;
+      setItems.mockClear();
+      update({ items, size: 4, step: 2 });
+      expect([element.chosen, element.size, element.step]).toEqual([2, 4, 2]);
+      expect(element.items).toBe(items);
+      expect(setItems).not.toHaveBeenCalled();
+    });
+
+    it.each([['the same list', (kept) => kept], ['a fresh list at each read', (kept) => [...kept]]])('a list changed in place before the definition is not replaced, so its setter does not run: %s', async (_, read) => {
+      const items = [{ id: 1 }, { id: 2 }];
+      const element = {};
+      const update = mounted(['items', 'chosen', 'size', 'step'], element, { items, size: 4, step: 1 });
+      const writes = [];
+      let kept = [];
+      let chosen = 0;
+      takeOver(element, {
+        get items() { return read(kept); }, set items(to) { writes.push('items'); kept = to; chosen = 0; },
+        get chosen() { return chosen; }, set chosen(to) { writes.push('chosen'); chosen = to; },
+      });
+      items[0].id = 5;
+      if (_ === 'the same list') items.push({ id: 3 });
+      element.size = 1;
+      await define();
+      element.chosen = 2;
+      writes.length = 0;
+      update({ items, size: 4, step: 2 });
+      expect([element.chosen, element.size, element.step, writes]).toEqual([2, 4, 2, []]);
+    });
+
+    it.each([[['items', 'chosen']], [['chosen', 'items']]])('what comes back is the record that stood there, where a setter takes only members of its list, in the order %j', async (names) => {
+      const element = {};
+      const record = { id: 1, tags: ['new'] };
+      const given = [record];
+      const update = mounted([...names, 'step'], element, { items: given, chosen: record, step: 1 });
+      let items = [];
+      let chosen = null;
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; chosen = null; },
+        get chosen() { return chosen; }, set chosen(to) { chosen = given.includes(to) ? to : null; },
+      });
+      chosen = record; // the definition keeps the choice and loses the items
+      await define();
+      update({ items: given, chosen: record, step: 2 });
+      expect(element.items).toBe(given);
+      expect(element.chosen).toBe(record);
+    });
+
+    it.each([[['items', 'chosen']], [['chosen', 'items']]])('another given value that writing a replaced one moves is written again, in the order %j', async (names) => {
+      const element = {};
+      const update = mounted([...names, 'step'], element, { items: 'abc', chosen: 1, step: 1 });
+      let items = '';
+      let chosen = 0;
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; chosen = 0; }, get chosen() { return chosen; }, set chosen(to) { chosen = to; },
+      });
+      chosen = 1; // the definition keeps the choice and loses the items
+      await define();
+      update({ items: 'abc', chosen: 1, step: 2 });
+      expect([element.items, element.chosen]).toEqual(['abc', 1]);
+    });
+
+    const choiceKey = Symbol('choice');
+    const choices = [
+      ['a shallow list', [{ id: 1 }], (value) => [...value], (value) => { value[0].id = 0; }],
+      ['a shallow object', { selected: { id: 1 } }, (value) => ({ ...value }), (value) => { value.selected.id = 0; }],
+      ['a nested list', { selected: [{ id: 1 }] }, (value) => ({ ...value }), (value) => { value.selected[0].id = 0; }],
+      ['a nested date', [new Date(1)], (value) => [...value], (value) => { value[0].setTime(0); }],
+      ['a symbol key', { [choiceKey]: { id: 1 } }, (value) => ({ ...value }), (value) => { value[choiceKey].id = 0; }],
+      ['a sparse list', [, { id: 1 }], (value) => value.slice(), (value) => { value[1].id = 0; }],
+      ['a stable object', { selected: { id: 1 } }, (value) => value, (value) => { value.selected.id = 0; }],
+    ];
+    const copyChoice = (value) => {
+      if (value instanceof Date) return new Date(value);
+      if (!value || typeof value !== 'object') return value;
+      const copy = Array.isArray(value) ? new Array(value.length) : Object.create(Object.getPrototypeOf(value));
+      for (const name of Reflect.ownKeys(value)) if (name !== 'length') copy[name] = copyChoice(value[name]);
+      return copy;
+    };
+    it.each(choices.flatMap(([label, chosen, read, reset]) => [['items', 'chosen'], ['chosen', 'items']].flatMap((names) => [false, true].map((draft) => ({ label, chosen, read, reset, names, draft })))))(
+      'a getter cannot hide a nested reset of $label while restoring another property, in the order $names, draft: $draft', async ({ label, chosen, read, reset, names, draft }) => {
+        const element = {};
+        const update = mounted([...names, 'step'], element, { items: 'abc', chosen, step: 1 });
+        let items = '';
+        let keptChosen = copyChoice(chosen);
+        const writes = [];
+        delete element.items;
+        delete element.chosen;
+        Object.setPrototypeOf(element, {
+          get items() { return items; }, set items(to) { writes.push('items'); items = to; reset(keptChosen); },
+          get chosen() { return read(keptChosen); }, set chosen(to) { writes.push('chosen'); keptChosen = copyChoice(to); },
+        });
+        await define();
+        if (draft) {
+          reset(keptChosen); // a person's choice after definition, distinct from the supplied value
+          reset = (value) => { for (const name of Reflect.ownKeys(value)) if (name !== 'length') delete value[name]; };
+        }
+        const expected = copyChoice(keptChosen);
+        // A stable getter's separate object counts as replaced at definition, so it is written on its first turn too.
+        const expectedWrites = label === 'a stable object' && names[0] === 'chosen' && !draft ? ['chosen', 'items', 'chosen'] : ['items', 'chosen'];
+        update({ items: 'abc', chosen, step: 2 });
+        expect([element.items, element.chosen, writes]).toEqual(['abc', expected, expectedWrites]);
+        update({ items: 'abc', chosen, step: 3 });
+        expect([element.chosen, writes]).toEqual([expected, expectedWrites]);
+      });
+
+    it.each([[['a', 'b']], [['b', 'a']]])('mutually resetting setters stop within the write budget, in the order %j', async (names) => {
+      const element = {};
+      const given = { a: 1, b: 2, step: 1 };
+      const update = mounted([...names, 'step'], element, given);
+      const at = { a: 0, b: 0 };
+      let writes = 0;
+      const put = (name, other, value) => {
+        if (++writes > 50) throw new Error('cyclic setters exceeded the fail-fast limit');
+        at[name] = value;
+        at[other] = 0;
+      };
+      delete element.a;
+      delete element.b;
+      Object.setPrototypeOf(element, {
+        get a() { return at.a; }, set a(value) { put('a', 'b', value); },
+        get b() { return at.b; }, set b(value) { put('b', 'a', value); },
+      });
+      await define();
+      update({ ...given, step: 2 });
+      expect(writes).toBe(8); // one pass plus at most one more for each of the three given properties
+    });
+
+    it.each([false, true])('comparison of a parent with 200 linked children bounds property reads, fresh getter: %s', (fresh) => {
+      let reads = 0;
+      const track = (value) => new Proxy(value, {
+        get(target, key, receiver) {
+          if (++reads > 100000) throw new Error('linked comparison exceeded the fail-fast limit');
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const parent = track({ children: [] });
+      parent.children = Array.from({ length: 200 }, (_, id) => track({ id, parent }));
+      let kept = parent;
+      let writes = 0;
+      const element = {
+        get value() { return fresh ? { ...kept } : kept; },
+        set value(next) { writes++; kept = next; },
+      };
+      const update = mounted(['value', 'step'], element, { value: parent, step: 1 });
+      reads = 0;
+      update({ value: parent, step: 2 });
+      expect(reads).toBeLessThan(20000);
+      expect(writes).toBe(1);
+    });
+
+    it('a shared record is compared against every distinct counterpart', async () => {
+      const given = { left: { id: 1 }, right: { id: 2 } };
+      const element = {};
+      const update = mounted(['value', 'step'], element, { value: given, step: 1 });
+      const shared = { id: 1 };
+      let kept = { left: shared, right: shared };
+      let writes = 0;
+      delete element.value;
+      Object.setPrototypeOf(element, {
+        get value() { return { ...kept }; }, set value(next) { writes++; kept = next; },
+      });
+      await define();
+      update({ value: given, step: 2 });
+      expect(kept).toEqual(given);
+      expect(writes).toBe(1);
+    });
+
+    it('a restored draft snapshot keeps cycles and non-enumerable fields', async () => {
+      const element = {};
+      const chosen = [{ id: 1 }];
+      const update = mounted(['items', 'chosen', 'step'], element, { items: 'abc', chosen, step: 1 });
+      let items = '';
+      let keptChosen = [{ id: 1 }];
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; keptChosen[0].id = 0; },
+        get chosen() { return [...keptChosen]; }, set chosen(to) { keptChosen = to; },
+      });
+      await define();
+      keptChosen[0].id = 2;
+      keptChosen[0].self = keptChosen[0];
+      Object.defineProperty(keptChosen[0], 'hidden', { value: { id: 3 }, enumerable: false });
+      update({ items: 'abc', chosen, step: 2 });
+      const [restored] = element.chosen;
+      expect(restored.id).toBe(2);
+      expect(restored.self).toBe(restored);
+      expect(Object.getOwnPropertyDescriptor(restored, 'hidden').enumerable).toBe(false);
+      expect(restored.hidden).toEqual({ id: 3 });
+      expect(chosen).toEqual([{ id: 1 }]);
+    });
+
+    it('a draft that writing a replaced list moves comes back as the person’s own, not as what was given', async () => {
+      const element = {};
+      const update = mounted(['chosen', 'items', 'step'], element, { chosen: 1, items: 'abc', step: 1 });
+      let items = '';
+      let chosen = 0;
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; chosen = 0; }, get chosen() { return chosen; }, set chosen(to) { chosen = to; },
+      });
+      chosen = 1; // the definition keeps the choice and loses the items
+      await define();
+      chosen = 2; // as a person does
+      update({ chosen: 1, items: 'abc', step: 2 });
+      expect([element.items, element.chosen]).toEqual(['abc', 2]);
+    });
+
+    it('a list, a country and a province that were replaced come back in order, and stay', async () => {
+      const element = {};
+      const given = { countries: 'FR,CA', country: 'CA', province: 'ON', step: 1 };
+      const update = mounted(Object.keys(given), element, given);
+      const at = { countries: '', country: 'CA', province: '' }; // the definition keeps the country
+      for (const name of Object.keys(at)) delete element[name];
+      Object.setPrototypeOf(element, {
+        get countries() { return at.countries; }, set countries(to) { at.countries = to; this.country = to.split(',')[0]; },
+        get country() { return at.country; }, set country(to) { at.country = to; at.province = ''; },
+        get province() { return at.province; }, set province(to) { at.province = to; },
+      });
+      await define();
+      update({ ...given, step: 2 });
+      expect(at).toEqual({ countries: 'FR,CA', country: 'CA', province: 'ON' });
+      update({ ...given, step: 3 });
+      expect(at).toEqual({ countries: 'FR,CA', country: 'CA', province: 'ON' });
+    });
+
+    // Each of three properties resets those under it. Whatever the manifest's order is, whatever the definition has replaced
+    // and whatever a person has changed since: each ends as the person left it, and else as it was given.
+    const ORDERS = ['abc', 'acb', 'bac', 'bca', 'cab', 'cba'];
+    const SUBSETS = ['', 'a', 'b', 'c', 'ab', 'ac', 'bc', 'abc'];
+    it.each(ORDERS)('three properties that depend on each other, in the order %s, with each of them replaced, changed, both or neither', async (order) => {
+      const given = { a: 'A', b: 'B', c: 'C' };
+      const wrong = [];
+      for (const lost of SUBSETS) for (const changed of SUBSETS) {
+        const element = {};
+        const update = mounted([...order], element, given);
+        const at = { ...given };
+        for (const name of lost) at[name] = 'default';
+        for (const name of order) delete element[name];
+        Object.setPrototypeOf(element, {
+          get a() { return at.a; }, set a(to) { at.a = to; at.b = ''; at.c = ''; },
+          get b() { return at.b; }, set b(to) { at.b = to; at.c = ''; },
+          get c() { return at.c; }, set c(to) { at.c = to; },
+        });
+        await define();
+        for (const name of changed) at[name] = `person ${name}`;
+        update(given);
+        const expected = Object.fromEntries(['a', 'b', 'c'].map((name) => [name, changed.includes(name) ? `person ${name}` : given[name]]));        if (JSON.stringify(at) !== JSON.stringify(expected)) wrong.push({ lost, changed, at: { ...at } });
+        update(given);
+        if (JSON.stringify(at) !== JSON.stringify(expected)) wrong.push({ lost, changed, again: { ...at } });
+      }
+      expect(wrong).toEqual([]);
+    });
+
+    it('a value that reads as given when it can be read again is not written again', async () => {
+      const element = {};
+      const update = mounted(['value', 'step'], element, { value: 5, step: 1 });
+      const written = vi.fn();
+      let kept;
+      delete element.value;
+      Object.setPrototypeOf(element, { get value() { if (kept === undefined) throw new Error('not yet'); return kept; }, set value(to) { written(to); kept = to; } });
+      await define();
+      kept = 5; // the element has loaded it itself
+      update({ value: 5, step: 2 });
+      expect(written).not.toHaveBeenCalled();
+    });
+
+    it.each([['stays unreadable', undefined], ['shows a default of its own', 0], ['shows what a page set', 9]])('a value that could not be read at the definition is written at the next draw when it then %s', async (_, set) => {
+      const element = {};
+      const update = mounted(['value', 'step'], element, { value: 5, step: 1 });
+      let kept;
+      delete element.value;
+      Object.setPrototypeOf(element, { get value() { if (kept === undefined) throw new Error('not set yet'); return kept; }, set value(to) { kept = to; } });
+      await define();
+      kept = set;
+      update({ value: 5, step: 2 });
+      expect(element.value).toBe(5);
+      element.value = 7; // once it is known, a later change stays
+      update({ value: 5, step: 3 });
+      expect(element.value).toBe(7);
+    });
+
+    const picked = Symbol('picked');
+    const nested = (levels, last) => levels ? [nested(levels - 1, last)] : last;
+    it.each([
+      ['a list', ['a'], [], (kept) => [...kept]],
+      ['a list of objects', [{ id: 1, tags: ['x'] }], [{ id: 1, tags: [] }], (kept) => structuredClone(kept)],
+      ['an object', { from: 1 }, { from: 2 }, (kept) => ({ ...kept })],
+      ['a date', new Date(5), new Date(0), (kept) => new Date(kept)],
+      ['a map', new Map([['a', 1]]), new Map(), (kept) => new Map(kept)],
+      ['a set', new Set(['a']), new Set(), (kept) => new Set(kept)],
+      ['a list with gaps', [, , ,], [,], (kept) => { const list = []; list.length = kept.length; return list; }],
+      ['an object with a symbol for a name', { [picked]: 1 }, { [picked]: 2 }, (kept) => ({ ...kept })],
+      ['an object with one more symbol', { [picked]: 1 }, {}, (kept) => ({ ...kept })],
+      ['a list twelve deep', nested(12, 'a'), nested(12, 'b'), (kept) => structuredClone(kept)],
+      ['a map in a list', [new Map([['a', 1]])], [new Map()], (kept) => structuredClone(kept)],
+    ])('a given value that the definition throws away is written again where the getter gives a copy: %s', async (_, given, own, copy) => {
+      const element = {};
+      const update = mounted(['selection', 'step'], element, { selection: given, step: 1 });
+      let kept = own;
+      delete element.selection;
+      Object.setPrototypeOf(element, { get selection() { return copy(kept); }, set selection(to) { kept = copy(to); } });
+      await define();
+      update({ selection: given, step: 2 });
+      expect(element.selection).toEqual(given);
+    });
+
+    it('a given value that the write of another makes unreadable is written too', async () => {
+      const element = {};
+      const update = mounted(['items', 'chosen', 'step'], element, { items: 'abc', chosen: 1, step: 1 });
+      let items = '';
+      let chosen = 1; // the definition keeps the choice and loses the items
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; chosen = undefined; },
+        get chosen() { if (chosen === undefined) throw new Error('not chosen yet'); return chosen; }, set chosen(to) { chosen = to; },
+      });
+      await define();
+      update({ items: 'abc', chosen: 1, step: 2 });
+      expect([element.items, element.chosen]).toEqual(['abc', 1]);
+    });
+
+    it.each([
+      ['read well at the definition and no longer at the next draw', false],
+      ['can be read only once the other one is written', true],
+    ])('a given value that the write of another resets is written again, also where it %s', async (_, closed) => {
+      const element = {};
+      const update = mounted(['chosen', 'items', 'step'], element, { chosen: 1, items: 'abc', step: 1 });
+      let [items, chosen, open] = ['', closed ? 0 : 1, !closed];
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; chosen = 0; open = true; },
+        get chosen() { if (!open) throw new Error('not ready'); return chosen; }, set chosen(to) { chosen = to; },
+      });
+      await define();
+      open = false;
+      update({ chosen: 1, items: 'abc', step: 2 });
+      expect([element.items, element.chosen]).toEqual(['abc', 1]);
+    });
+
+    it('a write that is refused is tried once at each draw, also while others are mended', async () => {
+      const element = {};
+      const update = mounted(['chosen', 'items', 'size', 'step'], element, { chosen: 1, items: 'abc', size: 4, step: 1 });
+      let [items, tries] = ['', 0];
+      for (const name of ['items', 'chosen']) delete element[name];
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; },
+        get chosen() { return 0; }, set chosen(to) { tries += 1; throw new Error('refused'); },
+      });
+      await define();
+      expect(() => update({ chosen: 1, items: 'abc', size: 4, step: 2 })).toThrow('refused');
+      expect([element.items, tries]).toEqual(['abc', 1]);
+      expect(() => update({ chosen: 1, items: 'abc', size: 4, step: 2 })).toThrow('refused');
+      expect([element.items, tries]).toEqual(['abc', 2]);
+    });
+
+    it('a registry without whenDefined does not break the import', () => {
+      vi.stubGlobal('customElements', { get: () => undefined, define() {} });
+      expect(() => vueOf([field('value', 'number')])).not.toThrow();
+    });
+
+    it('with a registry without whenDefined, an update after the definition writes what has changed', () => {
+      vi.stubGlobal('customElements', { get: () => undefined, define() {} });
+      const element = {};
+      const update = mounted(['value', 'step'], element, { value: 5, step: 1 });
+      let value = 0;
+      delete element.value;
+      Object.setPrototypeOf(element, { get value() { return value; }, set value(to) { value = to; } });
+      update({ value: 6, step: 1 });
+      expect(element.value).toBe(6);
     });
 
     it('a definition that comes when another element stands there changes nothing for that one', async () => {
@@ -2337,7 +2772,7 @@ describe('the command that writes the wrappers', () => {
   it.each([['a sign that ends a text', 'Lamp\0'], ['a line end', 'Lamp\nShade'], ['a final line end', 'Lamp\n'],
     ['a final carriage return', 'Lamp\r'], ['a final Unicode line separator', 'Lamp\u2028'], ['a final Unicode paragraph separator', 'Lamp\u2029'],
     ['more signs than a disk takes', 'L'.repeat(300)],
-    ['more than 80 ASCII signs', 'L'.repeat(81)], ['points alone', '..'],
+    ['more than 80 ASCII signs', 'L'.repeat(81)], ['points alone', '..'], ...['CON', 'nul', 'Com1', 'LPT9.old', 'aux .x', 'CONIN$', 'CONOUT$', 'conin$.old', 'ConOut$ .x'].map((name) => ['the name of a Windows device', name]),
     ['supplementary-plane letters exceeding the filesystem byte limit', '\u{10400}'.repeat(80)],
     ['an ASCII prefix and too many UTF-8 bytes', `L${'\u{10400}'.repeat(79)}`],
     ['a Unicode normalization variant', 'Cafe\u0301'], ['a Unicode case-fold variant', 'Lo\u017f'], ['an expanding case-fold variant', 'L\u00df'],
@@ -2345,6 +2780,17 @@ describe('the command that writes the wrappers', () => {
     run([name], ({ status, stderr, files }) => {
       expect(status).toBe(1);
       expect(stderr).toContain("the name of declaration 1 of 1, <view-0>, can't be the name of a file");
+      expect(files).toEqual(['Before.tsx']);
+    });
+  });
+
+  // PR #8391's operator rulings retain the conservative single-digit policy, including zero.
+  it.each(['COM0', 'LPT0', 'COM1', 'LPT1', 'COM9', 'LPT9'].flatMap((name) => [
+    name, `${name.toLowerCase()}.old`, `${name} .old`,
+  ]))('refuses numbered device declaration %s before removing existing output', (name) => {
+    run(['First', name], ({ status, stderr, files }) => {
+      expect(status).toBe(1);
+      expect(stderr).toContain("the name of declaration 2 of 2, <view-1>, can't be the name of a file");
       expect(files).toEqual(['Before.tsx']);
     });
   });
@@ -2378,5 +2824,15 @@ describe('the command that writes the wrappers', () => {
   it('writes an 80-character ASCII filename at the accepted boundary', () => {
     const name = 'L'.repeat(80);
     run([name], ({ status, files }) => expect([status, files]).toEqual([0, [`${name}.tsx`]]));
+  });
+
+  it('writes names that only start with the name of a console device', () => {
+    run(['CONIN$Lamp', 'CONOUT$Lamp'], ({ status, files }) => expect([status, files]).toEqual([0, ['CONIN$Lamp.tsx', 'CONOUT$Lamp.tsx']]));
+  });
+
+  it('writes COM10 and LPT10 and names extending the numbered device prefix', () => {
+    run(['COM10', 'LPT10', 'COM0Lamp', 'LPT0Lamp'], ({ status, files }) => {
+      expect([status, files]).toEqual([0, ['COM0Lamp.tsx', 'COM10.tsx', 'LPT0Lamp.tsx', 'LPT10.tsx']]);
+    });
   });
 });

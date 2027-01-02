@@ -37,7 +37,7 @@ A1 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Op
 
 - [N1] The name of the wrapper's own prop, which is made from the attribute's name.
 - [N2] Other questions of how values are written than those in A4 to A8.
-- [N3] A known limit of the Vue wrapper, for an element that is defined after it is drawn: whatever a page sets by hand on a given property between the last draw and the moment the browser tells the wrapper of the definition, also before the definition itself, is written over once, with the given value, at the next draw. The wrapper can't tell such a change from one that the definition made, and giving back what a definition replaced matters more often. Later changes stay.
+- [N3] A known limit of the Vue wrapper, for an element that is defined after it is drawn: whatever a page sets by hand on a given property between the last draw and the moment the browser tells the wrapper of the definition, also before the definition itself, is written over once, with the given value, at the next draw. The wrapper can't tell such a change from one that the definition made, and giving back what a definition replaced matters more often. Later changes stay, except on a property that could not be read at that moment: its own default can't be told from a later change, so it is written once with the given value too.
 
 ## Edge cases this change must handle
 
@@ -48,6 +48,16 @@ A1 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Op
 5. **Identity scoping** — n/a: no accounts.
 6. **State over time** — n/a: one run, one result.
 7. **Who wrote it** — n/a: no authorship is read.
+
+## Review prevention follow-ups (PR #8391)
+
+- Pre-definition mutations now have deterministic array and nested-object regression cases: "a supplied value mutated before definition keeps its identity without resetting a later choice: %s". They retain the supplied reference through upgrade and assert that the next draw neither invokes its setter nor resets an unwrapped choice. Definition-time comparisons use the retained value; later setter repairs still compare saved contents.
+- "a write that is refused is tried once at each draw, also while others are mended" now checks a second unchanged draw, exactly one additional setter attempt, and the same reported error. Keep both regressions in the generator test gate (`we:scripts/gen-wrapper/__tests__/genWrapper.test.mjs`).
+- Open prevention follow-up from the advisory security review: add a `check:standards` rule that reads `Planned test case: "…"` in a card's Acceptance section and refuses to close the card if the named test is absent from the referenced test file. A11 to A16 remain open; recording this follow-up does not claim those behaviors or their planned tests are implemented.
+- Linked object comparisons now have a property-read budget test for a parent with 200 children, for both stable and fresh-copy getters. Follow-up: apply the same deterministic work-budget check to other graph comparisons in generators.
+- Mutually resetting setters now have a named test in both manifest orders, with an exact write count and a fail-fast counter. Follow-up: mutation coverage of the generated wrapper's loop bounds must make this test fail when the bound is removed or loosened.
+- Console device names now have CLI tests for `CONIN$`, `CONOUT$`, mixed case, extensions and spaces before an extension, asserting that existing output survives rejection. Follow-up: share reserved-filename validation wherever a generator writes manifest-derived file names, and enforce its use in standards checks.
+- Numbered device names have named CLI tests for `COM0`/`LPT0`, `COM1`/`LPT1` and `COM9`/`LPT9`, including lowercase extensions and spaces before extensions. The PR #8391 operator rulings mark the COM0/LPT0 findings `not-real`, so the conservative single-digit rejection policy stays. `COM10`/`LPT10` and names extending the prefix are accepted. Follow-up: preserve these explicit boundary cases in the shared reserved-filename helper and its standards check.
 
 ## Duplicate admission
 
