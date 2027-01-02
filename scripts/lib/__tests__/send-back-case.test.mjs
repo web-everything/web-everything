@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  SEND_BACK_ANSWERS, VERDICTS, buildSubjectMandate, deriveVerdict, earnsRound, foldRedTeamVerdict, isListedPoint,
+  SEND_BACK_ANSWERS, SEND_BACK_CASES, VERDICTS, buildSubjectMandate, deriveVerdict, earnsRound, foldRedTeamVerdict, isListedPoint,
   normalizeFinding, sendsBack,
 } from '../jury-core.mjs';
 import { renderPanelComment } from '../review-render.mjs';
@@ -23,7 +23,7 @@ import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { parseFindings } from '../../operations/coroner-rounds.mjs';
 
 // A point with no routing answers, and the same point answered as repairable later.
-const unansweredPoint = { summary: 'log line is vague', file: 'a.mjs', line: 3, impactIfUnfixed: 'cosmetic', sendBackCase: 'none', category: 'correctness/logs' };
+const unansweredPoint = { summary: 'log line is vague', file: 'a.mjs', line: 3, impactIfUnfixed: 'cosmetic', sendBackCase: 'none', securityReachableToday: false, category: 'correctness/logs' };
 const answers = { introduced: true, worseThanBase: false, parallelizable: true };
 const listedPoint = { ...unansweredPoint, ...answers };
 const askedPoint = { summary: 'guard is inverted', file: 'b.mjs', line: 9, impactIfUnfixed: 'broken', sendBackCase: '4', category: 'correctness/logic',prevention: 'test it', preventionCaptured: true };
@@ -47,6 +47,13 @@ describe('which points send a change back', () => {
     ['a way in flagged as text', { securityReachableToday: 'yes' }],
     ['a security class', { findingClass: 'security-reachable-today' }],
     ['a second security class', { alsoClasses: ['attacker-same-user'] }],
+    ...[undefined, null, 'false', 0, '', 'no'].map((v) => [`the way-in answer ${JSON.stringify(v)}`, { securityReachableToday: v }]),
+    ...['Blocker', ' blocker', 'Carve-out', 'nit ', 'invented', '', ['blocker'], ['nit', 'blocker'], true].map((d) => [`the disposition ${JSON.stringify(d)}`, { disposition: d }]),
+    ...['Security-reachable-today', ' attacker-same-user', 'security', '', ['coverage-or-style']].map((c) => [`the class ${JSON.stringify(c)}`, { findingClass: c }]),
+    ...['attacker-same-user', 'coverage-or-style', '', {}, ['Attacker-same-user'], ['invented'], [null]].map((c) => [`the further classes ${JSON.stringify(c)}`, { alsoClasses: c }]),
+    ...['Likely: (1) somebody could get in, an empty value passes.', 'Unlikely. (1) Somebody could get in: by the port.', 'Somebody could get in: an empty value passes the guard.',
+      'Anyone can get in by the port.', 'This is a way in: the port is open.', 'A secret could get out by the log.', 'Held-back text can get out here.', 'An assertion was loosened: this is a gamed test.',
+      'The test was gamed.', 'It narrows the assertion.', 'A green that was gamed.', 'Rare, but (2) lost for good.', 'As said [case 3], work stops.', 'Likely ( 4 ) by a run.', 'Both apply here (1 and 4).'].map((words) => [`the words ${words}`, { failure_scenario: words }]),
     ['text opening with (1)', { failure_scenario: '(1) somebody could get in by the open port' }],
     ['text naming send-back case 3', { failure_scenario: 'This is send-back case 3: work stops.' }],
     ['title naming case two', { summary: 'case two: the file is lost' }],
@@ -78,6 +85,31 @@ describe('which points send a change back', () => {
   it.each(['No send-back case. 1 MB is the limit.', 'No send-back case: the code is right.', '1.5 seconds are lost', '2 tests repeat it', '12: the line', 'In any case none is lost.', 'Not a send-back case. In the first test the log is vague.', 'It does none of the four send-back cases.', 'None of the send-back cases: the log is vague in 2 lines.', 'In the first case the line is vague, in the second it is right.', 'The server sends back a list.', '2 and a half seconds are lost'])('keeps a point listed whose words name no case: %s', (words) => {
     expect(isListedPoint({ ...listedPoint, failure_scenario: words })).toBe(true);
     expect(sendsBack({ ...listedPoint, worseThanBase: true, parallelizable: false, failure_scenario: words })).toBe(false);
+  });
+
+  // Built from the cases the mandate shows, so a changed case text is tried here too.
+  it.each(SEND_BACK_CASES.flatMap((words, i) => [
+    ...['', 'Likely: ', 'Unlikely. '].map((lead) => `${lead}(${i + 1}) ${words}`),
+    ...(i === 0 ? ['', 'Likely: '].map((lead) => `${lead}${words}`) : []),
+  ]))('sends back a point that says a case in any of these forms: %s', (words) => {
+    const f = { ...listedPoint, worseThanBase: true, parallelizable: false, failure_scenario: words };
+    expect(sendsBack(f)).toBe(true);
+    expect(isListedPoint(f)).toBe(false);
+  });
+
+  it.each([
+    ['disposition', undefined], ['disposition', null], ['disposition', 'carve-out'], ['disposition', 'nit'],
+    ['findingClass', undefined], ['findingClass', null], ['findingClass', 'coverage-or-style'], ['findingClass', 'theoretical-race'],
+    ['alsoClasses', undefined], ['alsoClasses', null], ['alsoClasses', []], ['alsoClasses', ['coverage-or-style', 'live-reproduced']],
+  ])('keeps a point listed beside a known harmless word: %s %j', (key, word) => {
+    expect(isListedPoint({ ...listedPoint, [key]: word })).toBe(true);
+  });
+
+  it('neither sends back nor lists a confirmed broken point that is carved out: it waits for its ruling', () => {
+    const f = normalizeFinding({ ...listedPoint, impactIfUnfixed: 'broken', verdict: 'CONFIRMED', sendBackCase: '4' });
+    expect(f.disposition).toBe('carve-out');
+    expect(sendsBack(f)).toBe(false);
+    expect(isListedPoint(f)).toBe(false);
   });
 
   it('lists a point that only its three answers make a blocker, read once or twice', () => {
@@ -155,13 +187,17 @@ describe('which points send a change back', () => {
   });
 
   it('does not let a red team break read the answer', () => {
-    expect(foldRedTeamVerdict({ ran: true, findings: [{ ...unansweredPoint, impactIfUnfixed: 'degraded' }] })).toBe(VERDICTS.CHANGES);
+    // Fully answered and listed anywhere else, so only the red team's own rule can send it back.
+    const point = { ...listedPoint, worseThanBase: true, parallelizable: false };
+    expect(deriveVerdict({ findings: [point] })).toBe(VERDICTS.ACCEPT);
+    expect(foldRedTeamVerdict({ ran: true, findings: [point] })).toBe(VERDICTS.CHANGES);
   });
 
   it('asks every seat for the answer, and limits a self-written blocker in a later round only', () => {
     const first = buildSubjectMandate({ round: 1 });
     const later = buildSubjectMandate({ round: 2 });
     for (const text of [first, later]) expect(text).toContain('Answer `sendBackCase` for EVERY finding, one of: `1`, `2`, `3`, `4`, `tests`, `purpose`, `late`, `none`.');
+    for (const text of [first, later]) expect(text).toContain('`none` counts only beside an exact `false`.');
     const limit = 'In this later round, write `blocker` yourself only for a test that belongs to the repair or what it touches, and for a finding of the round before under this rule that is still open, also where the repair left it alone; a gamed test noticed elsewhere follows the limit of the later round';
     expect(later).toContain(limit);
     expect(first).not.toContain(limit);
@@ -204,11 +240,17 @@ describe('the send-back comment and the repairer', () => {
     expect(history.indexOf('log line is vague')).toBeGreaterThan(history.indexOf('don\'t repair these'));
   });
 
-  it('never folds a listed point into a different asked point at the same place', () => {
-    const history = buildRoundHistory({ comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2027-01-02T00:00:00Z',
-      body: `🔁 review — changes requested\n\nRecorded by agent (unattended review-loop)\n\nNet basis: \`${'0'.repeat(40)}..${'a'.repeat(40)}\`\n\n${comment({ findings: [{ ...listedPoint, file: 'b.mjs', line: 9 }, askedPoint] })}` }] });
-    const findings = history.rounds.flatMap((r) => r.findings);
-    expect(findings.map((f) => Boolean(f.listed)).sort()).toEqual([false, true]);
+  it.each([
+    ['the listed one comes later', ['asked', 'listed']],
+    ['the listed one comes first', ['listed', 'asked']],
+  ])('never folds a listed point into a different asked point at the same place: %s', (_name, order) => {
+    // Two reviews of one head; in each, one of the two points is the only one.
+    const bodies = { asked: comment({ findings: [askedPoint] }),
+      listed: comment({ findings: [{ ...listedPoint, file: 'b.mjs', line: 9 }, { ...askedPoint, file: 'c.mjs', line: 40 }] }) };
+    const history = buildRoundHistory({ comments: order.map((which, i) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: `2027-01-02T00:0${i}:00Z`,
+      body: `🔁 review — changes requested\n\nRecorded by agent (unattended review-loop)\n\nNet basis: \`${'0'.repeat(40)}..${'a'.repeat(40)}\`\n\n${bodies[which]}` })) });
+    const atPlace = history.rounds.flatMap((r) => r.findings).filter((f) => f.file === 'b.mjs');
+    expect(atPlace.map((f) => Boolean(f.listed)).sort()).toEqual([false, true]);
   });
 
   it('asks a resumed round for the same heading only when a point is listed', () => {

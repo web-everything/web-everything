@@ -391,29 +391,56 @@ const namesACase = (text) => text.split(/(?<!\b(?:no|nr))[.!?]\s/i).some((senten
  *  ("1 and 4"), and no amount ("1.5", "2 tests"). */
 const OPENS_WITH_A_CASE = /^[^\p{L}\p{N}]*[1-4](?![\p{L}\p{N}]|[.,]\d)\s*(?:[^\s\p{L}\p{N}]|(?:and|or|to|plus)\s+[1-4](?![\p{L}\p{N}]|[.,]\d))/iu;
 
-/** Does anything in the raw finding speak against its answer `none`? PURE. */
+/** A case number in brackets, wherever it stands: "(1)", "[case 2]", "(1 and 4)". */
+const BRACKETED_CASE = /[([]\s*(?:case\s*)?[1-4](?:\s*(?:[,/&+]|and|or|to)\s*[1-4])*\s*[)\]]/i;
+/** The mandate's own words for case 1 and for the rule on tests, asked of the bare words. */
+const CASE_ONE_OR_TEST_WORDS = [
+  /(?<= |^)(?:somebody|someone|anybody|anyone|attacker)(?: \p{L}+){0,3} gets? in(?= |$)/iu,
+  /(?<= |^)(?:could|can|may|might) get in(?= |$)/i,
+  /(?<= |^)way in(?= |$)/i,
+  /(?<= |^)(?:secrets?|held back text)(?: \p{L}+){0,5} get(?:s|ting)? out(?= |$)/iu,
+  /(?<= |^)gam(?:ed|es|ing)(?: \p{L}+){0,2} (?:tests?|green)(?= |$)/iu,
+  /(?<= |^)(?:tests?|green)(?: \p{L}+){0,3} gamed(?= |$)/iu,
+  /(?<= |^)(?:loosen|narrow)(?:ed|s|ing)?(?: \p{L}+){0,3} assertions?(?= |$)/iu,
+  /(?<= |^)assertions?(?: \p{L}+){0,3} (?:loosened|narrowed)(?= |$)/iu,
+];
+const namesCaseOneOrTheTestRule = (text) => {
+  const bare = text.replace(/[^\p{L}\p{N}]+/gu, ' ');
+  return CASE_ONE_OR_TEST_WORDS.some((words) => words.test(bare));
+};
+
+/** Do the finding's own words speak against its answer `none`? The second net beside the way-in answer. PURE. */
 function contradictsNoCase(raw) {
-  const flag = raw.securityReachableToday;
-  if (flag !== undefined && flag !== null && flag !== false) return true;
-  if ([raw.findingClass, ...(Array.isArray(raw.alsoClasses) ? raw.alsoClasses : [])]
-    .some((c) => SECURITY_CLASSES_OF_A_FINDING.includes(c))) return true;
-  return [raw.summary ?? raw.finding, raw.failure_scenario]
-    .some((text) => namesACase(String(text ?? '')) || OPENS_WITH_A_CASE.test(String(text ?? '')));
+  return [raw.summary ?? raw.finding, raw.failure_scenario].map((text) => String(text ?? ''))
+    .some((text) => namesACase(text) || OPENS_WITH_A_CASE.test(text) || BRACKETED_CASE.test(text)
+      || namesCaseOneOrTheTestRule(text));
 }
 
 /** Was this finding's `blocker` made by its three answers, and not written by the juror? PURE. */
 const isRoutedBlocker = (raw) => raw.routedBlocker === true && deriveFindingDisposition(raw) === DISPOSITIONS.BLOCKER;
 
-/** The `sendBackCase` a finding keeps, or `undefined`. `none` is kept only with all three routing answers, a readable
- *  rating and nothing against it. A `blocker` the juror wrote itself speaks against it; one that only the three answers
- *  make (`routedBlocker`, set by `normalizeFinding`) does not, since they ask where a point can be repaired and `none`
- *  says that it does none of the cases. Every dropped answer reads as missing. PURE. */
+/** Are the finding's disposition and classes, where given, exactly words that may stand beside `none`? Any other
+ *  spelling, type or word says no. PURE. */
+function hasOnlyHarmlessWords(raw) {
+  const { disposition, findingClass, alsoClasses } = raw;
+  const absent = (v) => v === undefined || v === null;
+  const harmlessClass = (c) => FINDING_CLASSES.includes(c) && !SECURITY_CLASSES_OF_A_FINDING.includes(c);
+  return (absent(disposition) || disposition === DISPOSITIONS.CARVE_OUT || disposition === DISPOSITIONS.NIT
+      || (disposition === DISPOSITIONS.BLOCKER && isRoutedBlocker(raw)))
+    && (absent(findingClass) || harmlessClass(findingClass))
+    && (absent(alsoClasses) || (Array.isArray(alsoClasses) && alsoClasses.every(harmlessClass)));
+}
+
+/** The `sendBackCase` a finding keeps, or `undefined`. `none` is kept only beside `securityReachableToday` exactly
+ *  `false`, with all three routing answers, a readable rating, only harmless words and nothing against it in the text. A
+ *  `blocker` the juror wrote itself is not harmless; one that only the three answers make (`routedBlocker`, set by
+ *  `normalizeFinding`) is, since they ask where a point can be repaired and `none` says that it does none of the cases.
+ *  Every dropped answer reads as missing. PURE. */
 function keptSendBackCase(raw) {
   const answer = raw.sendBackCase;
   if ((typeof answer !== 'string' && typeof answer !== 'number') || !SEND_BACK_ANSWERS.includes(String(answer))) return undefined;
-  if (String(answer) === 'none' && (typeof raw.impactIfUnfixed !== 'string' || contradictsNoCase(raw)
-    || deriveFindingDisposition(raw) === undefined
-    || (String(raw.disposition) === DISPOSITIONS.BLOCKER && !isRoutedBlocker(raw)))) return undefined;
+  if (String(answer) === 'none' && (raw.securityReachableToday !== false || typeof raw.impactIfUnfixed !== 'string'
+    || !hasOnlyHarmlessWords(raw) || contradictsNoCase(raw) || deriveFindingDisposition(raw) === undefined)) return undefined;
   return String(answer);
 }
 
@@ -502,6 +529,8 @@ export function normalizeFinding(raw) {
   }
   const sendBackCase = keptSendBackCase(raw);
   if (sendBackCase !== undefined) out.sendBackCase = sendBackCase;
+  // `none` rests on this answer, so it stays beside it for the next reading.
+  if (out.sendBackCase === 'none') out.securityReachableToday = false;
   // #2950 — THE THREE DIRECTION TESTS, carried so the routing is auditable after the fact (a reader can see WHY a
   // finding was carved out, not just that it was). Strict booleans only; anything else adds no key, which leaves
   // the routing undecided and the finding blocking.
@@ -2748,6 +2777,7 @@ export function buildSubjectMandate({
     'change promises; `late` is a repair that can\'t be made after the merge; `none` is none of these. A `none` point',
     'rated `degraded` or `cosmetic` is listed to be repaired later and does not send the change back. Any other answer,',
     'no answer, `none` on a higher rating, or `none` on a text that names a case, changes nothing. In doubt, do not answer `none`.',
+    'Answer `securityReachableToday` (`true` or `false`: could somebody get in by this, or a secret get out?) for EVERY finding: `none` counts only beside an exact `false`.',
     'The one addition to these cases is the rule on tests below.',
     'Every other point is `degraded` or `cosmetic`, and you still report it,',
     'with its place and what can happen. In doubt about case 2 or 3, a point is that case if you can name the way;',

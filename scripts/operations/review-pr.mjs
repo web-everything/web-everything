@@ -1177,7 +1177,7 @@ export const REVIEW_JUDGE_SHAPE = Object.freeze({
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['summary'],
+        required: ['summary', 'securityReachableToday'],
         properties: {
           summary: { type: 'string' },
           file: { type: 'string' },
@@ -1188,6 +1188,7 @@ export const REVIEW_JUDGE_SHAPE = Object.freeze({
           impactIfUnfixed: { type: 'string', enum: Object.values(IMPACT_LEVELS) },
           disposition: { type: 'string', enum: Object.values(DISPOSITIONS) },
           sendBackCase: { type: 'string', enum: [...SEND_BACK_ANSWERS] },
+          securityReachableToday: { type: 'boolean', description: 'Could somebody get in by this, or a secret get out?' },
           introduced: { type: 'boolean' },
           worseThanBase: { type: 'boolean' },
           parallelizable: { type: 'boolean' },
@@ -3733,6 +3734,7 @@ export function scopedRereviewFacts(read, reduce, final = reduce) {
     return n ? { file: n.file, line: n.line, category: n.category, summary: n.summary.slice(0, 300), verdict: n.verdict,
       impactIfUnfixed: n.impactIfUnfixed, disposition: n.disposition, sendBackCase: n.sendBackCase, outcome: n.outcome,
       // `none` is only kept beside the answers it rests on.
+      securityReachableToday: n.securityReachableToday,
       introduced: n.introduced, worseThanBase: n.worseThanBase, parallelizable: n.parallelizable, routedBlocker: n.routedBlocker } : null;
   };
   // Whether a finding held the verdict is asked of it as written: the picked fields drop the text that can name a case.

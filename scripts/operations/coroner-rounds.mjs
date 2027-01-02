@@ -174,10 +174,10 @@ export function ciRounds(ciRuns, heads) {
 /** One finding per (file, line) or claim within a round; a referral ruling folds into the review finding it rules on. */
 function mergeFindings(into, add) {
   for (const f of add) {
-    // A listed point is never folded into a different point that is asked for.
-    const apart = (g) => f.listed && !g.listed && g.claim !== f.claim;
+    // A listed point and a different point that is asked for are never folded together, whichever comes first.
+    const apart = (g) => Boolean(f.listed) !== Boolean(g.listed) && g.claim !== f.claim;
     const same = into.find((g) => !apart(g) && f.file && g.file === f.file && (f.line == null || g.line == null || Math.abs(g.line - f.line) <= 2)) ?? into.find((g) => !apart(g) && !f.file && g.claim === f.claim);
-    if (same && same.listed && !f.listed) { delete same.listed; same.claim = f.claim; }
+    if (same && same.listed && !f.listed) delete same.listed;
     if (same) { if (f.ruling) same.ruling = f.ruling; same.seenBy = [...new Set([...(same.seenBy ?? [same.lens]), f.lens])]; continue; }
     into.push({ ...f });
   }

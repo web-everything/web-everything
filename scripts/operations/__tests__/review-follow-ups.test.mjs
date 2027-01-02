@@ -120,7 +120,7 @@ describe('review: ordinary findings become follow-ups', () => {
   });
 
   it.each(['judge', 'judgeSecurity'])('a blocker the %s seat wrote itself sends back, whatever mark it wrote beside it; one its answers alone make is listed', (seat) => {
-    const routed = finding({ file: 'scripts/a.mjs', category: 'logs', disposition: undefined, sendBackCase: 'none', introduced: true, worseThanBase: true, parallelizable: false });
+    const routed = finding({ file: 'scripts/a.mjs', category: 'logs', disposition: undefined, sendBackCase: 'none', securityReachableToday: false, introduced: true, worseThanBase: true, parallelizable: false });
     const verdictOf = f => reduce({ paths: ['scripts/a.mjs'], [seat === 'judge' ? 'correctness' : 'security']: { summary: 's', findings: [f] },
       ...(seat === 'judge' ? {} : { correctness: CLEAN }) }).verdict;
     expect(verdictOf(routed)).toBe('accept');

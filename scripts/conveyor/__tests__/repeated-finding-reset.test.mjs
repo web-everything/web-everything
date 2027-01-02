@@ -80,7 +80,7 @@ it.each([
   const read = { pr: 7, repo: 'web-everything/web-everything', labels: [], reviewClass: 'pending', netBasis: { base: 'b'.repeat(40), rev: 'a'.repeat(40), ref: 'main', scored: true }, netChangedFiles: ['a.mjs', 'b.mjs'] };
   const asked = summary => ({ summary, file: 'a.mjs', line: 10, category: 'correctness/bug', impactIfUnfixed: 'broken', disposition: 'blocker', verdict: 'PLAUSIBLE' });
   const listed = (summary, n = 1) => ({ summary, file: 'b.mjs', line: n, category: 'correctness/logs', failure_scenario: `${summary} happens`, impactIfUnfixed: 'cosmetic',
-    sendBackCase: 'none', introduced: true, worseThanBase: true, parallelizable: false });
+    sendBackCase: 'none', securityReachableToday: false, introduced: true, worseThanBase: true, parallelizable: false });
   const review = (...findings) => c(render(read, { verdict: 'changes', lenses: ['correctness'], lensVerdicts: { correctness: 'changes' }, findings }), 'web-everything');
   const end = c(buildFixEndComment({ who: 'fix-7' }));
   expect(review(asked('same bug'), listed('one')).body).toContain('#### Listed points (1)');
