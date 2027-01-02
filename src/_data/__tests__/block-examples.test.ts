@@ -45,6 +45,7 @@ function faults(tree: Tree): string[] {
     const known = namesOf(tree.part);
     if (!known) found.push(`unknown part: ${tree.part}`);
     else found.push(...names.filter((name) => !known.has(name)).map((name) => `${tree.part} has no ${name}`));
+    if (['pagination', 'we-pagination'].includes(tree.part) && names.includes('param')) found.push('refused: pagination param');
   }
   if (tree.element !== undefined) {
     if (!ELEMENTS.includes(tree.element)) found.push(`element not allowed: ${tree.element}`);
@@ -73,8 +74,11 @@ const isLink = (name: string) => /(^|-)href$|links?$/i.test(name);
 function linksOut(value: unknown, link = false): string[] {
   if (typeof value === 'string') return link && !/^#[^\s]+$/.test(value) ? [`a link out of the page: ${value}`] : [];
   if (Array.isArray(value)) return value.flatMap((one) => linksOut(one, link));
-  if (!value || typeof value !== 'object') return [];
-  return Object.entries(value).flatMap(([name, one]) => linksOut(one, isLink(name)));
+  if (value === null) return [];
+  if (typeof value !== 'object') return link ? [`a link out of the page: ${String(value)}`] : [];
+  // A record with named links can also hold labels and state; other objects hold only link values.
+  const namedLinks = Object.keys(value).some(isLink);
+  return Object.entries(value).flatMap(([name, one]) => linksOut(one, isLink(name) || (link && !namedLinks)));
 }
 
 describe('the examples of the parts', () => {
@@ -118,10 +122,30 @@ describe('the examples of the parts', () => {
     [{ part: 'record-list', set: { items: [{ href: '/tasks' }] } }, 'an address out of the page: /tasks'],
     [{ element: 'a', set: { href: 'orders' } }, 'a link out of the page: orders'],
     [{ part: 'button', set: { href: '?page=2' } }, 'a link out of the page: ?page=2'],
+    [{ part: 'button', set: { href: 1042 } }, 'a link out of the page: 1042'],
+    [{ part: 'button', set: { href: true } }, 'a link out of the page: true'],
+    [{ part: 'button', set: { href: false } }, 'a link out of the page: false'],
+    [{ part: 'button', set: { href: 0 } }, 'a link out of the page: 0'],
+    [{ part: 'we-record-column', set: { links: ['#first', 1042] } }, 'a link out of the page: 1042'],
+    [{ part: 'we-record-column', set: { links: { next: true } } }, 'a link out of the page: true'],
+    [{ part: 'we-record-column', set: { links: { next: 'tasks' } } }, 'a link out of the page: tasks'],
+    [{ part: 'pagination', set: { param: 'page' } }, 'refused: pagination param'],
+    [{ part: 'we-pagination', set: { param: 'page' } }, 'refused: pagination param'],
+    [{ element: 'div', in: { '': [{ part: 'pagination', set: { param: 'page' } }] } }, 'refused: pagination param'],
     [{ part: 'we-record-column', set: { links: ['#first', { href: '../tasks' }] } }, 'a link out of the page: ../tasks'],
     [{ arrange: 'row' }, 'unknown role: row'],
     [{ element: 'p', in: { '': [{ element: 'iframe' }] } }, 'element not allowed: iframe'],
   ] as [Tree, string][])('a wrong example is found: %j', (tree, fault) => {
     expect(faults(tree)).toContain(fault);
+  });
+
+  it.each([
+    { part: 'button', set: { href: null } },
+    { part: 'button', set: { href: '#order-1042' } },
+    { part: 'we-record-column', set: { links: ['#first', null, { next: '#last' }] } },
+    { part: 'breadcrumb', set: { items: [{ label: 'Orders', href: '#orders', current: true }] } },
+    { part: 'pagination', set: { page: 2 } },
+  ] as Tree[])('allows an example with page-local links or buttons: %j', (tree) => {
+    expect(faults(tree)).toEqual([]);
   });
 });
