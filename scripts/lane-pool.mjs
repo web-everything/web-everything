@@ -1616,14 +1616,36 @@ function batchPatchIds(dir, shas) {
  * On any read failure, returns `rawDirty` UNCHANGED — an inconclusive read must never be reported as clean.
  * @param {string} dir
  * @param {boolean} rawDirty
+ * @param {{ownWorktrees?: boolean}} [opts] - true: the lane's own linked worktrees do not count ({@link onlyOwnWorktrees}).
  * @returns {boolean}
  */
-function litterAdjustedDirty(dir, rawDirty) {
+function litterAdjustedDirty(dir, rawDirty, { ownWorktrees = false } = {}) {
   if (!rawDirty) return false;
   const porcelain = tryGit(['status', '--porcelain', '--untracked-files=normal'], dir);
   if (porcelain === null) return rawDirty;
   const { leaveDirty } = planLitterCleanup(porcelain);
-  return leaveDirty.length > 0;
+  return leaveDirty.length > 0 && !(ownWorktrees && onlyOwnWorktrees(dir, porcelain));
+}
+
+/** Is everything that a status lists, scratch aside, a linked worktree of the lane's own? Git lists such a folder as
+ *  untracked. Only `remove` asks: it judges each of those worktrees itself ({@link worktreeHoldsWork}). */
+function onlyOwnWorktrees(dir, porcelain) {
+  const dirty = (path) => planLitterCleanup(`?? ${path}`).leaveDirty.length > 0;
+  const lines = porcelain.split('\n').filter(Boolean);
+  // A changed file, or a name that git quotes, is never such a folder.
+  if (lines.some((line) => !line.startsWith('?? ') || line.startsWith('?? "'))) return false;
+  const folders = lines.map((line) => line.slice(3)).filter(dirty);
+  if (!folders.length || folders.some((folder) => !folder.endsWith('/'))) return false;
+  const listed = tryGit(['status', '--porcelain', '-z', '--untracked-files=all', '--', ...folders.map((folder) => `:(literal)${folder}`)], dir);
+  if (!listed) return false;
+  try {
+    const root = realpathSync(dir);
+    return listed.split('\0').filter(Boolean).every((entry) => {
+      if (!entry.startsWith('?? ')) return false;
+      const path = entry.slice(3);
+      return !dirty(path) || (path.endsWith('/') && leadsToOwnRecord(root, join(root, path)));
+    });
+  } catch { return false; }
 }
 
 /**
@@ -1637,10 +1659,10 @@ function litterAdjustedDirty(dir, rawDirty) {
  * @param {() => Set<string>} getRemoteShas
  * @returns {{dirty: boolean, uncommitted: number, ahead: number|null, aheadPushed?: boolean}}
  */
-function effectiveDirtyOrAhead(dir, branch, getRemoteShas) {
+function effectiveDirtyOrAhead(dir, branch, getRemoteShas, { ownWorktrees = false } = {}) {
   const raw = laneDirtyOrAhead(dir, branch);
   // Eligibility consumes dirty/ahead; an unreadable probe must disqualify the lane too.
-  const dirty = raw.probeFailed || litterAdjustedDirty(dir, raw.dirty);
+  const dirty = raw.probeFailed || litterAdjustedDirty(dir, raw.dirty, { ownWorktrees });
   let ahead = raw.ahead;
   let aheadPushed = false;
   if (ahead > 0) {
@@ -5961,6 +5983,8 @@ function laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReas
   if (stopped) return { eligible: false, kind: 'work', reason: stopped };
   // A removal takes everything, not only what HEAD and the work tree show.
   const other = holdsOtherWork(repo, n, getRemoteShas);
+  // Without origin's answer nothing is known to be the lane's own: that is the reason, not work that may not be there.
+  if (other && remoteShasBox?.failed) return { eligible: false, kind: 'unknown', reason: ORIGIN_UNASKED };
   if (other) return { eligible: false, kind: 'work', reason: other };
   const holds = heldRepositoryReason(dir, lease);
   if (holds) return { eligible: false, kind: 'work', reason: holds };
@@ -6008,7 +6032,8 @@ function newWorkIn(repo, n, remoteShasBox) {
     }
     return remoteShasBox.value;
   };
-  const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas);
+  // `remove` is told which lane to take. `trim` picks for itself, and a worktree in the lane may be somebody's at work.
+  const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas, { ownWorktrees: cmd === 'remove' });
   const work = laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas);
   if (remoteShasBox.failed) return { kind: 'unknown', reason: ORIGIN_UNASKED };
   return work

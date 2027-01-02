@@ -216,6 +216,20 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     expect(spawnSync('git', ['config', '--local', '--get', key], { cwd: dir }).status).toBe(1);
   });
 
+  it('writes nothing for content that an earlier salvage of the lane holds', () => {
+    const dir = lanePath(2);
+    writeFileSync(join(dir, 'file.txt'), 'never pushed\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-am', 'never pushed'], dir);
+    const work = git(['rev-parse', 'HEAD'], dir);
+    const index = join(base, 'salvage', 'index.jsonl');
+    expect(salvage()).toMatchObject({ reclaimed: true, salvaged: true });
+    const first = readFileSync(index, 'utf8');
+    git(['reset', '--quiet', '--hard', work], dir);
+    expect(salvage()).toMatchObject({ reclaimed: true, salvaged: true });
+    expect(readFileSync(index, 'utf8')).toBe(first);
+    expect(git(['rev-parse', 'HEAD'], dir)).not.toBe(work);
+  });
+
   /** Lane 2 names a program of its own for `file.txt`; `n.crlf` is committed with line-end conversion. */
   const withOwnProgram = (kind) => {
     const dir = lanePath(2);
@@ -1323,6 +1337,15 @@ describe('what a removal counts as on origin, and what else it keeps', () => {
     git(['worktree', 'add', '--quiet', '--detach', join(dir, 'spare', 'wt'), 'origin/main'], dir);
     writeFileSync(join(dir, 'spare', 'wt', 'file.txt'), 'an edit\n');
   }, /lane-3\b.*linked worktree holds changes/));
+
+  it('trim keeps a lane with a linked worktree that git lists as untracked: somebody may be at work in it', () => {
+    const dir = lanePath(3);
+    git(['worktree', 'add', '--quiet', '--detach', join(dir, '.claude', 'worktrees', 'made-up'), 'origin/main'], dir);
+    expect(git(['status', '--porcelain'], dir)).toBe('?? .claude/');
+    const r = trimWith();
+    expect(r.out + r.err).toMatch(/lane-3\b.*uncommitted changes/);
+    expect(existsSync(dir)).toBe(true);
+  });
 
   it('trim removes nothing when origin was asked and could not answer', () => {
     // lane-2 holds a commit only a tag names, so the run has to ask; lane-3 is clean.
