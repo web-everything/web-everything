@@ -12,6 +12,8 @@ scope: ["we:blocks/renderers/jsx/render-strategy/crossStrategy.ts", "we:blocks/_
 
 The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/crossStrategy.ts`. They were there before that PR, except where it says so. Each needs a right result or a diagnostic; a diagnostic is enough.
 
+The tables hold only what is still wrong. An id that is missing in them was repaired, or now gets its diagnostic; its tests keep the id.
+
 ## `lift`
 
 | Id and test | Input | Result now |
@@ -37,17 +39,13 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | `8780-L19` | `{ok && <b a={/["]/.test(x)} > / {/["]/.test(x)}t</b> + "}" + ok ? <template is="if" condition="ok">x</template> : a / b} "`, with a space before the `>` that ends the tag | that `>` is read as "greater than", and the text after it as a regular expression that takes the `{`, with the same result. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was |
 | `8780-L21` | `<p a={<i c={x > 1} style={{ b: 1 }}/>}/>`, `<p a={<i c="a>b" style={{ b: 1 }}/>}/>`, `<p a={() => 1} style = {{ b: 1 }}/>`, `<p a={<i style={{ b: 1 }}>x</i>}/>` | right, but with a diagnostic that isn't needed. New with that PR |
 | `8780-L22` | `{/* a */ /}/.test(x) && <template is="if" condition="ok">x</template>}` | a regular expression right after a comment isn't read. A `}` in it ends the braces too early, and a directive after it in the JavaScript is converted without a diagnostic. It was so before this change |
-| `8780-L23` | `<p>{/{{x}}/.test(a)}</p>`, `<p>{/* {{x}} */ a}</p>` | the interpolation braces inside a JavaScript pattern or comment are changed without a diagnostic; reported by the advisory review of PR #8346 |
 
 ## `lower`
 
 | Id and test | Input | Result now |
 |---|---|---|
-| `8780-W4` | `{(a ? b : c) && <b class={d}>x</b>}`, `{(a ?? b) && <b class={d}>x</b>}`, `{a?.b && <b class={d}>x</b>}`, `{a === '?' && <b class={d}>x</b>}` | stays as it is, without a diagnostic, as with every `?` in the condition when the body has braces |
 | `8780-W7` | `{a && <>x</>}` | the fragment stays in the template, and is there twice after `lift` |
 | `8780-W9` | `{a === "x" && <b onclick={f}>{c}</b>}`, and every other condition that is refused, with a named handler in it | the braces stay, with a diagnostic, but a named handler in them is still converted to `on:click`. Leave all of it as it is, or say so in the message |
-| `8780-W10` | `{a && <b>` 400 times | stays as it is; 18 ms, and about eight times as much for each doubling |
-| `8780-W11` | `<Suspense>{use("a")}<b/></Suspense>` | the quoted expression cannot stand unchanged inside the quoted `from` attribute. Share an attribute-expression writer with conditions that refuses double quotes, and test preservation with a diagnostic; reported by the advisory review of PR #8346 |
 
 `lower` still works with patterns. Most of its rows go away if it reads its source once, as `lift` does since PR #8071.
 
