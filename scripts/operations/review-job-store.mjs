@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { reviewSessionSlug } from '../conveyor/review-session-slug.mjs';
 import { parseSessionSlug } from '../conveyor/session-slug.mjs';
+import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { pidAlive } from '../lib/pid-alive.mjs';
 
 import { defaultListAgents } from './dispatch-lane-io.mjs';
@@ -57,10 +58,14 @@ const isLoop = r => unowned(r) && (isText(r.runId) || isObject(r.findings));
 /** The red team's admission carries the pid of the job that queued it, and which PR it was queued for. */
 // The runner's decoder asks the same of it (`drain-red-team-evidence.mjs#decodeRecoveryAdmission`), and the file is
 // named for the PR it was queued for.
-const isAdmission = (r, slug) => !Object.hasOwn(r, 'slug') && r.schema === 1 && Object.hasOwn(r, 'prior')
-  && Number.isInteger(r.pid) && r.pid > 0 && r.queued?.status === 'queued' && r.queued.pid === r.pid
-  && isText(r.queued.repo) && Number.isSafeInteger(Number(r.queued.pr)) && Number(r.queued.pr) > 0
-  && /^[a-f0-9]{40}$/i.test(r.queued.head ?? '') && Number(parseSessionSlug(slug)?.id) === Number(r.queued.pr);
+const isAdmission = (r, slug) => {
+  const parsed = parseSessionSlug(slug);
+  return !Object.hasOwn(r, 'slug') && r.schema === 1 && Object.hasOwn(r, 'prior')
+    && Number.isInteger(r.pid) && r.pid > 0 && r.queued?.status === 'queued' && r.queued.pid === r.pid
+    && isText(r.queued.repo) && Number.isSafeInteger(Number(r.queued.pr)) && Number(r.queued.pr) > 0
+    && /^[a-f0-9]{40}$/i.test(r.queued.head ?? '') && Number(parsed?.id) === Number(r.queued.pr)
+    && CONSTELLATION_REPOS[parsed?.repo]?.slug === r.queued.repo;
+};
 // A longer ending stands before a shorter one it ends with.
 const HELPER_SHAPES = [
   ['.red-team.loop.json.admission.json', isAdmission],
