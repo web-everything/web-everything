@@ -431,6 +431,9 @@ function sourceCredentialUrls(text) {
     let separator = -1;
     let unsure = false;
     let end = -1;
+    // A quote, `<` or `>` can stand in a password. It ends the address only as the partner of the sign right before it.
+    const opening = text[start - 1];
+    const closing = opening === '<' ? '>' : /["'`]/.test(opening ?? '') ? opening : null;
     let i = mark + 3;
     for (; i < limit; i++) {
       const char = text[i];
@@ -439,7 +442,7 @@ function sourceCredentialUrls(text) {
         if (close === -1) { unsure = true; break; }
         i = close - 1;
       } else if (char === '@') end = i; // the login goes up to the last @ of the address, as address readers take it
-      else if (/[\s/]/.test(char) || (end !== -1 && /[?#"'`<>\\]/.test(char))) break;
+      else if (/[\s/]/.test(char) || (end !== -1 && (/[?#\\]/.test(char) || char === closing))) break;
       else if (char === ':' && separator === -1) separator = i;
     }
     // The limit cut the address short if an `@` was seen, or one (or an expression) still follows in the same run.
