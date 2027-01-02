@@ -136,14 +136,16 @@ export function createReach({ repoRoot = REPO_ROOT, isCovered }) {
   };
 }
 
+/** Load the same coverage include list used by CI's default unit-group classification. */
+export async function loadCoverageInclude(repoRoot = REPO_ROOT) {
+  const { createVitest } = await import('vitest/node');
+  const ctx = await createVitest('test', { watch: false, run: true, root: repoRoot, config: join(repoRoot, 'vitest.config.ts') });
+  try { return ctx.config.coverage.include; } finally { await ctx.close(); }
+}
+
 /** Split repo-relative unit test files into { covered, nocov } using vitest.config.ts's coverage.include. */
 export async function classifyTests(files, { repoRoot = REPO_ROOT, include } = {}) {
-  let inc = include;
-  if (!inc) {
-    const { createVitest } = await import('vitest/node');
-    const ctx = await createVitest('test', { watch: false, run: true, root: repoRoot, config: join(repoRoot, 'vitest.config.ts') });
-    try { inc = ctx.config.coverage.include; } finally { await ctx.close(); }
-  }
+  const inc = include || await loadCoverageInclude(repoRoot);
   const reach = createReach({ repoRoot, isCovered: makeIsCovered(planeDirsFromInclude(inc)) });
   const covered = [];
   const nocov = [];

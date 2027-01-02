@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appendFileSync, chmodSync, closeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import micromatch from 'micromatch';
@@ -378,14 +379,20 @@ async function ciBrowserTestFiles(files) {
 
 // Keep the inventory's discoveries linked to CI execution, including both unit groups.
 // These are command contracts, not an interpreter for arbitrary shell or Actions expressions.
+// Array steps pin SHA-256 of the entire YAML-decoded run string, including whitespace and comments.
+// When changing a step, review its complete execution and retry paths before updating this literal.
 const CI_SUITE_STEPS = [
   { workflow: 'ci.yml', job: 'test-shard', step: 'covered', script: 'test:coverage:shard', array: true,
+    runHash: '0cab890a95f95d56eb473ae8798b69b2acade4c6f266bec7a156cdd5edc199b9',
     command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --coverage --coverage.reporter=json --coverage.thresholds.lines=0 --coverage.thresholds.functions=0 --coverage.thresholds.branches=0 --coverage.thresholds.statements=0' },
   { workflow: 'ci.yml', job: 'test-shard', step: 'nocov', script: 'test:unit', array: true,
+    runHash: 'fd4caf307a56b0911ec179bc8734a56e449e50c62003da099884a08730e687a6',
     command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run' },
   { workflow: 'ci.yml', job: 'integration-part', step: 'suite', script: 'test:integration:vitest', array: true,
+    runHash: '09381d4242a7810255a5e397c3a6feaeaa5c5c698a1fbac28acbf39e69809738',
     command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --config vitest.integration.config.ts' },
   { workflow: 'ci.yml', job: 'soak-shard', step: 'suite', script: 'test:soak:shard', array: true,
+    runHash: '5b2d634dff1d8a2d8d674dec4f9cfc28cfe8a259cf1a063ff59c6bd0a95e8047',
     command: 'node scripts/readiness/heavy-admission.mjs run -- node scripts/conveyor/soak/run-shard.mjs' },
   { workflow: 'ci.yml', job: 'smoke', step: 'Interaction lane', script: 'test:interaction',
     command: 'node scripts/readiness/heavy-admission.mjs run -- playwright test --project=interaction' },
@@ -405,24 +412,13 @@ const ciScripts = (root = REPO_ROOT) => readCommitted(root, 'package.json', JSON
 
 function ciWorkflowProblems(workflows = ciWorkflows(), scripts = ciScripts()) {
   const disabled = (condition) => condition === false || /^(?:false|\$\{\{\s*false\s*\}\})$/i.test(String(condition).trim());
-  // Support the workflows' quoted arguments and one-level command substitutions. Unknown shell syntax fails closed.
-  const shellText = /(?:[^()"'\\;|&<>`]|\\[^\r\n]|"(?:[^"\\`]|\\.)*"|'[^']*')/.source;
-  const oneAssignment = new RegExp(`^test_args=\\((?:${shellText}|\\$\\(${shellText}*\\))*\\)$`);
   return CI_SUITE_STEPS.flatMap((suite) => {
     const job = workflows[suite.workflow]?.jobs?.[suite.job];
     const step = job?.steps?.find((step) => (step.id ?? step.name) === suite.step);
-    const run = step?.run?.trim() ?? '';
-    // Apart from its one assignment the array may only be expanded, never changed on the way to its invocation.
-    // Keep comment-looking lines: a preceding backslash can make them executable shell text.
-    const code = run.split('\n').map((line) => line.trim());
-    const prefix = `test_args=(npm run ${suite.script} -- `;
-    const assigned = code.findIndex((line) => line.startsWith(prefix));
-    const otherUses = code.map((line, index) => index === assigned ? line.slice(prefix.length) : line)
-      .join('\n').replace(/\$\{test_args\[[@*]\]\}/g, '');
+    const run = typeof step?.run === 'string' ? step.run : '';
     const hasCommand = suite.array
-      ? assigned >= 0 && oneAssignment.test(code[assigned]) && !/\btest_args\b/.test(otherUses)
-        && /^\s*timeout --kill-after=30s [24]0m "\$\{test_args\[@\]\}"(?:\s|$)/m.test(run)
-      : run === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
+      ? createHash('sha256').update(run).digest('hex') === suite.runHash
+      : run.trim() === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
     return job && step && !disabled(job.if) && !disabled(step.if) && hasCommand
       && (!suite.script || scripts?.[suite.script] === suite.command) ? []
       : [`${suite.workflow}:${suite.job}:${suite.step}: inventory suite needs its enabled CI command; restore the step and package script or update suite accounting`];
@@ -753,6 +749,8 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
       if (suite.array) {
         for (const line of [
           'test_args=(true)',
+          'test_\\\nargs=(true)',
+          'exit 0',
           'test_args+=(--passWithNoTests x)',
           'unset test_args',
           'read -r -a test_args <<< true',
