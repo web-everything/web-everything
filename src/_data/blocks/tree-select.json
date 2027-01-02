@@ -3,7 +3,7 @@
   "name": "Tree Select",
   "status": "active",
   "type": "Component",
-  "summary": "The hierarchical member of the droplist family (per the #064 ruling). `TreeSelectBehavior` realizes the `hierarchy` intent: a `role=\"tree\"` of `role=\"treeitem\"` / `role=\"group\"` with `aria-level` / `aria-setsize` / `aria-posinset`, Right/Left expand-then-descend / collapse-then-ascend traversal, Up/Down/Home/End movement, and node selection (`aria-checked`, single|multiple) with an optional `cascade` (a partially-checked parent reads `mixed`). Builds the tree from a declarative `TreeNode[]` and emits `tree-change`. Native-first; degrades conceptually to a grouped `<select>`. First consumer: the auto-insurance coverage builder (#318).",
+  "summary": "Chooses one or more things from a tree, such as a category and what is below it. Branches open and close; choosing a branch can choose everything in it.",
   "implementsIntent": "hierarchy",
   "composesIntents": [
     "selection",

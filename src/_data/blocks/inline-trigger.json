@@ -3,7 +3,7 @@
   "name": "Inline Trigger",
   "status": "draft",
   "type": "Component",
-  "summary": "The runnable trigger-detection engine ratified in #591 (Fork 1-C): an editable region that detects a boundary-anchored trigger char (@/:/#//), slices the query, anchors a popover to the caret (virtual element via the anchor intent), and routes results through the picker surface / autocomplete listbox. Detection-only per Fork 2-A — emits the resolved selection {key, query, range, item} and lets the consumer commit, owning no document model, so it works uniformly in <input>/<textarea>/contenteditable and composes the rich-text standard (#590) for token insertion without being blocked on it. Ships reference text + token insertion adapters but owns neither commit. Forced invariants: APG editable-combobox virtual focus (DOM focus stays in the text, aria-activedescendant drives the listbox), IME-composition suspension, not-a-protocol.",
+  "summary": "Opens a list of suggestions while somebody writes, when a sign such as @, : or / is typed in a text. The page decides what the choice puts into the text.",
   "implementsIntent": "inline-trigger",
   "composesIntents": [
     "input",

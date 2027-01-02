@@ -27,7 +27,7 @@
     "DISMISSED_EVENT",
     "ACTION_EVENT"
   ],
-  "summary": "The runnable surface that realizes the Feedback Intent — a transient, non-blocking message that appears, is accessibly announced, persists for a bounded time (or until dismissed), and is removed. It owns the general notification contract: a top-layer region host plus an injectable controller that app code calls imperatively to enqueue messages, with queueing/stacking, severity-mapped announcement, auto-timeout (paused on hover, on focus and while the page is hidden; forced indefinite when an action is present), and manual dismissal. Presentation styles (toast, snackbar, banner-position, …) are the implementation's choice, not part of the contract — the block defines behaviour, the implementation picks the look. Native-first: the region mounts to the top layer via the Popover API where supported, falling back to a Web Portals mount. Composes the Message Intent (shared severity/tone vocabulary), the Live-Region Status Intent (announcement transport), the Surface Intent (card elevation/material), and the Motion Intent (enter/exit). Deliberately distinct from the OS-level Web Notifications API (system notifications, permission-gated — Web Permissions #009), from background-task-surface (#135, a persistent long-running-task surface), and from inline Message banners (structural, in-flow).",
+  "summary": "A short message that appears over the page, is told to assistive technology, and goes away by itself or when it is closed. A message with an action stays until somebody answers.",
   "implementsIntent": "feedback",
   "composesIntents": [
     "message",

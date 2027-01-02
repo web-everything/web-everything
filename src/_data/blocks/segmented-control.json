@@ -3,7 +3,7 @@
   "name": "Segmented Control",
   "status": "draft",
   "type": "Component",
-  "summary": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It composes the Selection Intent (model=single, deselectable=false, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, arrow keys on both axes, wrapping, selection follows focus), and the Typography / Density intents for sizing. Its options are authored as compound children (<we-segment> elements inside <we-segmented-control>) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+  "summary": "A row of adjacent buttons for one choice out of a few, such as day, week or month. All choices are in sight, and a choice takes effect at once.",
   "implementsIntent": "selection",
   "composesIntents": [
     "selection",

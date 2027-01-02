@@ -3,7 +3,7 @@
   "name": "Picker Surface",
   "status": "concept",
   "type": "Component",
-  "summary": "The one general browse↔search picker surface per #370 Fork 4 (compose, don't reinvent): a `popover` container + the search `input` intent + a 2-D category grid, reusing the droplist/autocomplete substrate rather than a bespoke emoji-picker block. Owns exactly one thing — the load-bearing APG Grid (2-D arrow browse) ↔ Combobox/listbox (search) focus hand-off — and defers everything else to the intent that owns it. One reusable surface instantiated by many specific picker contexts (full-page filtered collection, in-editor tooltip picker, reaction quick-picker), each its own later story.",
+  "summary": "A surface for picking one thing from many, such as a symbol, by looking through categories or by searching. The keyboard moves between the search and the grid.",
   "implementsIntent": "anchor",
   "composesIntents": [
     "anchor",

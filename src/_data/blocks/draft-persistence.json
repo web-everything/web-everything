@@ -3,7 +3,7 @@
   "name": "Draft Persistence",
   "status": "active",
   "type": "Module",
-  "summary": "Durable save-and-resume of an entity's working state (the #011 storage facet of webstates): autosave-on-change snapshots restored to the exact field state across sessions, behind a pluggable CustomStorageStrategy (IndexedDB native-first, localStorage degradation, in-memory test fallback), plus the last-writer-wins co-edit primitive (per-editor token + savedAt compare + an \"also editing\" presence signal over BroadcastChannel/storage).",
+  "summary": "Keeps what somebody has begun to fill in and brings it back later, field by field. It also shows when somebody else is working on the same draft.",
   "implementedBy": "@frontierui/blocks/draft-persistence/DraftPersistence.ts",
   "dependsOn": [],
   "exports": [

@@ -40,7 +40,7 @@
   "name": "Code View",
   "status": "concept",
   "type": "Component",
-  "summary": "Renders syntax-highlighted component source with a copy affordance — the source-code-view feature from the workbench inventory (#625), ratified by #626 as a forced block mint. The copy affordance composes the data-transfer copy intent (the copy-out half). Native-first: highlighting paints token ranges via the CSS Custom Highlight API over a tokenizer rather than wrapping every token in a <span>, with library highlighters (Prism/Shiki/highlight.js) as opt-in adapters. A live-editable sandbox embed is explicitly out of scope (that is the assembler/playground concern). Extended for code presentation (#1196) with line-focus (a stepped emphasis range that dims unfocused lines) and magic-move (a token-level View Transition that morphs code spans between steps when the source changes) — the deck/walkthrough step-through over code, layered on the same Highlight API ranges.",
+  "summary": "Shows source code with its syntax in colour and a control to copy it. It can point at some of the lines and step through them.",
   "composesIntents": [
     "data-transfer"
   ],

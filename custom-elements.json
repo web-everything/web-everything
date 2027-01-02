@@ -149,7 +149,7 @@
         {
           "kind": "class",
           "name": "AppShellElement",
-          "description": "The frame of a page: a header with the brand and the page's own controls, the navigation beside the content or in the header when wide and in a drawer when narrow, the content region (reached by a skip link), and an optional footer. The page gives its parts in the slots `brand`, `controls`, `nav`, `footer` and the content; the property `config` (finished nodes) stays as the older way, and the slots win over it. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-app-shell>` custom element (#1617, B-mechanism per block-standard §7) whose reactive `config` property re-renders the shell; with `slotMain` it projects the element's authored light-DOM children into `<main>` (a real `<slot>` only projects in shadow DOM).",
+          "description": "The frame of a page: a header with the brand and the page's own controls, the navigation, the content, and an optional footer. In a narrow window the navigation moves into a drawer, and a skip link leads to the content.",
           "customElement": true,
           "tagName": "we-app-shell",
           "attributes": [
@@ -490,7 +490,7 @@
         {
           "kind": "class",
           "name": "DefaultAuditProvider",
-          "description": "Reference runtime for the Web Audit protocol (webaudit / #357) — a domain entity's immutable, actor-attributed history. Ships the protocol's seam: the normalized `AuditEvent` ({ target, action, actor, at, before?, after?, correlationId? }, before/after reusing the Web States `ChangeRecord` shape), the swappable `CustomAuditProvider` contract (`append()` / `queryByEntity()` / optional `subscribe()`), a native-first append-only `DefaultAuditProvider` (it freezes each event — never mutates or deletes), and the `CustomAuditRegistry` (`window.customAudit`). The `auditLifecycle()` helper is the headline composition: it subscribes a Web Lifecycle provider so every transition becomes one `AuditEvent` automatically. First consumer: the loan-origination exercise app (#317).",
+          "description": "The history of a thing that can't be changed afterwards: who did what, when, and what it was before and after. Entries are only added; where they are kept can be exchanged.",
           "x-webeverything": {
             "webStandards": {
               "headingElements": {
@@ -1372,7 +1372,7 @@
         {
           "kind": "class",
           "name": "createButton",
-          "description": "A native button or link with a name in words. It is an action, a switch that is on or off, or a control that shows and hides an element; with an address it is a link. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C).",
+          "description": "A native button or link with a name in words. It is an action, a switch that is on or off, or a control that shows and hides an element; with an address it is a link.",
           "x-webeverything": {
             "webStandards": {
               "ariaPressed": {
@@ -1756,7 +1756,7 @@
         {
           "kind": "class",
           "name": "WeCheckbox",
-          "description": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the box above a group says all, none or some, with `aria-checked=\"mixed\"` for some. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group. Sliced from #468 (form-control inventory).",
+          "description": "The browser's own checkbox, for one yes or no or for several choices from a group. A box above a group says whether all, none or some are chosen.",
           "customElement": true,
           "tagName": "we-checkbox",
           "attributes": [
@@ -1989,7 +1989,7 @@
         {
           "kind": "class",
           "name": "CodeViewElement",
-          "description": "Renders syntax-highlighted component source with a copy affordance — the source-code-view feature from the workbench inventory (#625), ratified by #626 as a forced block mint. The copy affordance composes the data-transfer copy intent (the copy-out half). Native-first: highlighting paints token ranges via the CSS Custom Highlight API over a tokenizer rather than wrapping every token in a <span>, with library highlighters (Prism/Shiki/highlight.js) as opt-in adapters. A live-editable sandbox embed is explicitly out of scope (that is the assembler/playground concern). Extended for code presentation (#1196) with line-focus (a stepped emphasis range that dims unfocused lines) and magic-move (a token-level View Transition that morphs code spans between steps when the source changes) — the deck/walkthrough step-through over code, layered on the same Highlight API ranges.",
+          "description": "Shows source code with its syntax in colour and a control to copy it. It can point at some of the lines and step through them.",
           "attributes": [
             {
               "name": "language",
@@ -2094,7 +2094,7 @@
         {
           "kind": "class",
           "name": "CollectionOperationsModule",
-          "description": "The headless coordinator that owns one collection and runs the WHOLE collection-operations pipeline — filter -> sort -> group -> **page** — over it, then hands the current page slice to the data-table for rendering and the totals to the pagination block. The two stage-owning blocks (data-table: filter/sort/group; pagination: page) each run one stage; until this existed no one ran the pipeline as a whole, so the obvious consumer wiring (page-then-render) sorted only the current page, not the whole book (surfaced by the loan-origination app, #317). This coordinator applies filter/sort/group across the entire set first (reusing the data-table's verified `applyPipeline`, whose `page` stage is a deliberate no-op), then windows the result — order is always collection-wide and the page is just the visible slice. Re-feeding the already-ordered slice back through the data-table is safe (filter/sort/group are idempotent on a processed slice). Ships a standalone `CollectionOperationsBehavior` and an optional headless `<collection-operations>` element that routes descendant `data-table-change` / `pagination-change` events and emits `collection-operations-change` — not a documented composition and not a rendered block (#452 ruling A/A).",
+          "description": "Filters, sorts, groups and pages a whole collection in the right order, so that sorting covers every record and not only those on the page. It draws nothing itself: a table and a pagination show the result.",
           "x-webeverything": {
             "implementsIntent": "collection-operations",
             "traits": [],
@@ -2423,7 +2423,7 @@
         {
           "kind": "class",
           "name": "CompositeWidget",
-          "description": "Focus management and navigation protocol for complex widgets like Grids, Trees, and Menus, implementing the Roving Tabindex pattern. The reusable roving container behind the webdocs toolbar assemblerPreset (#1409) — set role=toolbar to realize a toolbar with no new block.",
+          "description": "Keyboard movement for a set of controls that is one stop for Tab, such as a toolbar, a grid, a tree or a menu: the arrow keys move inside it.",
           "x-webeverything": {
             "implementsIntent": "focus-delegation",
             "webStandards": {
@@ -3032,7 +3032,7 @@
         {
           "kind": "class",
           "name": "DataTableModule",
-          "description": "The blocks-layer home for the Collection Operations `filter`, `sort`, and `group` stages (the `page` stage is the companion Pagination block — compose, never merge). Renders a native `<table>` whose sortable column headers project `sortDirection` onto the WAI-ARIA APG `aria-sort` attribute (ascending/descending, sortable-but-unsorted = none) via button-wrapped `<th scope=\"col\">`, orders rows with `Intl.Collator` (sensitivity/numeric/caseFirst/ignorePunctuation) and SQL-style empty placement, narrows them by `filterMatch` (all/any), and partitions them into `<tbody>` groups with `groupSummary` aggregates named after the SQL functions (count/sum/average/minimum/maximum). The pipeline order is data (default filter → sort → group → page). Ships a consumable `DataTableBehavior` (and a `<data-table>` custom element) that mounts the verified renderer, wires click-to-sort + a polite live-region announcement, and emits `data-table-change`; its first enterprise consumer is the loan-origination exercise app (#317).",
+          "description": "A native table whose columns can be sorted, filtered and grouped, with counts or sums for each group. A change of the order is told to assistive technology.",
           "customElement": true,
           "tagName": "we-data-table",
           "attributes": [
@@ -3483,7 +3483,7 @@
         {
           "kind": "class",
           "name": "renderDecisionTrace",
-          "description": "Reference render for the Decision Trace intent, the visual member of the Web Decisions protocol (decision-record / #355). `renderDecisionTrace(record)` turns a normalized `DecisionRecord` — why a rules/criteria evaluation reached its outcome — into a criteria trace table (input/operator/threshold/outcome per criterion) plus the aggregated outcome and reason codes, across the intent's `layout` (table|list), `emphasis` (all-criteria|deciding), and `disclosure` dimensions. Schema-only standard: the render owns the explanation UI, not the rules. Composes the status-indicator block for the outcome and per-criterion tokens. Ships an element form and a string form (`decisionTraceHTML`).",
+          "description": "Shows why a decision by rules came out as it did: each criterion with what was given, the limit and the outcome, then the result and its reasons.",
           "x-webeverything": {
             "implementsIntent": "decision-trace",
             "webStandards": {
@@ -3523,7 +3523,7 @@
         {
           "kind": "class",
           "name": "DialogElement",
-          "description": "The abstract substrate every dialog-based surface conforms to — a top-layer surface that interrupts or overlays the page, owning the shared modal-surface machinery: focus containment, escape/outside/backdrop dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount. Like droplist, the base is not a shippable widget — it is the family substrate. Its concrete members are distinct configurations of the Modal Intent's placement over this one substrate: a centered modal (placement=center, the tag we-dialog of this block) and, as a block of its own, an edge Drawer (placement=start/end/bottom, may slide in, #360); at the lower edge a drawer is often called a sheet. Native-first by construction: built on the native <dialog> element (showModal for the modal focus-trap, inert background, and ::backdrop; the platform top layer) and the Popover API for the non-modal case — never a position:fixed + z-index re-implementation. It realizes the Modal Intent and composes Focus Containment (the trap), Surface (elevation/material), and Motion (enter/exit).",
+          "description": "A surface over the page that asks for an answer or shows something that needs attention first. It takes the focus, gives it back when it closes, and is built on the browser's own dialog element.",
           "customElement": true,
           "tagName": "we-dialog",
           "attributes": [
@@ -3784,7 +3784,7 @@
         {
           "kind": "class",
           "name": "DisclosureNavElement",
-          "description": "Horizontal APG Disclosure Navigation header: a row of section heads, each disclosing an absolutely-positioned dropdown panel below it (collapsing to an inline accordion under 940px). The horizontal-popup counterpart of the vertical sectioned-nav, it reproduces the WE-docs site nav and mounts in the #865 chrome header (#931). Packaged as the persistent light-DOM `<we-disclosure-nav>` custom element (#1615, B-mechanism per block-standard §7) whose reactive `config` property re-renders the nav; the headless nav:menubar + nav:section traits stay attachable to author markup. Click/Enter/Space toggles a section (opening one closes its siblings), Escape collapses the open one, an outside click dismisses, and the active link carries aria-current.",
+          "description": "A navigation in the header of a page: a row of sections, each of which opens a panel with its links. In a narrow window the panels open in place, one below the other.",
           "x-webeverything": {
             "implementsIntent": "navigation",
             "webStandards": {
@@ -3926,7 +3926,7 @@
         {
           "kind": "class",
           "name": "DraftPersistence",
-          "description": "Durable save-and-resume of an entity's working state (the #011 storage facet of webstates): autosave-on-change snapshots restored to the exact field state across sessions, behind a pluggable CustomStorageStrategy (IndexedDB native-first, localStorage degradation, in-memory test fallback), plus the last-writer-wins co-edit primitive (per-editor token + savedAt compare + an \"also editing\" presence signal over BroadcastChannel/storage).",
+          "description": "Keeps what somebody has begun to fill in and brings it back later, field by field. It also shows when somebody else is working on the same draft.",
           "events": [
             {
               "name": "coedit-presence",
@@ -5147,7 +5147,7 @@
         {
           "kind": "class",
           "name": "InlineTrigger",
-          "description": "The runnable trigger-detection engine ratified in #591 (Fork 1-C): an editable region that detects a boundary-anchored trigger char (@/:/#//), slices the query, anchors a popover to the caret (virtual element via the anchor intent), and routes results through the picker surface / autocomplete listbox. Detection-only per Fork 2-A — emits the resolved selection {key, query, range, item} and lets the consumer commit, owning no document model, so it works uniformly in <input>/<textarea>/contenteditable and composes the rich-text standard (#590) for token insertion without being blocked on it. Ships reference text + token insertion adapters but owns neither commit. Forced invariants: APG editable-combobox virtual focus (DOM focus stays in the text, aria-activedescendant drives the listbox), IME-composition suspension, not-a-protocol.",
+          "description": "Opens a list of suggestions while somebody writes, when a sign such as @, : or / is typed in a text. The page decides what the choice puts into the text.",
           "x-webeverything": {
             "implementsIntent": "inline-trigger",
             "composesIntents": [
@@ -5190,7 +5190,7 @@
         {
           "kind": "class",
           "name": "TextFieldElement",
-          "description": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it; a select field, the platform's own `<select>` with the same words (not built yet); and a large text box for several lines, the platform's own `<textarea>` with the same words (not built yet). Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
+          "description": "Fields for text, longer text, numbers and one choice from a list, each the browser's own control with a label, help and an error. Keyboard, checking and sending with a form work as in any native field.",
           "customElement": true,
           "tagName": "we-text-field",
           "attributes": [
@@ -5898,7 +5898,7 @@
         {
           "kind": "class",
           "name": "DefaultLifecycleProvider",
-          "description": "Reference runtime for the Web Lifecycle protocol (weblifecycle / #353) — a domain entity's declared status set + guarded, role-scoped transition map. Ships the protocol's seam: a data-defined `LifecycleDefinition` (the only lock; portable across engines), the swappable `CustomLifecycleProvider` contract (`available()` + `transition()`), a native-first `DefaultLifecycleProvider` in-memory reference, and the `CustomLifecycleRegistry` (`window.customLifecycles`). Authorization is delegated to a `GuardResolver` (the Web Guards seam; the default is permissive, a real authz provider is async + server-authoritative) and persistence stays the entity's own concern — so the block owns only the state machine. Every applied transition emits a `LifecycleEvent` ({ entity, from, to, actor, at }), the composition seam for audit-trail (#357). First consumer: the loan-origination exercise app (#317).",
+          "description": "The states that a thing can be in, such as draft, sent and approved, and who may move it from one to the next. Each move is told to the page; the rules are data and can be exchanged.",
           "x-webeverything": {
             "webStandards": {
               "customEvent": {
@@ -5945,7 +5945,7 @@
         {
           "kind": "class",
           "name": "MasterDetailBehavior",
-          "description": "Reference coordinator for the master-detail intent (#356) — pairs a collection (master list) with a coupled detail region. `MasterDetailBehavior(masterEl, { itemSelector, detailEl, keyOf, renderDetail, focusFlow?, emptyState? })` COMPOSES the shipping selection block (it does not reimplement selection): on select it renders the detail for the item's key (async-aware, toggling an `md-loading` Loader seam), wires the detail as a labelled `role=\"region\"`, applies the focus flow (retain|advance), and handles the empty state (placeholder|collapse), emitting `detail-change`. URL deep-linking is left to the consumer's router (compose, don't duplicate). First consumer: the loan-origination exercise app (#317).",
+          "description": "A list with the detail of the chosen record beside it; where there is little room the detail comes in a drawer or a sheet. It says when nothing is chosen and when the detail is still loading.",
           "x-webeverything": {
             "implementsIntent": "master-detail",
             "composesIntents": [
@@ -6104,7 +6104,7 @@
         {
           "kind": "class",
           "name": "MenuElement",
-          "description": "Composition manifest for the action-invocation menu family — the ARIA menu / menubar / menuitem surface for invoking COMMANDS, not selecting values. One block with a shape: menubar | menu | context dimension (orientation derived); roving focus as a fixed mechanic (overriding the droplist family virtual default); every item composes the command intent for invocation; checkable items reuse Selection under a checkable trait; submenus compose Disclosure + Anchor (not the tree-select hierarchy intent); separator and group are owned directly. Distinct from the droplist family, which are listbox/combobox value selectors. Ratified in #173.",
+          "description": "A menu of commands: a bar, a menu that opens from a button, or one for the thing that was clicked. It can hold groups, items that are on or off, and menus inside menus.",
           "customElement": true,
           "tagName": "we-menu",
           "attributes": [
@@ -6440,7 +6440,7 @@
         {
           "kind": "class",
           "name": "NotificationRegionElement",
-          "description": "The runnable surface that realizes the Feedback Intent — a transient, non-blocking message that appears, is accessibly announced, persists for a bounded time (or until dismissed), and is removed. It owns the general notification contract: a top-layer region host plus an injectable controller that app code calls imperatively to enqueue messages, with queueing/stacking, severity-mapped announcement, auto-timeout (paused on hover, on focus and while the page is hidden; forced indefinite when an action is present), and manual dismissal. Presentation styles (toast, snackbar, banner-position, …) are the implementation's choice, not part of the contract — the block defines behaviour, the implementation picks the look. Native-first: the region mounts to the top layer via the Popover API where supported, falling back to a Web Portals mount. Composes the Message Intent (shared severity/tone vocabulary), the Live-Region Status Intent (announcement transport), the Surface Intent (card elevation/material), and the Motion Intent (enter/exit). Deliberately distinct from the OS-level Web Notifications API (system notifications, permission-gated — Web Permissions #009), from background-task-surface (#135, a persistent long-running-task surface), and from inline Message banners (structural, in-flow).",
+          "description": "A short message that appears over the page, is told to assistive technology, and goes away by itself or when it is closed. A message with an action stays until somebody answers.",
           "customElement": true,
           "tagName": "notification-region",
           "attributes": [
@@ -6897,7 +6897,7 @@
         {
           "kind": "class",
           "name": "PickerSurface",
-          "description": "The one general browse↔search picker surface per #370 Fork 4 (compose, don't reinvent): a `popover` container + the search `input` intent + a 2-D category grid, reusing the droplist/autocomplete substrate rather than a bespoke emoji-picker block. Owns exactly one thing — the load-bearing APG Grid (2-D arrow browse) ↔ Combobox/listbox (search) focus hand-off — and defers everything else to the intent that owns it. One reusable surface instantiated by many specific picker contexts (full-page filtered collection, in-editor tooltip picker, reaction quick-picker), each its own later story.",
+          "description": "A surface for picking one thing from many, such as a symbol, by looking through categories or by searching. The keyboard moves between the search and the grid.",
           "x-webeverything": {
             "implementsIntent": "anchor",
             "composesIntents": [
@@ -7452,7 +7452,7 @@
         {
           "kind": "class",
           "name": "PropsTableElement",
-          "description": "Renders a component's Custom Elements Manifest (#653) as a sortable API reference table — attributes, properties, events, slots, CSS custom-properties and parts. Ratified by #626 Fork 1 (sub-decision): the component API-table renderer consumes the CEM emit rather than a bespoke metadata shape, so one manifest feeds the table, the Technical Configurator args panel, and autodocs. Powers the autodocs capability in the Web Docs catalog surface (#627). Not a new control standard — a derived view over the custom-elements-manifest protocol.",
+          "description": "A table of everything a component takes and tells: attributes, properties, events, slots and values for styling. It is made from the component's manifest.",
           "x-webeverything": {
             "composesIntents": [
               "collection-operations"
@@ -7502,7 +7502,7 @@
         {
           "kind": "class",
           "name": "RadioGroupElement",
-          "description": "A field for choosing one of a few choices that need a sentence each: the platform's own radio buttons under one label, with help, an error and, for each choice, words of help (not built yet). The page's rules RG-1 to RG-7 hold. It realizes the Selection Intent (model: single, not deselectable) and composes Focus Delegation (roving: the group is one stop for Tab, the arrow keys move and choose). Plain radio buttons that share a name in a <fieldset> need no script. Sliced from #468 (form-control inventory).",
+          "description": "A field for choosing one of a few choices that need a sentence each: the browser's own radio buttons under one label, with help, an error and words of help for each choice.",
           "customElement": true,
           "tagName": "we-radio-group",
           "attributes": [
@@ -7671,7 +7671,7 @@
         {
           "kind": "class",
           "name": "Reaction",
-          "description": "Affix-a-symbol-to-content interaction: each reaction is an `aria-pressed` toggle backed by the Reaction Intent. Composes the expressive-symbol glyph (never re-renders it) and adopts Atlassian ReactionSummary as the contract baseline (count · users[] · reacted · optimisticallyUpdated). The only first-class precedent (Atlassian @atlaskit/reactions) is exactly this block+intent shape. Per #370 Fork 5.",
+          "description": "Lets people answer something with a symbol, such as a thumbs-up, and shows how many did. A reader's own reaction can be taken back.",
           "x-webeverything": {
             "composesIntents": [
               "reaction",
@@ -11441,7 +11441,7 @@
         {
           "kind": "class",
           "name": "RichTextEditorElement",
-          "description": "The rich-text editing Block of the Web Editing standard (#618). Resolves the swappable CustomEditorEngineRegistry (editor-engine protocol, #629) — native-first contenteditable+InputEvent by default, with ProseMirror/Lexical/Slate/Quill registered as alternative engine impls behind the same interface. Implements the rich-text intent and composes the text-formatting intent (#630) for the formatting surface; composes the sanitizer plug (CustomSanitizerRegistry, #631) on every way in (a stored value, a paste, a drop, a command), so external HTML is normalized before it enters the document model. Decorations (active-format ranges, spellcheck/find marks) paint via the CSS Custom Highlight API by default — no <span> soup in the editable region.",
+          "description": "A field for text with formatting, such as headings, lists and links. Everything that comes in, also by pasting, is cleaned first; the editing engine can be exchanged.",
           "x-webeverything": {
             "implementsIntent": "rich-text",
             "composesIntents": [
@@ -11907,7 +11907,7 @@
         {
           "kind": "class",
           "name": "SegmentedControlElement",
-          "description": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It composes the Selection Intent (model=single, deselectable=false, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, arrow keys on both axes, wrapping, selection follows focus), and the Typography / Density intents for sizing. Its options are authored as compound children (<we-segment> elements inside <we-segmented-control>) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+          "description": "A row of adjacent buttons for one choice out of a few, such as day, week or month. All choices are in sight, and a choice takes effect at once.",
           "customElement": true,
           "tagName": "we-segmented-control",
           "attributes": [
@@ -12460,7 +12460,7 @@
         {
           "kind": "class",
           "name": "renderStatusIndicator",
-          "description": "Reference render for the Status Indicator intent (#354), the visual member of the Web Lifecycle protocol. `renderStatusIndicator` projects an entity's current lifecycle state onto a semantic status token across the intent's `tone` (neutral|info|progress|positive|caution|critical), `shape` (badge|pill|dot|text), and `affordance` (display-only|actionable) dimensions. It owns the display, not the rules: tone maps to a theme token (never a bespoke hex), the label text carries the state (never colour-only). A state that just stands there is not announced; only a change is, by the live region of the Live Region Status intent. A state without moves is a Badge. Ships an element form and a string form (`statusIndicatorHTML`) for table/innerHTML contexts.",
+          "description": "Shows the state of a thing as a short word with a tone and a shape, never by colour alone. It can offer the moves that are possible from that state.",
           "x-webeverything": {
             "implementsIntent": "status-indicator",
             "webStandards": {
@@ -12795,7 +12795,7 @@
         {
           "kind": "class",
           "name": "StoryCanvasElement",
-          "description": "Renders a single WebCase ({ id, title, description, code }) in component isolation — the docs story renderer ratified by #626 Fork 2 (docs examples ARE webcases). The isolated frame keeps the demoed component's styles and scripts from leaking into the docs chrome (and vice-versa), so one fixture serves both the conformance loop and the docs surface. Interaction-tests fold in as webcases carrying an interaction script; docs-only presentation needs (ordering, prose) are optional webcase fields, not a second artifact.",
+          "description": "Shows one example of a component by itself, in a frame of its own, so that the styles of the example and of the page around it don't mix.",
           "x-webeverything": {
             "webStandards": {
               "customElements": {
@@ -13574,7 +13574,7 @@
         {
           "kind": "class",
           "name": "Toggle/Switch",
-          "description": "Native-first over `<input type=\"checkbox\">` with `role=\"switch\"`: a boolean on/off control whose change takes effect IMMEDIATELY, distinct from a checkbox's deferred-until-submit form value. Realizes the `input` boolean control. `aria-checked` true/false reflects on/off; no mixed/indeterminate state (a switch is strictly binary). Zero JS — the native element plus `role=\"switch\"` and styling IS the block. Sliced from #468 (form-control inventory).",
+          "description": "A switch that is on or off and takes effect at once. For a choice that counts only when a form is sent, use a checkbox.",
           "attributes": [
             {
               "name": "checked",
@@ -13851,7 +13851,7 @@
         {
           "kind": "class",
           "name": "TreeSelectBehavior",
-          "description": "The hierarchical member of the droplist family (per the #064 ruling). `TreeSelectBehavior` realizes the `hierarchy` intent: a `role=\"tree\"` of `role=\"treeitem\"` / `role=\"group\"` with `aria-level` / `aria-setsize` / `aria-posinset`, Right/Left expand-then-descend / collapse-then-ascend traversal, Up/Down/Home/End movement, and node selection (`aria-checked`, single|multiple) with an optional `cascade` (a partially-checked parent reads `mixed`). Builds the tree from a declarative `TreeNode[]` and emits `tree-change`. Native-first; degrades conceptually to a grouped `<select>`. First consumer: the auto-insurance coverage builder (#318).",
+          "description": "Chooses one or more things from a tree, such as a category and what is below it. Branches open and close; choosing a branch can choose everything in it.",
           "x-webeverything": {
             "implementsIntent": "hierarchy",
             "composesIntents": [
@@ -14088,7 +14088,7 @@
         {
           "kind": "class",
           "name": "UndoHistory",
-          "description": "Navigable mutation history (the #011 navigable-time facet of webstates, symmetric to draft-persistence's storage facet): a past/present/future cursor over Change Patches that undoes via CustomChangeStrategy.applyInverse and redoes by forward re-apply, with bounded stacks, a transact() grouping/coalescing API for undo-step granularity, per-scope selection read from CustomChangeStrategyRegistry, and a bridge from the native historyUndo/historyRedo InputEvent for editable surfaces. A history layer COMPOSING the Change Tracking Protocol — it does not extend CustomChangeStrategy or mint a new inverse contract (#1394 ratified). Shares the reversible-op primitive with optimistic mutation (#1395) but runs a SEPARATE runtime: an optimistic rollback must never land on the user's undo stack.",
+          "description": "Undo and redo for the changes in an editor or a form, step by step. Several small changes can count as one step.",
           "events": [
             {
               "name": "history-changed",
@@ -14360,7 +14360,7 @@
         {
           "kind": "class",
           "name": "WizardElement",
-          "description": "The reference Flow-Progress surface — a `<wizard-flow>` custom element that wires a portable workflow graph through the swappable `customWorkflowEngine` (#634/#650) into the flow-progress UX (register `wizard`). It owns no orchestration: transitions, guards, and completion stay on the engine; the element renders the current position and each step's status. Composes the Stepper block for the linear-presentation mechanics it already owns (`aria-current=\"step\"`, the Step N of M announcement, one-panel-at-a-time switching) and maps the engine's step-transition stream to per-step status (wait/process/finish/error). Back/undo uses the running instance's `back()` (the movement: back-allowed default). Slice A of #651.",
+          "description": "Leads through a task in several steps and shows where one is and how each step stands. Which step comes next is decided by a flow that is given as data.",
           "x-webeverything": {
             "implementsIntent": "flow-progress",
             "composesIntents": [
@@ -14652,7 +14652,7 @@
         {
           "kind": "class",
           "name": "NativeWorkflowEngine",
-          "description": "The native-first runtime behind the Workflow Protocol's swappable CustomWorkflowEngine provider seam (#634, webworkflows): a dependency-free interpreter of the portable SCXML-style orchestration graph (steps + transitions + guards + parallel/fork-join + completion) that threads context, tracks the current position, and emits a { flow, from, to, context, at } step-transition event. Honors TIER-1 core + TIER-2 common operators and declares its supported set (the #085 compliance posture). Ships a CustomWorkflowEngineRegistry and a reference XState adapter as an alternative impl.",
+          "description": "Runs a flow of steps that is given as data: which step comes next, under which condition, and which steps run at the same time. It tells the page about each move and can be exchanged for another engine.",
           "events": [
             {
               "name": "step-transition",

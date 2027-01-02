@@ -3,7 +3,7 @@
   "name": "Reaction",
   "status": "concept",
   "type": "Component",
-  "summary": "Affix-a-symbol-to-content interaction: each reaction is an `aria-pressed` toggle backed by the Reaction Intent. Composes the expressive-symbol glyph (never re-renders it) and adopts Atlassian ReactionSummary as the contract baseline (count · users[] · reacted · optimisticallyUpdated). The only first-class precedent (Atlassian @atlaskit/reactions) is exactly this block+intent shape. Per #370 Fork 5.",
+  "summary": "Lets people answer something with a symbol, such as a thumbs-up, and shows how many did. A reader's own reaction can be taken back.",
   "composesIntents": [
     "reaction",
     "expressive-symbol"

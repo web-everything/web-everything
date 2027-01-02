@@ -40,7 +40,7 @@
   "name": "Toggle / Switch",
   "status": "draft",
   "type": "Component",
-  "summary": "Native-first over `<input type=\"checkbox\">` with `role=\"switch\"`: a boolean on/off control whose change takes effect IMMEDIATELY, distinct from a checkbox's deferred-until-submit form value. Realizes the `input` boolean control. `aria-checked` true/false reflects on/off; no mixed/indeterminate state (a switch is strictly binary). Zero JS — the native element plus `role=\"switch\"` and styling IS the block. Sliced from #468 (form-control inventory).",
+  "summary": "A switch that is on or off and takes effect at once. For a choice that counts only when a form is sent, use a checkbox.",
   "implementsIntent": "input",
   "designDecisions": [
     "Native-first: a switch is the platform `<input type=\"checkbox\" role=\"switch\">` (or a `<button aria-pressed>` for a pure action) — no custom element. The block standardizes the role + label + immediate-effect contract, not a new widget.",

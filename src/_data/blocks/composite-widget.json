@@ -3,7 +3,7 @@
   "name": "Composite Widget",
   "status": "active",
   "type": "Behavior",
-  "summary": "Focus management and navigation protocol for complex widgets like Grids, Trees, and Menus, implementing the Roving Tabindex pattern. The reusable roving container behind the webdocs toolbar assemblerPreset (#1409) — set role=toolbar to realize a toolbar with no new block.",
+  "summary": "Keyboard movement for a set of controls that is one stop for Tab, such as a toolbar, a grid, a tree or a menu: the arrow keys move inside it.",
   "implementsIntent": "focus-delegation",
   "parameters": {
     "role": {

@@ -7,7 +7,7 @@
     "MenuElement"
   ],
   "type": "Component",
-  "summary": "Composition manifest for the action-invocation menu family — the ARIA menu / menubar / menuitem surface for invoking COMMANDS, not selecting values. One block with a shape: menubar | menu | context dimension (orientation derived); roving focus as a fixed mechanic (overriding the droplist family virtual default); every item composes the command intent for invocation; checkable items reuse Selection under a checkable trait; submenus compose Disclosure + Anchor (not the tree-select hierarchy intent); separator and group are owned directly. Distinct from the droplist family, which are listbox/combobox value selectors. Ratified in #173.",
+  "summary": "A menu of commands: a bar, a menu that opens from a button, or one for the thing that was clicked. It can hold groups, items that are on or off, and menus inside menus.",
   "implementsIntent": "command",
   "composesIntents": [
     "command",

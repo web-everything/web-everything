@@ -4,7 +4,7 @@
   "status": "active",
   "type": "Module",
   "implementedBy": "@frontierui/blocks/app-shell/index.ts",
-  "summary": "The frame of a page: a header with the brand and the page's own controls, the navigation beside the content or in the header when wide and in a drawer when narrow, the content region (reached by a skip link), and an optional footer. The page gives its parts in the slots `brand`, `controls`, `nav`, `footer` and the content; the property `config` (finished nodes) stays as the older way, and the slots win over it. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-app-shell>` custom element (#1617, B-mechanism per block-standard §7) whose reactive `config` property re-renders the shell; with `slotMain` it projects the element's authored light-DOM children into `<main>` (a real `<slot>` only projects in shadow DOM).",
+  "summary": "The frame of a page: a header with the brand and the page's own controls, the navigation, the content, and an optional footer. In a narrow window the navigation moves into a drawer, and a skip link leads to the content.",
   "exports": [
     "AppShellElement",
     "registerAppShell",

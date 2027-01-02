@@ -3,7 +3,7 @@
   "name": "Story Canvas",
   "status": "concept",
   "type": "Component",
-  "summary": "Renders a single WebCase ({ id, title, description, code }) in component isolation — the docs story renderer ratified by #626 Fork 2 (docs examples ARE webcases). The isolated frame keeps the demoed component's styles and scripts from leaking into the docs chrome (and vice-versa), so one fixture serves both the conformance loop and the docs surface. Interaction-tests fold in as webcases carrying an interaction script; docs-only presentation needs (ordering, prose) are optional webcase fields, not a second artifact.",
+  "summary": "Shows one example of a component by itself, in a frame of its own, so that the styles of the example and of the page around it don't mix.",
   "implementedBy": "@frontierui/blocks/story-canvas/StoryCanvasElement.ts",
   "relatedProject": "webdocs",
   "dependsOn": [],

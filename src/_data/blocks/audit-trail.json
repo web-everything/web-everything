@@ -3,7 +3,7 @@
   "name": "Audit",
   "status": "active",
   "type": "Module",
-  "summary": "Reference runtime for the Web Audit protocol (webaudit / #357) — a domain entity's immutable, actor-attributed history. Ships the protocol's seam: the normalized `AuditEvent` ({ target, action, actor, at, before?, after?, correlationId? }, before/after reusing the Web States `ChangeRecord` shape), the swappable `CustomAuditProvider` contract (`append()` / `queryByEntity()` / optional `subscribe()`), a native-first append-only `DefaultAuditProvider` (it freezes each event — never mutates or deletes), and the `CustomAuditRegistry` (`window.customAudit`). The `auditLifecycle()` helper is the headline composition: it subscribes a Web Lifecycle provider so every transition becomes one `AuditEvent` automatically. First consumer: the loan-origination exercise app (#317).",
+  "summary": "The history of a thing that can't be changed afterwards: who did what, when, and what it was before and after. Entries are only added; where they are kept can be exchanged.",
   "exports": [
     "DefaultAuditProvider",
     "CustomAuditRegistry",

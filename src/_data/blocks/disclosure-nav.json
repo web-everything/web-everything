@@ -4,7 +4,7 @@
   "status": "active",
   "type": "Module",
   "implementedBy": "@frontierui/blocks/disclosure-nav/index.ts",
-  "summary": "Horizontal APG Disclosure Navigation header: a row of section heads, each disclosing an absolutely-positioned dropdown panel below it (collapsing to an inline accordion under 940px). The horizontal-popup counterpart of the vertical sectioned-nav, it reproduces the WE-docs site nav and mounts in the #865 chrome header (#931). Packaged as the persistent light-DOM `<we-disclosure-nav>` custom element (#1615, B-mechanism per block-standard §7) whose reactive `config` property re-renders the nav; the headless nav:menubar + nav:section traits stay attachable to author markup. Click/Enter/Space toggles a section (opening one closes its siblings), Escape collapses the open one, an outside click dismisses, and the active link carries aria-current.",
+  "summary": "A navigation in the header of a page: a row of sections, each of which opens a panel with its links. In a narrow window the panels open in place, one below the other.",
   "exports": [
     "DisclosureNavElement",
     "registerDisclosureNav",

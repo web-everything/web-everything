@@ -3,7 +3,7 @@
   "name": "Status Indicator",
   "status": "active",
   "type": "Module",
-  "summary": "Reference render for the Status Indicator intent (#354), the visual member of the Web Lifecycle protocol. `renderStatusIndicator` projects an entity's current lifecycle state onto a semantic status token across the intent's `tone` (neutral|info|progress|positive|caution|critical), `shape` (badge|pill|dot|text), and `affordance` (display-only|actionable) dimensions. It owns the display, not the rules: tone maps to a theme token (never a bespoke hex), the label text carries the state (never colour-only). A state that just stands there is not announced; only a change is, by the live region of the Live Region Status intent. A state without moves is a Badge. Ships an element form and a string form (`statusIndicatorHTML`) for table/innerHTML contexts.",
+  "summary": "Shows the state of a thing as a short word with a tone and a shape, never by colour alone. It can offer the moves that are possible from that state.",
   "implementsIntent": "status-indicator",
   "exports": [
     "renderStatusIndicator",

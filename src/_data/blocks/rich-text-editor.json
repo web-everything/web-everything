@@ -3,7 +3,7 @@
   "name": "Rich Text Editor",
   "status": "concept",
   "type": "Component",
-  "summary": "The rich-text editing Block of the Web Editing standard (#618). Resolves the swappable CustomEditorEngineRegistry (editor-engine protocol, #629) — native-first contenteditable+InputEvent by default, with ProseMirror/Lexical/Slate/Quill registered as alternative engine impls behind the same interface. Implements the rich-text intent and composes the text-formatting intent (#630) for the formatting surface; composes the sanitizer plug (CustomSanitizerRegistry, #631) on every way in (a stored value, a paste, a drop, a command), so external HTML is normalized before it enters the document model. Decorations (active-format ranges, spellcheck/find marks) paint via the CSS Custom Highlight API by default — no <span> soup in the editable region.",
+  "summary": "A field for text with formatting, such as headings, lists and links. Everything that comes in, also by pasting, is cleaned first; the editing engine can be exchanged.",
   "implementsIntent": "rich-text",
   "composesIntents": [
     "text-formatting"

@@ -78,7 +78,7 @@
     "DialogElement"
   ],
   "type": "Component",
-  "summary": "The abstract substrate every dialog-based surface conforms to — a top-layer surface that interrupts or overlays the page, owning the shared modal-surface machinery: focus containment, escape/outside/backdrop dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount. Like droplist, the base is not a shippable widget — it is the family substrate. Its concrete members are distinct configurations of the Modal Intent's placement over this one substrate: a centered modal (placement=center, the tag we-dialog of this block) and, as a block of its own, an edge Drawer (placement=start/end/bottom, may slide in, #360); at the lower edge a drawer is often called a sheet. Native-first by construction: built on the native <dialog> element (showModal for the modal focus-trap, inert background, and ::backdrop; the platform top layer) and the Popover API for the non-modal case — never a position:fixed + z-index re-implementation. It realizes the Modal Intent and composes Focus Containment (the trap), Surface (elevation/material), and Motion (enter/exit).",
+  "summary": "A surface over the page that asks for an answer or shows something that needs attention first. It takes the focus, gives it back when it closes, and is built on the browser's own dialog element.",
   "implementsIntent": "modal",
   "composesIntents": [
     "modal",

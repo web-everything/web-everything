@@ -3,7 +3,7 @@
   "name": "Props Table",
   "status": "concept",
   "type": "Component",
-  "summary": "Renders a component's Custom Elements Manifest (#653) as a sortable API reference table — attributes, properties, events, slots, CSS custom-properties and parts. Ratified by #626 Fork 1 (sub-decision): the component API-table renderer consumes the CEM emit rather than a bespoke metadata shape, so one manifest feeds the table, the Technical Configurator args panel, and autodocs. Powers the autodocs capability in the Web Docs catalog surface (#627). Not a new control standard — a derived view over the custom-elements-manifest protocol.",
+  "summary": "A table of everything a component takes and tells: attributes, properties, events, slots and values for styling. It is made from the component's manifest.",
   "composesIntents": [
     "collection-operations"
   ],

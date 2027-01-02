@@ -3,7 +3,7 @@
   "name": "Workflow Engine",
   "status": "active",
   "type": "Module",
-  "summary": "The native-first runtime behind the Workflow Protocol's swappable CustomWorkflowEngine provider seam (#634, webworkflows): a dependency-free interpreter of the portable SCXML-style orchestration graph (steps + transitions + guards + parallel/fork-join + completion) that threads context, tracks the current position, and emits a { flow, from, to, context, at } step-transition event. Honors TIER-1 core + TIER-2 common operators and declares its supported set (the #085 compliance posture). Ships a CustomWorkflowEngineRegistry and a reference XState adapter as an alternative impl.",
+  "summary": "Runs a flow of steps that is given as data: which step comes next, under which condition, and which steps run at the same time. It tells the page about each move and can be exchanged for another engine.",
   "implementedBy": "@frontierui/blocks/workflow-engine/NativeWorkflowEngine.ts",
   "dependsOn": [],
   "exports": [

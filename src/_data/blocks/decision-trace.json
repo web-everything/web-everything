@@ -3,7 +3,7 @@
   "name": "Decision Trace",
   "status": "active",
   "type": "Module",
-  "summary": "Reference render for the Decision Trace intent, the visual member of the Web Decisions protocol (decision-record / #355). `renderDecisionTrace(record)` turns a normalized `DecisionRecord` — why a rules/criteria evaluation reached its outcome — into a criteria trace table (input/operator/threshold/outcome per criterion) plus the aggregated outcome and reason codes, across the intent's `layout` (table|list), `emphasis` (all-criteria|deciding), and `disclosure` dimensions. Schema-only standard: the render owns the explanation UI, not the rules. Composes the status-indicator block for the outcome and per-criterion tokens. Ships an element form and a string form (`decisionTraceHTML`).",
+  "summary": "Shows why a decision by rules came out as it did: each criterion with what was given, the limit and the outcome, then the result and its reasons.",
   "implementsIntent": "decision-trace",
   "exports": [
     "renderDecisionTrace",

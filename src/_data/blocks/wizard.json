@@ -3,7 +3,7 @@
   "name": "Wizard (Flow Progress)",
   "status": "active",
   "type": "Component",
-  "summary": "The reference Flow-Progress surface — a `<wizard-flow>` custom element that wires a portable workflow graph through the swappable `customWorkflowEngine` (#634/#650) into the flow-progress UX (register `wizard`). It owns no orchestration: transitions, guards, and completion stay on the engine; the element renders the current position and each step's status. Composes the Stepper block for the linear-presentation mechanics it already owns (`aria-current=\"step\"`, the Step N of M announcement, one-panel-at-a-time switching) and maps the engine's step-transition stream to per-step status (wait/process/finish/error). Back/undo uses the running instance's `back()` (the movement: back-allowed default). Slice A of #651.",
+  "summary": "Leads through a task in several steps and shows where one is and how each step stands. Which step comes next is decided by a flow that is given as data.",
   "implementedBy": "@frontierui/blocks/wizard/WizardElement.ts",
   "exports": [
     "WizardElement",

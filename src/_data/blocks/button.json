@@ -4,7 +4,7 @@
   "status": "active",
   "type": "Module",
   "implementedBy": "@frontierui/blocks/button/",
-  "summary": "A native button or link with a name in words. It is an action, a switch that is on or off, or a control that shows and hides an element; with an address it is a link. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C).",
+  "summary": "A native button or link with a name in words. It is an action, a switch that is on or off, or a control that shows and hides an element; with an address it is a link.",
   "exports": [
     "createButton",
     "mountButton",

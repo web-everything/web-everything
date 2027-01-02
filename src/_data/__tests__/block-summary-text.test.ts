@@ -28,4 +28,12 @@ describe('the summary on the page of a block', () => {
     });
     expect(drawn).toEqual([]);
   });
+
+  // A reader of the library sees it first: it says what the part is for. Numbers of cards belong to the history.
+  it('names no card', () => {
+    const blocks = join(src, '_data/blocks');
+    const named = readdirSync(blocks).filter((file) => file.endsWith('.json')).filter((file) =>
+      /#\d{2,}/.test((JSON.parse(readFileSync(join(blocks, file), 'utf8')) as { summary?: string }).summary ?? ''));
+    expect(named).toEqual([]);
+  });
 });
