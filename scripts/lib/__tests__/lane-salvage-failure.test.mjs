@@ -35,6 +35,8 @@ const later = (s) => new Date(NOW.getTime() + s * 1000);
 
 let root; let origin; let lane; let salvageRoot;
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// Reuse needs current origin evidence, independently of the lane's tracking refs.
+const liveShas = () => git(origin, 'for-each-ref', '--format=%(objectname)', 'refs/heads').split('\n').filter(Boolean);
 const save = (now = NOW, extra = {}) => salvageLane({ dir: lane, lane: 5, pool: 'p', branchRef: 'origin/main', salvageRoot, now, ...extra });
 const folders = () => (existsSync(join(salvageRoot, 'p')) ? readdirSync(join(salvageRoot, 'p')).sort() : []);
 const rows = () => (existsSync(join(salvageRoot, 'index.jsonl'))
@@ -672,11 +674,25 @@ describe('content that is already saved', () => {
     git(lane, 'worktree', 'add', '-q', '--detach', wt, 'origin/main');
     writeFileSync(join(wt, 'a.txt'), big('wt'));
     moveMain();
-    const rec = save(later(0), { includeLocalBranches: true });
-    expect(save(later(60), { includeLocalBranches: true }).outDir).toBe(rec.outDir);
+    const rec = save(later(0), { includeLocalBranches: true, liveShas });
+    expect(save(later(60), { includeLocalBranches: true, liveShas }).outDir).toBe(rec.outDir);
     const clean = restore(rec.bundle);
     expect(git(clean, 'show', `${rec.snapshots[0].wipSha}:new.txt`)).toBe('dirty');
     expect(git(clean, 'for-each-ref', 'refs/salvage').split('\n')).toHaveLength(4);
+  });
+
+  it('writes a restorable save again without live origin evidence for the earlier bundle', () => {
+    work();
+    const first = save(later(0), { includeLocalBranches: true, liveShas });
+    // Only the earlier save's refs now name the committed and dirty work.
+    git(lane, 'reset', '-q', '--hard', 'origin/main');
+    rmSync(join(lane, 'new.txt'));
+    const second = save(later(60), { includeLocalBranches: true });
+    expect(second.outDir).not.toBe(first.outDir);
+    expect(rows()).toHaveLength(2);
+    const clean = restore(second.bundle);
+    expect(git(clean, 'show', `${first.snapshots[0].headSha}:a.txt`)).toBe('ahead');
+    expect(git(clean, 'show', `${first.snapshots[0].wipSha}:new.txt`)).toBe('untracked\n'.repeat(5000).trim());
   });
 
   it('a row without the bundle hash is not reused', () => {
@@ -706,17 +722,17 @@ describe('content that is already saved', () => {
 
   it('is saved again when a clone about to be deleted has a new local branch commit', () => {
     work();
-    const first = save(later(0), { includeLocalBranches: true });
+    const first = save(later(0), { includeLocalBranches: true, liveShas });
     git(lane, 'checkout', '-q', '--', '.');
     git(lane, 'branch', 'side', 'origin/main');
     const tree = git(lane, 'rev-parse', 'origin/main^{tree}');
     git(lane, 'update-ref', 'refs/heads/side', git(lane, 'commit-tree', tree, '-p', 'origin/main', '-m', 'side only'));
-    expect(save(later(60), { includeLocalBranches: true }).outDir).not.toBe(first.outDir);
-    expect(save(later(120), { includeLocalBranches: true }).refs.some((r) => r.endsWith('-ref-heads%2Fside'))).toBe(true);
+    expect(save(later(60), { includeLocalBranches: true, liveShas }).outDir).not.toBe(first.outDir);
+    expect(save(later(120), { includeLocalBranches: true, liveShas }).refs.some((r) => r.endsWith('-ref-heads%2Fside'))).toBe(true);
     expect(rows()).toHaveLength(2);
     // The same branch name on another commit is other content.
     git(lane, 'update-ref', 'refs/heads/side', git(lane, 'commit-tree', tree, '-p', 'origin/main', '-m', 'side again'));
-    save(later(180), { includeLocalBranches: true });
+    save(later(180), { includeLocalBranches: true, liveShas });
     expect(rows()).toHaveLength(3);
   });
 });
