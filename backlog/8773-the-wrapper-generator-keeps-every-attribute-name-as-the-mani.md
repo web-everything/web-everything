@@ -54,6 +54,7 @@ A1 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Op
 - Linked object comparisons now have a property-read budget test for a parent with 200 children, for both stable and fresh-copy getters. Follow-up: apply the same deterministic work-budget check to other graph comparisons in generators.
 - Mutually resetting setters now have a named test in both manifest orders, with an exact write count and a fail-fast counter. Follow-up: mutation coverage of the generated wrapper's loop bounds must make this test fail when the bound is removed or loosened.
 - Console device names now have CLI tests for `CONIN$`, `CONOUT$`, mixed case, extensions and spaces before an extension, asserting that existing output survives rejection. Follow-up: share reserved-filename validation wherever a generator writes manifest-derived file names, and enforce its use in standards checks.
+- Numbered device names have named CLI tests for `COM0`/`LPT0`, `COM1`/`LPT1` and `COM9`/`LPT9`, including lowercase extensions and spaces before extensions. The PR #8391 operator rulings mark the COM0/LPT0 findings `not-real`, so the conservative single-digit rejection policy stays. `COM10`/`LPT10` and names extending the prefix are accepted. Follow-up: preserve these explicit boundary cases in the shared reserved-filename helper and its standards check.
 
 ## Duplicate admission
 

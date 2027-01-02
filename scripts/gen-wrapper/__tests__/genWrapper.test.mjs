@@ -2719,6 +2719,17 @@ describe('the command that writes the wrappers', () => {
     });
   });
 
+  // PR #8391's operator rulings retain the conservative single-digit policy, including zero.
+  it.each(['COM0', 'LPT0', 'COM1', 'LPT1', 'COM9', 'LPT9'].flatMap((name) => [
+    name, `${name.toLowerCase()}.old`, `${name} .old`,
+  ]))('refuses numbered device declaration %s before removing existing output', (name) => {
+    run(['First', name], ({ status, stderr, files }) => {
+      expect(status).toBe(1);
+      expect(stderr).toContain("the name of declaration 2 of 2, <view-1>, can't be the name of a file");
+      expect(files).toEqual(['Before.tsx']);
+    });
+  });
+
   it.each([['left/Shared', 'right/Shared', 'two declarations would be written to one file'], ['Shared', 'Shared', 'two declarations would be written to one file'],
     ['Shared', 'shared', 'two declarations would be written to one file'], ['Caf\u00e9', 'Cafe\u0301', "can't be the name of a file"],
     ['Los', 'Lo\u017f', "can't be the name of a file"], ['Lss', 'L\u00df', "can't be the name of a file"],
@@ -2752,5 +2763,11 @@ describe('the command that writes the wrappers', () => {
 
   it('writes names that only start with the name of a console device', () => {
     run(['CONIN$Lamp', 'CONOUT$Lamp'], ({ status, files }) => expect([status, files]).toEqual([0, ['CONIN$Lamp.tsx', 'CONOUT$Lamp.tsx']]));
+  });
+
+  it('writes COM10 and LPT10 and names extending the numbered device prefix', () => {
+    run(['COM10', 'LPT10', 'COM0Lamp', 'LPT0Lamp'], ({ status, files }) => {
+      expect([status, files]).toEqual([0, ['COM0Lamp.tsx', 'COM10.tsx', 'LPT0Lamp.tsx', 'LPT10.tsx']]);
+    });
   });
 });
