@@ -705,7 +705,7 @@ export async function antigravityJudgeSpawn({
       const record = recordUsage
         ?? (spawnFn === nodeSpawn || (child instanceof ChildProcess && child.pid) ? appendAgyUsage : null);
       record?.({ model, effort: effectiveEffort, taskKind: 'review', caller: 'antigravity-judge-spawn.mjs', stdout: run?.stdout,
-        durationMs: Date.now() - startedAt, exit: run?.code ?? null, timedOut: run?.timedOut }, { env });
+        durationMs: Date.now() - startedAt, exit: run?.code ?? null, timedOut: run?.timedOut || run?.unresponsive }, { env });
     } catch { /* a usage record never fails a review */ }
   };
   let removeSignalListeners = () => {};

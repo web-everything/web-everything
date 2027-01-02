@@ -26,13 +26,14 @@ vi.mock('../dispatch-lane-io.mjs', async original => ({ ...await original(), def
 vi.mock('../worker-wrapper-launch.mjs', async original => ({ ...await original(), listWrappedWorkerAgents: () => [] }));
 
 import { createReviewJobIo } from '../review-job.mjs';
-import { listReviewJobAgents } from '../review-job-store.mjs';
+import { classifyReviewJobFile, listReviewJobAgents } from '../review-job-store.mjs';
 import { newRunRecord } from '../run-record.mjs';
 import { runPath, writeRun } from '../run-store.mjs';
 import { reapDeadReviewRuns } from '../../lib/reap-dead-review-runs.mjs';
 import { createLiveOwnerWatchIo } from '../../conveyor/pr-live-owner-watch-io.mjs';
 import { probeLiveBindings } from '../../conveyor/health-watch.mjs';
 import { CONSTELLATION_REPOS } from '../../lib/constellation-repos.mjs';
+import { decodeRecoveryAdmission } from '../../lib/drain-red-team-evidence.mjs';
 
 const REPO = CONSTELLATION_REPOS.we.slug;
 const HEAD = 'a'.repeat(40);
@@ -53,14 +54,14 @@ const put = (folder, name, value) => {
   return join(folder, name);
 };
 const job = (slug, pid = LIVE, pr = 7) => ({ slug, pid, pr, repo: REPO, startedAt: new Date(NOW).toISOString(), cwd: '/made-up' });
-const admission = (pid, pr = 7) => ({ schema: 1, pid, prior: null, queued: { status: 'queued', pid, repo: REPO, pr, head: HEAD } });
+const admission = (pid, pr = 7, repo = REPO) => ({ schema: 1, pid, prior: null, queued: { status: 'queued', pid, repo, pr, head: HEAD } });
 const READ = { runId: 'review-pr-1', pr: 7, repo: REPO, read: {} };
 const PASS = { status: 'speculated', rev: HEAD };
 const LOOP = { runId: 'review-pr-1', verdict: null, findings: {} };
 /** Every helper file a review left in the job folder itself before the side folder existed. */
-const oldLayout = (slug, pr = 7, pid = DEAD) => [
+const oldLayout = (slug, pr = 7, pid = DEAD, repo = REPO) => [
   [`${slug}.loop.json`, LOOP], [`${slug}.seats.loop.json`, LOOP], [`${slug}.red-team.loop.json`, LOOP],
-  [`${slug}.red-team.loop.json.admission.json`, admission(pid, pr)],
+  [`${slug}.red-team.loop.json.admission.json`, admission(pid, pr, repo)],
   [`${slug}.spec-red-team.read.json`, READ], [`${slug}.spec-red-team.pass.json`, PASS],
   [`${slug}.spec-seats.read.json`, READ], [`${slug}.spec-seats.pass.json`, PASS],
 ];
@@ -70,6 +71,14 @@ const LOOKALIKES = [
   ['review-7.red-team.loop.json', JSON.stringify({ pid: LIVE, findings: {} })],
   ['review-7.red-team.loop.json.admission.json', '{}'],
   ['review-7.red-team.loop.json.admission.json', JSON.stringify({ ...admission(LIVE), pid: DEAD })],
+  // An admission the runner would refuse, or one that names another PR than its file.
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify({ ...admission(LIVE), queued: { status: 'queued', pid: LIVE, repo: REPO, pr: 7 } })],
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify({ ...admission(LIVE), queued: { status: 'queued', pid: LIVE, repo: REPO, pr: 7, head: 'main' } })],
+  [`review-${Number.MAX_SAFE_INTEGER + 2}.red-team.loop.json.admission.json`, JSON.stringify(admission(LIVE, Number.MAX_SAFE_INTEGER + 2))],
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify(admission(LIVE, 8))],
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify(admission(LIVE, 7, CONSTELLATION_REPOS['plateau-app'].slug))],
+  ['review-pa-7.red-team.loop.json.admission.json', JSON.stringify(admission(LIVE))],
+  ['review-fui-7.red-team.loop.json.admission.json', JSON.stringify(admission(LIVE))],
   ['review-7.spec-red-team.read.json', '{"status":"speculated"}'], ['review-7.spec-seats.pass.json', '{}'],
   ['review-7.spec-seats.pass.json', JSON.stringify({ ...PASS, slug: 'review-7' })],
   ['review-pa-7.spec-seats.pass.json', '{'], ['review-zz-7.spec-seats.pass.json', JSON.stringify(PASS)],
@@ -173,8 +182,9 @@ describe('the helper files of a running review', () => {
 
 describe('both layouts while the change lands', () => {
   it('a review running with its files in the old place is still listed, once, by all three readers', async () => {
-    for (const slug of ['review-7', 'review-pa-338', 'review-fui-12']) {
-      for (const [name, value] of oldLayout(slug)) put(dir, name, value);
+    for (const [slug, pr, repo] of [['review-7', 7, REPO], ['review-pa-338', 338, CONSTELLATION_REPOS['plateau-app'].slug],
+      ['review-fui-12', 12, CONSTELLATION_REPOS.frontierui.slug]]) {
+      for (const [name, value] of oldLayout(slug, pr, DEAD, repo)) put(dir, name, value);
     }
     put(dir, 'review-7.json', job('review-7', LIVE));
     for (const [name, value] of oldLayout('review-8', 8)) put(side, name, value);
@@ -254,6 +264,13 @@ describe('what stays held or bounded', () => {
 });
 
 describe('the reaper and a red team admission file', () => {
+  it.each([['old place', () => dir], ['side folder', () => side]])(
+    'keeps every run for an admission naming the same number in another repository (%s)', (_n, folder) => {
+      put(folder(), 'review-7.red-team.loop.json.admission.json', admission(LIVE, 7, CONSTELLATION_REPOS['plateau-app'].slug));
+      expect(sweep().kept).toEqual({ 'probe-unreadable': BOTH });
+      expect(sweep().wouldReap).toEqual([]);
+    });
+
   it.each([['old place', () => dir], ['side folder', () => side]])('keeps the runs of its PR while its process lives (%s)', (_n, folder) => {
     put(folder(), 'review-7.red-team.loop.json.admission.json', admission(LIVE));
     const result = sweep();
@@ -270,5 +287,27 @@ describe('the reaper and a red team admission file', () => {
   it('keeps every run when an admission file in the side folder is damaged', () => {
     put(side, 'review-7.red-team.loop.json.admission.json', '{');
     expect(sweep().kept).toEqual({ 'probe-unreadable': BOTH });
+  });
+});
+
+describe('admission schema parity with the runner', () => {
+  it.each([
+    ['valid', admission(LIVE), true],
+    ['numeric string', admission(LIVE, '7'), true],
+    ['unsafe integer matching its filename', admission(LIVE, Number.MAX_SAFE_INTEGER + 2), false],
+    ['missing head', { ...admission(LIVE), queued: { ...admission(LIVE).queued, head: undefined } }, false],
+    ['invalid head', { ...admission(LIVE), queued: { ...admission(LIVE).queued, head: 'main' } }, false],
+    ['different queued pid', { ...admission(LIVE), pid: DEAD }, false],
+    ['missing prior', { schema: 1, pid: LIVE, queued: admission(LIVE).queued }, false],
+    ['wrong schema', { ...admission(LIVE), schema: 2 }, false],
+    ['not queued', { ...admission(LIVE), queued: { ...admission(LIVE).queued, status: 'running' } }, false],
+    ['zero PR', admission(LIVE, 0), false],
+    ['fractional PR', admission(LIVE, 7.5), false],
+  ])('agrees on %s', (_label, value, accepted) => {
+    const decode = () => decodeRecoveryAdmission(value);
+    if (accepted) expect(decode()).toEqual(value);
+    else expect(decode).toThrow('invalid recovery admission schema');
+    const name = `review-${value.queued.pr}.red-team.loop.json.admission.json`;
+    expect(classifyReviewJobFile(name, { readText: () => JSON.stringify(value) }).kind).toBe(accepted ? 'helper' : 'damaged');
   });
 });
