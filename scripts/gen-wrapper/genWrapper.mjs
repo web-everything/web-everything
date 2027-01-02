@@ -778,7 +778,8 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             $kind = Object.getPrototypeOf($element);
             for (const name of [...$waiting]) if (!$keeps(name)) $waiting.delete(name);
             for (const [name, value] of [...$settled]) try {
-              if ($moved(name, value.value, true, value.copy)) $lost.add(name); // also where it can't be told: then the given value is written again
+              // A retained value may have been mutated before definition; its old contents do not mean it was replaced.
+              if ($moved(name, value.value, true)) $lost.add(name); // also where it can't be told: then the given value is written again
               $settled.set(name, $hold($element[name]));
             } catch { $settled.delete(name); $lost.add(name); $unread.add(name); } // it can't be read: looked at again at the next draw
           };

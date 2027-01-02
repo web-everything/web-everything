@@ -848,6 +848,28 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       expect([element.chosen, element.size, element.step, writes]).toEqual([2, 4, 2, []]);
     });
 
+    it.each([
+      ['an array', () => ['a'], (value) => value.push('b')],
+      ['a nested object', () => ({ selected: { id: 1 } }), (value) => { value.selected.id = 2; }],
+    ])('a supplied value mutated before definition keeps its identity without resetting a later choice: %s', async (_, make, mutate) => {
+      const items = make();
+      const element = {};
+      const update = mounted(['items', 'size', 'step'], element, { items, size: 4, step: 1 });
+      mutate(items);
+      let kept;
+      const setItems = vi.fn((to) => { kept = to; element.chosen = 0; });
+      takeOver(element, { get items() { return kept; }, set items(to) { setItems(to); } });
+      element.size = 1;
+      await define();
+      expect(element.items).toBe(items);
+      element.chosen = 2;
+      setItems.mockClear();
+      update({ items, size: 4, step: 2 });
+      expect([element.chosen, element.size, element.step]).toEqual([2, 4, 2]);
+      expect(element.items).toBe(items);
+      expect(setItems).not.toHaveBeenCalled();
+    });
+
     it.each([[['items', 'chosen']], [['chosen', 'items']]])('another given value that writing a replaced one moves is written again, in the order %j', async (names) => {
       const element = {};
       const update = mounted([...names, 'step'], element, { items: 'abc', chosen: 1, step: 1 });
@@ -1158,6 +1180,8 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       await define();
       expect(() => update({ chosen: 1, items: 'abc', size: 4, step: 2 })).toThrow('refused');
       expect([element.items, tries]).toEqual(['abc', 1]);
+      expect(() => update({ chosen: 1, items: 'abc', size: 4, step: 2 })).toThrow('refused');
+      expect([element.items, tries]).toEqual(['abc', 2]);
     });
 
     it('a registry without whenDefined does not break the import', () => {
