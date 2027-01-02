@@ -84,7 +84,10 @@ function workerLost(lines) {
   };
   const caught = only(/^Vitest caught (\d+) unhandled errors? during the test run\./)?.[1];
   const counted = only(/^\s*Errors\s+(\d+) errors?\s*$/)?.[1];
-  const files = only(/^\s*Test Files\s+(\d+) passed((?: \| \d+ (?:skipped|todo))*) \((\d+)\)\s*$/);
+  // Every file-summary line is counted, whole or not, and only then is the form of the one line asked.
+  const summaries = lines.filter((line) => /^\s*Test Files\b/.test(line));
+  const files = summaries.length === 1
+    ? /^\s*Test Files\s+(\d+) passed((?: \| \d+ (?:skipped|todo))*) \((\d+)\)\s*$/.exec(summaries[0]) : null;
   const tests = only(/^\s*Tests\s+(\d+) passed\b/);
   const headers = lines.flatMap((line, i) => (ERROR_HEADER.test(line.trim()) ? [i] : []));
   // Blank lines are stepped over in place: a copy of the rest of the log for each error would grow with its square.

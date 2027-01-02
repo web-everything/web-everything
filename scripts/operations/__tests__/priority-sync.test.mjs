@@ -15,9 +15,7 @@ import {
   PRIORITY_SYNC_EFFECT, PRIORITY_SYNC_OP, UNWRITTEN_WHY, bandOf, extractSectionText, finishPriorityOutcome, parseSection,
   planPrioritySync, prioritySyncOperation, renderPlan, replaceSectionText, shapePriorityRead, sizeLabel,
 } from '../priority-sync.mjs';
-import {
-  createPrioritySyncSinks, hasDesignSignal, landedFromLog, mergeRaw,
-} from '../priority-sync-io.mjs';
+import { createPrioritySyncReader, createPrioritySyncSinks, hasDesignSignal, landedFromLog, mergeRaw, } from '../priority-sync-io.mjs';
 import { checkPriorityOrder, liveTree, parsePriorityOrder } from '../../lib/priority-order.mjs';
 import { createRegistry } from '../registry.mjs';
 import { runOperationCli } from '../cli-adapter.mjs';
@@ -520,6 +518,77 @@ describe('mergeRaw', () => {
     const merged = new Map([['1', { status: 'open' }], ['2', { status: 'resolved' }], ['3', { status: 'resolved' }], ['4', { status: 'open' }]]);
     const out = mergeRaw(local, ref, localCards, merged);
     expect([...out].map(([id, r]) => [id, r.name])).toEqual([['1', 'local-1'], ['2', 'ref-2'], ['3', 'local-3'], ['4', 'ref-4']]);
+  });
+});
+
+describe('a card that cannot be read', () => {
+  // A parent whose front matter is broken, with two children that have lines in the list.
+  const BROKEN = '---\nparent: "3383"\nstatus: open\ntitle: made up: "made up value" longer\n---\n';
+  const TRACKER = `---\nstatus: active\n---\n${section({ A: ['1. #3701 · 3 · A · x', '2. #3702 · 3 · A · y'] })}`;
+  const child = '---\nparent: "3700"\nstatus: open\n---\n';
+  const sources = { '3383-tracker.md': TRACKER, '3700-parent.md': BROKEN, '3701-child.md': child, '3702-child.md': child };
+
+  /** The real reader over a memory checkout; `ref` is what the ref holds (nothing by default). */
+  function reader(local, ref = {}, unopenable = []) {
+    const blobs = Object.entries(ref).map(([name, text], i) => ({ sha: `a${i}`, name, text }));
+    const git = (args) => {
+      if (args[0] === 'rev-parse') return Buffer.from('/checkout\n');
+      if (args[0] === 'ls-tree') return Buffer.from(blobs.map((b) => `100644 blob ${b.sha}\tbacklog/${b.name}`).join('\n'));
+      if (args[0] === 'cat-file') {
+        return Buffer.from(blobs.map((b) => (b.text == null ? `${b.sha} missing\n` : `${b.sha} blob ${Buffer.byteLength(b.text)}\n${b.text}\n`)).join(''));
+      }
+      return Buffer.from('');
+    };
+    return createPrioritySyncReader({
+      cwd: () => '/checkout', git, readdir: () => [...Object.keys(local), ...unopenable],
+      read: (path) => {
+        const name = path.split('/').pop();
+        if (!(name in local)) throw new Error('EACCES');
+        return local[name];
+      },
+      loadRanked: () => null, today: () => '2027-01-02',
+    });
+  }
+  const run = async (readFacts, argv) => {
+    const declaration = prioritySyncOperation({ readFacts });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const written = [];
+    const sinks = createPrioritySyncSinks({ read: () => TRACKER, write: (p, s) => written.push(s) });
+    const outcome = await runOperationCli({ declaration, argv, registry, store: createMemoryRunStore(), sinks, newRunId: () => 'run-ps-2' });
+    return { outcome, written };
+  };
+
+  it('is named by a look, which goes on', async () => {
+    const { outcome } = await run(reader(sources), []);
+    expect(outcome.stopped).toBe('complete');
+    expect(outcome.run.verdict.flagged.filter((f) => f.kind === 'unreadable-card').map((f) => f.message))
+      .toEqual([expect.stringContaining('backlog/3700-parent.md cannot be read')]);
+    expect(renderPlan(outcome.run.verdict).join('\n')).toContain('! unreadable-card: backlog/3700-parent.md');
+  });
+
+  it('refuses an apply run, naming the file and nothing of what it holds', async () => {
+    const { outcome, written } = await run(reader(sources), ['--apply']);
+    expect(outcome.code).not.toBe(0);
+    expect(written).toEqual([]);
+    const said = outcome.lines.join('\n');
+    expect(said).toContain('--apply refused');
+    expect(said).toContain('backlog/3700-parent.md');
+    expect(said).not.toContain('made up value');
+  });
+
+  it.each([
+    ['broken only on the ref', reader({ '3383-tracker.md': TRACKER }, { '3700-parent.md': BROKEN }), 'origin/main:backlog/3700-parent.md'],
+    ['broken in the checkout while the ref has it whole',
+      reader(sources, { '3700-parent.md': child }), 'backlog/3700-parent.md'],
+    ['missing from the ref’s objects', reader({ '3383-tracker.md': TRACKER }, { '3700-parent.md': null }), 'origin/main:backlog/3700-parent.md'],
+    ['a file that cannot be opened', reader({ '3383-tracker.md': TRACKER }, {}, ['3700-parent.md']), 'backlog/3700-parent.md'],
+  ])('is listed when it is %s', (_name, read, file) => {
+    expect(read({ ref: 'origin/main' }).unreadable).toEqual([file]);
+  });
+
+  it('lists nothing when every card reads', () => {
+    expect(reader({ ...sources, '3700-parent.md': child })({ ref: 'origin/main' }).unreadable).toEqual([]);
   });
 });
 

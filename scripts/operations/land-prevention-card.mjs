@@ -86,6 +86,7 @@
  *   node scripts/operations/land-prevention-card.mjs --fold-open-singles [--json]
  */
 import { machinePrTitle, preventionCardTitle } from './machine-pr-title.mjs';
+import { isUtf8 } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -375,7 +376,7 @@ export function runCardDedupe(input, {
   write(`land-prevention-card: dedupe → ${plan.action} (${plan.matches.length} finding(s) already on open cards, `
     + `${cards.length} open card(s) read)\n`);
   for (const m of plan.matches) {
-    write(`  finding ${m.item.n} → #${m.card.id} (${m.card.rel}, score ${m.score.toFixed(2)}, class ${m.item.cls})\n`);
+    write(`  finding ${m.item.n} → #${m.card.id} (${shownPath(m.card.rel)}, score ${m.score.toFixed(2)}, class ${m.item.cls})\n`);
   }
   return plan;
 }
@@ -385,14 +386,16 @@ export function runCardDedupe(input, {
  * @param {{lines: string[]}} mention
  */
 export function buildPrMentionComment({ card, lines }) {
-  return `Dedupe before filing: these findings match \`${card.rel}\` on this PR, so they were recorded here instead of `
+  return `Dedupe before filing: these findings match \`${shownPath(card.rel)}\` on this PR, so they were recorded here instead of `
     + `filing a new card. Carry them onto the card when it lands.\n\n${lines.join('\n')}\n`;
 }
 
 // Without `stdio`, Node copies a child's stderr into this process's log; piped, only the kind of failure gets there.
-export const defaultExec = (cmd, args, opts = {}) => String(execFileSync(cmd, args, {
-  encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...opts, stdio: 'pipe',
-}));
+// With `encoding: 'buffer'` the output comes back as its bytes, not decoded.
+export const defaultExec = (cmd, args, opts = {}) => {
+  const out = execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...opts, stdio: 'pipe' });
+  return Buffer.isBuffer(out) ? out : String(out);
+};
 const errorReason = (error) => String(error?.message || error).split('\n')[0];
 /** The job log and the PR get one of these words for a failure, never its text: a reason may carry private values. */
 const FAILURE_KINDS = [['missing-text', /no text left/i], ['batch-cap', /batch-cap-/], ['batch-sealed', /batch-sealed/],
@@ -418,14 +421,15 @@ function spoolPrevention(entry, pendingDir) {
 // Restoring the prior working-tree bytes keeps recovery content out of the run's own commit.
 async function withRecoveryCard(lane, rel, content, admit) {
   if (!cardOnlyEligibility([{ status: 'A', mode: '100644', path: rel }]).ok) throw new Error('invalid pending card path');
-  // A stored card is asked as a new one is, before it is written or admitted.
-  const stops = cardQueueFinding({ path: rel, text: content });
+  // A stored card is asked as a new one is, before it is written or admitted; the bytes asked about are written.
+  const bytes = Buffer.from(content);
+  const stops = cardQueueFinding({ path: rel, text: bytes });
   if (stops) throw Object.assign(new Error(stops.reason), { step: 'card-text' });
   const path = join(lane, rel);
   const previous = existsSync(path) ? readFileSync(path) : null;
   mkdirSync(dirname(path), { recursive: true });
   try {
-    writeFileSync(path, content);
+    writeFileSync(path, bytes);
     return await admit();
   } finally {
     if (previous !== null) writeFileSync(path, previous);
@@ -447,15 +451,21 @@ export async function drainPendingPrevention({ lane }, {
     if (error.code !== 'ENOENT') write(`land-prevention-card: pending spool read failed — ${failureKind(error)}\n`);
     return;
   }
-  for (const name of entries) {
+  for (const [index, name] of entries.entries()) {
     const path = join(pendingDir, name);
+    const shown = (file) => shownPath(file, index + 1);
     try {
-      const entry = JSON.parse(readFileSync(path, 'utf8'));
+      const stored = readFileSync(path);
+      // Decoding would put other characters in place of such bytes, and the card asked about would not be the stored one.
+      if (!isUtf8(stored)) {
+        throw Object.assign(new Error('is not taken: the stored entry holds bytes that are not plain UTF-8 text.'), { step: 'card-text' });
+      }
+      const entry = JSON.parse(stored.toString('utf8'));
       if (!cardOnlyEligibility([{ status: 'A', mode: '100644', path: entry.rel }]).ok) throw new Error('invalid pending card path');
       if (String(exec('git', ['-C', lane, 'ls-tree', 'origin/main', '--', entry.rel], {})).trim()) {
         rmSync(path);
         pruned += 1;
-        write(`land-prevention-card: pending ${name} (${entry.rel}) already on main — removed\n`);
+        write(`land-prevention-card: pending ${shown(name)} (${shown(entry.rel)}) already on main — removed\n`);
         continue;
       }
       if (stopped) continue;
@@ -466,11 +476,11 @@ export async function drainPendingPrevention({ lane }, {
       if (result.batched) {
         rmSync(path);
         admitted += 1;
-        write(`land-prevention-card: batched ${entry.rel} into ${result.batchRef} (from the pending spool)\n`);
+        write(`land-prevention-card: batched ${shown(entry.rel)} into ${result.batchRef} (from the pending spool)\n`);
       } else if (result.stopDrain) {
         stopped = /batch-cap-[\w-]+|batch-sealed|lease-held/.exec(result.reason)?.[0] ?? 'slot-refused';
       }
-    } catch (error) { write(`land-prevention-card: pending ${shownPath(name)} retained — ${saidOf(error?.step, errorReason(error))}\n`); }
+    } catch (error) { write(`land-prevention-card: pending ${shown(name)} retained — ${saidOf(error?.step, errorReason(error))}\n`); }
   }
   write(`land-prevention-card: pending spool drain: admitted=${admitted} pruned=${pruned} retained=${entries.length - admitted - pruned} stopped=${stopped ?? 'none'} ms=${clock() - started}\n`);
 }
@@ -482,7 +492,7 @@ export async function foldOpenSingles({ lane }, {
   const prs = JSON.parse(exec('gh', ['pr', 'list', '--repo', CONSTELLATION_REPOS.we.slug,
     '--state', 'open', '--limit', '200', '--json', 'number,headRefName,headRefOid,files'], {}));
   const summary = { folded: [], notFolded: [] };
-  for (const pr of prs.filter(pr => /^lane\/.+-prevention-card$/.test(pr.headRefName))) {
+  for (const [index, pr] of prs.filter(pr => /^lane\/.+-prevention-card$/.test(pr.headRefName)).entries()) {
     let reason, step;
     const rel = pr.files?.[0]?.path;
     try {
@@ -493,14 +503,14 @@ export async function foldOpenSingles({ lane }, {
       exec('git', ['-C', lane, 'fetch', '--no-tags', '-q', 'origin', pr.headRefOid], {});
       const changes = String(exec('git', ['-C', lane, 'diff', '--name-status', `origin/main...${pr.headRefOid}`], {})).trim();
       if (changes !== `A\t${rel}`) throw new Error('not exactly one added backlog card');
-      const content = exec('git', ['-C', lane, 'show', `${pr.headRefOid}:${rel}`], {});
+      const content = exec('git', ['-C', lane, 'show', `${pr.headRefOid}:${rel}`], { encoding: 'buffer' });
       const result = await withRecoveryCard(lane, rel, content, () => batch({
         laneDir: lane, cardPath: rel, kind: 'prevention', actor: 'mechanical', idemKey: `prevention:${cardIdOf(rel)}`,
         source: { repo: CONSTELLATION_REPOS.we.slug, pr: pr.number, head: pr.headRefOid, note: `folded from #${pr.number}` },
       }, batchOptions));
       if (result.batched) {
         summary.folded.push(pr.number);
-        write(`land-prevention-card: folded #${pr.number} ${rel} into ${result.batchRef}\n`);
+        write(`land-prevention-card: folded #${pr.number} ${shownPath(rel, index + 1)} into ${result.batchRef}\n`);
         continue;
       }
       reason = result.reason;
@@ -668,7 +678,7 @@ export async function landPreventionCard(input, {
           const text = readFileSafe(readFile, path);
           // Re-checked at write time on the lane's own copy: a claimed (active) or closed card is never touched.
           if (!/^status:[ \t]*"?open"?[ \t]*$/m.test(text)) {
-            write(`land-prevention-card: ${m.card.rel} is no longer open — filing its finding(s) instead\n`);
+            write(`land-prevention-card: ${shownPath(m.card.rel)} is no longer open — filing its finding(s) instead\n`);
             continue;
           }
           const known = new Set(readRaisedBy(m.card.id, lane, { body: text }).map(raisedByKey));
@@ -751,7 +761,7 @@ export async function landPreventionCard(input, {
       } catch (error) { result = { batched: false, reason: `admission failed: ${errorReason(error)}` }; }
       // Said before anything below can throw, so the reason is never lost with a crash.
       if (!result?.batched && result?.disabled !== true) {
-        write(`land-prevention-card: admission of ${cardPath} refused — ${failureKind(result?.reason)}\n`);
+        write(`land-prevention-card: admission of ${shownPath(cardPath)} refused — ${failureKind(result?.reason)}\n`);
       }
       outcomes.push({ cardId, cardPath, idemKey, source, result, text });
     }
@@ -766,7 +776,7 @@ export async function landPreventionCard(input, {
         if (result?.batched) {
           batchRef = result.batchRef;
           if (!result.deduped) handedOn.set(cardPath, text);
-          write(`land-prevention-card: batched ${cardPath} into ${batchRef}\n`);
+          write(`land-prevention-card: batched ${shownPath(cardPath)} into ${batchRef}\n`);
           continue;
         }
         const reason = result?.reason ?? 'admission returned no result';
@@ -780,7 +790,7 @@ export async function landPreventionCard(input, {
           title: input.title, spooledAt: new Date().toISOString(), reason }, pendingDir);
         handedOn.set(cardPath, content);
         heldReason ??= reason;
-        write(`land-prevention-card: held ${cardPath} for the next batch window — ${failureKind(reason)}\n`);
+        write(`land-prevention-card: held ${shownPath(cardPath)} for the next batch window — ${failureKind(reason)}\n`);
       }
       // Every member is admitted or spooled above; `handedOn` holds the exact text of each. A `deduped` admission
       // matched an existing member by identity only, never by bytes, so its lane copy is left to the salvage pass.
@@ -790,7 +800,7 @@ export async function landPreventionCard(input, {
         reason: heldReason, ...(batchRef ? { batchRef } : {}), ...(recorded.length ? { mentions: recorded.length } : {}) };
     }
 
-    write(`land-prevention-card: committing ${[rel, ...mentioned.flatMap((m) => m.paths)].filter(Boolean).join(', ')}…\n`);
+    write(`land-prevention-card: committing ${[rel, ...mentioned.flatMap((m) => m.paths)].filter(Boolean).map((file, index) => shownPath(file, index + 1)).join(', ')}…\n`);
     try {
       if (rel) exec('git', ['-C', lane, 'add', '--', rel], {});
       const msgPath = scratchFile('commit-msg.txt');
@@ -855,7 +865,7 @@ export async function landPreventionCard(input, {
     const bodyPath = scratchFile('pr-body.md');
     const mentionNote = mentioned.length
       ? `\n\nDedupe before filing: ${mentioned.length} existing open card(s) got independent raised-by files instead of a new card: `
-        + `${mentioned.map((m) => `\`${m.card.rel}\``).join(', ')}.\n`
+        + `${mentioned.map((m) => `\`${shownPath(m.card.rel)}\``).join(', ')}.\n`
       : '';
     writeFile(bodyPath, `Mechanically filed by the approval-time prevention filer (#4317).${mentionNote}\n\n${input.digest}\n`, 'utf8');
     const ref = preventionCardRef({ num, rel, session: input.session });
@@ -893,7 +903,7 @@ export async function landPreventionCard(input, {
         if (saved.status === 'salvaged') write(`land-prevention-card: saved ${saved.removed.length} card file(s) to ${saved.outDir}, lane cleaned — ${saved.removed.join(', ')}\n`);
         else if (saved.status === 'failed') write(`land-prevention-card: lane card salvage FAILED (lane-pool release retries it) — ${failureKind(saved.reason)}\n`);
         else if (saved.status === 'unknown') write(`land-prevention-card: lane card salvage skipped (status unreadable; lane-pool release retries it) — ${failureKind(saved.reason)}\n`);
-        else if (saved.status === 'mixed') write(`land-prevention-card: lane holds non-card changes too; card files left for release to judge — ${saved.other.join(', ')}\n`);
+        else if (saved.status === 'mixed') write(`land-prevention-card: lane holds non-card changes too; card files left for release to judge — ${saved.other.map((file, index) => shownPath(file, index + 1)).join(', ')}\n`);
       } catch (e) { write(`land-prevention-card: lane cleanup failed (non-fatal; lane-pool release retries it) — ${failureKind(e)}\n`); }
     }
     if (laneNum != null && laneHolder) {
