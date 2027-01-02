@@ -12,6 +12,8 @@ import { SCAFFOLD_EFFECT } from '../scaffold.mjs';
 import { hostname } from 'node:os';
 import { reserve } from '../../readiness/file-locks.mjs';
 import { buildOperatorRulingComment } from '../../lib/jury-core.mjs';
+import { formatLedgerPartsIndex, ledgerPartSha256 } from '../../lib/verdict-ledger-parts.mjs';
+import { buildVerdictRecord } from '../../lib/verdict-ledger.mjs';
 
 // Historical merged-only fixtures explicitly inject an empty open listing.
 const runPostmortemPass = options => runPass({ listOpen:() => [], ...options });
@@ -615,6 +617,26 @@ describe('per PR postmortem', () => {
     expect(r.checks[0]).toMatchObject({waitMinutes:10,runMinutes:10});
     expect(r.phases).toEqual(buildPostmortem(fixture()).phases);
     expect(r.rounds).toHaveLength(1);
+  });
+  it('reads a verdict ledger in parts from one commit, and marks a damaged one incomplete', () => {
+    const tip = 'c'.repeat(40), row = `${JSON.stringify(buildVerdictRecord({ repo:'example/repo', pr:1, verdict:'accepted', at:at(5), source:'test' }))}\n`;
+    const index = formatLedgerPartsIndex({ finished:[{ name:'0001.jsonl', bytes:Buffer.byteLength(row), sha256:ledgerPartSha256(row) }], open:{ name:'0002.jsonl', atLeast:0 } });
+    const files = { 'parts.json':index, '0001.jsonl':row, '0002.jsonl':'' };
+    const listing = names => names.map(name => ({ name, type:'file', size:Buffer.byteLength(files[name]) }));
+    const collect = names => {
+      const asked = [];
+      const raw = collectWith(collectorGh({
+        '/git/ref/heads/':{ object:{ sha:tip } },
+        '/contents/verdict-ledger/':path => { asked.push(path); const name = path.split('.jsonl/')[1]?.split('?')[0];
+          return name ? { content:Buffer.from(files[name]).toString('base64') || undefined } : listing(names); },
+      }));
+      return { raw, asked };
+    };
+    const full = collect(['0001.jsonl','0002.jsonl','parts.json']);
+    expect(full.raw.completeness.verdicts).toBe('complete');
+    expect(full.raw.verdicts.map(v => v.pr)).toEqual([1]);
+    expect(full.asked.slice(1).every(path => path.endsWith(`?ref=${tip}`))).toBe(true);
+    expect(collect(['0002.jsonl','parts.json']).raw.completeness.verdicts).toBe('incomplete');
   });
   it('marks failed card history incomplete while preserving core evidence', () => {
     const gh = collectorGh({

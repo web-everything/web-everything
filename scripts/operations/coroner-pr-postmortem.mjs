@@ -17,6 +17,7 @@ import { buildPrRounds, normalizeComment, classifyEvent, headsOf, parseCard, car
 import { falseFindingsForPr } from './coroner-false-findings.mjs';
 import { parseLedgerEvents } from '../lib/verdict-ledger.mjs';
 import { ledgerGitPath, LEDGER_TRANSPORT_BRANCH } from '../lib/verdict-ledger-io.mjs';
+import { readLedgerParts } from '../lib/verdict-ledger-parts.mjs';
 import { parseVerdictCarriedMarker } from '../lib/review-verdict-carried-marker.mjs';
 import { coversFile } from '../readiness/scope-lease.mjs';
 import { parseRedTeamGateMarker } from '../lib/red-team-gate.mjs';
@@ -351,8 +352,21 @@ function collectCompletePrTimeline(repo, pr, { gh, comments, env, allowOpen }) {
   });
   const ledgerRepo = repo;
   const verdicts = optional('Verdict ledger', 'verdicts', () => {
-    const data = gh(['api',`repos/${env.WE_CORONER_LEDGER_REPO || CONSTELLATION_REPOS.we.slug}/contents/${ledgerGitPath(ledgerRepo)}?ref=${LEDGER_TRANSPORT_BRANCH}`]);
-    const text = data.content ? Buffer.from(data.content,'base64').toString('utf8') : gh === ghJson ? execFileSyncThrottled('gh', ['api','-H','Accept: application/vnd.github.raw+json', `repos/${env.WE_CORONER_LEDGER_REPO || CONSTELLATION_REPOS.we.slug}/contents/${ledgerGitPath(ledgerRepo)}?ref=${LEDGER_TRANSPORT_BRANCH}`], { encoding:'utf8', timeout:60000, maxBuffer:64*1024*1024 }) : '';
+    const board = `repos/${env.WE_CORONER_LEDGER_REPO || CONSTELLATION_REPOS.we.slug}`;
+    const api = `${board}/contents/${ledgerGitPath(ledgerRepo)}`;
+    const fileText = (url, data = gh(['api',url])) => data.content ? Buffer.from(data.content,'base64').toString('utf8') : gh === ghJson ? execFileSyncThrottled('gh', ['api','-H','Accept: application/vnd.github.raw+json', url], { encoding:'utf8', timeout:60000, maxBuffer:64*1024*1024 }) : '';
+    const top = gh(['api',`${api}?ref=${LEDGER_TRANSPORT_BRANCH}`]);
+    let text;
+    if (!Array.isArray(top)) text = fileText(`${api}?ref=${LEDGER_TRANSPORT_BRANCH}`, top);
+    else {
+      // A directory of parts: pin one commit and read the listing and every part from it.
+      const sha = gh(['api',`${board}/git/ref/heads/${LEDGER_TRANSPORT_BRANCH}`])?.object?.sha;
+      if (!/^[0-9a-f]{40}$/.test(String(sha))) throw Error('unreadable ledger branch tip');
+      const listing = gh(['api',`${api}?ref=${sha}`]);
+      if (!Array.isArray(listing)) throw Error('invalid ledger parts listing');
+      text = readLedgerParts({ entries: listing.map(e => ({ name: e.name, isFile: e.type === 'file', size: e.size })),
+        read: name => fileText(`${api}/${name}?ref=${sha}`) }).text;
+    }
     if (!text) throw Error('missing ledger content');
     const events = parseLedgerEvents(text);
     if (events.length !== text.split('\n').filter(line => line.trim()).length) throw Error('invalid verdict ledger rows');

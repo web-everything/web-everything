@@ -17,6 +17,11 @@
  *
  * Reuses `we:scripts/lib/git-transport-branch.mjs` (worktree dance, explicit refspec); does not duplicate it.
  *
+ * TWO FORMS. The ledger path is one file, or a directory of parts (`verdict-ledger-parts.mjs`). A read takes either,
+ * all from ONE commit; an append writes the file, or the last part. A damaged directory is `unreadable` for a read
+ * and refuses an append. Each file has the read cap below; `verdictLedger.readMaxTotalBytes` (env
+ * `WE_VERDICT_LEDGER_READ_MAX_TOTAL_BYTES`) limits all parts together.
+ *
  * THE READ BUFFER IS SIZED TO THE BLOB (live 2026-10-10: the web-everything ledger passed 1 MiB, every `git show` hit
  * the default `maxBuffer` with `spawnSync git ENOBUFS`, and the drain's ledger shadow read 491 of 493 PRs as
  * unreadable). The default read now resolves the ledger file to its blob id, asks git for the blob's exact size,
@@ -26,6 +31,8 @@
  * `WE_VERDICT_LEDGER_READ_MAX_BYTES`); the effective value and its source are logged once per process.
  */
 import { execFileSync } from 'node:child_process';
+import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { withLedgerAppendLock } from './ledger-append-lock.mjs';
 import { readSettings } from './settings-files.mjs';
@@ -37,6 +44,9 @@ import {
 import { parseVerdictLog, parseLedgerEvents, ledgerEventId, checkLedgerAppendRows, ledgerWriteErrorSummary } from './verdict-ledger.mjs';
 import { registerLedgerStore } from './verdict-ledger-store.mjs';
 import { LEDGER_DIR, ledgerGitPath } from './verdict-ledger-path.mjs';
+import {
+  readLedgerParts, DEFAULT_LEDGER_READ_MAX_TOTAL_BYTES, LEDGER_PARTS_DAMAGED_CODE, LEDGER_READ_CAP_CODE,
+} from './verdict-ledger-parts.mjs';
 
 export const LEDGER_TRANSPORT_BRANCH = 'ops/review-requests';
 export { LEDGER_DIR, ledgerGitPath };
@@ -47,9 +57,9 @@ export const LEDGER_PUSH_REF = `refs/heads/${LEDGER_TRANSPORT_BRANCH}`;
 /** Standard read cap: far above today's ledger (1.47 MB on 2026-10-10), low enough that a runaway file is refused. */
 export const DEFAULT_LEDGER_READ_MAX_BYTES = 64 * 1024 * 1024;
 export const LEDGER_READ_MAX_BYTES_ENV = 'WE_VERDICT_LEDGER_READ_MAX_BYTES';
+export const LEDGER_READ_MAX_TOTAL_BYTES_ENV = 'WE_VERDICT_LEDGER_READ_MAX_TOTAL_BYTES';
 /** Extra buffer beyond the blob's exact size (git's own output is the blob bytes only; this is slack, not a guess). */
 export const LEDGER_READ_HEADROOM_BYTES = 64 * 1024;
-const READ_CAP_CODE = 'LEDGER_READ_CAP';
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const validCap = (v) => Number.isSafeInteger(v) && v > 0;
@@ -60,25 +70,31 @@ const validCap = (v) => Number.isSafeInteger(v) && v > 0;
  * @returns {{maxBytes: number, sources: {maxBytes: 'standard'|'repo'|'env'}, invalid: string[]}}
  */
 export function resolveLedgerReadSettings({ repo, env } = {}) {
-  let maxBytes = DEFAULT_LEDGER_READ_MAX_BYTES;
-  let source = 'standard';
+  const out = { maxBytes: DEFAULT_LEDGER_READ_MAX_BYTES, maxTotalBytes: DEFAULT_LEDGER_READ_MAX_TOTAL_BYTES };
+  const sources = { maxBytes: 'standard', maxTotalBytes: 'standard' };
   const invalid = [];
   const repoLayer = isPlainObject(repo?.verdictLedger) ? repo.verdictLedger : null;
-  if (repoLayer && Object.hasOwn(repoLayer, 'readMaxBytes')) {
-    if (validCap(repoLayer.readMaxBytes)) { maxBytes = repoLayer.readMaxBytes; source = 'repo'; } else invalid.push('repo.verdictLedger.readMaxBytes');
+  for (const [key, name, envName] of [
+    ['maxBytes', 'readMaxBytes', LEDGER_READ_MAX_BYTES_ENV],
+    ['maxTotalBytes', 'readMaxTotalBytes', LEDGER_READ_MAX_TOTAL_BYTES_ENV],
+  ]) {
+    if (repoLayer && Object.hasOwn(repoLayer, name)) {
+      if (validCap(repoLayer[name])) { out[key] = repoLayer[name]; sources[key] = 'repo'; } else invalid.push(`repo.verdictLedger.${name}`);
+    }
+    const raw = isPlainObject(env) ? env[envName] : undefined;
+    if (raw !== undefined && raw !== '') {
+      const n = /^\d+$/.test(String(raw).trim()) ? Number(String(raw).trim()) : NaN;
+      if (validCap(n)) { out[key] = n; sources[key] = 'env'; } else invalid.push(`env.${envName}`);
+    }
   }
-  const raw = isPlainObject(env) ? env[LEDGER_READ_MAX_BYTES_ENV] : undefined;
-  if (raw !== undefined && raw !== '') {
-    const n = /^\d+$/.test(String(raw).trim()) ? Number(String(raw).trim()) : NaN;
-    if (validCap(n)) { maxBytes = n; source = 'env'; } else invalid.push(`env.${LEDGER_READ_MAX_BYTES_ENV}`);
-  }
-  return { maxBytes, sources: { maxBytes: source }, invalid };
+  return { ...out, sources, invalid };
 }
 
 /** One log line naming the effective cap and the layer that set it. */
 export function formatLedgerReadSettings(s) {
   const tail = s.invalid?.length ? `, ignored invalid: ${s.invalid.join(', ')}` : '';
-  return `verdict-ledger-io: read cap verdictLedger.readMaxBytes=${s.maxBytes} (${s.sources?.maxBytes ?? 'standard'})${tail}`;
+  return `verdict-ledger-io: read cap verdictLedger.readMaxBytes=${s.maxBytes} (${s.sources?.maxBytes ?? 'standard'}), `
+    + `verdictLedger.readMaxTotalBytes=${s.maxTotalBytes} (${s.sources?.maxTotalBytes ?? 'standard'})${tail}`;
 }
 
 function defaultExec(args, opts = {}) {
@@ -102,7 +118,7 @@ export function sizedLedgerRun({ maxBytes = DEFAULT_LEDGER_READ_MAX_BYTES, sourc
     if (!Number.isSafeInteger(size)) throw new Error(`verdict-ledger-io: unreadable blob size ${JSON.stringify(sizeText.slice(0, 40))} for ${args[1]}`);
     if (size > maxBytes) {
       const e = new Error(`verdict-ledger-io: ledger blob ${args[1]} is ${size} bytes, which exceeds the read cap verdictLedger.readMaxBytes=${maxBytes} (${source})`);
-      e.code = READ_CAP_CODE;
+      e.code = LEDGER_READ_CAP_CODE;
       throw e;
     }
     return exec(['cat-file', 'blob', oid], { ...opts, maxBuffer: size + LEDGER_READ_HEADROOM_BYTES });
@@ -131,6 +147,55 @@ export class LedgerAppendExhaustedError extends Error {
   }
 }
 
+const REGULAR_MODE = /^100(644|755)$/;
+const damagedLedger = (why) => Object.assign(new Error(`verdict-ledger-io: ${why}`), { code: LEDGER_PARTS_DAMAGED_CODE });
+
+function parseLsTree(out) {
+  return String(out).split('\n').filter(Boolean).map((line) => {
+    const m = /^(\d{6}) (\w+) [0-9a-f]+(?: +(\d+|-))?\t(.+)$/.exec(line);
+    if (!m) throw damagedLedger('unexpected ls-tree line');
+    return { mode: m[1], type: m[2], size: Number(m[3]) || 0, name: m[4] };
+  });
+}
+
+/**
+ * The ledger's text at the branch's tip, in either form. The tip is fetched, resolved ONCE, and everything is read
+ * from that commit. '' when the commit has nothing at the path. Throws when the answer is not known.
+ */
+function readLedgerTextAtTip({ board, branch, path, run, env, fresh, maxTotalBytes }) {
+  readFromTransportBranch({ board, branch, paths: [], run, env, fresh }); // the fetch only
+  const at = { cwd: board };
+  const commit = String(run(['rev-parse', '--verify', '--quiet', `origin/${branch}^0`], at)).trim();
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error(`verdict-ledger-io: could not resolve origin/${branch} to a commit`);
+  const top = parseLsTree(run(['ls-tree', commit, '--', path], at));
+  if (!top.length) return '';
+  const [entry] = top;
+  if (top.length !== 1 || entry.name !== path) throw damagedLedger(`more than one entry for ${path}`);
+  if (entry.type === 'blob' && REGULAR_MODE.test(entry.mode)) return run(['show', `${commit}:${path}`], at);
+  if (entry.type !== 'tree') throw damagedLedger(`${path} is neither a file nor a directory`);
+  const dir = `${path}/`;
+  const entries = parseLsTree(run(['ls-tree', '-l', commit, '--', dir], at))
+    .map((e) => ({ name: e.name.slice(dir.length), isFile: e.type === 'blob' && REGULAR_MODE.test(e.mode), size: e.size }));
+  return readLedgerParts({ entries, read: (name) => run(['show', `${commit}:${dir}${name}`], at), maxTotalBytes }).text;
+}
+
+/** What is at the ledger path of a checked-out tip: a directory of parts, or a file (or nothing yet). */
+function isPartsDirectory(abs) {
+  let stat;
+  try { stat = lstatSync(abs); } catch (e) { if (e?.code === 'ENOENT') return false; throw e; }
+  if (stat.isDirectory()) return true;
+  if (stat.isFile()) return false;
+  throw damagedLedger('the ledger path is neither a file nor a directory');
+}
+
+/** A checked-out parts directory, proven whole. A write is not held by a read limit. */
+function readCheckedOutParts(abs) {
+  const entries = readdirSync(abs, { withFileTypes: true }).map((d) => ({
+    name: d.name, isFile: d.isFile(), size: d.isFile() ? statSync(join(abs, d.name)).size : 0,
+  }));
+  return readLedgerParts({ entries, read: (name) => readFileSync(join(abs, name), 'utf8'), maxTotalBytes: Number.MAX_SAFE_INTEGER });
+}
+
 /**
  * Read one repo's ledger from the git transport.
  * NEVER THROWS. `unreadable` means "we do not know"; callers must hold, never treat it as empty.
@@ -146,21 +211,21 @@ export function readLedgerFromGit({
 } = {}) {
   fresh = fresh !== false;
   const path = ledgerGitPath(repo);
-  let files;
+  let text;
   try {
+    const cap = resolveLedgerReadSettings({ repo: settings ?? readSettings(), env });
     // An injected `run` keeps full control (unit seams). The default sizes the blob read to the blob (see header).
     if (!run) {
-      const cap = resolveLedgerReadSettings({ repo: settings ?? readSettings(), env });
       const line = formatLedgerReadSettings(cap);
       if (!loggedCaps.has(line)) { loggedCaps.add(line); log(line); }
       run = sizedLedgerRun({ maxBytes: cap.maxBytes, source: cap.sources.maxBytes, ...(exec ? { exec } : {}) });
     }
-    files = readFromTransportBranch({ board, branch, paths: [path], run, env, fresh });
+    text = readLedgerTextAtTip({ board, branch, path, run, env, fresh, maxTotalBytes: cap.maxTotalBytes });
   } catch (e) {
-    const reason = e?.code === READ_CAP_CODE ? 'ledger-exceeds-read-cap' : 'transport-read-failed';
+    const reason = e?.code === LEDGER_READ_CAP_CODE ? 'ledger-exceeds-read-cap'
+      : e?.code === LEDGER_PARTS_DAMAGED_CODE ? 'ledger-parts-damaged' : 'transport-read-failed';
     return { status: 'unreadable', reason, error: String(e?.message ?? e) };
   }
-  const text = files[path] ?? '';
   return { status: 'ok', records: parseVerdictLog(text), text };
 }
 
@@ -198,26 +263,41 @@ export function appendLedgerRows({
       let written = 0;
       let duplicates = 0;
       let ran = false;
+      // The text to put after `tail` (what is written to), given every id already in `whole`.
+      const addition = (whole, tail) => {
+        const seen = new Set(parseLedgerEvents(whole).map(ledgerEventId));
+        const fresh = lines.filter((line, i) => {
+          if (seen.has(ids[i])) return false;
+          seen.add(ids[i]);
+          return true;
+        });
+        written = fresh.length;
+        duplicates = lines.length - written;
+        return written ? `${tail && !tail.endsWith('\n') ? '\n' : ''}${fresh.join('\n')}\n` : '';
+      };
+      // Decided inside the worktree, on the tip this attempt races: the file, or the last part of the directory.
+      const filesAt = ({ wt }) => {
+        const abs = join(wt, path);
+        if (!isPartsDirectory(abs)) {
+          return [{
+            path,
+            content: ({ existing }) => {
+              const base = existing ?? '';
+              return `${base}${addition(base, base)}`; // identical bytes: transport skips commit and push
+            },
+          }];
+        }
+        const { text, index, openText } = readCheckedOutParts(abs);
+        const added = addition(text, openText);
+        const { name } = index.open;
+        // Bytes, not text, for what is already there: an append never re-encodes an existing line.
+        return added ? [{ path: `${path}/${name}`, content: Buffer.concat([readFileSync(join(abs, name)), Buffer.from(added)]) }] : [];
+      };
       withAppendLock(JSON.stringify([repo, branch]), () => { stageOnTransportBranch({
         board,
         branch,
         message,
-        files: [{
-          path,
-          content: ({ existing }) => {
-            const base = existing ?? '';
-            const seen = new Set(parseLedgerEvents(base).map(ledgerEventId));
-            const fresh = lines.filter((line, i) => {
-              if (seen.has(ids[i])) return false;
-              seen.add(ids[i]);
-              return true;
-            });
-            written = fresh.length;
-            duplicates = lines.length - written;
-            if (!written) return base; // identical bytes: transport skips commit and push
-            return `${base}${base && !base.endsWith('\n') ? '\n' : ''}${fresh.join('\n')}\n`;
-          },
-        }],
+        files: filesAt,
         ...seams,
         allowRef: LEDGER_PUSH_REF, // after the seams: a caller cannot loosen it
       }); ran = true; });

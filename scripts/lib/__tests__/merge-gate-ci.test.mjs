@@ -1504,8 +1504,9 @@ describe('gatherPrFacts reads the shared verdict ledger (#5802)', () => {
   const read = (authority, text, { size = Buffer.byteLength(text), blobError = null, labels } = {}) => {
     const exec = fakeExec([
       [/^git fetch --quiet origin .*ops\/review-requests/, ''],
-      [/^git ls-tree --name-only origin\/ops\/review-requests -- verdict-ledger\/o-r.jsonl$/, 'verdict-ledger/o-r.jsonl\n'],
-      [/^git rev-parse --verify --quiet origin\/ops\/review-requests:verdict-ledger\/o-r.jsonl$/, 'b'.repeat(40)],
+      [/^git rev-parse --verify --quiet origin\/ops\/review-requests\^0$/, 'a'.repeat(40)],
+      [/^git ls-tree a{40} -- verdict-ledger\/o-r.jsonl$/, `100644 blob ${'b'.repeat(40)}\tverdict-ledger/o-r.jsonl\n`],
+      [/^git rev-parse --verify --quiet a{40}:verdict-ledger\/o-r.jsonl$/, 'b'.repeat(40)],
       [/^git cat-file -s b{40}$/, String(size)],
       [/^git cat-file blob b{40}$/, blobError ?? text],
       [/pr view 7 .*--json number,title/, () => prJson(labels ? { labels } : {})],
