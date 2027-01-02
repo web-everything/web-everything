@@ -984,7 +984,7 @@ describe('CLI red-team reserve wiring', () => {
       expect([...dispatched.values()].sort((a, b) => a - b)[4] - start).toBeLessThanOrEqual(2 * 60 * 60_000);
       expect(jobs.some(job => job.until === start + 3 * 60 * 60_000)).toBe(true);
     });
-  });
+  }, 20_000); // Thirteen daemon passes: on a busy machine more than the default of 5 seconds.
 });
 
 describe('runReviewTick — #3383 bug 3: dispatch is capped by acquirableLanes, never by reviews owed alone', () => {

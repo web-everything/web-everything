@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildResourceRows, shadowTune } from '../delivery-capacity-tune.mjs';
 import { DELIVERY_CAPACITY_DEFAULTS, assessCapacity } from '../delivery-capacity.mjs';
+
+// These tests start git or node: on a busy machine one can take more than the default of 5 seconds.
+vi.setConfig({ testTimeout: 20_000 });
 
 const NOW = Date.UTC(2026, 10, 16, 12);
 const MIN = 60000;

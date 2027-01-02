@@ -13,6 +13,9 @@ import { manifestWire, digestManifest } from '../forge-exec-manifest.mjs';
 import { planBundle, bundleEvidence, resolveTransport, runnerSupportsBundle, capabilityRecord, capabilityAdvertisesBundle, capabilityBundleVerdict, scanBundleRange, mainFreshness, MAIN_MAX_AGE_CEILING_MS } from '../remote-git-bundle.mjs';
 import { runWithRemoteDecision, decideRemote, resolveAdmissionPolicy, readRunnerBundleCapability, writeRunnerCapabilities } from '../heavy-admission.mjs';
 
+// These tests start git or node: on a busy machine one can take more than the default of 5 seconds.
+vi.setConfig({ testTimeout: 20_000 });
+
 const ident = ['-c', 'user.name=Fixture', '-c', 'user.email=f@example.invalid'];
 const git = (cwd, ...args) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
