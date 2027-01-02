@@ -141,7 +141,7 @@ function headlineAgrees(comments, pr, head) {
         const scope = parseRedTeamComment(`${line.split('-->', 1)[0].trimEnd()} -->`);
         return scope !== null && (scope.pr !== Number(pr) || scope.rev !== live);
       }
-      return parsed.pr !== Number(pr) || parsed.rev !== live || resultAgrees(body, parsed);
+      return parsed.pr !== Number(pr) || parsed.rev !== live || (parsed.damaged !== true && resultAgrees(body, parsed));
     });
   });
 }

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resolve } from 'node:path';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
+import { rulingIdentity } from './red-team-shared.mjs';
 
 // Mirrors run-store's `sharedRunsDir` without its import graph (this leaf rides inside the gate, which staged partial
 // copies of the operator queue must import); a test pins the path to the drain evidence writer's.
@@ -21,7 +22,7 @@ export const sealedStatusPath = ({ repo, pr, head }, env = process.env) =>
 
 /** A `ran` result's verdict and miss count, as the hold decision checks them beside its findings. A ruled rerun's
  *  result written with neither says so. PURE. */
-export const verdictOfResult = r => (r.ruledResult && r.foldedVerdict === undefined && r.confirmedMissCount === undefined
+export const verdictOfResult = r => (rulingIdentity(r.ruledResult) && r.foldedVerdict === undefined && r.confirmedMissCount === undefined
   ? { ruledWithoutCount: true } : { foldedVerdict: r.foldedVerdict, confirmedMissCount: r.confirmedMissCount });
 
 /**

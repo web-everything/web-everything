@@ -27,6 +27,7 @@ import { CONFIRMED_BREAKS_DEFAULTS, redTeamForHead, redTeamGateMarker, redTeamRe
 import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 import { sealedRedTeamRerunCandidate, statusSecurityFinding } from '../red-team-run-result.mjs';
 import * as redTeamQueue from '../red-team-dispatch-queue.mjs';
+import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { dirname, join } from 'node:path';
 import { readOperatorPolicy } from '../policy-cascade.mjs';
 import {
@@ -2003,9 +2004,9 @@ describe('decided red-team queue heads', () => {
   };
   const result = (pr, rev, blocked = false, login = 'web-everything') => ({
     author: { login, ...gqlAccount(login) },
-    body: `<!-- we:red-team-advisory pr=${pr} rev=${rev} -->
-Advisory only: recorded result · recorded verdict \`${blocked ? 'changes' : 'accept'}\`.
-${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix required.' : 'The red team tried to break this change and reported nothing.'}`,
+    body: renderRedTeamComment({ pr, rev, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: blocked ? 'changes' : 'accept',
+      findings: blocked ? [{ summary: 'Fix required.', category: 'edge-case', impactIfUnfixed: 'broken', file: 'src/example.mjs', line: 1,
+        confirmedByRecheck: true }] : [] }),
   });
   describe('RQDL decided hold labels', () => {
     const h1 = '1'.repeat(40), h2 = '2'.repeat(40), h3 = '3'.repeat(40);
@@ -2812,9 +2813,7 @@ it('rolls back decided-head eviction and its sync filter when the runner throws'
   expect(() => runWithRedTeamQueue({ queue: f.queue, ...inputs([1]),
     readLivePr: () => ({ state: 'OPEN', labels: [], headRefOid: head(1), comments: [{
       author: { login: 'web-everything', ...gqlAccount('web-everything') },
-      body: `<!-- we:red-team-advisory pr=1 rev=${head(1)} -->
-Advisory only: recorded result · recorded verdict \`accept\`.
-The red team tried to break this change and reported nothing.`,
+      body: renderRedTeamComment({ pr: 1, rev: head(1), provider: 'codex', model: 'm', findings: [], foldedVerdict: 'accept' }),
     }] }),
     run: () => { throw new Error('runner failed'); },
   })).toThrow('runner failed');

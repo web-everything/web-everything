@@ -50,7 +50,7 @@
       "author": {
         "login": "web-everything"
       },
-      "body": "<!-- we:red-team-advisory pr=7289 rev=e9d5d57400000000000000000000000000000000 -->\nAdvisory only: synthetic earlier review \u00b7 recorded verdict `accept`.\nThe red team tried to break this change and reported nothing."
+      "body": "<!-- we:red-team-advisory pr=7289 rev=e9d5d57400000000000000000000000000000000 -->\n### Post-accept red team \u2014 no break found\n\nAdvisory only: this comment changes no label itself; the red-team gate (setting `redTeam.confirmedBreaks`) sends a confirmed broken break back to the fixer. Head `e9d5d5740000` \u00b7 red team codex/fixture \u00b7 recorded verdict `accept`.\n\nThe red team tried to break this change and reported nothing."
     },
     {
       "author": {

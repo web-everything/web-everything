@@ -293,6 +293,13 @@ const world = ({ records, verdict = 'accept', findings = [] }) => {
 };
 const stuck = () => row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed', confirmedMissCount: 0 });
 
+it('resume renders an older row with the verdict that was checked, and the comment counts', async () => {
+  const w = world({ records: [row({ findings: [rendered], foldedVerdict: undefined })] });
+  expect((await w.run()).status).toBe('resumed');
+  expect(w.posted[0]).toContain('recorded verdict `accept`');
+  expect(isWholeRedTeamComment(w.posted[0])).toBe(true);
+});
+
 describe('an unfinished pass gets one more pass', () => {
   it.each([
     ['empty list', stuck],
@@ -1215,14 +1222,15 @@ describe('the hold for a direct post checks the evidence before it takes the bre
     ['"changes" with no break', { foldedVerdict: 'changes' }],
     ['no verdict', { foldedVerdict: null }],
     ['an empty list with no verdict and no count', { findings: [], foldedVerdict: undefined, confirmedMissCount: undefined }],
-    ['a ruled result with a flag written as text', { ruledResult: { id: 7 }, foldedVerdict: undefined, confirmedMissCount: undefined,
+    ['a ruled result with a flag written as text', { ruledResult: { id: 7, at: 1 }, foldedVerdict: undefined, confirmedMissCount: undefined,
       findings: [{ ...short, confirmed: 'true' }] }],
+    ['a ruling with no time and no verdict or count', { ruledResult: { id: 7 }, foldedVerdict: undefined, confirmedMissCount: undefined }],
   ])('%s holds', (_name, over) => expect(held(direct(over))).toBe(true));
 
   it.each([
     ['a whole result with no break', {}],
     ['a whole empty result', { findings: [] }],
-    ['a ruled result written without a verdict and count', { ruledResult: { id: 7 }, foldedVerdict: undefined, confirmedMissCount: undefined }],
+    ['a ruled result written without a verdict and count', { ruledResult: { id: 7, at: 1 }, foldedVerdict: undefined, confirmedMissCount: undefined }],
   ])('%s does not hold', (_name, over) => expect(held(direct(over))).toBe(false));
 
   it('carried findings are the ones checked, whatever the stored verdict also holds', () => {
