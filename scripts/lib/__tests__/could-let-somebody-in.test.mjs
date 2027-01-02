@@ -99,7 +99,7 @@ describe('could a fault here let somebody in', () => {
     // From one sweep over every file of three repositories: what runs in a build beside a token, and what holds or calls a check of markup, links or keys.
     ...['src/_includes/card.njk', 'src/_includes/block-descriptions/router-example/route-view.mjs', 'src/_layouts/base.txt', 'src/index.html', 'src/posts/first.md', '.gitattributes'].map(path => [WE, path]),
     ...['src/plateau/types/platform-settings/decide.mjs', 'src/plateau/types/brief/report-format.mjs', 'src/plateau/data/dom.ts', 'src/plateau/data/text-only.test.ts',
-      'src/plateau/feed/feed.ts', 'src/plateau/types/feed/views.ts', 'src/explorer-history/view.ts'].map(path => ['plateauapp/plateau-app', path]),
+      'src/plateau/feed/feed.ts', 'src/explorer-history/view.ts'].map(path => ['plateauapp/plateau-app', path]),
     ...['blocks/rich-text-editor/engine.ts', 'packages/rich-text-editor-slate/serialize.ts', 'packages/jsx-runtime/renderToString.ts', 'plugs/webexpressions/CustomTextNodeRegistry.ts',
       'blocks/router/RouteLinkBehavior.ts', 'blocks/state-view/StateView.ts', 'blocks/app-shell/AppShell.ts', 'blocks/button/Button.ts', 'blocks/button/ButtonHostElement.ts',
       'blocks/disclosure-nav/DisclosureNav.ts', 'blocks/sectioned-nav/SectionedNav.ts', 'blocks/detail-panel/DetailPanelElement.ts', 'blocks/record-lanes/RecordLanesElement.ts',
@@ -131,7 +131,9 @@ describe('could a fault here let somebody in', () => {
       'src/api-token.mjs', 'src/middleware.ts', 'src/authGuard.ts', 'src/useAuth.ts', 'src/accessToken.ts', 'src/APIToken.ts', 'src/sessionStore.ts',
       'src/signIn.ts', 'src/apiKey.ts', 'src/apiToken.ts', 'src/sessions.ts', 'src/sessions/store.ts', 'src/sessionStores.ts',
       'src/accessTokens.ts', 'src/apiTokens.ts', 'src/tokens.ts', 'src/auths.ts', 'src/middlewares.ts',
-      'src/plateau/types/sessions/views.ts', 'src/designAuth.ts', 'src/designSessions.ts', 'src/designMiddlewares.ts'].map(path => [repo, path])),
+      'src/designAuth.ts', 'src/designSessions.ts', 'src/designMiddlewares.ts'].map(path => [repo, path])),
+    // a folder word in Plateau's types folder does not count there (below)
+    ...Object.keys(WAY_IN_PATHS).filter(repo => repo !== 'plateauapp/plateau-app').map(repo => [repo, 'src/plateau/types/sessions/views.ts']),
     // Rows written out, so that dropping one from the list fails here.
     ...['src/plateau/data/sign-out.ts', 'src/logout.ts', 'src/signOut.ts', 'tools/local/serve-page.mjs', 'tools/local/run.mjs', 'tools/local/page/key.ts',
       'src/plateau/data/site-stream.ts', 'src/mock-server/server.ts', 'packages/saas/src/profiles/roster.ts',
@@ -400,6 +402,174 @@ describe('could a fault here let somebody in', () => {
     ['nothing at all', undefined],
   ])('fails closed on %s', (_name, change) => {
     expect(couldLetSomebodyIn(change).answer).toBe(true);
+  });
+});
+
+describe('Plateau files that are off the list', () => {
+  const PL = 'plateauapp/plateau-app';
+  const data = name => `src/plateau/data/${name}`;
+  const types = name => `src/plateau/types/${name}`;
+
+  // The review names cleanup modules without their full paths. Retain those names
+  // throughout both page trees, including nested modules and their guard tests.
+  const cleanupPaths = ['data-screen', 'watch', 'detail', 'past'].flatMap(name =>
+    ['data', 'types'].flatMap(folder => ['', 'nested/'].flatMap(prefix =>
+      [`${name}.ts`, `${name}.test.ts`, `${name}/index.ts`]
+        .map(file => `src/plateau/${folder}/${prefix}${file}`))));
+  it.each(cleanupPaths)('retains switched-off data cleanup and its guards: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(waysIn({ repo: PL, paths: [path], complete: true }).ways['guard-on-one-of-these']).toContain(path);
+  });
+
+  it.each([data('Watch.ts'), types('nested/PAST.test.ts'), types('Detail/index.ts')])(
+    'retains cleanup names regardless of case: %s', path => {
+      expect(ask(PL, path).answer).toBe(true);
+      expect(waysIn({ repo: PL, paths: [path], complete: true }).ways['guard-on-one-of-these']).toContain(path);
+    },
+  );
+
+  it.each([data('watchwords.ts'), types('pastel.test.ts'), types('details/index.ts')])(
+    'does not mistake a longer page name for a cleanup module: %s', path => {
+      expect(ask(PL, path).answer).toBe(false);
+      expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toEqual([]);
+    },
+  );
+
+  // Reported guards and sibling live suites, independent of the retention list.
+  const guardPaths = [
+    'scripts/live-policy.test.mjs', 'scripts/live-machines-states.test.mjs',
+    'scripts/live-machines-only.test.mjs', 'scripts/live-machines-list36.test.mjs',
+    'scripts/live-figures-machines-now.test.mjs', 'scripts/live-usage-page.test.mjs',
+    data('stored-requests.test.ts'), data('site-stream.test.ts'), data('text-only.test.ts'), data('dom-links.test.ts'),
+    data('things-store.ts'), 'src/return-to.test.ts', 'src/telemetry/telemetry-api.test.ts',
+    types('brief/reports.test.ts'), types('brief/reports-findings.test.ts'), types('reviews/open.test.ts'),
+    types('capacity/capacity.test.ts'), types('after-review/details.test.ts'),
+  ];
+  it.each([...cleanupPaths, ...guardPaths])('keeps review for guard edits and rename sources: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+    const read = {
+      repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true },
+    };
+    expect(redTeamPathsNoWayIn({ repo: PL, read: {
+      ...read, netChangedFiles: [data('page.ts'), path], netRenameSources: [],
+    } })).toBe(false);
+    expect(redTeamPathsNoWayIn({ repo: PL, read: {
+      ...read, netChangedFiles: [data('page.ts')], netRenameSources: [path],
+    } })).toBe(false);
+  });
+
+  it.each(['data', 'types'].flatMap(folder => ['js', 'cjs', 'mjs', 'jsx', 'mts', 'cts', 'tsx', 'sh', 'py', 'html', 'wasm', 'd.ts', 'made-up']
+    .flatMap(extension => [extension, extension.toUpperCase()])
+    .map(extension => `src/plateau/${folder}/x/brand-new.${extension}`)))(
+    'retains every kind of file but the known page kinds in both page folders: %s', path => {
+      expect(ask(PL, path).answer).toBe(true);
+      expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+    },
+  );
+
+  it.each([
+    'scripts/live-policy.test.mjs', 'scripts/live-machines-states.test.mjs',
+    'scripts/live-machines-only.test.mjs', types('after-review/details.test.ts'),
+    data('figures.ts'), data('format.ts'), data('things-store.ts'), data('live/index.ts'), data('stored-requests.test.ts'), data('site-stream.test.ts'), data('unsent.test.ts'),
+    'src/return-to.test.ts', 'src/diagnostics/transport.test.ts', 'src/mock-server/server.test.ts',
+    // they guard what may be shown, what a route tells and how older pages write markup
+    'src/telemetry/telemetry-api.test.ts', 'src/explorer-history/explorer-history.test.ts', 'src/explorer-runs/runsPage.test.ts',
+    'src/graduation/graduation-view.test.ts', types('brief/reports.test.ts'), types('brief/reports-findings.test.ts'),
+  ])('retains sign-out cleanup and tests guarding kept modules: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+    expect(redTeamPathsNoWayIn({ repo: PL, read: {
+      repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: [path], netRenameSources: [],
+    } })).toBe(false);
+  });
+
+  // Synthetic co-named tests also stay if they are added alongside any of these modules.
+  it.each([
+    ...['live', 'site-stream', 'unsent', 'dom', 'closed-links', 'figures', 'format'].map(name => data(`${name}.test.ts`)),
+    types('brief/report-page.test.ts'), types('brief/report-pictures.test.ts'),
+    'src/diagnostics/nested/plain.test.ts', 'src/mock-server/nested/plain.test.ts',
+  ])('retains co-named guard tests and nested guard suites: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+  });
+
+  it.each([
+    // the two page folders, whatever word a folder there holds
+    data('page.ts'), types('changes/views.ts'), types('sessions/views.ts'), types('backlog/documents/ready.view.json'), types('brief/shape.d.mts'),
+    // style sheets under src/
+    'src/styles/main.css', 'src/admin/page.css', 'src/backlog-view/board.css', 'src/plateau/view-docs/page.css',
+    // tests of the pages
+    'src/plateau/delivery-dated.test.ts', types('plan/plan.test.ts'), data('words.test.ts'),
+    // in scripts/
+    'scripts/live-figures-accepted.json',
+    // known names that hold a word and show pages only
+    data('role-words.ts'), data('whole-session.ts'), types('capacity/roles.ts'), types('context/session.test.ts'),
+    types('reviews/unknown-role.test.ts'), types('sessions/sessions.test.ts'),
+  ])('is off: %s', path => {
+    expect(ask(PL, path)).toEqual({ answer: false, reason: 'no path is behind one of the five ways in' });
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toEqual([]);
+  });
+
+  it.each([
+    ...['live-policy', 'live-machines-states', 'live-machines-only', 'live-machines-list36',
+      'live-figures-machines-now', 'live-usage-page'].map(name => `scripts/${name}.test.mjs`),
+    ...['live.ts', 'site-stream.ts', 'stored-keys.ts', 'stored-requests.test.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
+      'text-only.test.ts', 'dom-links.test.ts'].map(data),
+    ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts',
+      'reviews/open.test.ts', 'capacity/capacity.test.ts', 'after-review/details.test.ts'].map(types),
+    // code that can send data, also a new file
+    data('values.mjs'), data('brand-new.mjs'), data('brand-new.js'), data('brand-new.cjs'), types('order/records.mjs'), types('x/brand-new.mts'),
+    // the file's own name holds a word
+    data('session.ts'), types('x/auth-view.ts'), types('x/useSignIn.ts'), data('permissions.json'), types('x/sanitize.ts'), data('redact.ts'),
+    types('x/admin.d.mts'), 'src/styles/login.css', 'src/plateau/token.test.ts', types('sessions/session.ts'),
+    // tests of these folders stay
+    ...['plateau/view-docs', 'plateau/standards', 'backlog-view', 'wip', 'signed-out'].map(folder => `src/${folder}/a.test.ts`),
+    // all else as before
+    'src/admin/page.test.ts', 'scripts/live-adapter-auto.test.mjs', 'scripts/live-policy.mjs', 'tools/live-adapters/a.test.mjs', '.github/workflows/ci.yml',
+    'src/plateau/shell.ts', 'src/plateau/view-docs/document.ts', 'package.json',
+  ])('stays: %s', path => {
+    expect(ask(PL, path)).toMatchObject({ answer: true });
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+  });
+
+  it.each([
+    'SRC/plateau/data/page.ts', 'src/Plateau/data/page.ts', 'src\\plateau\\data\\page.ts', './src/plateau/data/page.ts',
+    'src/plateau/types/../../main.ts', data('./live.ts'), data('/live.ts'), data('live.ts:42'), data('page.ts '), `"${data('page.ts')}"`,
+    data('Live.ts'), data('Stored-Keys.ts'), data('new.MJS'), 'src/plateau/View-Docs/a.test.ts', 'scripts/Live-Policy.test.mjs',
+  ])('another spelling of a path is not off: %s', path => {
+    expect(ask(PL, path)).toMatchObject({ answer: true });
+  });
+
+  it('a renamed file whose old name stays answers yes', () => {
+    expect(ask(PL, types('x/moved.ts'), data('live.ts'))).toEqual({ answer: true, reason: `sign-in and access: ${data('live.ts')}` });
+  });
+
+  it('a mixed change is asked about every file that is not off', () => {
+    const paths = [data('page.ts'), 'src/plateau/shell.ts', 'src/admin/page.css'];
+    expect(ask(PL, ...paths)).toEqual({ answer: true, reason: 'sign-in and access: src/plateau/shell.ts' });
+    expect(waysIn({ repo: PL, paths, complete: true }).ways[WAY_IDS['sign-in and access']]).toEqual(['src/plateau/shell.ts']);
+  });
+
+  it('a list that is incomplete or holds an unreadable path answers as before', () => {
+    expect(couldLetSomebodyIn({ repo: PL, paths: [data('page.ts')], complete: false })).toEqual({ answer: true, reason: 'file list missing or cut off' });
+    expect(ask(PL, data('page.ts'), data('../x.ts'))).toEqual({ answer: true, reason: 'unreadable path' });
+  });
+
+  it('no other repository has a shorter list', () => {
+    for (const repo of Object.keys(WAY_IN_PATHS).filter(name => name !== PL))
+      for (const path of ['src/admin/page.css', 'src/admin/page.test.ts', data('session.ts')]) expect(ask(repo, path), `${repo} ${path}`).toMatchObject({ answer: true });
+  });
+
+  it('the red team is left out only when every file is off or on no list', () => {
+    const noWayIn = paths => redTeamPathsNoWayIn({ repo: PL, read: {
+      repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: paths, netRenameSources: [],
+    } });
+    expect(noWayIn([data('page.ts'), 'src/styles/main.css'])).toBe(true);
+    expect(noWayIn([data('page.ts'), 'package.json'])).toBe(false);
   });
 });
 
