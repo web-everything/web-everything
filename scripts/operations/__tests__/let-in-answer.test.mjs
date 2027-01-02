@@ -233,6 +233,48 @@ describe('nothing depends on the answer', () => {
     if (parked) expect(out.run.resumeOf.verdict.letIn).toEqual(run.verdict.letIn);
   });
 
+  it.each(['persist', 'effect'].flatMap(hold => [
+    { codexAdvisory: true }, { codexAdvisory: false }, { codexAdvisory: true, correctnessAdvisory: true }, { securitySeat: false },
+  ].map(seats => [hold, seats])))('a legacy %s refusal keeps its private answer hidden under roster %j', async (hold, seats) => {
+    const { run, registry: savedRegistry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }, ['review:pending'], 'confirm');
+    const saved = legacyAnswer(run);
+    const steps = savedRegistry.get(REVIEW_PR_OP).steps;
+    const at = '2026-12-01T12:00:00.000Z';
+    // The small manual engine driver above does not write CLI step timings; persistence evidence needs them.
+    saved.stepTimings = ['read', 'referralVerdict', 'advise'].map(name => ({
+      step: name, stepIndex: steps.find(s => s.name === name).index, startedAt: at, finishedAt: at, durationMs: 0,
+    }));
+    if (hold === 'persist') {
+      saved.findings.referralVerdict.pendingReferrals = ['referral-persistence-failed'];
+      saved.resumeOf = { persistRetries: 99 };
+    } else {
+      const stepIndex = steps.find(s => s.name === 'mandatoryReferrals').index;
+      saved.cursor = stepIndex;
+      saved.pending = { kind: 'effect', step: 'mandatoryReferrals', stepIndex };
+      saved.referralEffectResumeAttempts = 99;
+    }
+    const store = createMemoryRunStore();
+    store.write(saved);
+    const before = store.read(saved.id);
+    const registry = createRegistry();
+    const declaration = reviewPrOperation({ readPr: readPr(['review:pending']), minNonClaudeSeats: 0, ...seats });
+    registry.register(declaration);
+    const mintRunId = () => { throw new Error('must not start a fresh panel'); };
+    const out = await runReviewLoopOnce({ declaration, registry, store,
+      argv: ['--pr=1', '--repo=web-everything/web-everything', '--json'],
+      sinks: {}, makeJudge: () => async () => { throw new Error('must not judge again'); },
+      findResumableRun: () => saved.id, mintRunId,
+    });
+    expect(out).toMatchObject({ code: 2, stopped: 'refused' });
+    expect(out.lines.join('\n')).toContain(hold === 'persist' ? 'persist retries are spent' : 'suspended referral resume attempts spent');
+    expect(out.lines.join('\n')).not.toContain(MARKER);
+    if (out.run) {
+      expect(out.run.private.judgeSecurity.letIn.way).toBe(MARKER);
+      expect(JSON.stringify(outcomePayload({ run: out.run, stopped: 'refused', applied: [] }))).not.toContain(MARKER);
+    } else expect(out.run).toBeNull();
+    expect(store.read(saved.id)).toEqual(before);
+  });
+
   it('migrates a blank legacy way without inventing a named way or changing metadata', async () => {
     const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: '' } });
     const saved = legacyAnswer(run, ' \n ');

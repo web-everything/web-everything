@@ -1502,10 +1502,16 @@ async function driveReviewRound({
   // The review takes a while: the cards are looked up afresh for this start's own accept.
   backlog = undefined;
 
+  const refuseSavedRun = (parked, reason) => {
+    // A changed roster can prevent privacy migration. Keep the refusal, but withhold the saved record.
+    let shown = null;
+    try { shown = sanitizeRunFindings(parked, { registry }); } catch { /* never replace a refusal with a fresh panel */ }
+    return { code: 2, run: shown, stopped: 'refused', lines: [`error: run ${parked.id} ${reason}`] };
+  };
+
   // Both entry points must preserve the saved CI hold, even when timing settings or clearance change.
   const resumeCiHeldRecord = (parked, ciHeldRecordRetryMax) => {
-    const refuse = reason => ({ refusal: { code: 2, run: parked, stopped: 'refused',
-      lines: [`error: run ${parked.id} ${reason}`] } });
+    const refuse = reason => ({ refusal: refuseSavedRun(parked, reason) });
     const evidence = reviewRunEvidence(parked)?.ciHeldRecordRetry;
     if (!ciHeldRecordRetryCountersValid(evidence)) {
       return refuse('malformed CI-held record retry counters; inspect and repair the run store before retrying.');
@@ -1556,11 +1562,11 @@ async function driveReviewRound({
         ? defaultFindResumableRun({ repo: parsed.input.repo, pr: parsed.input.pr, ciHeldRecordRetryMax }, { readPr: readResumePr })
         : findResumableRun({ repo: parsed.input.repo, pr: parsed.input.pr, ciHeldRecordRetryMax }); } catch { resumedId = null; }
     }
-    // Any doubt (an unreadable record, a run that cannot be rewound) falls back to a fresh review, never aborts the round.
+    // A fresh-review fallback is allowed only after checking the saved run's no-fresh-panel refusals.
     let rewound = null;
     let persistSpent = null;
     try {
-      const parked = resumedId ? sanitizeRunFindings(store.read(resumedId), { registry }) : null;
+      let parked = resumedId ? store.read(resumedId) : null;
       // A run parked on a confirm, or one an earlier resume rewound and never finished (it died or threw part-way).
       // "Unfinished" = the earlier resume never got through `advise` (the same test `reviewRunEvidence` applies).
       const unfinishedResume = Boolean(parked?.resumeOf) && !parked.stepTimings?.find((t) => t.step === 'advise')?.finishedAt;
@@ -1591,8 +1597,8 @@ async function driveReviewRound({
             && refusedReferralsAreRuled({ ...readAcceptancePr(parked.input), number: parked.input.pr }, parkedEvidence,
               { repo: parked.input.repo, cardReadable });
         } catch { /* unreadable live evidence keeps the refusal */ }
-        if (!ruled) return { code: 2, run: parked, stopped: 'refused',
-          lines: [`error: run ${parked.id} still requires readable standing referral rulings on its reviewed head; resume after ruling every finding.`] };
+        if (!ruled) return refuseSavedRun(parked,
+          'still requires readable standing referral rulings on its reviewed head; resume after ruling every finding.');
       }
       const resumeAdvise = parkedEvidence?.resumeAdvise === true;
       const adviseAttempts = Math.max(0, Number(parked?.resumeOf?.adviseAttempts) || 0);
@@ -1600,14 +1606,14 @@ async function driveReviewRound({
       // even after the advisory retry budget is spent; a person must resolve the saved effect outcome.
       if (resumeAdvise && adviseAttempts >= RESUME_MAX_ATTEMPTS
         && parked.effects?.some(e => e.step === 'advise' && e.status === 'pending' && !e.idempotent)) {
-        return { code: 2, run: parked, stopped: 'refused', lines: [`error: run ${parked.id} has an unresolved advisory effect; `
-          + 'automatic retries are spent and no fresh panel is started. Resolve the saved effect outcome first.'] };
+        return refuseSavedRun(parked, 'has an unresolved advisory effect; '
+          + 'automatic retries are spent and no fresh panel is started. Resolve the saved effect outcome first.');
       }
       if (suspendedEffect && effectAttempts >= RESUME_MAX_ATTEMPTS) {
-        return { code: 2, run: parked, stopped: 'refused', lines: [`error: run ${parked.id} suspended referral resume attempts spent; inspect run store and ruling.`] };
+        return refuseSavedRun(parked, 'suspended referral resume attempts spent; inspect run store and ruling.');
       }
-      if (retryableRecordEffect && !ciHeldRecordRetry && recordAttempts >= RESUME_MAX_ATTEMPTS) {
-        return { code: 2, run: parked, stopped: 'refused', lines: [`error: run ${parked.id} record effect resume attempts spent; inspect run store and body-file refusal before retrying.`] };
+      if (retryableRecordEffect && recordAttempts >= RESUME_MAX_ATTEMPTS) {
+        return refuseSavedRun(parked, 'record effect resume attempts spent; inspect run store and body-file refusal before retrying.');
       }
       // Every visited step (including finished earlier seats), the parked seat and every saved answer must
       // retain its name at the same index. New seats after those positions are still asked by driveRun.
@@ -1622,10 +1628,11 @@ async function driveReviewRound({
         && (parked.pending?.kind === 'confirm' || unfinishedResume || parkedEvidence?.referralStageRefused || suspendedEffect || retryableRecordEffect || seatResume)) {
         const prepared = ciHeldRecordRetry ? resumeCiHeldRecord(parked, ciHeldRecordRetryMax) : null;
         if (prepared?.refusal) return prepared.refusal;
+        parked = sanitizeRunFindings(prepared?.run ?? parked, { registry });
         // Continue an interrupted advisory step in place: its effect history skips applied writes and refuses
         // unknown non-idempotent outcomes. Rewinding it would discard both protections. Persistence attempts do
         // not consume this later step's retry budget.
-        rewound = prepared ? prepared.run : seatResume ? { ...parked, seatTimeoutResume: { attempts: 1, at: now() } }
+        rewound = prepared ? parked : seatResume ? { ...parked, seatTimeoutResume: { attempts: 1, at: now() } }
           : retryableRecordEffect ? { ...parked, resumedAt: now(), recordEffectResumeAttempts: recordAttempts + 1 }
           : suspendedEffect ? { ...parked, resumedAt: now(), referralEffectResumeAttempts: effectAttempts + 1 } : resumeAdvise ? { ...parked, resumedAt: now() }
           : rewindRunToStep(parked, { registry, step: RESUME_STEP, at: now() });
