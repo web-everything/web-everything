@@ -7,12 +7,13 @@
  * (`resolveFixPresent`), without running a scenario. It catches lost lines and markers only: a break that recognises
  * its repair by behaviour is not judged here and needs no marker. A break whose question throws is reported.
  */
-import { describe, it, expect } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { REPO_SCAN_TESTS } from '../../../lib/repo-scan-tests.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BREAKS_DIR = join(HERE, '..', 'breaks');
@@ -46,6 +47,28 @@ for (const file of discoverModuleFiles('.')) fileById.set((await import(pathToFi
 const { readFileSync, existsSync } = fs, { spawnSync, execFileSync } = cp;
 const { includes, indexOf } = String.prototype, { test } = RegExp.prototype;
 const isNode = (command) => command === process.execPath || command === 'node';
+// A "no" to "does the history hold this commit?" says nothing about a line or a marker only when git itself shows
+// that this checkout is shallow, does not have the named commit and does have the one it is compared with. In every
+// other case, a failing git or an answer that cannot be read too, the question counts. Both are looked up by the same
+// git, in the same place, as the question. merge-base is git's subcommand: after an optional env git and -C pair.
+const unfetched = (command, args, options) => {
+  // On GitHub a "no" always counts, since each job brings main's full history; CI is also set where it is cut.
+  if (process.env.GITHUB_ACTIONS || !Array.isArray(args)) return false;
+  let at = command === 'git' ? 0 : command === 'env' && args[0] === 'git' ? 1 : -1;
+  if (at < 0) return false;
+  if (args[at] === '-C') at += 2;
+  // A word too many or too few makes git refuse the command, whatever the history holds.
+  if (args.length !== at + 4) return false;
+  const [subcommand, flag, commit, target] = args.slice(at);
+  if (subcommand !== 'merge-base' || flag !== '--is-ancestor' || !/^[0-9a-f]{7,40}$/i.test(commit)) return false;
+  const git = (more, input) => spawnSync(command, [...args.slice(0, at), ...more], { cwd: options?.cwd,
+    env: { ...(options?.env ?? process.env), GIT_NO_LAZY_FETCH: '1' }, input, encoding: 'utf8', timeout: 5000 });
+  const lines = (answer) => answer.status === 0 ? String(answer.stdout).trim().split('\\n') : [];
+  if (String(lines(git(['rev-parse', '--is-shallow-repository']))) !== 'true') return false;
+  const name = commit + '^{commit}';
+  const found = lines(git(['cat-file', '--batch-check'], name + '\\n' + target + '^{commit}\\n'));
+  return found.length === 2 && found[0] === name + ' missing' && / commit [0-9]+$/.test(found[1]);
+};
 const repoPath = (path) => {
   if (typeof path === 'number') return null;
   const name = relative(root, path instanceof URL ? fileURLToPath(path) : String(path));
@@ -77,13 +100,13 @@ function ask(b, fakeNode) {
   };
   fs.existsSync = (path) => { const found = existsSync(path); if (!found) absent(path); return found; };
   cp.spawnSync = (command, ...rest) => {
-    if (!isNode(command)) { asked = true; return spawnSync(command, ...rest); }
+    if (!isNode(command)) { asked ||= !unfetched(command, ...rest); return spawnSync(command, ...rest); }
     if (!fakeNode) return spawnSync(command, ...rest);
     faked = true;
     return { status: 0, signal: null, stdout: '', stderr: '' };
   };
   cp.execFileSync = (command, ...rest) => {
-    if (!isNode(command)) { asked = true; return execFileSync(command, ...rest); }
+    if (!isNode(command)) { asked ||= !unfetched(command, ...rest); return execFileSync(command, ...rest); }
     if (!fakeNode) return execFileSync(command, ...rest);
     faked = true;
     return '';
@@ -195,6 +218,102 @@ describe('soak breaks — the lines they recognise their repair by are still the
   it('ignores a behavior-only false fix-presence answer', () => {
     expect(plantedProbe('return false;')).toEqual([]);
   }, 120_000);
+
+  // Small made-up repositories, so that the answer is the same on a full and on a shallow checkout of this one.
+  // 'full' has two commits; 'shallow' is a depth-1 clone of it, so it lacks the first one.
+  describe('a "no" to a question about history', () => {
+    let dir, full, shallow, first, second;
+    const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', input: '',
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid',
+        GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } }).trim();
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), 'fixpresent-history-'));
+      full = join(dir, 'full');
+      shallow = join(dir, 'shallow');
+      git(dir, 'init', '-q', '-b', 'main', full);
+      const tree = git(full, 'mktree');
+      first = git(full, 'commit-tree', tree, '-m', 'first');
+      second = git(full, 'commit-tree', tree, '-p', first, '-m', 'second');
+      git(full, 'update-ref', 'refs/heads/main', second);
+      git(dir, 'clone', '-q', '--no-checkout', '--depth', '1', pathToFileURL(full).href, shallow);
+    });
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+    // Each test says itself whether it is on GitHub, so that the answer is the same wherever it runs.
+    beforeEach(() => vi.stubEnv('GITHUB_ACTIONS', ''));
+    afterEach(() => vi.unstubAllEnvs());
+
+    // The planted question, in each form a break writes it.
+    const FORMS = {
+      'git': (where, args) => ['spawnSync', 'git', args, { cwd: where }],
+      'env git': (where, args) => ['spawnSync', 'env', ['git', ...args], { cwd: where }],
+      'git -C': (where, args) => ['execFileSync', 'git', ['-C', where, ...args], {}],
+    };
+    const history = (form, where, commit, head = 'HEAD', more = []) => {
+      const [method, command, args, options] = FORMS[form](where, ['merge-base', '--is-ancestor', commit, head, ...more]);
+      const call = `${method}(${JSON.stringify(command)}, ${JSON.stringify(args)},
+        ${JSON.stringify({ ...options, stdio: 'ignore' })})`;
+      return plantedProbe(method === 'spawnSync' ? `return ${call}.status === 0;`
+        : `try { ${call}; return true; } catch { return false; }`,
+      `import { ${method} } from 'node:child_process';`).map((row) => row.id);
+    };
+
+    it.each(Object.keys(FORMS))('is ignored when a shallow checkout does not have the commit (%s)', (form) => {
+      expect(history(form, shallow, first)).toEqual([]);
+    }, 120_000);
+
+    it.each(Object.keys(FORMS))('is reported when a complete history does not have the commit (%s)', (form) => {
+      expect(history(form, full, '0'.repeat(40))).toEqual([PLANTED_ID]);
+    }, 120_000);
+
+    it.each(Object.keys(FORMS))('is reported when git fails (%s)', (form) => {
+      expect(history(form, dir, first)).toEqual([PLANTED_ID]);
+    }, 120_000);
+
+    it('is reported when git fails in a shallow checkout that has the commit', () => {
+      expect(history('git', shallow, second, 'NO_SUCH_HEAD')).toEqual([PLANTED_ID]);
+    }, 120_000);
+
+    it('is reported on GitHub when a shallow checkout does not have the commit', () => {
+      vi.stubEnv('GITHUB_ACTIONS', 'true');
+      expect(history('git', shallow, first)).toEqual([PLANTED_ID]);
+    }, 120_000);
+
+    it.each(Object.keys(FORMS))('is reported when the question has a word too many (%s)', (form) => {
+      expect(history(form, shallow, first, 'HEAD', ['HEAD'])).toEqual([PLANTED_ID]);
+    }, 120_000);
+
+    it.each(Object.keys(FORMS))('is reported when the target of the question is not a commit (%s)', (form) => {
+      expect(history(form, shallow, first, 'NO_SUCH_HEAD')).toEqual([PLANTED_ID]);
+    }, 120_000);
+
+    it('is judged in the repository each question names through the environment', () => {
+      const ask = (repo) => `spawnSync('git', ['merge-base', '--is-ancestor', '${'0'.repeat(40)}', 'HEAD'],
+        { stdio: 'ignore', env: { ...process.env, GIT_DIR: ${JSON.stringify(join(repo, '.git'))} } })`;
+      const rows = plantedProbe(`${ask(shallow)}; return ${ask(full)}.status === 0;`,
+        `import { spawnSync } from 'node:child_process';`);
+      expect(rows.map((row) => row.id)).toEqual([PLANTED_ID]);
+    }, 120_000);
+  });
+
+  // The two words as arguments of another git command are a question about text, not about history.
+  it.each([
+    ['git', "'git', ['grep'"],
+    ['env git', "'env', ['git', 'grep'"],
+    ['git -C', "'git', ['-C', root, 'grep'"],
+  ])('reports a text search for the ancestry words (%s)', (_name, start) => {
+    const rows = plantedProbe(`
+      return spawnSync(${start}, '-q', '-e', 'merge-base', '-e', '--is-ancestor', '--', 'PLANTED_MISSING_SOURCE_8143.mjs'],
+        { cwd: root, stdio: 'ignore' }).status === 0;
+    `, `import { spawnSync } from 'node:child_process';`);
+    expect(rows.map((row) => row.id)).toEqual([PLANTED_ID]);
+  }, 120_000);
+
+  it('is asked for a change of any script file a marker can be exported from', () => {
+    const { matches } = REPO_SCAN_TESTS.find((entry) => entry.test === 'scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs');
+    expect(['blocks/x/new.mjs', 'tools/new.js', 'new.mjs', 'scripts/a.sh'].filter((file) => !matches(file))).toEqual([]);
+    expect(matches('docs/a.md')).toBe(false);
+  });
 
   it('ignores a temp-folder copy and swallowed fake-child parse error', () => {
     const record = mkdtempSync(join(tmpdir(), 'fixpresent-copy-record-'));
