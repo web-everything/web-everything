@@ -435,15 +435,19 @@ describe('Plateau files that are off the list', () => {
     },
   );
 
-  // Real guard paths reported in the review, independent of the retention list.
+  // Reported guards and sibling live suites, independent of the retention list.
   const guardPaths = [
     'scripts/live-policy.test.mjs', 'scripts/live-machines-states.test.mjs',
+    'scripts/live-machines-only.test.mjs', 'scripts/live-machines-list36.test.mjs',
+    'scripts/live-figures-machines-now.test.mjs', 'scripts/live-usage-page.test.mjs',
     data('stored-requests.test.ts'), data('site-stream.test.ts'), data('text-only.test.ts'), data('dom-links.test.ts'),
     data('things-store.ts'), 'src/return-to.test.ts', 'src/telemetry/telemetry-api.test.ts',
     types('brief/reports.test.ts'), types('brief/reports-findings.test.ts'), types('reviews/open.test.ts'),
-    types('capacity/capacity.test.ts'),
+    types('capacity/capacity.test.ts'), types('after-review/details.test.ts'),
   ];
   it.each([...cleanupPaths, ...guardPaths])('keeps review for guard edits and rename sources: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
     const read = {
       repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
       netBasis: { rev: 'a'.repeat(40), scored: true },
@@ -467,6 +471,7 @@ describe('Plateau files that are off the list', () => {
 
   it.each([
     'scripts/live-policy.test.mjs', 'scripts/live-machines-states.test.mjs',
+    'scripts/live-machines-only.test.mjs', types('after-review/details.test.ts'),
     data('figures.ts'), data('format.ts'), data('things-store.ts'), data('live/index.ts'), data('stored-requests.test.ts'), data('site-stream.test.ts'), data('unsent.test.ts'),
     'src/return-to.test.ts', 'src/diagnostics/transport.test.ts', 'src/mock-server/server.test.ts',
     // they guard what may be shown, what a route tells and how older pages write markup
@@ -500,8 +505,6 @@ describe('Plateau files that are off the list', () => {
     'src/plateau/delivery-dated.test.ts', types('plan/plan.test.ts'), data('words.test.ts'),
     // in scripts/
     'scripts/live-figures-accepted.json',
-    ...['live-machines-list36', 'live-machines-only', 'live-figures-machines-now', 'live-usage-page']
-      .map(name => `scripts/${name}.test.mjs`),
     // known names that hold a word and show pages only
     data('role-words.ts'), data('whole-session.ts'), types('capacity/roles.ts'), types('context/session.test.ts'),
     types('reviews/unknown-role.test.ts'), types('sessions/sessions.test.ts'),
@@ -511,10 +514,12 @@ describe('Plateau files that are off the list', () => {
   });
 
   it.each([
+    ...['live-policy', 'live-machines-states', 'live-machines-only', 'live-machines-list36',
+      'live-figures-machines-now', 'live-usage-page'].map(name => `scripts/${name}.test.mjs`),
     ...['live.ts', 'site-stream.ts', 'stored-keys.ts', 'stored-requests.test.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
       'text-only.test.ts', 'dom-links.test.ts'].map(data),
     ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts',
-      'reviews/open.test.ts', 'capacity/capacity.test.ts'].map(types),
+      'reviews/open.test.ts', 'capacity/capacity.test.ts', 'after-review/details.test.ts'].map(types),
     // code that can send data, also a new file
     data('values.mjs'), data('brand-new.mjs'), data('brand-new.js'), data('brand-new.cjs'), types('order/records.mjs'), types('x/brand-new.mts'),
     // the file's own name holds a word

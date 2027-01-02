@@ -139,18 +139,16 @@ export const NOT_A_WAY_IN = {
 export const OFF_THE_LIST = Object.freeze({
   'plateauapp/plateau-app': Object.freeze({
     folders: ['src/plateau/types/', 'src/plateau/data/'],
-    // live-policy and live-machines-states guard what may leave the computer, so they stay listed.
-    files: ['scripts/live-figures-accepted.json',
-      ...['live-machines-list36', 'live-machines-only', 'live-figures-machines-now', 'live-usage-page']
-        .map(name => `scripts/${name}.test.mjs`)],
+    // Live suites can also guard outbound data; page-oriented names alone do not exempt them.
+    files: ['scripts/live-figures-accepted.json'],
     // Lower case: a path and its co-named test are held against these whatever their letter case.
     // figures, format and things-store clear live data; stored-requests tests stored-keys under a different name.
     stays: [...['live.ts', 'site-stream.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
       'figures.ts', 'format.ts', 'things-store.ts', 'stored-requests.test.ts', 'text-only.test.ts', 'dom-links.test.ts']
       .map(name => `src/plateau/data/${name}`),
-    // The last two also test code that sends data.
+    // The last three also test code that sends data, including the list of sent kinds.
     ...['feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts', 'reviews/open.test.ts',
-      'capacity/capacity.test.ts'].map(name => `src/plateau/types/${name}`)],
+      'capacity/capacity.test.ts', 'after-review/details.test.ts'].map(name => `src/plateau/types/${name}`)],
     // These modules also remove switched-off live records. Keep their names at any depth
     // in either page tree, including co-named tests and modules split into folders.
     staysNamed: ['data-screen', 'watch', 'detail', 'past'],
