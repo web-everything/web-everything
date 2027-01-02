@@ -125,7 +125,8 @@ export const REPO_SCAN_TESTS = Object.freeze([
     test: 'scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs',
     scope: 'full',
     why: 'every break reads source lines or markers anywhere under scripts/ and skills-src/ to recognise its repair; a changed-file list cannot say which break reads which file',
-    matches: (f) => f === '.gitignore' || inTree(f, ['scripts', 'skills-src']),
+    // A marker is looked for in every tracked .mjs and .js file, wherever it is.
+    matches: (f) => f === '.gitignore' || /\.(?:mjs|js)$/.test(f) || inTree(f, ['scripts', 'skills-src']),
     inputs: ['scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs'],
   },
   {
