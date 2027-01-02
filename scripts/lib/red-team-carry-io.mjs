@@ -1,25 +1,32 @@
 /** Live guards and observable effects for the not-owed carry machine. */
 import { createHash } from 'node:crypto';
 import { readDrainRedTeamEvidence, readRedTeamStatus, recordRedTeamStatus } from './drain-red-team-evidence.mjs';
-import { cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate } from './review-red-team-on-skip.mjs';
+import { cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from './review-red-team-on-skip.mjs';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
 import { readRedTeamProbes, redTeamForHead, redTeamMarker, readRedTeamDisposition } from './red-team-gate.mjs';
 import { parseReviewedSha, REVIEW_HOLD_LABELS } from './review-escalation.mjs';
-import { isLaterVerdictBody } from './accept-carry-forward.mjs';
+import { isLaterVerdictBody, laterReviewHold } from './accept-carry-forward.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
+import { restampRecord, strandedNumberingRecords } from './numbering-carry.mjs';
 import { postRedTeamCheckRun } from './red-team-check-run.mjs';
 
 const RESTAMP_HEADLINE = '📌 review — acceptance re-stamped after a rebase (no new review)';
+// Match the reviewed-sha parser's marker shape, but require every marker, not just its last match.
+function namesOnly(comment, sha) {
+  const markers = [...String(comment.body).matchAll(/<!--\s*reviewed-sha:\s*([0-9a-fA-F]{7,40})\s*-->/g)];
+  return markers.length > 0 && markers.every(([, each]) => each.toLowerCase() === sha);
+}
 function isCurrentHeadRestamp(comment, head) {
-  if (!isTrustedMarkerAuthor(comment) || typeof comment.body !== 'string'
-    || !comment.body.startsWith(RESTAMP_HEADLINE) || isLaterVerdictBody(comment.body)) return false;
-  // Match the reviewed-sha parser's marker shape, but require every marker, not just its last match.
-  const markers = [...comment.body.matchAll(/<!--\s*reviewed-sha:\s*([0-9a-fA-F]{7,40})\s*-->/g)];
-  return markers.length > 0 && markers.every(([, sha]) => sha.toLowerCase() === head);
+  return isTrustedMarkerAuthor(comment) && typeof comment.body === 'string'
+    && comment.body.startsWith(RESTAMP_HEADLINE) && !isLaterVerdictBody(comment.body) && namesOnly(comment, head);
+}
+function numberingStep(comment) {
+  const step = isTrustedMarkerAuthor(comment) && !isLaterVerdictBody(comment.body) ? restampRecord(comment) : null;
+  return step && namesOnly(comment, step.to) ? step : null;
 }
 
 export function createRedTeamCarryIo({ env = process.env, readEvidence = readDrainRedTeamEvidence,
-  readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readLive, readComments,
+  readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readLive, readComments, readReviews = readCompletePrReviews,
   proveMove = proveCardOnlyHeadMove, skipPolicy = () => readRedTeamProbes({ env }).value.skipCardOnly,
   applyLabel, postResult, checkpoint, lanePath } = {}) {
   let live, comments, resultComments, proved = false, witness;
@@ -40,9 +47,29 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
         const reviewed = parseReviewedSha([comments[i]]);
         if (reviewed === from) anchor = i;
       }
-      if (comments.slice(anchor + 1).some(comment => !isCurrentHeadRestamp(comment, state.head)
-        && (parseReviewedSha([comment])
-          || (isTrustedMarkerAuthor(comment) && isLaterVerdictBody(comment.body))))) return false;
+      // Only re-stamps may follow: one naming this head, or numbering re-stamps that lead here from `from`. Once a
+      // numbering step is taken, each later step starts where the one before it ended, also one to this head.
+      let reached = from, numbered = false;
+      for (const comment of comments.slice(anchor + 1)) {
+        const current = isCurrentHeadRestamp(comment, state.head);
+        if (!current && !parseReviewedSha([comment])
+          && !(isTrustedMarkerAuthor(comment) && isLaterVerdictBody(comment.body))) continue;
+        const step = numberingStep(comment);
+        if (current && (!numbered || (!step && reached === state.head))) {
+          reached = state.head;
+          numbered ||= Boolean(step);
+          continue;
+        }
+        if (!step || step.from !== reached) return false;
+        reached = step.to;
+        numbered = true;
+      }
+      if (numbered && reached !== state.head) return false;
+      // A formal review is not a comment. One that holds since the acceptance of `from`, or since the review that
+      // started a numbering re-stamp chain, refuses the carry; so do reviews that cannot be read.
+      const reviews = readReviews(key(state));
+      if (!Array.isArray(reviews) || laterReviewHold(reviews, comments[anchor]?.createdAt ?? comments[anchor]?.created_at)
+        || strandedNumberingRecords(comments, reviews).length) return false;
       witness = createHash('sha256').update(JSON.stringify(comments.filter(comment => parseReviewedSha([comment])
         || (isTrustedMarkerAuthor(comment) && isLaterVerdictBody(comment.body))).map(comment => comment.body))).digest('hex');
       if (state.reviewWitness !== undefined && state.reviewWitness !== witness) return false;

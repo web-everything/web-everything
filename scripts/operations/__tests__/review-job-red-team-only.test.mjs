@@ -2396,6 +2396,7 @@ describe('moved card-only skip settlement', () => {
       expect(file).toBe('gh');
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: head, labels });
       if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
+      if (args[0] === 'api' && args[1].startsWith(`repos/${repo}/pulls/${pr}/reviews`)) return '[]';
       if (args[0] === 'api') return comments.map(comment => [
         comment.body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g, '\\t'),
         '2026-10-26T00:00:00Z', comment.author.login, comment.id, '',
@@ -2452,7 +2453,7 @@ describe('moved card-only skip settlement', () => {
         comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
         checkpoint('lost-comment-reply');
       });
-      const carryIo = () => createRedTeamCarryIo({ env, readEvidence: evidence,
+      const carryIo = () => createRedTeamCarryIo({ env, readEvidence: evidence, readReviews: () => [],
         readLive: () => ({ headRefOid: head, labels }), readComments: () => comments,
         proveMove: () => ({ ok: true }), writeStatus, applyLabel, postResult, checkpoint,
       });
@@ -2679,7 +2680,7 @@ describe('moved card-only skip settlement', () => {
       redTeamStatus: vi.fn(production.redTeamStatus),
       settleRedTeamSkip: input => settleRedTeamSkip({ ...input, io: { env,
         readComments: () => comments, postComment, publishNeedsYou: vi.fn(),
-        carry: createRedTeamCarryIo({ env, writeStatus: publishCarryStatus,
+        carry: createRedTeamCarryIo({ env, writeStatus: publishCarryStatus, readReviews: () => [],
           readEvidence: key => production.readRedTeamOnlyPayload(key),
           readLive: () => ({ headRefOid: head, labels }), readComments: () => comments,
           proveMove: ({ fromSha, toSha }) => production.proveCardOnlyHeadMove({ fromSha, toSha, lanePath: input.carry.lanePath }),
