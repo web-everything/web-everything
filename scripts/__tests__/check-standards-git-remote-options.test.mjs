@@ -23,6 +23,27 @@ describe('computed Git transport addresses require an option separator', () => {
     expect(scan("const args = (['clone', remote] as const)")).toHaveLength(1);
   });
 
+  it.each(['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '-c', '--config'])(
+    'checks bounded commands, global options, assigned argv and git process argv with %s', flag => {
+      for (const command of ['fetch', 'clone', 'ls-remote']) {
+        const argv = `['${flag}', dir, '${command}', remote]`;
+        for (const source of [
+          `boundedGitCommand(${argv}, 1000)`,
+          `const args = ${argv}`,
+          `execFileSync('git', ${argv})`,
+          `function args() { return ${argv}; }`,
+          `args = ${argv}`,
+          `const options = { args: ${argv} }`,
+          `const args = ready ? ${argv} : []`,
+          `const args = ready ? [] : ${argv}`,
+        ]) expect(scan(source), source).toHaveLength(1);
+        expect(scan(`readGit(['${flag}', dir, '${command}', '--', remote])`)).toEqual([]);
+        expect(scan(`readGit(['${flag}', '--', '${command}', remote])`)).toHaveLength(1);
+        expect(scan(`readGit(['-C', dir, '--git-dir', gitDir, '${command}', remote])`)).toHaveLength(1);
+      }
+    },
+  );
+
   it('allows separators, option values, literal remotes and computed refspecs after a literal remote', () => {
     for (const source of [
       "readGit(['fetch', '--upload-pack', pack, '--', remote, ...refs])",

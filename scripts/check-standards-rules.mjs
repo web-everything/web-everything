@@ -40,7 +40,8 @@ export function scanGitRemoteOptionSeparators(docs) {
   const ts = requireCjs('typescript');
   const findings = [];
   const commands = new Set(['fetch', 'ls-remote', 'clone']);
-  const valueOptions = new Set(['-c', '--config', '-o', '--server-option', '--upload-pack', '--exec',
+  const valueOptions = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path',
+    '-c', '--config', '-o', '--server-option', '--upload-pack', '--exec',
     '-b', '--branch', '--origin', '--depth', '--filter', '--shallow-since', '--shallow-exclude',
     '--reference', '--reference-if-able', '--separate-git-dir', '--template', '--revision',
     '--refmap', '--negotiation-tip', '-j', '--jobs']);
@@ -59,10 +60,8 @@ export function scanGitRemoteOptionSeparators(docs) {
         return ts.isConditionalExpression(node) && option(node.whenTrue) && option(node.whenFalse);
       };
       const visit = node => {
-        let parent = node.parent;
-        while (parent && wrapped(parent)) parent = parent.parent;
-        if (ts.isArrayLiteralExpression(node)
-          && (ts.isCallExpression(parent) || ts.isVariableDeclaration(parent))) {
+        // Argv arrays may also be returned, assigned later, or nested in properties and conditionals.
+        if (ts.isArrayLiteralExpression(node)) {
           const args = [...node.elements];
           let index = literal(args[0] ?? node) === 'git' ? 1 : 0;
           // Git's global options precede the subcommand.

@@ -668,9 +668,10 @@ function gate({ changes = { changedFiles: ['changed.md'], deletedFiles: [] }, lo
   return { err, read, readlink };
 }
 describe('R971 standards producer', () => {
-  it('reports new Git option-separator and privacy findings together, preserving baseline exemptions', () => {
+  it.each(['', "'-C', dir, ", "'--git-dir', dir, ", "'--work-tree', dir, ", "'--namespace', ns, ", "'--exec-path', dir, "])(
+    'reports new Git option-separator and privacy findings together, preserving baseline exemptions: %s', globalOptions => {
     const file = 'scripts/example.mjs';
-    const unsafe = "readGit(['fetch', remote]);";
+    const unsafe = `readGit([${globalOptions}'fetch', remote]);`;
     const privacy = '// /ho' + 'me/alice/projects/';
     const options = { changes: { changedFiles: [file], deletedFiles: [] },
       contents: { [file]: `${unsafe}\n${privacy}` } };
@@ -681,7 +682,7 @@ describe('R971 standards producer', () => {
       [expect.stringContaining('home-path'), { kind: 'privacy-terms', file }],
     ]);
     for (const control of [{ ...options, baseline: unsafe },
-      { ...options, contents: { [file]: `readGit(['fetch', '--', remote]);\n${privacy}` } }]) {
+      { ...options, contents: { [file]: `readGit([${globalOptions}'fetch', '--', remote]);\n${privacy}` } }]) {
       expect(gate(control).err.mock.calls).toEqual([
         [expect.stringContaining('home-path'), { kind: 'privacy-terms', file }],
       ]);
