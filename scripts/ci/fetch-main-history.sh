@@ -115,11 +115,68 @@ fi
 # Keep that full limit for healthy fetches, including observed 195s/199s runs;
 # low-speed transfers can still fail sooner and retry within the step.
 # A retry starts from nothing: git cannot resume an interrupted fetch.
-attempt_cap=${MAIN_FETCH_TIMEOUT_SECONDS:-240}
+# Both limits are whole seconds; unset or empty is the default. Anything else ends the script before a fetch.
+# Leading zeros are taken off first: shell arithmetic reads them as octal.
+read_seconds() {
+  seconds=$2
+  while [ "${#seconds}" -gt 1 ] && [ "$seconds" != "${seconds#0}" ]; do seconds=${seconds#0}; done
+  case $seconds in
+    *[!0-9]*|??????????*)
+      echo "ci: $1 must be a whole number of seconds below 1000000000; refusing to fetch" >&2
+      exit 1 ;;
+  esac
+}
+read_seconds MAIN_FETCH_TIMEOUT_SECONDS "${MAIN_FETCH_TIMEOUT_SECONDS:-240}"
+attempt_cap=$seconds
+# To timeout, 0 is no limit at all, and an attempt must have an end.
+if [ "$attempt_cap" -eq 0 ]; then
+  echo "ci: MAIN_FETCH_TIMEOUT_SECONDS must not be 0, which gives an attempt no end; refusing to fetch" >&2
+  exit 1
+fi
+# The deadline for all attempts.
+read_seconds MAIN_FETCH_BUDGET_SECONDS "${MAIN_FETCH_BUDGET_SECONDS:-520}"
+budget=$seconds
+# In supervised mode timeout signals git alone, so a helper of a failed attempt can stay. The caller's group is led
+# by this script, so the other members of that group are its own descendants. End them by process number.
+# Fails when they cannot be listed or do not end: the caller then ends the group.
+list_processes() {
+  # The first line names the two processes that make the list, which are members too and end with it.
+  processes=$(sh -c 'echo "$$ $PPID"; exec ps -A -o pid= -o pgid= -o stat=') || return 1
+  # A list without this script in it was not read.
+  [ -n "$(printf '%s\n' "$processes" | sed 1d | while read -r pid group stat; do
+    if [ "$pid" = "$$" ]; then echo here; fi
+  done)" ]
+}
+end_leftovers() {
+  [ "${MAIN_FETCH_SUPERVISED:-}" = 1 ] || return 0
+  # A process can start another one after it was listed, so this ends only with a list that holds no other member.
+  for pass in 1 2 3 4 5 6 7 8 9; do
+    # The first passes follow at once; after that a process gets time to end.
+    if [ "$pass" -gt 3 ]; then sleep 1; fi
+    list_processes || return 1
+    left=$(printf '%s\n' "$processes" | {
+      read -r lister parent
+      while read -r pid group stat; do
+        case $stat in (Z*) continue ;; esac
+        if [ "$group" = "$$" ] && [ "$pid" != "$$" ] && [ "$pid" != "$lister" ] && [ "$pid" != "$parent" ]; then echo "$pid"; fi
+      done
+    })
+    [ -n "$left" ] || return 0
+    # One that is gone already, or cannot be ended, shows in the next list.
+    for pid in $left; do kill -KILL "$pid" 2>/dev/null || :; done
+  done
+  return 1
+}
 fetch_main() {
   set -- git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin '+refs/heads/main:refs/remotes/origin/main'
   if command -v timeout >/dev/null 2>&1; then
-    set -- timeout -k 10 "$attempt_cap" "$@"
+    # timeout makes a process group of its own. A caller that ends this script's whole group at its own deadline
+    # sets MAIN_FETCH_SUPERVISED=1, so that the fetch stays in that group and ends with it.
+    if [ "${MAIN_FETCH_SUPERVISED:-}" = 1 ]; then
+      set -- timeout --foreground -k 10 "$attempt_cap" "$@"
+    else
+      set -- timeout -k 10 "$attempt_cap" "$@"
+    fi
   fi
   GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" \
     GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-60}" "$@"
@@ -131,6 +188,10 @@ for attempt in 1 2 3; do
   else
     status=$?
   fi
+  if ! end_leftovers; then
+    echo "ci: main history fetch failed; cannot end what the attempt left running; refusing unavailable history" >&2
+    exit "$status"
+  fi
   if [ "$attempt" -eq 3 ]; then
     echo "ci: main history fetch failed after 3 attempts; refusing unavailable history" >&2
     exit "$status"
@@ -139,7 +200,7 @@ for attempt in 1 2 3; do
   # Start another attempt only if it can still use its whole limit (plus the 10s
   # kill grace) before the step ends; 520s leaves 20s of the 9 minutes spare.
   if [ -n "$started" ] &&
-    [ $(($(date +%s) - started + delay + attempt_cap + 10)) -gt "${MAIN_FETCH_BUDGET_SECONDS:-520}" ]; then
+    [ $(($(date +%s) - started + delay + attempt_cap + 10)) -gt "$budget" ]; then
     echo "ci: main history fetch failed; no time left for another attempt; refusing unavailable history" >&2
     exit "$status"
   fi

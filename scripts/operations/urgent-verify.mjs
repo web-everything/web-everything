@@ -118,6 +118,8 @@ export function createUrgentDeps({ cwd = process.cwd(), home = homedir(), fs = r
     // Checkout code (the wrapper's children) gets the throwaway HOME, never the real one that holds the signing key.
     const wrapper = String(args[0]).endsWith('heavy-admission.mjs');
     const env = wrapper ? { ...childEnv, LANE_POOL_ROOT: admissionPool, WE_STRIP_POOL_ROOT_FROM_CHILD: '1', ...(stepHome ? { HOME: stepHome, npm_config_cache: join(home, '.npm') } : {}) } : { ...childEnv, PATH: systemPath };
+    // This run ends the fetch's whole process group at its deadline, so the script must not leave that group.
+    if (cmd === 'sh' && args[0] === 'scripts/ci/fetch-main-history.sh') env.MAIN_FETCH_SUPERVISED = '1';
     if (isolated && cmd === 'git') Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: '/dev/null',
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' });
     // Own process group (detached) so an expired child's whole tree dies, and only that tree: -pid is our spawn's group.

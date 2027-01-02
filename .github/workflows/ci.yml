@@ -84,8 +84,8 @@ jobs:
   # success. `daemon-soak` already finishes in seconds when no daemon code is touched (a card-only PR never is).
   changes:
     runs-on: ubuntu-latest
-    # Room for checkout, the nine-minute detector and the one-minute optional reuse step.
-    timeout-minutes: 12
+    # Room for checkout, the ten-minute detector and the one-minute optional reuse step.
+    timeout-minutes: 13
     outputs:
       # CI-MAIN-REUSE-MQ: a main push whose exact sha the merge queue already ran in full is treated as light
       # (heavy jobs skip, required checks still report). `reuse` is only ever 'true' from mq-result-reuse.mjs.
@@ -101,7 +101,8 @@ jobs:
         with:
           fetch-depth: 50
       - name: Is this a card-only PR?
-        timeout-minutes: 9
+        # The history fetch may use 520s; the git and classification commands around it need time of their own.
+        timeout-minutes: 10
         id: detect
         # FRESH MAIN BASIS (#5619): the event's base.sha can be frozen far behind main, so for a main-targeted PR
         # the detector diffs from the merge base with the main tip fetched IN THIS RUN. Event values arrive via
