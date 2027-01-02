@@ -102,11 +102,33 @@ const SKIP_FOCUS_MARKER_RE = /\b(?:it|test|describe)\s*\.\s*(?:skip|only)\s*(?:\
 // `(?<![.\w])` (not preceded by a `.` or word char) keeps the `.test('literal')` METHOD-CALL form — an
 // `expect(RE.test('sample')).toBe(true)` assertion in a `*.test.mjs` file — from counting as a case opener, so
 // consolidating such assertions can't net a phantom removal that mis-parks the couple (#2669).
-const TEST_CASE_OPENER_RE = /(?<![.\w])(?:it|test)\s*(?:\.\s*\w+\s*)?\(\s*['"`]/;
+const TEST_CASE_OPENER_RE = /(?<![.\w])(?:it|test)\s*(?:\.\s*(\w+)\s*)?\(\s*['"`]/;
 // A table opener (`it.each(…)` / `it.each\`…`) counts on the removed side only. A diff does not show that an added
 // table has rows, gets its title call, or sits outside a comment or a text, so an added one offsets nothing.
-const TABLE_CASE_OPENER_RE = /^\s*(?:it|test)\s*\.\s*each\s*[(`]/;
-const takesTestCase = (line) => TEST_CASE_OPENER_RE.test(line) || TABLE_CASE_OPENER_RE.test(line);
+function takesTableCase(line) {
+  // Inspect executable text, including after a for/if prefix. Removed conditional chains are counted
+  // conservatively: their conditions can contain nested calls, templates or regex literals.
+  const code = stripStringsAndComments(line, { caseSide: 'removed' });
+  if (/^\s*\*/.test(code)) return false; // a continuation of a documentation comment
+  for (const root of code.matchAll(/(?<![.\w])(?:it|test)\b/g)) {
+    let at = root.index + root[0].length;
+    for (;;) {
+      const modifier = /^\s*\.\s*(\w+)\s*/.exec(code.slice(at));
+      if (!modifier) break;
+      at += modifier[0].length;
+      if (modifier[1] === 'each') {
+        if (code[at] === '(' || code[at] === '`' || code[at] === '<') return true;
+        break;
+      }
+      if (modifier[1] === 'skipIf' || modifier[1] === 'runIf') {
+        if (code[at] !== '(') break;
+        return /\.\s*each\s*[(`<]/.test(code.slice(at));
+      } else if (!['concurrent', 'sequential', 'skip', 'only', 'fails'].includes(modifier[1])) break;
+    }
+  }
+  return false;
+}
+const takesTestCase = (line) => TEST_CASE_OPENER_RE.test(line) || takesTableCase(line);
 
 /**
  * A plain JS/TS source file — the only kind whose lines `stripStringsAndComments` may reason about. `.jsx`/`.tsx`
@@ -130,32 +152,54 @@ export function isStrippableTestPath(path) {
  * (interpolation inside a template body). `scanTestTampering` also scans the line after a backslash-continued
  * line raw. Still a documented residual (card N1): a line that starts mid-block-comment, mid-template or
  * mid-continued-string whose opener is NOT visible on this line or the previous added line.
+ * Case counting masks closed template text too. At lexical uncertainty, removed lines retain the raw fallback
+ * while added lines keep only the known prefix, so uncertain text supplies no replacement credit. Keep an
+ * opening quote so a title/table opener in that prefix survives.
+ * Joined added lines retain visible multiline comment/template context; the default marker scan remains
+ * line based.
+ * This cannot establish the starting context of a diff line; a case added inside an already-open multiline
+ * comment or template remains the same documented residual as the marker scan.
  * @param {string} line
+ * @param {{caseSide?: 'added'|'removed'}} [options]
  * @returns {string}
  */
-export function stripStringsAndComments(line) {
+export function stripStringsAndComments(line, { caseSide } = {}) {
   const s = String(line ?? '');
-  if (s.includes('`') || s.includes('${')) return s;
+  const counting = caseSide !== undefined;
+  const uncertain = prefix => caseSide === 'added' ? prefix : s;
+  if (!counting && (s.includes('`') || s.includes('${'))) return s;
   // A `*/` with no `/*` before it closes a block comment opened on an earlier line: the line starts INSIDE a
   // comment, so an apostrophe in that tail could pair with a later quote and swallow the real code after `*/`.
   const closer = s.indexOf('*/');
-  if (closer !== -1 && (s.indexOf('/*') === -1 || s.indexOf('/*') > closer)) return s;
+  if (!counting && closer !== -1 && (s.indexOf('/*') === -1 || s.indexOf('/*') > closer)) return s;
   let out = '';
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (ch === '"' || ch === "'") {
+    if (ch === '"' || ch === "'" || (counting && ch === '`')) {
       let j = i + 1;
       while (j < s.length && s[j] !== ch) j += s[j] === '\\' ? 2 : 1;
-      if (j >= s.length) return s; // unterminated quote — unknown context, scan raw
-      out += ch + ch;
+      if (j >= s.length) return uncertain(out + ch);
+      // Template interpolation is executable but not safely tokenised by this line scanner. Keep only the
+      // known prefix for case counting; the marker scan retains its original raw fallback.
+      if (counting && ch === '`' && s.slice(i + 1, j).includes('${')) return uncertain(out + ch);
+      out += ch + (counting ? s.slice(i + 1, j).replace(/[^\n]/g, '') : '') + ch;
       i = j;
     } else if (ch === '/') {
-      if (s[i + 1] === '/') break; // line comment — drop the rest
-      if (s[i + 1] !== '*') return s; // possible regex literal or division — scan raw
+      if (s[i + 1] === '/') {
+        if (!counting) break;
+        const end = s.indexOf('\n', i + 2);
+        if (end === -1) break;
+        out += '\n';
+        i = end;
+        continue;
+      }
+      if (s[i + 1] !== '*') return uncertain(out); // possible regex literal or division
       const end = s.indexOf('*/', i + 2);
-      if (end === -1) return s; // unclosed block comment — scan raw
+      if (end === -1) return uncertain(out);
+      if (counting) out += s.slice(i, end + 2).replace(/[^\n]/g, '');
       i = end + 1;
-    } else out += ch;
+    } else if (counting && ch === '*' && s[i + 1] === '/') return uncertain(out);
+    else out += ch;
   }
   return out;
 }
@@ -301,7 +345,13 @@ export function scanTestTampering({ diffText = '', netDiffText, pinnedHeadSha = 
     if (skipAdds) findings.push({ path: f.path, kind: 'test-skipped', detail: `${skipAdds} skip/only marker(s) added` });
     const removedCases = f.removed.filter(takesTestCase).length;
     // A disabled, unwritten or table replacement provides no shown live case to offset a removal.
-    const addedCases = f.added.filter((l) => TEST_CASE_OPENER_RE.test(l) && !/(?<![.\w])(?:it|test)\s*\.\s*(?:todo|skip|each)\b/.test(l)).length;
+    // Retain visible multiline comment/template context across added lines. Incomplete context may reduce
+    // replacement credit; removals retain their conservative per-line scan.
+    const addedCode = stripStringsAndComments(f.added.join('\n'), { caseSide: 'added' });
+    const addedCases = addedCode.split('\n').filter((l) => {
+      const opener = TEST_CASE_OPENER_RE.exec(l);
+      return opener && !['todo', 'skip', 'each', 'skipIf', 'runIf'].includes(opener[1]);
+    }).length;
     if (removedCases > addedCases) findings.push({ path: f.path, kind: 'tests-removed', detail: `net ${removedCases - addedCases} test case(s) removed` });
   }
   const reasons = findings.map((x) => `${x.kind}: ${x.path} (${x.detail})`);

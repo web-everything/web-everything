@@ -6,10 +6,11 @@
  *   a loud audit line). The gh shell is injected (never actually called).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { mergePr, assertMayMerge, buildGateMergeArgs, decideDeleteBranch, mergeMethodFlag, hasNonEmptyBody, isTestPath, isStrippableTestPath, stripStringsAndComments, parseUnifiedDiff, scanTestTampering, buildStackedPrListArgs, buildRetargetArgs, retargetStackedPrs, describeStackedTestGamingOrigin } from '../lib/pr-merge-gate.mjs';
 
 // A capturing fake gh exec + a capturing stderr sink, so nothing shells out and the audit line is observable.
@@ -364,6 +365,89 @@ describe('pr-merge-gate — table openers in the case count', () => {
   it('a test added beside a removed table still offsets it', () => {
     expect(removed(["-  it.each([[1]])('adds %s', () => {});", "+  it('adds one', () => {});"])).toEqual([]);
   });
+
+  it('ordinary test mentioning test.each offsets a removed case', () => {
+    for (const name of ['test.each', 'it.each', 'test.skip', 'it.todo', 'it.each */', 'test.each /*', 'it.each ${value}']) {
+      for (const quote of ["'", '"', '`']) {
+        expect(removed(["-  it('old', () => {});", `+  it(${quote}covers ${name}${quote}, () => {});`]), name).toEqual([]);
+      }
+    }
+  });
+
+  it('a renamed case whose title contains it.each offsets its old name', () => {
+    expect(removed(["-  it('covers it.each x', () => {});", "+  it('covers it.each y', () => {});"])).toEqual([]);
+  });
+
+  it('a commented out added case offsets nothing', () => {
+    for (const opener of ["it('old', () => {});", "it.each(CASES)('old %s', () => {});"]) {
+      for (const added of ["// it('new', () => {});", "/* it('new', () => {}); */", 'const s = "it(\'new\', () => {});";', "const s = `it('new', () => {});`;"]) {
+        expect(removed([`-  ${opener}`, `+  ${added}`]), added).toHaveLength(1);
+      }
+      for (const [start, end] of [['/*', '*/'], ['const fixture = `', '`;']]) {
+        expect(removed([`-  ${opener}`, `+  ${start}`, "+  it('fake', () => {});", `+  ${end}`])).toHaveLength(1);
+      }
+    }
+  });
+
+  it('a live case after multiline comments or fixture text still offsets a removal', () => {
+    for (const [start, end] of [['/*', '*/'], ['const fixture = `', '`;']]) {
+      expect(removed(["-  it('old', () => {});", `+  ${start}`, "+  it('fake', () => {});", `+  ${end}`, "+  it('live', () => {});"])).toEqual([]);
+    }
+  });
+
+  it('prefixed and chained table deletions and empty replacements count as removals', () => {
+    for (const opener of [
+      'for (const mode of modes) it.each(CASES)',
+      'if (enabled) test.each(CASES)',
+      'if (value / 2) test.each(CASES)',
+      'it.skipIf(/[()]/.test(mode)).each(CASES)',
+      'test.runIf(/\\)/.test(mode)).concurrent.each(CASES)',
+      'it.skipIf(disabled).each(CASES)',
+      'test.runIf(enabled).each(CASES)',
+      'it.concurrent.each(CASES)',
+      'test.skipIf(check(a, b)).concurrent.each(CASES)',
+      'test.runIf("it.each").each(CASES)',
+      'it.each<[number, string]>(CASES)',
+    ]) {
+      const line = `${opener}('case %s', () => {});`;
+      expect(removed([`-  ${line}`]), line).toHaveLength(1);
+      expect(removed([`-  ${line}`, `+  ${line.replace('CASES', '[]')}`]), line).toHaveLength(1);
+    }
+  });
+
+  it('counts every each opener in the repository test files as a removed case', () => {
+    const cwd = process.cwd();
+    const files = execFileSync('git', ['ls-files', '-z', '--', '*.test.*', '*.spec.*'], {
+      cwd, encoding: 'utf8', timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+    }).split('\0').filter(path => /\.[cm]?[jt]sx?$/.test(path));
+    const missed = [];
+    let count = 0;
+    for (const path of files) {
+      const source = readFileSync(join(cwd, path), 'utf8');
+      if (!source.includes('each')) continue;
+      const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+      const visit = node => {
+        if (ts.isPropertyAccessExpression(node) && node.name.text === 'each'
+          && ((ts.isCallExpression(node.parent) && node.parent.expression === node)
+            || (ts.isTaggedTemplateExpression(node.parent) && node.parent.tag === node))) {
+          let root = node.expression;
+          while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+          if (ts.isIdentifier(root) && ['it', 'test'].includes(root.text)) {
+            count++;
+            // JS also treats U+2028/U+2029 in fixtures as line separators; Git diffs split only at LF.
+            const start = source.lastIndexOf('\n', node.getStart(ast) - 1) + 1;
+            const next = source.indexOf('\n', node.end);
+            const lines = source.slice(start, next < 0 ? source.length : next).split('\n');
+            if (removed(lines.map(line => `-${line}`)).length !== 1) missed.push(`${path}:${source.slice(0, start).split('\n').length}`);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(ast);
+    }
+    expect(count).toBeGreaterThan(100);
+    expect(missed).toEqual([]);
+  }, 30_000);
 
   it('a commented out or quoted table that goes is no case', () => {
     for (const line of ['-  // it.each([', '-   * it.each([', "-  const s = 'it.each([';"]) {

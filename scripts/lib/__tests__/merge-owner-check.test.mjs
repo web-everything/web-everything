@@ -586,6 +586,28 @@ describe('every merge call asks first', () => {
     expect(() => node('process.stderr.write("made up refusal"); process.exit(3)')).toThrow(expect.objectContaining({ status: 3, stderr: 'made up refusal' }));
   });
 
+  it('execMergeCall enforces its deadline and terminates descendants', async () => {
+    const pidFile = join(dir, `descendant-${++seq}`);
+    const descendant = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 15_000,
+      postlude: `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));` });
+    const wrapper = `require('child_process').spawnSync(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore', timeout: 16_000 });`;
+    const started = performance.now();
+    let pid;
+    try {
+      expect(() => execMergeCall(process.execPath, ['-e', wrapper], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 1500,
+      })).toThrow(expect.objectContaining({ status: 124 }));
+      expect(performance.now() - started).toBeLessThan(5000);
+      pid = Number(readFileSync(pidFile, 'utf8'));
+      expect(pid).toBeGreaterThan(1);
+      await vi.waitFor(() => {
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      }, { timeout: 2000, interval: 25 });
+    } finally {
+      if (pid > 1) try { process.kill(pid, 'SIGTERM'); } catch { /* already reaped */ }
+    }
+  }, 10_000);
+
   it('the drain\'s own direct merge is held with the override variable set too', () => {
     const o = owner(['other'], { WE_MERGE_BREAK_GLASS: '1' }), exec = vi.fn();
     expect(() => mergePr({ pr: 1, repo: 'o/r', caller: 'drain', exec, env: o.env, log: logs().log })).toThrow(/merge held/);
