@@ -4596,6 +4596,76 @@ describe('queued PR blocked by a cancelled newest-suite check (#4651)', () => {
       timeoutRetry: { ...retry, cap: BLOCKED_CANCELLED_RERUN_CAP } })]);
   });
 
+  it('keeps a smaller cap that the evidence brings, and takes no larger one', () => {
+    const once = { ...retry, cancelledShard: true, cap: 1 };
+    expect(plan({ timeoutRetry: once }).dispatch).toEqual([expect.objectContaining({ variant: 'blocked-cancelled', timeoutRetry: once })]);
+    const spent = plan({ timeoutRetry: once, timeoutRetryBudget: { confirmed: 1 } });
+    expect(spent.dispatch).toEqual([expect.objectContaining({ kind: 'ci-heal', attempts: 0 })]);
+    expect(plan({ timeoutRetry: { ...retry, cap: 6 } }).dispatch[0].timeoutRetry.cap).toBe(BLOCKED_CANCELLED_RERUN_CAP);
+  });
+
+  it.each([
+    { confirmed: 1, pending: false },
+    { confirmed: 0, rejected: 1, pending: false },
+  ])('hands a long-cancelled job to ci-heal after its single rerun is spent: %j', budget => {
+    const once = { ...retry, cancelledShard: true, cap: 1 };
+    expect(plan({ timeoutRetry: once }).dispatch.map(row => row.kind)).toEqual(['ci-timeout-rerun']);
+    expect(plan({ timeoutRetry: once, timeoutRetryBudget: budget }).dispatch)
+      .toEqual([expect.objectContaining({ kind: 'ci-heal', prNumber: 4651, attempts: 0,
+        failingRequiredChecks: ['soak-replay-gate'], admission: expect.objectContaining({ admitted: true }) })]);
+  });
+
+  it.each([
+    ['unknown budget', undefined, 'nothing-owed'],
+    ['in-flight request', { confirmed: 1, pending: true, pendingSince: new Date(now - 60_000).toISOString() }, 'ci-timeout-rerun-in-flight'],
+    ['unreadable request', { confirmed: 1, pending: true, reason: 'timeout-state-unreadable:corrupt' }, 'ci-heal-escalated'],
+    ['credential refusal', { confirmed: 1, credentialBlocked: true, credentialCallers: ['review-daemon'] }, 'ci-heal-escalated'],
+  ])('does not hand a long-cancelled job to ci-heal with %s', (_name, budget, refusal) => {
+    const result = plan({ timeoutRetry: { ...retry, cancelledShard: true, cap: 1 }, timeoutRetryBudget: budget });
+    expect(result.dispatch).toEqual([]);
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: refusal }));
+  });
+
+  it.each([
+    ['test', 'test-shard (1)', 'FAILURE', { confirmed: 1 }],
+    ['test', 'test-shard (1)', 'CANCELLED', { confirmed: 0, rejected: 1 }],
+    ['daemon-soak', 'soak-shard (1)', 'FAILURE', { confirmed: 0, rejected: 1 }],
+    ['daemon-soak', 'soak-shard (1)', 'CANCELLED', { confirmed: 1 }],
+    ['build', 'worker', 'FAILURE', { confirmed: 1 }],
+  ])('surfaces exhausted reruns for %s behind %s (%s)', (gate, shard, conclusion, budget) => {
+    const result = planReconcile({ prs: [pr({
+      timeoutRetry: { ...retry, cancelledShard: true, cap: 1 }, timeoutRetryBudget: budget,
+      statusCheckRollup: [
+        { name: shard, status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: url(200, 11), completedAt: '2026-10-09T18:25:00Z' },
+        { name: gate, status: 'COMPLETED', conclusion, detailsUrl: url(200, 13), completedAt: '2026-10-09T18:25:01Z' },
+        { name: gate, status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: url(100, 12), completedAt: '2026-10-09T18:26:00Z' },
+      ],
+    })], agents: [], now, requiredChecks: [gate] });
+    // With no required job in the verified evidence, retain the operator handoff instead of a bare refusal.
+    expect(result.dispatch).toEqual([]);
+    expect(result.notes).toContainEqual(expect.objectContaining({ kind: 'blocked-cancelled-rerun-exhausted',
+      prNumber: 4651, attempts: 1, cap: 1, text: expect.stringContaining('a person must look') }));
+  });
+
+  it('retains the ci-heal cap and head-scoped escalation after the single rerun', () => {
+    const extra = { timeoutRetry: { ...retry, cancelledShard: true, cap: 1 }, timeoutRetryBudget: { confirmed: 1 } };
+    const capped = plan({ ...extra, comments: Array.from({ length: CI_HEAL_ROUND_CAP }, () => ({ body: CI_HEAL_COMMENT_MARKER, author: AUTOMATION })) });
+    expect(capped.dispatch).toEqual([]);
+    expect(capped.notes).toContainEqual(expect.objectContaining({ kind: 'ci-heal-exhausted' }));
+    const escalated = plan({ ...extra, comments: [{ author: AUTOMATION,
+      body: buildCiHealEscalationComment({ headSha: head, outcome: 'needs-human' }) }] });
+    expect(escalated.dispatch).toEqual([]);
+    expect(escalated.refusals).toContainEqual(expect.objectContaining({ kind: 'ci-heal-escalated' }));
+  });
+
+  it('does not authorize healing a cancelled check absent from the verified job evidence', () => {
+    const result = plan({ timeoutRetry: { ...retry, cancelledShard: true, cap: 1, jobs: [{ repo, run: 999, job: 99 }] },
+      timeoutRetryBudget: { confirmed: 1 } });
+    expect(result.dispatch).toEqual([]);
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'cap-exhausted' }));
+    expect(result.notes).toContainEqual(expect.objectContaining({ kind: 'blocked-cancelled-rerun-exhausted' }));
+  });
+
   it('counts confirmed and rejected attempts toward the cap and surfaces exhaustion', () => {
     const result = plan({ timeoutRetryBudget: { confirmed: 1, rejected: 1 } });
     expect(result.dispatch).toEqual([]);

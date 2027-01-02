@@ -529,6 +529,11 @@ export function reviewHoldGatesOnlyRed(rollup, requiredChecks) {
     || (name === 'merge-gate' && Boolean(mergeGate?.mergeGateReviewHold)));
 }
 
+/** An admitted advisory retains its fixer while review-owned gates are held. */
+export function reviewHoldAdvisoryFixOwed(phase, labels) {
+  return phase === 'needs-human' && labels.includes(ADVISORY_LABELS.CHANGES);
+}
+
 /**
  * PURE: required reds are exclusively review-owned holds, with all other required evidence green.
  * @param {object[]} rollup Check rows to assess.
@@ -602,6 +607,13 @@ export function rerunInFlight(pr, { budget, requiredChecks, now, liveOnly } = {}
 }
 /** Max mechanical re-runs per head for a queued PR GitHub holds BLOCKED on a cancelled required check (PR #4651). */
 export const BLOCKED_CANCELLED_RERUN_CAP = 2;
+
+/** The evidence reader verified these cancelled jobs in GitHub's newest suites, even if rollup collapse hid them. */
+export function blockedCancelledHealRollup(pr) {
+  return (pr.statusCheckRollup ?? []).filter(check => String(check.conclusion).toLowerCase() === 'cancelled'
+    && (pr.timeoutRetry?.jobs ?? []).some(job => check.detailsUrl
+      === `https://github.com/${job.repo ?? pr.timeoutRetry.repo}/actions/runs/${job.run}/job/${job.job}`));
+}
 
 /**
  * we:scripts/conveyor/reconcile-core.mjs#CONFLICT_FIX_ROUND_CAP — the durable cap a MECHANICAL
@@ -3281,25 +3293,33 @@ export function planReconcile({
       notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
       continue;
     }
+    let blockedCancelledHealOwed = false;
     if (blockedCancelledRepairOwed) {
       const budget = pr.timeoutRetryBudget;
+      // A job cancelled after a long run brings its own, smaller number of repeats.
+      const cap = Math.min(BLOCKED_CANCELLED_RERUN_CAP, pr.timeoutRetry?.cap ?? BLOCKED_CANCELLED_RERUN_CAP);
       if (rerunInFlight(pr, { budget, requiredChecks, now })) {
         refuse('ci-timeout-rerun-in-flight', { ...withPhase,
           why: `PR #${prNumber}: GitHub holds it BLOCKED on a cancelled required check; a re-run was already requested and its result is not observed yet` });
         continue;
       }
       const spent = budget?.confirmed === undefined ? undefined : budget.confirmed + (budget.rejected ?? 0);
-      if (spent !== undefined && spent < BLOCKED_CANCELLED_RERUN_CAP) {
+      if (spent !== undefined && spent < cap) {
         dispatch.push({ ...base, ...withPhase, kind: 'ci-timeout-rerun', variant: 'blocked-cancelled',
-          timeoutRetry: { ...pr.timeoutRetry, cap: BLOCKED_CANCELLED_RERUN_CAP },
+          timeoutRetry: { ...pr.timeoutRetry, cap },
           why: `GitHub holds this queued PR BLOCKED on a required check whose newest run on head \`${String(pr.headRefOid).slice(0, 8)}\` is CANCELLED`
-            + ` (no newer run in flight) — mechanical re-run ${spent + 1}/${BLOCKED_CANCELLED_RERUN_CAP}, no heal budget` });
+            + ` (no newer run in flight) — mechanical re-run ${spent + 1}/${cap}, no heal budget` });
         continue;
       }
-      if (spent !== undefined) {
-        const text = `PR #${prNumber}: GitHub still holds it BLOCKED on a cancelled required check after ${spent}/${BLOCKED_CANCELLED_RERUN_CAP} re-runs on this head — a person must look`;
-        refuse('cap-exhausted', { ...withPhase, attempts: spent, cap: BLOCKED_CANCELLED_RERUN_CAP, why: text });
-        notes.push({ kind: 'blocked-cancelled-rerun-exhausted', prNumber, attempts: spent, cap: BLOCKED_CANCELLED_RERUN_CAP, text });
+      // Long cancellations get one rerun, then the ordinary guarded heal path when a verified required
+      // job can authorize it. Evidence is deduplicated per run: a shard can hide its required aggregate.
+      // In that case keep the operator handoff below, rather than stranding the head at no-failing-check.
+      blockedCancelledHealOwed = pr.timeoutRetry.cancelledShard === true && spent >= cap
+        && splitFailingChecks(blockedCancelledHealRollup(pr), requiredChecks).required.length > 0;
+      if (spent !== undefined && !blockedCancelledHealOwed) {
+        const text = `PR #${prNumber}: GitHub still holds it BLOCKED on a cancelled required check after ${spent}/${cap} re-runs on this head — a person must look`;
+        refuse('cap-exhausted', { ...withPhase, attempts: spent, cap, why: text });
+        notes.push({ kind: 'blocked-cancelled-rerun-exhausted', prNumber, attempts: spent, cap, text });
         continue;
       }
     }
@@ -3348,12 +3368,12 @@ export function planReconcile({
       refuse('review-hold-red', { ...withPhase, why: `review daemon owns held gates: ${heldGates.join(', ')}` });
       // An admitted advisory owns a repair next. Keep the existing finding/cap/ruling
       // guards below reachable, without healing held gates or dispatching a second review.
-      if (!(phase === 'needs-human' && withPhase.labels.includes(ADVISORY_LABELS.CHANGES))) {
+      if (!reviewHoldAdvisoryFixOwed(phase, withPhase.labels)) {
         humanHandoffAdvisory('review-hold');
         continue;
       }
     }
-    if (ciRepairOwed && !reviewHoldRed) {
+    if ((ciRepairOwed && !reviewHoldRed) || blockedCancelledHealOwed) {
       // The numbering proof covers only the `test` job: any other failing required check keeps its ci-heal.
       const onlyTestRed = (r => r.length === 1 && r[0] === 'test')(splitFailingChecks(pr?.statusCheckRollup, requiredChecks).required);
       const owedMainRuleHold = !!(pr?.owedMainRule?.owed && pr.owedMainRule.ownsRepair === true && pr.owedMainRule.head === pr?.headRefOid && pr.mergeStateStatus !== 'DIRTY' && !pr.isCrossRepository && /^lane\/.+/.test(pr.headRefName ?? ''));
@@ -3695,7 +3715,8 @@ export function planReconcile({
           why: 'joined CI/review repair cannot bypass the review-fix round cap' });
         continue;
       }
-      const failing = splitFailingChecks(pr?.statusCheckRollup, requiredChecks);
+      const healRollup = blockedCancelledHealOwed ? blockedCancelledHealRollup(pr) : pr.statusCheckRollup;
+      const failing = splitFailingChecks(healRollup, requiredChecks);
       const healBudget = healBudgetFor(pr);
       const ciHealAttempts = healBudget.chargeable;
       const refunded = healBudget.windowRefunded;
@@ -3731,7 +3752,7 @@ export function planReconcile({
         const mainState = mainRedWindows.some(window => window.end == null) ? 'red'
           : pr.mainGreenNow?.red === false ? 'green' : 'unknown';
         const admission = admitCiHeal({ reason: 'required', failingRequired: failing.required,
-          rollup: pr.statusCheckRollup, mainState });
+          rollup: healRollup, mainState });
         if (!admission.admitted) {
           if (pr?.codeqlFailure && (admission.reason === 'main-red' || admission.reason === 'x-merge-gate-unreadable')) {
             if (admission.reason === 'x-merge-gate-unreadable') notes.push({
