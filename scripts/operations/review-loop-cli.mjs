@@ -1248,6 +1248,12 @@ export function owedFilingsLine(outbox) {
   }
 }
 
+/** Both lines printed by the CLI's refused-start branch. Reads the outbox without finishing filings. */
+export function reviewStartRefusalLines(refusal, outbox) {
+  const owed = owedFilingsLine(outbox);
+  return [refusal, ...(owed ? [owed] : [])];
+}
+
 /**
  * The line that refuses a start, or `null` when the request is ours. The PR and repository come from the flags, else
  * from the saved run being resumed. With no PR at all there is nothing to ask about: the run refuses on its own input.
@@ -2161,8 +2167,7 @@ if (IS_CLI) {
   // Asked again at the start, before any AI seat.
   const refusal = reviewStartRefusal(argv, { store, cwd: cwdFlagValue(argv) ?? undefined });
   if (refusal) {
-    const owed = owedFilingsLine(createCliOutbox());
-    writeAllSync(2, `${refusal}\n${owed ? `${owed}\n` : ''}`);
+    writeAllSync(2, `${reviewStartRefusalLines(refusal, createCliOutbox()).join('\n')}\n`);
     process.exit(1);
   }
   runReviewLoopCliOnce({

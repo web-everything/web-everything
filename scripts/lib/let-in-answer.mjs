@@ -48,6 +48,13 @@ export function withoutLetInWay(value) {
     ? { ...value, letIn: withoutWay(value.letIn) } : value;
 }
 
+/** Public projection for legacy records, including adapters that return a run without advancing it. PURE. */
+export function withoutRunLetInWay(run) {
+  if (run.op !== 'review-pr') return run;
+  return { ...run, verdict: withoutLetInWay(run.verdict),
+    findings: Object.fromEntries(Object.entries(run.findings).map(([name, value]) => [name, withoutLetInWay(value)])) };
+}
+
 /** What a seat's answer says. Never throws; what cannot be read is `none` with the reason. */
 export function readLetIn(seatAnswer) {
   const raw = seatAnswer?.letIn;

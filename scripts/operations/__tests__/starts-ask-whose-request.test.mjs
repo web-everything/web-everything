@@ -25,7 +25,7 @@ import { dispatchFix, resumeBgSession } from '../../conveyor/reconcile-fix-dispa
 import { dispatchCiHeal } from '../ci-heal-pr-dispatch.mjs';
 import { dispatchReview } from '../review-dispatch.mjs';
 import { runReviewJob } from '../review-job.mjs';
-import { owedFilingsLine, reviewStartRefusal } from '../review-loop-cli.mjs';
+import { owedFilingsLine, reviewStartRefusal, reviewStartRefusalLines } from '../review-loop-cli.mjs';
 import { createFileOutbox } from '../../lib/follow-up-outbox.mjs';
 import { createLiveOwnerWatchIo } from '../../conveyor/pr-live-owner-watch-io.mjs';
 import { dispatchInspection, noInspectionStarted } from '../../conveyor/stuck-pr-inspect-dispatch.mjs';
@@ -192,7 +192,7 @@ describe('each program asks again at its start', () => {
 
   it('repair', () => {
     const spawnAgent = vi.fn();
-    const out = dispatchFix(planned, { readOwner: notOurs, spawnAgent });
+    const out = dispatchFix(planned, { root: '/fixture/control', readOwner: notOurs, spawnAgent });
     expect(out).toMatchObject({ refused: true, notStarted: true, outcome: 'not-our-request' });
     expect(out.reason).toContain('our own accounts');
     expect(out.held).toBeUndefined();
@@ -252,12 +252,12 @@ describe('each program asks again at its start', () => {
       expect(readOwner).toHaveBeenCalled();
       for (const extra of [{}, { spawnAgent: vi.fn() }, { spawnAgent: vi.fn(), executorDecision: direct, wrapFix: true }]) {
         readOwner = asked();
-        dispatchFix(sentinel, { readOwner, ...extra });
+        dispatchFix(sentinel, { root: '/fixture/control', readOwner, ...extra });
         expect(readOwner).toHaveBeenCalled();
       }
       // An ordinary request asks with the marker set and every launcher stubbed.
       const spawnAgent = vi.fn(), stubbed = { spawnAgent, executorDecision: direct, wrapFix: false };
-      expect(dispatchFix(planned, { readOwner: asked(), ...stubbed }).outcome).toBe('not-our-request');
+      expect(dispatchFix(planned, { root: '/fixture/control', readOwner: asked(), ...stubbed }).outcome).toBe('not-our-request');
       expect(spawnAgent).not.toHaveBeenCalled();
       readOwner = asked();
       await dispatchCiHeal(sentinel, { readOwner, pollAttempts: () => [] });
@@ -270,6 +270,10 @@ describe('each program asks again at its start', () => {
       const outbox = createFileOutbox(dir);
       expect(owedFilingsLine(outbox)).toBe('');
       outbox.owe({ repo: 'o/r', pr: 12, head: 'a'.repeat(40), part: 'p1' }, 'run-1');
+      expect(reviewStartRefusalLines('error: request is not ours', outbox)).toEqual([
+        'error: request is not ours',
+        'follow-up outbox: 1 filing(s) still owed; a later review start that passes finishes them',
+      ]);
       outbox.owe({ repo: 'o/r', pr: 13, head: 'a'.repeat(40), part: 'p1' }, 'run-2');
       const before = outbox.list();
       expect(owedFilingsLine(outbox)).toBe('follow-up outbox: 2 filing(s) still owed; a later review start that passes finishes them');
@@ -356,7 +360,7 @@ describe('an unread owner starts nothing, with each program\'s own reader', () =
 
   it('repair', () => {
     const spawnAgent = vi.fn(), acquireClaim = vi.fn(() => ({ ok: false }));
-    expect(dispatchFix(planned, { spawnAgent, acquireClaim }).outcome).toBe('owner-unread');
+    expect(dispatchFix(planned, { root: '/fixture/control', spawnAgent, acquireClaim }).outcome).toBe('owner-unread');
     expect(spawnAgent).not.toHaveBeenCalled();
     expect(acquireClaim).not.toHaveBeenCalled();
   });

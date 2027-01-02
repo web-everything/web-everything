@@ -4,7 +4,7 @@
  *   node scripts/operations/let-in-report.mjs [--since=<date>] [--json]
  * It prints neither `way` nor any finding text. It changes nothing.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sharedRunsDir } from './run-store.mjs';
@@ -18,6 +18,7 @@ import { recordedBreak } from '../lib/review-red-team-policy.mjs';
 export const REPORT_LIMITS = Object.freeze({ records: 5000, recordBytes: 8 * 1024 * 1024, storeBytes: 256 * 1024 * 1024 });
 
 const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const validPr = (v) => ['number', 'string'].includes(typeof v) && Number.isSafeInteger(Number(v)) && Number(v) > 0;
 const combination = (r) => JSON.stringify([r.question, r.model, r.effort]);
 const headKey = (repo, pr, head) => `${String(repo).toLowerCase()}#${Number(pr)}@${head}`;
 
@@ -40,8 +41,27 @@ function answeredAt(run, fallback) {
   return Number.isFinite(at) ? at : fallback;
 }
 
-/** The newest review-pr records, bounded in number and size. A damaged or oversized one is counted and skipped. */
-export function readReviewRecords(dir, { since = 0, limits = REPORT_LIMITS } = {}) {
+/** JSON has no field offsets: read the full record, bounded even if it grows after stat, then retain only slim.
+ * `read` exposes the actual byte ranges to deterministic tests. An extra byte detects an oversized record. */
+function readRecord(path, maxBytes, read) {
+  const fd = openSync(path, 'r');
+  try {
+    const chunks = [];
+    let position = 0;
+    while (position <= maxBytes) {
+      const buffer = Buffer.alloc(Math.min(64 * 1024, maxBytes + 1 - position));
+      const bytes = read(fd, buffer, 0, buffer.length, position);
+      if (!bytes) return Buffer.concat(chunks, position).toString('utf8');
+      position += bytes;
+      if (position > maxBytes) throw new Error('oversized');
+      chunks.push(buffer.subarray(0, bytes));
+    }
+    throw new Error('oversized');
+  } finally { closeSync(fd); }
+}
+
+/** The newest review-pr records, bounded in number, bytes read and retained fields. Damaged records are skipped. */
+export function readReviewRecords(dir, { since = 0, limits = REPORT_LIMITS, read = readSync } = {}) {
   let damaged = 0, names;
   try { names = readdirSync(dir); } catch { return { records: [], damaged, overLimit: 0, unreadable: true }; }
   const files = [];
@@ -57,7 +77,7 @@ export function readReviewRecords(dir, { since = 0, limits = REPORT_LIMITS } = {
   for (const file of files.slice(0, limits.records)) {
     try {
       if (file.size > limits.recordBytes) throw new Error('oversized');
-      const parsed = parseRunRecord(readFileSync(file.path, 'utf8'));
+      const parsed = parseRunRecord(readRecord(file.path, limits.recordBytes, read));
       if (!parsed.ok) throw new Error('damaged');
       // A file written before `since` cannot hold an answer after it; a later write can still hold an older one.
       const at = answeredAt(parsed.record, file.at);
@@ -74,7 +94,9 @@ function answerOf({ run, at }) {
   const head = read?.netBasis?.rev;
   if (run?.op !== 'review-pr' || !isRecord(letIn) || !['no', 'yes', 'none'].includes(letIn.answer) || !head) return null;
   const ran = (Array.isArray(run.telemetry) ? run.telemetry : []).filter((t) => t?.step === 'judgeSecurity').at(-1);
-  const repo = String(run.input?.repo || read.repo || ''), pr = Number(run.input?.pr || read.pr);
+  const rawPr = run.input?.pr ?? read.pr;
+  if (!validPr(rawPr)) throw new Error('damaged PR identity');
+  const repo = String(run.input?.repo || read.repo || ''), pr = Number(rawPr);
   const paths = [read.netChangedFiles, read.netRenameSources ?? []].every(Array.isArray)
     ? [...read.netChangedFiles, ...read.netRenameSources ?? []] : [];
   return {
@@ -141,7 +163,7 @@ export function buildLetInReport({ records, rows }) {
   for (const row of rows) {
     if (!isRecord(row)) { damaged += 1; continue; }
     if (row.seat !== 'red-team' || !row.rev) continue;
-    if (typeof row.repo !== 'string' || typeof row.rev !== 'string' || !['number', 'string'].includes(typeof row.pr)) {
+    if (typeof row.repo !== 'string' || typeof row.rev !== 'string' || !validPr(row.pr)) {
       damaged += 1;
       continue;
     }
