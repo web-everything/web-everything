@@ -40,6 +40,7 @@ describe('review-pr-constants — values', () => {
       SCOPED_REREVIEW_SHADOW: 'review.scoped-rereview-shadow',
       STACK_HOLD: 'review.stack-hold',
       LET_IN_LABEL: 'review.let-in-label',
+      REPAIR_LIST: 'review.repair-list',
     });
     expect(constants.REVIEW_EFFECTS.LEDGER).toBe('verdict-ledger.append');
   });

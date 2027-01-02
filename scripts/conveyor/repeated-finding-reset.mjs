@@ -7,6 +7,7 @@ import { FIX_END_INFRA_STALL_PREFIX } from '../lib/ruling-ledger.mjs';
 import { createHash } from 'node:crypto';
 import { parseOperatorAnswer, operatorAnswerForStandDown } from './stand-down-answer-core.mjs';
 import { nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
+import { splitListedPoints } from '../lib/listed-points.mjs';
 
 export function resolveFixSafety({ env = process.env, tool = readSettings().fix, platform } = {}) {
   const bool = v => v === undefined ? undefined : /^(true|1|on)$/i.test(v) ? true : /^(false|0|off)$/i.test(v) ? false : v;
@@ -71,7 +72,10 @@ function withoutFindingState(envelope) {
 // Bind a repeat to the complete rendered Findings envelope, including text the compact
 // parser may treat as a footer. Ambiguous formatting can decline a reset, never grant one.
 function reviewIdentity(body) {
-  const text = body.replace(/\r\n?|[\u{2028}\u{2029}]/gu, '\n');
+  // A listed point is not asked of the repairer, so it is no repeat: it leaves the text and the declared count.
+  const whole = body.replace(/\r\n?|[\u{2028}\u{2029}]/gu, '\n');
+  const { body: asked, count } = splitListedPoints(whole);
+  const text = count ? asked.replace(/^(### Findings \()(\d+)(\))/m, (_m, a, n, b) => `${a}${Number(n) - count}${b}`) : asked;
   const heading = /^### Findings[^\n]*$/m.exec(text);
   if (!heading) return { findings: [], envelope: '' };
   const end = heading.index + heading[0].length;

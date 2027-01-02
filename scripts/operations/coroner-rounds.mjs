@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { isTrustedMarkerAuthor, isOperatorAuthored } from '../lib/marker-authorship.mjs';
 import { countEdgeCaseClasses } from '../backlog/edge-case-classes.mjs';
 import { ACCEPTANCE_HEADING_RE } from '../backlog/task-agreement.mjs';
+import { findListedBlock } from '../lib/listed-points.mjs';
 
 const stamp = (v) => typeof v === 'string' ? Date.parse(v) : NaN;
 const round1 = (n, d = 1) => Number(n.toFixed(d));
@@ -36,9 +37,14 @@ export function parseFindings(body, { maxClaimChars = 220, fullClaim = false } =
   const section = heading ? text.slice(heading.index + heading[0].length) : null;
   if (!section) return out;
   const claimLines = fullClaim ? new Map() : null;
-  let lens = null, category = null, current = null;
+  let lens = null, category = null, current = null, listed = false;
+  // A listed point carries `listed`; the marker lines and the two lines under the first belong to no finding.
+  const block = findListedBlock(text.split('\n'));
+  let at = text.slice(0, heading.index + heading[0].length).split('\n').length - 2;
   for (const line of section.split('\n')) {
+    at += 1;
     if (/^(?:### |\*\*Advisory outcome:|---\s*$|Net basis:)/.test(line)) break;
+    if (block && (at === block.from || at === block.to)) { listed = at === block.from; lens = null; current = null; continue; }
     const head = line.match(/^\*\*([^*/]+)\/([^*]+)\*\*\s*\(\d+\)/);
     if (head) { lens = head[1].trim(); category = head[2].trim(); current = null; continue; }
     const item = line.match(/^- `([^`:]+?)(?::(\d+))?`\s+—\s+(.*)$/);
@@ -47,6 +53,7 @@ export function parseFindings(body, { maxClaimChars = 220, fullClaim = false } =
       // Identity callers must retain the whole bullet rather than guess that boundary.
       const claim = fullClaim ? item[3] : item[3].split(/\s+—\s+/)[0];
       current = { file: item[1], line: item[2] ? Number(item[2]) : null, lens, category, claim: clip(claim, maxClaimChars), confidence: item[3].match(/_\[(CONFIRMED|PLAUSIBLE|SPECULATIVE)\]_/)?.[1] ?? null, impact: item[3].match(/impact if unfixed: (\w+)/)?.[1] ?? null };
+      if (listed) current.listed = true;
       claimLines?.set(current, [claim]);
       out.push(current); continue;
     }
@@ -167,7 +174,10 @@ export function ciRounds(ciRuns, heads) {
 /** One finding per (file, line) or claim within a round; a referral ruling folds into the review finding it rules on. */
 function mergeFindings(into, add) {
   for (const f of add) {
-    const same = into.find((g) => f.file && g.file === f.file && (f.line == null || g.line == null || Math.abs(g.line - f.line) <= 2)) ?? into.find((g) => !f.file && g.claim === f.claim);
+    // A listed point is never folded into a different point that is asked for.
+    const apart = (g) => f.listed && !g.listed && g.claim !== f.claim;
+    const same = into.find((g) => !apart(g) && f.file && g.file === f.file && (f.line == null || g.line == null || Math.abs(g.line - f.line) <= 2)) ?? into.find((g) => !apart(g) && !f.file && g.claim === f.claim);
+    if (same && same.listed && !f.listed) { delete same.listed; same.claim = f.claim; }
     if (same) { if (f.ruling) same.ruling = f.ruling; same.seenBy = [...new Set([...(same.seenBy ?? [same.lens]), f.lens])]; continue; }
     into.push({ ...f });
   }

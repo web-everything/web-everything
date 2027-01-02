@@ -64,6 +64,7 @@ import { FENCED_DATA_RULE, fenceUntrusted } from './mandate-fence.mjs';
  * @property {string} [prevention] - #2823 the cheapest durable guard that would have caught this CLASS (a deterministic gate preferred over a lens over a doc note).
  * @property {boolean} [preventionCaptured] - #2823 true when the prevention already EXISTS as a gate or is filed; false ⇒ neither built nor filed ⇒ blocks a clean accept at or above `PREVENTION_IMPACT_BAR`.
  * @property {'cosmetic'|'degraded'|'broken'|'unrecoverable'} [impactIfUnfixed] - #xdompzx what it COSTS to ship this finding (an `IMPACT_LEVELS` member; see `IMPACT_GLOSS` for each level's definition). An unrecognised or absent value adds no key and reads as UNDECLARED, which `blocksAcceptance` treats as fail-closed.
+ * @property {string} [sendBackCase] - which of `SEND_BACK_ANSWERS` the finding is; read by `sendsBack`. Absent sends back.
  * @property {'blocker'|'carve-out'|'nit'} [disposition] - #2950 whether this finding earns a negotiation ROUND (a `DISPOSITIONS` member). Normally ROUTED by `deriveFindingDisposition` from the three answers below rather than self-declared; an unrecognised or absent value adds no key and reads as UNDECLARED, which `earnsRound` treats as fail-closed (blocking).
  * @property {boolean} [introduced] - #2950 direction test (a): did THIS change introduce the problem (vs. pre-existing on untouched material)?
  * @property {boolean} [worseThanBase] - #2950 direction test (b): is the result NET WORSE than the base — not merely less than ideal?
@@ -362,6 +363,82 @@ export function earnsRound(finding) {
   return DISPOSITION_EARNS_ROUND[k];
 }
 
+/** What `sendBackCase` may answer: a case number of `SEND_BACK_CASES`, `tests` (the rule on tests), `purpose` (a
+ *  repair that takes out what the change promises), `late` (a repair that can't be made after the merge) or `none`. */
+export const SEND_BACK_ANSWERS = Object.freeze([...SEND_BACK_CASES.map((_, i) => String(i + 1)), 'tests', 'purpose', 'late', 'none']);
+
+/** Only a rating below the send-back bar can be listed. */
+function isListableImpact(impact) {
+  return IMPACT_STRICTNESS[impact] < IMPACT_STRICTNESS[IMPACT_LEVELS.BROKEN];
+}
+const SECURITY_CLASSES_OF_A_FINDING = Object.freeze(['security-reachable-today', 'attacker-same-user']);
+/** Do a finding's own words name a case? Asked of the bare words, so no sign around them, as a backtick, a star, a colon or
+ *  a dash, hides one: "case 1", "send-back case **3**", `sendBackCase: 2`. Rather once too often: it then sends back. */
+const A_NUMBER = '(?:[1-4]|one|two|three|four|i{1,3}|iv)';
+const CASE_AND_NUMBER = new RegExp(`cases? ?(?:(?:no|number|nr) )?${A_NUMBER}(?= |$)`, 'i');
+/** A sentence that speaks of sending back and holds a number from one to four, in whatever order, names a case too
+ *  ("Send-back (1)", "the first send-back case"). Only the plain denial is taken out before: "no send-back case". */
+const DENIAL = /(?<= |^)(?:no|not an?|none of the|not one of the)(?: \p{L}+)? send ?backs?(?: cases?)?(?= |$)(?! (?:cases?|but|except|save|other|besides|apart))/giu;
+const SENDS_BACK = /sen(?:d|ds|t|ding)(?: \p{L}+){0,4} ?backs?(?= |$)/iu;
+const NUMBER_ALONE = new RegExp(`(?<= |^)(?:${A_NUMBER}|first|second|third|fourth|1st|2nd|3rd|4th)(?= |$)`, 'i');
+const namesACase = (text) => text.split(/(?<!\b(?:no|nr))[.!?]\s/i).some((sentence) => {
+  const bare = sentence.replace(/[^\p{L}\p{N}]+/gu, ' ');
+  if (CASE_AND_NUMBER.test(bare)) return true;
+  const rest = bare.replace(DENIAL, ' ');
+  return SENDS_BACK.test(rest) && NUMBER_ALONE.test(rest);
+});
+/** A text that opens with a case number: 1 to 4 with a sign behind it ("(1)", "**2**", "3 -") or joined to another
+ *  ("1 and 4"), and no amount ("1.5", "2 tests"). */
+const OPENS_WITH_A_CASE = /^[^\p{L}\p{N}]*[1-4](?![\p{L}\p{N}]|[.,]\d)\s*(?:[^\s\p{L}\p{N}]|(?:and|or|to|plus)\s+[1-4](?![\p{L}\p{N}]|[.,]\d))/iu;
+
+/** Does anything in the raw finding speak against its answer `none`? PURE. */
+function contradictsNoCase(raw) {
+  const flag = raw.securityReachableToday;
+  if (flag !== undefined && flag !== null && flag !== false) return true;
+  if ([raw.findingClass, ...(Array.isArray(raw.alsoClasses) ? raw.alsoClasses : [])]
+    .some((c) => SECURITY_CLASSES_OF_A_FINDING.includes(c))) return true;
+  return [raw.summary ?? raw.finding, raw.failure_scenario]
+    .some((text) => namesACase(String(text ?? '')) || OPENS_WITH_A_CASE.test(String(text ?? '')));
+}
+
+/** Was this finding's `blocker` made by its three answers, and not written by the juror? PURE. */
+const isRoutedBlocker = (raw) => raw.routedBlocker === true && deriveFindingDisposition(raw) === DISPOSITIONS.BLOCKER;
+
+/** The `sendBackCase` a finding keeps, or `undefined`. `none` is kept only with all three routing answers, a readable
+ *  rating and nothing against it. A `blocker` the juror wrote itself speaks against it; one that only the three answers
+ *  make (`routedBlocker`, set by `normalizeFinding`) does not, since they ask where a point can be repaired and `none`
+ *  says that it does none of the cases. Every dropped answer reads as missing. PURE. */
+function keptSendBackCase(raw) {
+  const answer = raw.sendBackCase;
+  if ((typeof answer !== 'string' && typeof answer !== 'number') || !SEND_BACK_ANSWERS.includes(String(answer))) return undefined;
+  if (String(answer) === 'none' && (typeof raw.impactIfUnfixed !== 'string' || contradictsNoCase(raw)
+    || deriveFindingDisposition(raw) === undefined
+    || (String(raw.disposition) === DISPOSITIONS.BLOCKER && !isRoutedBlocker(raw)))) return undefined;
+  return String(answer);
+}
+
+/**
+ * DOES THIS POINT SEND THE CHANGE BACK? The one place that decides, by what the point can do. PURE.
+ *
+ * A point that earns a round (`earnsRound`) sends the change back, except when ALL hold: `sendBackCase` is `none`,
+ * `impactIfUnfixed` is `cosmetic` or `degraded`, and nothing else in it names a case or a way in. So it can only
+ * ever let a point through, never send back one that `earnsRound` lets through. Whether the point is still open is
+ * the caller's own check (`isFindingOutstanding`).
+ *
+ * @param {Finding|object|null|undefined} finding - raw or normalized.
+ * @returns {boolean}
+ */
+export function sendsBack(finding) {
+  if (!earnsRound(finding)) return false;
+  const f = normalizeFinding(finding);
+  return !(f && f.sendBackCase === 'none' && isListableImpact(f.impactIfUnfixed));
+}
+
+/** A LISTED point: reported, but neither sends the change back nor waits for a ruling. PURE. */
+export function isListedPoint(finding) {
+  return !sendsBack(finding) && !requiresMandatoryReferral(finding);
+}
+
 /** A finding is OUTSTANDING unless a fix pass explicitly resolved it (`outcome: 'fixed'|'no_change_needed'`). The
  *  SINGLE definition every consumer shares — `deriveVerdict` (the accept gate), `renderPreventionSummary` (the
  *  operator notice), `derivePanelVerdict` (the panel prevention scan), and `disposition-judge.reduceLedger`. Sharing
@@ -423,6 +500,8 @@ export function normalizeFinding(raw) {
   if (raw.impactIfUnfixed != null && Object.hasOwn(IMPACT_STRICTNESS, String(raw.impactIfUnfixed))) {
     out.impactIfUnfixed = String(raw.impactIfUnfixed);
   }
+  const sendBackCase = keptSendBackCase(raw);
+  if (sendBackCase !== undefined) out.sendBackCase = sendBackCase;
   // #2950 — THE THREE DIRECTION TESTS, carried so the routing is auditable after the fact (a reader can see WHY a
   // finding was carved out, not just that it was). Strict booleans only; anything else adds no key, which leaves
   // the routing undecided and the finding blocking.
@@ -472,8 +551,11 @@ export function normalizeFinding(raw) {
   // else buys it. So the only self-declared word honoured without facts is `blocker`, which is the safe direction.
   const derived = deriveFindingDisposition(out);
   if (derived === DISPOSITIONS.BLOCKER || declared === DISPOSITIONS.BLOCKER) out.disposition = DISPOSITIONS.BLOCKER;
+  // A finding is normalized more than once: the word stays told apart from a juror's own (`keptSendBackCase`).
+  if (out.sendBackCase === 'none' && derived === DISPOSITIONS.BLOCKER) out.routedBlocker = true;
+  if (out.disposition === DISPOSITIONS.BLOCKER) return out;
   // `nit` is a FINER LABEL on something the routing ALREADY carved out — never a route to non-blocking on its own.
-  else if (derived === DISPOSITIONS.CARVE_OUT) out.disposition = declared === DISPOSITIONS.NIT ? DISPOSITIONS.NIT : derived;
+  if (derived === DISPOSITIONS.CARVE_OUT) out.disposition = declared === DISPOSITIONS.NIT ? DISPOSITIONS.NIT : derived;
   // derived === undefined and no declared `blocker`: the finding stays UNDECLARED, which `earnsRound` reads as
   // blocking. A bare `carve-out`/`nit` with no answers is dropped on the floor, exactly like an invented word.
   return out;
@@ -489,6 +571,23 @@ export function normalizeFindings(rawList) {
   const arr = Array.isArray(rawList) ? rawList : [];
   return arr.map(normalizeFinding).filter(Boolean);
 }
+
+/**
+ * A reviewer's findings as they came, without the marks that only `normalizeFinding` sets: `routedBlocker` is never an
+ * answer, so a written one is dropped. Every way in of a reviewer's answer asks this first. PURE.
+ * @param {*} rawList
+ * @returns {Array<*>}
+ */
+export function withoutWrittenMarks(rawList) {
+  return (Array.isArray(rawList) ? rawList : []).map((raw) => {
+    if (!raw || typeof raw !== 'object' || !Object.hasOwn(raw, 'routedBlocker')) return raw;
+    const { routedBlocker: _written, ...answers } = raw;
+    return answers;
+  });
+}
+
+/** {@link normalizeFindings} for answers that come straight from a reviewer. PURE. */
+export const normalizeReviewerFindings = (rawList) => normalizeFindings(withoutWrittenMarks(rawList));
 
 /** #4194 — how close two cited lines in the same file must be to count as the same spot. */
 export const CORROBORATION_LINE_WINDOW = 8;
@@ -1216,11 +1315,9 @@ export function admitFindingsByEvidence(findings, { scope = [], sources = {}, fl
 export function deriveVerdict({ findings = [], humanRequired = false, bar = PREVENTION_IMPACT_BAR } = {}) {
   if (humanRequired) return VERDICTS.NEEDS_HUMAN;
   const list = normalizeFindings(findings);
-  // #2950 — only a BLOCKER earns a round. A finding the juror dispositioned `carve-out` or `nit` is still
-  // reported, still ledgered, still in the notice; it simply does not bounce the subject into another
-  // editor↔reviewer pass. Undeclared ⇒ blocking (`earnsRound` fails closed), so this is byte-stable for every
-  // pre-#2950 finding shape.
-  const outstanding = list.filter((f) => isFindingOutstanding(f) && earnsRound(f));
+  // Only a point that sends back (`sendsBack`) bounces the subject into another editor↔reviewer pass; every
+  // other point is still reported, ledgered and in the notice. Unanswered ⇒ sends back.
+  const outstanding = list.filter((f) => isFindingOutstanding(f) && sendsBack(f));
   if (outstanding.length > 0) return VERDICTS.CHANGES;
   // #2823 — accept is GATED ON PREVENTION CAPTURE. Even with every finding resolved, a finding whose named
   // prevention is neither already captured (an existing gate) nor filed as a future item withholds a clean
@@ -1418,8 +1515,10 @@ export function foldRedTeamVerdict({ ran = false, findings = [], findingClasses 
   const deferred = f => classAction(f, findingClasses) === 'defer-card'
     && nonEmpty(f.cardId) && f.cardId === f.cardId.trim() && /^(?:\d{1,6}|x[0-9a-z]{6})$/.test(f.cardId)
     && nonEmpty(f.ruling) && !/\b(must|needs?|should)\b.*\bfix\b|\bnot\b.*\bdefer/i.test(f.ruling);
+  // A break a red team confirmed is outside the `sendBackCase` answer: it is dropped here, unread.
+  const unanswered = f => { if (!f || typeof f !== 'object') return f; const { sendBackCase: _unread, ...rest } = f; return rest; };
   // Exempt only the changes blocker; retain the finding so deriveVerdict still checks its prevention.
-  return deriveVerdict({ findings: findings.map(f => deferred(f) ? { ...f, outcome: 'no_change_needed' } : f), humanRequired: !ran });
+  return deriveVerdict({ findings: findings.map(f => deferred(f) ? { ...f, outcome: 'no_change_needed' } : f).map(unanswered), humanRequired: !ran });
 }
 
 /**
@@ -2644,6 +2743,11 @@ export function buildSubjectMandate({
     `\`${DISPOSITIONS.BLOCKER}\`, and \`broken\` or above, ONLY if you can say in one sentence that`,
     'it does one of these (write that sentence, with the case number, first in its failure scenario):',
     `${SEND_BACK_CASES.map((c, i) => `(${i + 1}) ${c}`).join('; ')}.`,
+    `Answer \`sendBackCase\` for EVERY finding, one of: ${SEND_BACK_ANSWERS.map((a) => `\`${a}\``).join(', ')}. A number is the`,
+    'case above that the point is; `tests` is the rule on tests below; `purpose` is a repair that takes out what the',
+    'change promises; `late` is a repair that can\'t be made after the merge; `none` is none of these. A `none` point',
+    'rated `degraded` or `cosmetic` is listed to be repaired later and does not send the change back. Any other answer,',
+    'no answer, `none` on a higher rating, or `none` on a text that names a case, changes nothing. In doubt, do not answer `none`.',
     'The one addition to these cases is the rule on tests below.',
     'Every other point is `degraded` or `cosmetic`, and you still report it,',
     'with its place and what can happen. In doubt about case 2 or 3, a point is that case if you can name the way;',
@@ -2663,6 +2767,7 @@ export function buildSubjectMandate({
     'where no test is possible; without either it sends back, rated the same way. For a point of this rule write the',
     `\`disposition\` \`${DISPOSITIONS.BLOCKER}\` yourself and answer the three questions by the facts: a repair without`,
     'its proof can be better than the base and still goes back. A test that is only missing or thin is a note.',
+    ...(roundNo >= 2 ? [`In this later round, write \`${DISPOSITIONS.BLOCKER}\` yourself only for a test that belongs to the repair or what it touches, and for a finding of the round before under this rule that is still open, also where the repair left it alone; a gamed test noticed elsewhere follows the limit of the later round (see ROUND below).`] : []),
     'For (c) below: a point that is one of these cases or of the rule on tests cannot wait, so `parallelizable` is false.',
     ...(roundNo >= 2 ? ['In this later round that holds only for a point that may still send the change back, or whose harm cannot be put right after the merge (see ROUND below).'] : []),
     'Any other point',
@@ -2680,7 +2785,8 @@ export function buildSubjectMandate({
     'ideal", actually worse than what was there before? (c) `parallelizable`: could this be fixed independently, in',
     'a parallel lane, without holding this change?',
     `Exactly one combination earns a round (\`${DISPOSITIONS.BLOCKER}\`): introduced AND worse-than-base AND NOT`,
-    `parallelizable. Everything else routes to \`${DISPOSITIONS.CARVE_OUT}\` — real, reported, filed, but not this`,
+    'parallelizable, unless its `sendBackCase` is `none` and it is rated `degraded` or `cosmetic`: then it is listed.',
+    `Everything else routes to \`${DISPOSITIONS.CARVE_OUT}\` — real, reported, filed, but not this`,
     'change\'s problem to fix here.',
     'Answer (b) honestly: judging against an ideal instead of against the base is the single most expensive mistake',
     'a reviewer makes here. Better-but-imperfect is a carve-out, not a blocker.',

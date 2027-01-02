@@ -37,7 +37,7 @@
  *                   we:scripts/lib/review-loop-policy.mjs#bindingPriorRoundDecision; the declared file stays `shadow`).
  */
 import { createHash } from 'node:crypto';
-import { exactCitedPath, findingChangeState, normalizeFinding, earnsRound, isFindingOutstanding,
+import { earnsRound, exactCitedPath, findingChangeState, isListedPoint, normalizeFinding, sendsBack, isFindingOutstanding,
   requiresMandatoryReferral, MANDATORY_LENSES } from './jury-core.mjs';
 import { FINDING_STATUS_VALUES, FINDING_DISPOSITION_VALUES, FINDING_SOURCE_RED_TEAM } from './verdict-ledger.mjs';
 
@@ -65,6 +65,7 @@ export const ROUND_DECISION_REASONS = Object.freeze({
   SENT_BACK_CARRY: 'sent-back-carry',               // the same identity was raised (sent back) last round
   RERAISE_OF_FIXED: 'reraise-of-fixed',             // re-raise of a fixed identity on unchanged code, no stated cause
   TOLERATED_UNCHANGED: 'tolerated-on-unchanged-code',
+  LISTED_NOW_SENDS_BACK: 'listed-now-sends-back',   // was only listed (`sendBackCase` none), now rated to send back
   CARDED_UNCHANGED: 'carded-on-unchanged-code',
   LATE_UNCHANGED: 'late-on-unchanged-code',         // first raised in a later round on code round N already saw
 });
@@ -211,7 +212,7 @@ export function findingHeldVerdict(finding, { basisLenses = MANDATORY_LENSES } =
   if (!f) return false;
   if (requiresMandatoryReferral(f)) return true;
   const lens = String(f.category ?? '').split('/')[0].trim().toLowerCase();
-  return (Array.isArray(basisLenses) ? basisLenses : MANDATORY_LENSES).includes(lens) && isFindingOutstanding(f) && earnsRound(f);
+  return (Array.isArray(basisLenses) ? basisLenses : MANDATORY_LENSES).includes(lens) && isFindingOutstanding(f) && sendsBack(f);
 }
 
 /**
@@ -240,7 +241,8 @@ export function foldFindingStatuses(rows, { pr, head = '' } = {}) {
     if (!isReviewRunRow(r) || typeof r.findingId !== 'string') continue;
     if (current && String(r.headSha ?? '').toLowerCase() === current) continue;
     out.set(r.findingId, { status: r.status, headSha: r.headSha, round: r.round, path: r.path, symbol: r.symbol, defectClass: r.defectClass,
-      lines: Array.isArray(r.lines) ? r.lines.filter((n) => Number.isInteger(n) && n > 0) : [] });
+      lines: Array.isArray(r.lines) ? r.lines.filter((n) => Number.isInteger(n) && n > 0) : [],
+      ...(r.listed === true ? { listed: true } : {}) });
   }
   return out;
 }
@@ -311,6 +313,8 @@ export function bindingRoundDecision({ finding, identity, prior = null, scope } 
     return priorAddressedByDelta(prior, scope) ? card(R.RERAISE_OF_FIXED, change) : block(R.SENT_BACK_CARRY, change);
   }
   if (prior?.status === FINDING_STATUSES.FIXED) return card(R.RERAISE_OF_FIXED, change);
+  // A point that was only listed was let through for its answer `none`, which no longer stands: it blocks.
+  if (prior?.status === FINDING_STATUSES.TOLERATED && prior.listed === true) return block(R.LISTED_NOW_SENDS_BACK, change);
   if (prior?.status === FINDING_STATUSES.TOLERATED) return card(R.TOLERATED_UNCHANGED, change);
   if (prior?.status === FINDING_STATUSES.CARDED) return card(R.CARDED_UNCHANGED, change);
   return card(R.LATE_UNCHANGED, change);
@@ -346,6 +350,9 @@ export function shadowRound({ repo, pr, head, round, scope, findings = [], prior
     const cited = normalizeFinding(item.finding)?.line;
     const row = rows.find((r) => r.findingId === identity.findingId);
     if (Number.isInteger(cited) && !row.lines.includes(cited) && row.lines.length < 20) row.lines.push(cited);
+    // Tolerated only because its `sendBackCase` is `none`; without that answer it would have held the verdict.
+    const point = normalizeFinding(item.finding);
+    if (item.heldVerdict !== true && point?.sendBackCase === 'none' && earnsRound(point) && isListedPoint(point)) row.listed = true;
     seenIds.add(identity.findingId);
     if (item.heldVerdict === true && round > 1) {
       const p = priorMap.get(identity.findingId) ?? null;

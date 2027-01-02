@@ -644,6 +644,8 @@ const EVENT_PAYLOAD = Object.freeze({
     ['round', (v) => Number.isInteger(v) && v >= 1, (v) => v],
     // The cited lines on this head (a fact for "did the next fix range touch it", never part of the identity).
     ['lines', (v) => v === undefined || (Array.isArray(v) && v.length <= 20 && v.every((n) => Number.isInteger(n) && n > 0)), (v) => [...(v ?? [])]],
+    // Only on a point that was listed (its `sendBackCase` is `none`), so that a later round can tell it apart.
+    ['listed', (v) => v === undefined || v === true, (v) => v],
   ],
 });
 

@@ -69,7 +69,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  normalizeFindings,
+  normalizeReviewerFindings,
   deriveVerdict,
   deriveReviewDisposition,
   derivePanelVerdict,
@@ -192,7 +192,7 @@ export function reduceReview(input = {}) {
     phase = 'negotiation',
   } = input || {};
 
-  const normalized = normalizeFindings(findings);
+  const normalized = normalizeReviewerFindings(findings);
   /** @type {any} */
   const out = { findings: normalized, findingsCount: normalized.length };
 
@@ -295,7 +295,7 @@ export function buildComment(input = {}) {
     crossRepo,
   } = input || {};
 
-  const normalized = normalizeFindings(findings);
+  const normalized = normalizeReviewerFindings(findings);
   const resolvedVerdict = verdict != null && verdict !== ''
     ? verdict
     : deriveVerdict({ findings: normalized, humanRequired });

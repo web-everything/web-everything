@@ -119,6 +119,15 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(v.loop.outcome).toBe('converged');
   });
 
+  it.each(['judge', 'judgeSecurity'])('a blocker the %s seat wrote itself sends back, whatever mark it wrote beside it; one its answers alone make is listed', (seat) => {
+    const routed = finding({ file: 'scripts/a.mjs', category: 'logs', disposition: undefined, sendBackCase: 'none', introduced: true, worseThanBase: true, parallelizable: false });
+    const verdictOf = f => reduce({ paths: ['scripts/a.mjs'], [seat === 'judge' ? 'correctness' : 'security']: { summary: 's', findings: [f] },
+      ...(seat === 'judge' ? {} : { correctness: CLEAN }) }).verdict;
+    expect(verdictOf(routed)).toBe('accept');
+    expect(verdictOf({ ...routed, disposition: 'blocker' })).toBe('changes');
+    expect(verdictOf({ ...routed, disposition: 'blocker', routedBlocker: true })).toBe('changes');
+  });
+
   const miss = { dispatchKind: RED_TEAM_MISS_DISPATCH_KIND, repo, pr: 7 };
 
   it('a stored red-team miss with no published comment keeps the hold and the referrals', () => {

@@ -29,7 +29,20 @@ import {
 } from './review-core.mjs';
 // The null-prototype lookup builder lives in the subject-agnostic engine core; import it DIRECTLY (review-core
 // re-exports only the review-shaped symbols, and this module is engine-tier like jury-core itself).
-import { CITATION_SCOPES, frozenLookup } from './jury-core.mjs';
+import { CITATION_SCOPES, frozenLookup, isFindingOutstanding, isListedPoint, sendsBack } from './jury-core.mjs';
+import { groupHeading, renderListedBlock, withoutListedMarkers } from './listed-points.mjs';
+
+/** Findings grouped under their `category`, in first-seen order. PURE. */
+function renderGroups(list, renderLine) {
+  /** @type {Map<string, import('./review-core.mjs').Finding[]>} */
+  const groups = new Map();
+  for (const f of list) {
+    const key = f.category || 'general';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(f);
+  }
+  return [...groups].map(([category, group]) => [groupHeading(category, group.length), ...group.map(renderLine)].join('\n')).join('\n\n');
+}
 
 /** Human-readable label per overall verdict (`VERDICTS`). An unknown verdict falls back to its raw token so a
  *  new verdict never renders as a blank line. Pure data.
@@ -277,6 +290,7 @@ export function renderPanelComment({
   lensProviders,
   heading = 'PR review',
   resolutionBasis = null,
+  sortListed = false,
 } = {}) {
   const list = normalizeFindings(findings);
   const lines = [`## ${heading}`, ''];
@@ -301,21 +315,13 @@ export function renderPanelComment({
   lines.push('', `### Findings (${list.length})`, '');
   if (!list.length) {
     lines.push('_No findings._');
-    return lines.join('\n');
+    return withoutListedMarkers(lines.join('\n'));
   }
 
-  /** @type {Map<string, import('./review-core.mjs').Finding[]>} */
-  const groups = new Map();
-  for (const f of list) {
-    const key = f.category || 'general';
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(f);
-  }
-  const sections = [];
-  for (const [category, group] of groups) {
-    sections.push([`**${category}** (${group.length})`, ...group.map(renderFindingLine)].join('\n'));
-  }
-  lines.push(sections.join('\n\n'));
-
-  return lines.join('\n');
+  // A send-back comment puts the points that send back first. With no such point the send-back rests on something
+  // else, so every point stays in full.
+  const listed = sortListed && list.some((f) => isFindingOutstanding(f) && sendsBack(f)) ? list.filter(isListedPoint) : [];
+  lines.push(renderGroups(list.filter((f) => !listed.includes(f)), renderFindingLine));
+  const asked = withoutListedMarkers(lines.join('\n'));
+  return listed.length ? `${asked}\n\n${renderListedBlock(listed)}` : asked;
 }

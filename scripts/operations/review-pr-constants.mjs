@@ -53,4 +53,6 @@ export const REVIEW_EFFECTS = Object.freeze({
   STACK_HOLD: 'review.stack-hold',
   // The security seat said yes to "could this let somebody in?": the request is labelled so, which only tightens.
   LET_IN_LABEL: 'review.let-in-label',
+  // The points this review reported without sending the change back for them, written to the repository's repair list.
+  REPAIR_LIST: 'review.repair-list',
 });
