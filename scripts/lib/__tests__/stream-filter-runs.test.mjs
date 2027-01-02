@@ -154,19 +154,22 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-// Resource guarantee: 300 payloads of ~1 MiB each (~300 MiB in all) scanned in a child whose
-// old-space heap is 64 MiB. Each payload fits; keeping them all cannot. The `retain` control
-// proves the bound is tight enough to catch a scan that keeps what it read.
+// Resource guarantee: 300 payloads of ~2 MiB each (~600 MiB in all) scanned in a child whose
+// old-space heap is 128 MiB. The review import graph alone uses about 60 MiB, so a 64 MiB
+// old-space budget left too little room for the scan on some Node versions. Bound young space
+// too, so heap sizing stays independent of host memory. Each payload fits; keeping them all
+// cannot. The `retain` control proves the bound catches a scan that keeps what it read.
 // Without incremental marking: what is allocated while V8 marks beside the program outlives that
 // collection, so on a slow machine dead payloads alone could fill the heap.
 describe('finder releases nonmatching payloads between reads', () => {
   const lib = name => JSON.stringify(pathToFileURL(join(process.cwd(), 'scripts/lib', name)).href);
-  const scan = (mode, dir) => spawnSync(process.execPath, ['--max-old-space-size=64', '--no-incremental-marking', '--input-type=module', '-e', `
+  const scan = (mode, dir) => spawnSync(process.execPath, ['--max-old-space-size=128', '--max-semi-space-size=4', '--no-incremental-marking', '--input-type=module', '-e', `
     const { createNewestRunFinder } = await import(${lib('stream-filter-runs.mjs')});
     const { readDrainRedTeamEvidence } = await import(${lib('drain-red-team-evidence.mjs')});
     const ids = Array.from({ length: 300 }, (_, i) => 'review-pr-' + i);
     const stat = id => ({ mtimeMs: Number(String(id).match(/(\\d+)(\\.json)?$/)[1]) });
-    const blob = () => new Array(1 << 17).fill(1); // ~1 MiB of heap per payload
+    let reads = 0;
+    const blob = () => { reads++; return new Array(1 << 18).fill(1); }; // ~2 MiB per payload
     const kept = [];
     let result;
     if ($mode === 'drain') {
@@ -180,13 +183,13 @@ describe('finder releases nonmatching payloads between reads', () => {
       const find = createNewestRunFinder({ ids, stat, read: blob, maxParses: 300, warn: () => {} });
       result = String(find(run => { if ($mode === 'retain') kept.push(run); return false; }));
     }
-    process.stdout.write(result);
+    process.stdout.write(JSON.stringify({ result, reads }));
   `.replaceAll('$mode', JSON.stringify(mode))], { encoding: 'utf8', timeout: 120_000 });
   it('scans payloads whose total exceeds the heap when each one fits', () => {
     const child = scan('finder');
     expect(child.stderr).not.toMatch(/out of memory|Error/);
     expect(child.status).toBe(0);
-    expect(child.stdout).toBe('null');
+    expect(JSON.parse(child.stdout)).toEqual({ result: 'null', reads: 300 });
   });
   it('the review-run lookup keeps no payload of another PR', () => {
     const dir = mkdtempSync(join(tmpdir(), 'finder-heap-'));
@@ -194,7 +197,7 @@ describe('finder releases nonmatching payloads between reads', () => {
       const child = scan('drain', dir);
       expect(child.stderr).not.toMatch(/out of memory|Error/);
       expect(child.status).toBe(0);
-      expect(child.stdout).toBe('evidence');
+      expect(JSON.parse(child.stdout)).toEqual({ result: 'evidence', reads: 300 });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it('control: the same heap runs out when the caller keeps every payload', () => {
