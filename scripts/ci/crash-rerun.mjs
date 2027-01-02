@@ -54,9 +54,11 @@ function reportIsClean(text) {
 }
 
 function nodeCrashed(lines) {
-  const fatal = lines.flatMap((line, i) => (line.startsWith('# Fatal error in ') ? [i] : []));
-  return fatal.length > 0 && fatal.every((start) => {
-    const frames = lines.slice(start, start + 20);
+  const fatal = lines.flatMap((line, i) => (line.startsWith('# Fatal error') ? [i] : []));
+  return fatal.length > 0 && fatal.every((start, index) => {
+    if (!lines[start].startsWith('# Fatal error in ')) return false;
+    // A fatal section cannot borrow another section's stack, even when its header was cut short.
+    const frames = lines.slice(start, Math.min(start + 20, fatal[index + 1] ?? lines.length));
     const v8 = frames.findIndex((line) => /^\s*\d+: 0x[0-9a-f]+ V8_Fatal\(/.test(line));
     return v8 !== -1 && V8_MODULE_FRAME.test(frames[v8 + 1] ?? '');
   }) && !lines.some((line) => /Vitest caught \d+ unhandled error/.test(line) || ERROR_HEADER.test(line.trim()));

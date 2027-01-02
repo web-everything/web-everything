@@ -63,6 +63,9 @@ describe('the two forms, and no other', () => {
   it.each(['AsyncModuleExecutionFulfilled', 'ExecuteAsyncModule'])('Node dies in SourceTextModule::%s', (frame) => {
     expect(crashForm({ exit: 133, log: nodeCrash(frame), report: null })).toBe('node-v8-module');
   });
+  it('accepts multiple fatal sections when each has its own recognized stack', () => {
+    expect(crashForm({ exit: 133, log: `${FULFILLED}\n${nodeCrash('ExecuteAsyncModule')}` })).toBe('node-v8-module');
+  });
   it('vitest loses its worker, in a part with a report and in one without', () => {
     expect(crashForm({ exit: 1, log: WORKER, report: report() })).toBe('vitest-lost-worker');
     expect(crashForm({ exit: 1, log: WORKER })).toBe('vitest-lost-worker');
@@ -119,7 +122,11 @@ describe('the two forms, and no other', () => {
     ['the frame named without V8_Fatal above it', FULFILLED.replace('V8_Fatal(', 'Other(')],
     ['the name alone', 'AsyncModuleExecutionFulfilled\nTrace/breakpoint trap (core dumped)'],
     ['an unhandled error printed before the crash', `Vitest caught 1 unhandled error during the test run.\n${FULFILLED}`],
+    ['an earlier fatal error of another kind', `# Fatal error in , line 0\n# unknown\n${FULFILLED}`],
     ['a second fatal error of another kind', `${FULFILLED}\n# Fatal error in , line 0\n# unknown`],
+    ['an earlier truncated fatal header', `# Fatal error\n${FULFILLED}`],
+    ['a later truncated fatal header', `${FULFILLED}\n# Fatal error`],
+    ['a fatal header between the required frames', FULFILLED.replace(' 3: 0x17596e3', '# Fatal error in , line 0\n 3: 0x17596e3')],
   ])('exit 133 with %s stays red', (_name, log) => {
     expect(crashForm({ exit: 133, log })).toBeNull();
   });
@@ -255,7 +262,11 @@ describe('ci.yml: a part runs once more after a crash, and only then', () => {
       expect(r.status).toBe(133);
       expect(r.calls).toHaveLength(2);
     });
-    it.each([[1, '   × fails'], [133, '   × fails'], [137, 'Killed'], [124, 'stopped at its limit']])('exit %i with output %j runs once', (code, log) => {
+    it.each([
+      [1, '   × fails'], [133, '   × fails'], [137, 'Killed'], [124, 'stopped at its limit'],
+      [133, `# Fatal error in , line 0\n# unknown\n${FULFILLED}`],
+      [133, `${FULFILLED}\n# Fatal error in , line 0\n# unknown`],
+    ])('exit %i with output %j runs once', (code, log) => {
       const r = runStep(job, prefix, [[code, log], [0, 'all passed']], hasReport);
       expect(r.status).toBe(code);
       expect(r.calls).toHaveLength(1);
