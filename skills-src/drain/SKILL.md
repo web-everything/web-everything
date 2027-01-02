@@ -176,7 +176,7 @@ refinement should read the batch journals directly to drop that coupling; the ex
    (`git pull --ff-only --autostash`, best-effort) — in the isolated clone, never the primary checkout.
 
 **Report the pass to the operator via `renderDrainRunSummary()` (#2433), not hand-composed prose.** Feed it the
-(sub)shape of the pass's own `--json` result (`{merged, failed, deferred, parked, skipped, dryRun}` — the exact
+(sub)shape of the pass's own `--json` result (`{merged, failed, unanswered, deferred, parked, skipped, dryRun}` — the exact
 fields `merge-ai-prs.mjs` already returns, see `## Run it` above) and post its output verbatim as the end-of-run
 line(s) — this is the ONE place that wording is templated, so a plain one-shot pass, a `--watch` loop's final
 pass, and a batch-closeout drain all report the same way.

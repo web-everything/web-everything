@@ -1161,6 +1161,13 @@ describe('renderDrainRunSummary (#2433)', () => {
     expect(s).toContain('parked: #403 (blast-radius (a.mjs))');
   });
 
+  it('names a merge call without a clear answer, apart from a failed one', () => {
+    const s = renderDrainRunSummary({ unanswered: [{ num: 7 }] });
+    expect(s).toContain('1 with no clear answer');
+    expect(s).toMatch(/no clear answer[^\n]*: #7$/);
+    expect(s).not.toContain('FAILED');
+  });
+
   it('surfaces a failed merge distinctly from a parked/deferred one', () => {
     const s = renderDrainRunSummary({ merged: [], failed: [{ num: 5 }], deferred: [{ num: 6 }] });
     expect(s).toContain('merged 0');

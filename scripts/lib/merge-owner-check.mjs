@@ -247,7 +247,8 @@ export function sendMergeCall({ owner, operator = false, exec = execFileSync, fi
   try {
     return (exec === execFileSync ? execMergeCall : exec)(file, args, limited);
   } catch (e) {
-    // A `signal` means the runner was ended from outside before it could say how the call went.
+    // 124 is the group runner's and the `gh` shim's "ended before its answer was in". A `signal` means the runner was
+    // ended from outside before it could say how the call went.
     if (e?.code === 'ETIMEDOUT' || e?.status === 124 || e?.signal) e.endedAtLimit = true;
     throw e;
   }

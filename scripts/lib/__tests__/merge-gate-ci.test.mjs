@@ -24,6 +24,7 @@ import { readRedTeamThreadFact, redTeamResultAccount } from '../../merge-gate-ch
 import { OUR_ACCOUNTS } from '../github-app-identity.mjs';
 import { RED_TEAM_UNREAD, RED_TEAM_WAITING } from '../merge-gate-verdict.mjs';
 import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
+import * as redTeamGate from '../red-team-gate.mjs';
 import { liveResultGateState, readConfirmedBreaks, redTeamGateMarker, redTeamMarker } from '../red-team-gate.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { buildVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
@@ -163,10 +164,35 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
   it('the setting is read once: a later reading that fails does not change what counts as a break', () => {
     // Stricter than the default: a light finding sends the request back. The defaults would only card it.
     const strict = { ...readConfirmedBreaks({ env: {}, strict: true }).value, degraded: 'send-back' };
-    const light = result([{ ...broken, impact: 'degraded' }]);
+    const light = result([{ ...broken, impactIfUnfixed: 'degraded' }]);
     const readPolicy = vi.fn(() => { if (readPolicy.mock.calls.length > 1) throw Error('unreadable'); return strict; });
     expect(threadFact([light], { readPolicy })).toEqual({ ok: false, reason: 'post-accept red team confirmed a break requiring send-back' });
     expect(readPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  describe('the setting read once is the one every later judgment uses', () => {
+    const strict = () => ({ ...readConfirmedBreaks({ env: {}, strict: true }).value, degraded: 'send-back' });
+
+    it('the search for a break recorded before a later clean result', () => {
+      // A light finding: only the stricter setting sends it back.
+      const light = result([{ ...broken, impactIfUnfixed: 'degraded' }]);
+      const clean = result([], HEAD, '2026-10-10T03:00:00Z');
+      expect(threadFact([light, clean], { readPolicy: strict })).toEqual({ ok: false, reason: 'post-accept red team confirmed a break requiring send-back' });
+    });
+
+    it('what each result comment says is judged without another reading', () => {
+      const policy = strict();
+      const later = vi.spyOn(redTeamGate, 'readConfirmedBreaks').mockImplementation(() => { throw Error('unreadable'); });
+      try { expect(threadFact([result()], { readPolicy: () => policy })).toMatchObject({ ok: true }); }
+      finally { later.mockRestore(); }
+    });
+
+    it('the second look at a head the rule says has no result', () => {
+      const policy = strict();
+      const readDisposition = vi.fn(() => ({ result: null, sendBack: [], held: [] }));
+      threadFact([], { readPolicy: () => policy, readDisposition });
+      expect(readDisposition.mock.calls.map(([options]) => options.setting)).toEqual([policy]);
+    });
   });
 
   it.each([['a clean result', [result()]], ['"not required"', [notRequired]], ['a valid carry', [oldResult, carry]],

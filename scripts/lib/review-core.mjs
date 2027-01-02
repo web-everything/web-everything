@@ -1316,25 +1316,27 @@ export function combineValidatedVerdict({ panelVerdict, validatorVerdict } = {})
 /**
  * Render the drain's end-of-run pass summary (#2433) — what `/drain` reports to the operator after a
  * `merge-ai-prs.mjs` pass, instead of hand-composing it fresh from the raw `--json` result each time. Pure —
- * consumes the (sub)shape of that JSON result the drain already computes (`merged`/`failed`/`deferred`/
+ * consumes the (sub)shape of that JSON result the drain already computes (`merged`/`failed`/`unanswered`/`deferred`/
  * `parked`/`skipped`, each an array of `{num, repo?, ...}`-shaped entries); never re-derives any of it.
- * @param {{merged?: Array<object>, failed?: Array<object>, deferred?: Array<object>, parked?: Array<object>,
+ * @param {{merged?: Array<object>, failed?: Array<object>, unanswered?: Array<object>, deferred?: Array<object>, parked?: Array<object>,
  *   skipped?: Array<object>, dryRun?: boolean}} [o]
  * @returns {string}
  */
-export function renderDrainRunSummary({ merged = [], failed = [], deferred = [], parked = [], skipped = [], dryRun = false } = {}) {
+export function renderDrainRunSummary({ merged = [], failed = [], unanswered = [], deferred = [], parked = [], skipped = [], dryRun = false } = {}) {
   const idTag = (x) => `#${x.num ?? x.item ?? '?'}`;
   if (dryRun) {
     return `Dry run — plan only, nothing landed: ${merged.length} would merge, ${deferred.length} deferred (blockedBy), ${parked.length} parked for review, ${skipped.length} skipped.`;
   }
   const counts = [`merged ${merged.length}`];
   if (failed.length) counts.push(`${failed.length} FAILED`);
+  if (unanswered.length) counts.push(`${unanswered.length} with no clear answer`);
   if (parked.length) counts.push(`${parked.length} parked for review`);
   if (deferred.length) counts.push(`${deferred.length} deferred (blockedBy)`);
   if (skipped.length) counts.push(`${skipped.length} skipped`);
   const lines = [`Drain pass: ${counts.join(', ')}.`];
   if (merged.length) lines.push(`  merged: ${merged.map(idTag).join(', ')}`);
   if (failed.length) lines.push(`  FAILED: ${failed.map(idTag).join(', ')}`);
+  if (unanswered.length) lines.push(`  no clear answer, read on GitHub: ${unanswered.map(idTag).join(', ')}`);
   if (parked.length) {
     lines.push(`  parked: ${parked.map((p) => `${idTag(p)}${p.reasons?.length ? ` (${p.reasons.join('; ')})` : ''}`).join(', ')}`);
   }
