@@ -367,7 +367,7 @@ describe('pr-merge-gate — table openers in the case count', () => {
   });
 
   it('ordinary test mentioning test.each offsets a removed case', () => {
-    for (const name of ['test.each', 'it.each', 'test.skip', 'it.todo', 'it.each */', 'test.each /*', 'it.each ${value}']) {
+    for (const name of ['test.each', 'it.each', 'it.each */', 'test.each /*', 'it.each ${value}']) {
       for (const quote of ["'", '"', '`']) {
         expect(removed(["-  it('old', () => {});", `+  it(${quote}covers ${name}${quote}, () => {});`]), name).toEqual([]);
       }
@@ -378,15 +378,34 @@ describe('pr-merge-gate — table openers in the case count', () => {
     expect(removed(["-  it('covers it.each x', () => {});", "+  it('covers it.each y', () => {});"])).toEqual([]);
   });
 
-  it('a commented out added case offsets nothing', () => {
-    for (const opener of ["it('old', () => {});", "it.each(CASES)('old %s', () => {});"]) {
-      for (const added of ["// it('new', () => {});", "/* it('new', () => {}); */", 'const s = "it(\'new\', () => {});";', "const s = `it('new', () => {});`;"]) {
-        expect(removed([`-  ${opener}`, `+  ${added}`]), added).toHaveLength(1);
-      }
-      for (const [start, end] of [['/*', '*/'], ['const fixture = `', '`;']]) {
-        expect(removed([`-  ${opener}`, `+  ${start}`, "+  it('fake', () => {});", `+  ${end}`])).toHaveLength(1);
-      }
-    }
+  it('a table offsets a table, unless it is empty, skipped, commented out or a text', () => {
+    const gone = "-  it.each(CASES)('old %s', () => {});";
+    for (const added of ["it.each(CASES)('new %s', () => {});", "it.each(OTHER)('old %s', () => {});", "it.concurrent.each([[1]])('old %s', () => {});", 'it.each(['])
+      expect(removed([gone, `+  ${added}`]), added).toEqual([]);
+    for (const added of ["it.each([])('old %s', () => {});", "it.each( [ ] )('old %s', () => {});", "it.each``('old %s', () => {});", "it.skip.each(CASES)('old %s', () => {});", "test.todo.each(CASES)('old %s');",
+      "// it.each(CASES)('old %s', () => {});", "/* it.each(CASES)('old %s', () => {}); */", 'const s = "it.each(CASES)";', 'const s = `it.each(CASES)`;'])
+      expect(removed([gone, `+  ${added}`]), added).toHaveLength(1);
+    // Two tables that become one still lose one, and a table is no cover for a plain case.
+    expect(removed([gone, gone, "+  it.each(CASES)('new %s', () => {});"])).toHaveLength(1);
+    expect(removed([gone, "-  it('plain', () => {});", "+  it.each(CASES)('a %s', () => {});", "+  it.each(CASES)('b %s', () => {});"])).toHaveLength(1);
+  });
+
+  it.each([
+    ['one never called with a title', ['+  it.each([[1], [2]]);']],
+    ['an empty one over two lines', ['+  it.each([', "+  ])('none', () => {});"]],
+    ['an empty named one', ['+  const NONE = [];', "+  it.each(NONE)('none', () => {});"]],
+    ['one always skipped', ["+  it.skipIf(true).each(CASES)('a %s', () => {});"]],
+    ['one never run', ["+  it.runIf(false).each(CASES)('a %s', () => {});"]],
+    ['one in a block comment', ['+  /*', "+  it.each(CASES)('a %s', () => {});", '+  */']],
+    ['one in a template text', ['+  const s = `', "+  it.each(CASES)('a %s', () => {});", '+  `;']],
+  ])('an added table is no cover for a removed table that opens with a text: %s', (_name, table) => {
+    expect(removed(["-  it.each('abc'.split(''))('takes %s', () => {});", ...table]))
+      .toEqual([expect.objectContaining({ detail: 'net 1 test case(s) removed' })]);
+  });
+
+  it('a renamed case after an added regex, division or template with a value offsets its old name', () => {
+    for (const line of ['expect(x).toMatch(/foo/);', 'const half = all / 2;', 'const name = `a ${b}`;', 'const open = String.raw`'])
+      expect(removed(["-  it('b', () => {});", `+  ${line}`, "+  it('B', () => {});"]), line).toEqual([]);
   });
 
   it('a live case after multiline comments or fixture text still offsets a removal', () => {
