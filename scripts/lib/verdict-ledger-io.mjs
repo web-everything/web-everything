@@ -31,7 +31,7 @@
  * `WE_VERDICT_LEDGER_READ_MAX_BYTES`); the effective value and its source are logged once per process.
  */
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { withLedgerAppendLock } from './ledger-append-lock.mjs';
@@ -40,6 +40,7 @@ import {
   assertPushRef,
   readFromTransportBranch,
   stageOnTransportBranch,
+  worktreeGitEnv,
 } from './git-transport-branch.mjs';
 import { parseVerdictLog, parseLedgerEvents, ledgerEventId, checkLedgerAppendRows, ledgerWriteErrorSummary } from './verdict-ledger.mjs';
 import { registerLedgerStore } from './verdict-ledger-store.mjs';
@@ -188,12 +189,21 @@ function isPartsDirectory(abs) {
   throw damagedLedger('the ledger path is neither a file nor a directory');
 }
 
-/** A checked-out parts directory, proven whole. A write is not held by a read limit. */
-function readCheckedOutParts(abs) {
-  const entries = readdirSync(abs, { withFileTypes: true }).map((d) => ({
-    name: d.name, isFile: d.isFile(), size: d.isFile() ? statSync(join(abs, d.name)).size : 0,
-  }));
-  return readLedgerParts({ entries, read: (name) => readFileSync(join(abs, name), 'utf8'), maxTotalBytes: Number.MAX_SAFE_INTEGER });
+/** Canonical parts at the detached worktree's tip: checkout filters must not change validation or the append base. */
+function readCheckedOutParts({ wt, path, exec = defaultExec }) {
+  // A write is not held by a read limit, but still needs a buffer sized to each blob.
+  const run = sizedLedgerRun({ maxBytes: Number.MAX_SAFE_INTEGER, exec });
+  const at = { cwd: wt, env: worktreeGitEnv(wt) };
+  const commit = String(run(['rev-parse', '--verify', '--quiet', 'HEAD^0'], at)).trim();
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw damagedLedger('could not resolve the worktree tip to a commit');
+  const dir = `${path}/`;
+  const entries = parseLsTree(run(['ls-tree', '-l', commit, '--', dir], at))
+    .map((e) => ({ name: e.name.slice(dir.length), isFile: e.type === 'blob' && REGULAR_MODE.test(e.mode), size: e.size }));
+  const parts = readLedgerParts({
+    entries, read: (name) => run(['show', `${commit}:${dir}${name}`], at), maxTotalBytes: Number.MAX_SAFE_INTEGER,
+  });
+  const openBytes = run(['show', `${commit}:${dir}${parts.index.open.name}`], { ...at, encoding: null });
+  return { ...parts, openBytes };
 }
 
 /**
@@ -287,11 +297,11 @@ export function appendLedgerRows({
             },
           }];
         }
-        const { text, index, openText } = readCheckedOutParts(abs);
+        const { text, index, openText, openBytes } = readCheckedOutParts({ wt, path, exec: seams.run });
         const added = addition(text, openText);
         const { name } = index.open;
         // Bytes, not text, for what is already there: an append never re-encodes an existing line.
-        return added ? [{ path: `${path}/${name}`, content: Buffer.concat([readFileSync(join(abs, name)), Buffer.from(added)]) }] : [];
+        return added ? [{ path: `${path}/${name}`, content: Buffer.concat([Buffer.from(openBytes), Buffer.from(added)]) }] : [];
       };
       withAppendLock(JSON.stringify([repo, branch]), () => { stageOnTransportBranch({
         board,

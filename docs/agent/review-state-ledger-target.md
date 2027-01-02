@@ -20,7 +20,9 @@ Settled direction: shared operational state at product, local process guards rem
 The shared copy of the verdict ledger is `verdict-ledger/<repo>.jsonl` on the branch `ops/review-requests`. That path is
 one file, or a directory of the same name holding parts `0001.jsonl`, `0002.jsonl`, … and `parts.json`. The parts one
 after the other are the ledger; only the last one is written to. A directory that does not match its `parts.json` is
-unreadable, never shorter (`we:scripts/lib/verdict-ledger-parts.mjs`).
+unreadable, never shorter (`we:scripts/lib/verdict-ledger-parts.mjs`). Append validation and the bytes extended in
+the open part come from canonical Git blobs at the detached worktree's commit, since checkout line-ending
+conversion and filters can change the working files without changing the ledger.
 
 Paths below identify repository evidence. HOME-relative locations are runtime locations, described separately from repo paths. Environment overrides mean source defaults are not proof of a running daemon's configuration; no service deployment or private payload inspection was performed.
 
