@@ -163,7 +163,6 @@ export const samples = [
   'counts data-series from one',
   'begins data-series again above six', 'leaves the number off beside something unassigned',
   'counts the number of something unassigned from one', 'numbers something unassigned by its place',
-  'counts the number of something unassigned from zero',
   'has no colour above six',
   'takes zero for the first colour',
   'takes a fraction for a number',
@@ -199,8 +198,28 @@ export const samples = [
   'hides an incomplete sum on an opened level',
   'keeps the sum in sight where anything in the tree is missing',
   'hides the trail with the sum',
+  // What the reviews found missing.
+  'leaves at least off the box for others',
+  'says at least on the box for others where only another box lacks something',
+  'keeps at least of the level in opened other',
+  'hides the sum in opened other where it is out of sight',
+  'rounds up in a box that lacks something only below it',
+  'leaves the partial count off what an open record has itself',
+  'keeps hidden only what was hidden when first drawn',
+  'gives away the link of a record hidden in the other way',
+  'says nothing hidden to assistive technology beside short numbers',
+  'warns once for each value that is no number',
+  'begins data-series again above six in the rows only',
 ] as const;
 export type Sample = (typeof samples)[number];
+
+/** Choices that the rules leave to a part. A right part may take any of them, and passes every case with it. */
+export const choices = [
+  'puts the full sum in its table only where the sum drawn is short',
+  'says the number of something unassigned',
+  'draws no amount in the box for others',
+] as const;
+export type Choice = (typeof choices)[number];
 
 type Entry = { reason?: string; hidden?: boolean } | null | undefined;
 type Lists = {
@@ -234,8 +253,9 @@ type Step = {
 };
 
 export function runVector(
-  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
+  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays, taken: readonly Choice[] = [],
 ): Record<string, unknown> {
+  const takes = (choice: Choice) => taken.includes(choice);
   const steps = vector.steps as unknown as Step[];
   const first = steps[0] as Step;
   const is = (sample: Sample) => fault === sample;
@@ -292,7 +312,7 @@ export function runVector(
       ? parentOf(c) === null || circle(c) : !circle(c) && parentOf(c) === keys[i]));
 
     const own = (i: number): { n: number | null; why: string | null } => {
-      const raw = p.absences?.[i];
+      const raw = (is('keeps hidden only what was hidden when first drawn') ? first.properties?.absences : p.absences)?.[i];
       const entries = (Array.isArray(raw) ? raw : [raw]).slice(0, is('looks only at the first of several entries') ? 1 : undefined);
       const value = p.values?.[i];
       if (entries.some((e) => e?.reason === 'hidden' || (e?.hidden === true && !is('hides only what is given the reason hidden')))) return { n: null, why: 'hidden' };
@@ -529,7 +549,9 @@ export function runVector(
   const linkOf = (tree: ReturnType<typeof read>, r: number) => {
     if (tree.own(r).why === 'unknown' && is('drops the link with an amount that is not known')) return null;
     if (!p.labels?.[r] && !is('links a box without a name')) return null;
-    if (tree.own(r).why === 'hidden' && !is('gives away the link of a hidden record')) return null;
+    const otherWay = () => [p.absences?.[r]].flat().every((e) => e?.reason !== 'hidden');
+    if (tree.own(r).why === 'hidden' && !is('gives away the link of a hidden record')
+      && !(is('gives away the link of a record hidden in the other way') && otherWay())) return null;
     const link = resolve(p.links?.[r]);
     return link && (!link.refused || is('links a refused address')) ? link : null;
   };
@@ -632,7 +654,8 @@ export function runVector(
     if (typeof raw === 'number' && raw > 0 && !Number.isInteger(raw) && is('takes a fraction for a number')) return Math.ceil(raw);
     if (typeof raw === 'string' && is('takes a text for a number') && isSeries(Number(raw))) return Number(raw);
     if (typeof raw === 'number' && raw < 0 && is('takes a number below zero by its size') && isSeries(-raw)) return -raw;
-    if (!is('says nothing of a series entry that is no number')) warn(`series ${is('warns of one bad series entry only') ? 'any' : r}`);
+    const about = is('warns once for each value that is no number') ? `value ${String(raw)}` : r;
+    if (!is('says nothing of a series entry that is no number')) warn(`series ${is('warns of one bad series entry only') ? 'any' : about}`);
     return null;
   };
   let seriesBefore: unknown[] | undefined;
@@ -650,7 +673,8 @@ export function runVector(
     if (is('takes the number of the top record rather than the nearest')) return numbered[numbered.length - 1] ?? null;
     return numbered[0] ?? null;
   };
-  type Paint = { colour: number | 'neutral'; series: number | null };
+  /** `either`: a box of what belongs to nothing that is neutral and says its record's number from zero, or not. */
+  type Paint = { colour: number | 'neutral'; series: number | null; either?: boolean };
   /** The colour and the `data-series` of each box, by its record or `other`. */
   const paint = (series: unknown[] | undefined): Map<number | string, Paint> => {
     const now = view();
@@ -658,9 +682,10 @@ export function runVector(
     now.alone.forEach((item, place) => {
       const own = seriesOf(now.tree, item.r, series);
       if (item.unassigned && !is('colours the unassigned by its number')) {
-        painted.set(item.r, { colour: 'neutral', series: own === null ? null : is('counts the number of something unassigned from one') ? own
+        const number = own === null ? null : is('counts the number of something unassigned from one') ? own
           : is('numbers something unassigned by its place') ? place
-          : is('counts the number of something unassigned from zero') ? own - 1 : null });
+          : takes('says the number of something unassigned') ? own - 1 : null;
+        painted.set(item.r, { colour: 'neutral', series: number, either: number !== null && number === own! - 1 });
         return;
       }
       const firstColour = (is('gives a record without a number the first colour') && series !== undefined)
@@ -737,12 +762,19 @@ export function runVector(
     return Object.fromEntries(written.map(([r, text]) => [r, seenAs(text, wanted[r])]));
   };
 
+  /** Whether the figure of a box is cut down: where something is missing in it or below it. */
+  const cutFor = (item: { r: number; partial: boolean }) => {
+    if (!is('rounds up in a box that lacks something only below it')) return item.partial;
+    const why = read().own(item.r).why;
+    return (why !== null && why !== 'hidden') || (p.coverage?.[item.r]?.missing ?? 0) > 0;
+  };
+
   /** The amounts written in the boxes that show one whole. */
   const boxAmountsNow = (key: string) => {
     const short = compactNow() && !is('writes the boxes in full and only the sum short');
     return byExpected(key, view().alone.filter((item) => item.n !== null && wordsIn(item.r).includes('amount'))
       .map((item) => [item.r, drawn(item.n! + (compactNow() && is('counts the hidden amount in short numbers only')
-        ? item.secret : 0), item.partial, short)]));
+        ? item.secret : 0), cutFor(item), short)]));
   };
 
   /** The amount drawn in the box for several records, or null where there is no such box. */
@@ -754,7 +786,7 @@ export function runVector(
     if (compactOn && is('counts the hidden amount in short numbers only')) n += rest.reduce((t, item) => t + item.secret, 0);
     const partial = is('cuts the amount of the box for others down where only another box lacks something')
       ? items.some((item) => item.partial)
-      : !is('rounds up in the box for others beside at least') && rest.some((item) => item.partial);
+      : !is('rounds up in the box for others beside at least') && rest.some(cutFor);
     const short = compactOn && !is('writes the boxes in full and only the sum short')
       && !is('writes the amount of the box for others in full');
     return drawn(n, partial, short);
@@ -783,10 +815,12 @@ export function runVector(
     if (compactNow() && is('counts the hidden amount in short numbers only')) n += sums.reduce((t, one) => t + one.secret, 0);
     if (is('adds up only the boxes that have a place of their own')) n = now.alone.reduce((t, item) => t + (item.n ?? 0), 0);
     if (!(n > 0)) return null;
-    const partial = sums.some((one) => one.partial);
+    const partial = sums.some((one) => one.partial) || (otherOpen && is('keeps at least of the level in opened other')
+      && (level === null ? whole : [tree.indexOf(level)]).some((r) => tree.sum(r).partial));
     const hidden = sums.some((one) => one.hidden);
     let keep = partial || hidden;
     if (is('hides the sum that lacks something too')) keep = false;
+    if (is('hides the sum in opened other where it is out of sight') && otherOpen) keep = false;
     if (is('keeps the sum in sight only where something is missing')) keep = partial;
     if (is('keeps the sum in sight only where something is hidden')) keep = hidden;
     if (is('hides an incomplete sum on an opened level')) keep = keep && level === null;
@@ -807,13 +841,16 @@ export function runVector(
     const told = is('writes no sum above the map') || (sumOff && is('hides the sum from assistive technology too')) ? null
       : is('gives assistive technology the short sum beside the full one') && compactNow()
         ? `${drawn(n, partial, true)} ${amountText([n, 'full'], lang)}` : kept(n, 'gives assistive technology the short sum');
+    const shortSeen = seen !== null && seen !== amountText([n, 'full'], lang);
     const inTable = compactNow() && !tableOff && !is('puts no full sum in its table')
+      && (!takes('puts the full sum in its table only where the sum drawn is short') || shortSeen)
       && !(sumOff && is('puts no sum in its table where it is out of sight'))
       && !is('writes no sum above the map') ? (is('writes a tiny sum in its table as zero') && n < 0.001 ? '0' : kept(n, 'writes the short sum in its table')) : null;
     return {
       seen, told, inTable, unit: seen !== null,
       seenWords: inSight && !(sumOff && is('keeps the number of an incomplete sum without its words')) ? words : [],
-      toldWords: told === null ? [] : words,
+      toldWords: told === null ? [] : words.filter((word) => !(word === 'hidden' && compactNow()
+        && is('says nothing hidden to assistive technology beside short numbers'))),
     };
   };
   const sumSeenNow = (key: string) => {
@@ -835,6 +872,7 @@ export function runVector(
   const coloursNow = () => Object.fromEntries([...paintNow()].map(([box, one]) => [box, one.colour]));
   let boxAmountsBefore: Record<string, unknown> = {};
   let sumSeenBefore: unknown = null;
+  let sumSeenSaysBefore: string[] = [];
   let boxColoursBefore: Record<string, number | 'neutral'> = {};
   let smallBoxesBefore: number[] = [];
   let redraws = 0;
@@ -854,6 +892,7 @@ export function runVector(
     smallBoxesBefore = smallNow();
     boxAmountsBefore = boxAmountsNow('boxAmountsBefore');
     sumSeenBefore = sumSeenNow('sumSeenBefore');
+    sumSeenSaysBefore = sumNow()?.seenWords ?? [];
     boxColoursBefore = coloursNow();
     if (step.do === 'hover') pointerOn = step.on![1] as number;
     else if (step.do === 'press') act(step.on!, 'press');
@@ -1044,7 +1083,8 @@ export function runVector(
   const covered = is('ignores coverage') ? {} : byRecord((item) => {
     const c = p.coverage?.[item.r];
     const told = item.why !== 'hidden' || is('writes the partial count of a hidden amount');
-    return c && c.missing > 0 && !item.itself && told ? [c.used, c.of] : undefined;
+    const own = item.itself && is('leaves the partial count off what an open record has itself');
+    return c && c.missing > 0 && !own && told ? [c.used, c.of] : undefined;
   });
   extras.push(...Object.values(covered).flat().map(String));
   if (is('keeps the partial count of a hidden amount in a tooltip')) {
@@ -1068,7 +1108,8 @@ export function runVector(
     if (item.unassigned || is('leaves data-series off the rows')) return [];
     const own = seriesOf(tree, item.r, p.series);
     if (own === null) return [];
-    const said = is('counts data-series from one') ? own : is('begins data-series again above six') ? (own - 1) % 6 : own - 1;
+    const said = is('counts data-series from one') ? own : is('begins data-series again above six')
+      || is('begins data-series again above six in the rows only') ? (own - 1) % 6 : own - 1;
     return [[item.r, said]];
   }));
   const colours = Object.entries(coloursNow());
@@ -1109,14 +1150,18 @@ export function runVector(
     sumSeen: sumSeenNow('sumSeen'),
     sumSeenBefore,
     sumSeenSays: sum?.seenWords ?? [],
+    sumSeenSaysBefore,
     sumTold: sum?.told ? seenAs(sum.told, expected.sumTold) : null,
     sumToldSays: sum?.toldWords ?? [],
     sumInTable: sum?.inTable ? seenAs(sum.inTable, expected.sumInTable) : null,
+    // Where no sum stands there, a driver returns the expected one (see the contract).
+    sumInTableIfAny: sum?.inTable ? seenAs(sum.inTable, expected.sumInTableIfAny) : expected.sumInTableIfAny ?? null,
     leftOutAmounts: byExpected('leftOutAmounts', leftOutWritten),
     sumUnit: unit !== '' && !(compactOn && is('leaves the unit off a short number')),
     boxColours: Object.fromEntries([...painted].map(([box, one]) => [box, one.colour])),
     boxColoursBefore,
-    boxSeries: Object.fromEntries([...painted].flatMap(([box, one]) => (box === 'other' || one.series === null ? [] : [[box, one.series]]))),
+    boxSeries: Object.fromEntries([...painted].flatMap(([box, one]) => (box === 'other' || one.series === null || one.either
+      ? [] : [[box, one.series]]))),
     rowSeries,
     looksAsWithoutSeries: JSON.stringify([...painted]) === JSON.stringify([...without]),
     warnings: warnings.size,
@@ -1185,7 +1230,10 @@ export function runVector(
       ? records((item) => item.opens) : [],
     unplaced,
     otherSays: rest.length ? [rest.length, is('says how many are in other and not how much') ? null : inOther] : null,
-    otherAmountIfAny: rest.length ? seenAs(otherAmountNow()!, expected.otherAmountIfAny) : null,
+    otherSaysAtLeast: !rest.length ? null : !is('says no sum is partial') && !is('leaves at least off the box for others')
+      && (is('says at least on the box for others where only another box lacks something') ? items : rest).some((item) => item.partial),
+    otherAmountIfAny: !rest.length ? null : takes('draws no amount in the box for others')
+      ? expected.otherAmountIfAny ?? null : seenAs(otherAmountNow()!, expected.otherAmountIfAny),
     unassignedBeside: beside,
     neutralApart: !is('colours the unassigned like any box'),
     trail: is('hides the trail with the sum') && sumOff ? [] : trail,
@@ -1197,6 +1245,8 @@ export function runVector(
     warned: warnings.size > 0,
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
     sameWhateverHidden: !(is('hides only what is given the reason hidden') && (p.absences ?? []).flat().some((e) => e?.hidden === true))
+      && !(is('keeps hidden only what was hidden when first drawn') && (p.absences ?? []).some((entry, i) => (
+        /"hidden"/.test(JSON.stringify(entry) ?? '') && !/"hidden"/.test(JSON.stringify(first.properties?.absences?.[i]) ?? ''))))
       && !(is('writes a hidden amount in the unplaced list') && tree.unplaced.some((r) => tree.own(r).why === 'hidden'))
       && (!secrets || !(is('keeps a hidden number in a tooltip') || givenAway.length > 0 || is('counts the hidden amount in the sums')
       || (compactOn && is('counts the hidden amount in short numbers only'))

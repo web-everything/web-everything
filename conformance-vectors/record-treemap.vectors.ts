@@ -201,9 +201,19 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('hidden/a-hidden-amount-shows-no-partial-count', flat([5, 73519], {
       absences: [null, { reason: 'hidden' }], coverage: [{ used: 2, of: 3, missing: 1 }, { used: 37, of: 58, missing: 21 }],
     }), { covered: { 0: [2, 3] }, amounts: { 0: 5, 1: null }, nowhere: ['37', '58', '21'] }),
+    vector('hidden/an-amount-that-is-hidden-later', [
+      render(flat([50000, 73519])), set({ properties: { absences: [null, { reason: 'hidden' }] } }),
+    ], {
+      boxesBefore: [1, 0], boxes: [0], aside: { 1: 'hidden' }, amounts: { 0: 50000, 1: null },
+      sumSeenBefore: full(123519), sumSeen: full(50000), sumSeenSays: ['hidden'], sumTold: full(50000),
+      sumToldSays: ['hidden'], nowhere: [...hiddenNumbers, '123519', '123,519'], sameWhateverHidden: true,
+    }),
     map('amounts/the-open-box-says-what-it-lacks', tree({ absences: at(2, { reason: 'unknown' }) }), {
       boxes: [5, 6], aside: { 2: 'unknown' }, asideRecords: [2], amounts: { 2: null, 5: 4, 6: 1 },
     }, { attributes: { level: 'zq-c' } }),
+    map('amounts/the-open-box-says-its-partial-count', tree({ coverage: at(0, { used: 1, of: 2, missing: 1 }) }), {
+      boxes: [2, 3, 0], atLeast: [0], covered: { 0: [1, 2] },
+    }, { attributes: { level: 'zq-a' } }),
 
     // Areas and order.
     map('areas/largest-first', flat([2, 9, 4, 7]), { boxes: [1, 3, 2, 0], areas: [4, 3, 2, 1], rowOrder: [1, 3, 2, 0] }),
@@ -602,6 +612,12 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('links/a-hidden-record-that-opens-gives-no-link', tree({ absences: at(0, { reason: 'hidden' }), links: ['/pay/zed-5521'] }), {
       opens: [0, 1], linkTargets: {}, nowhere: ['zed-5521'],
     }),
+    map('links/a-record-hidden-in-the-other-way-gives-no-link', flat([5, 73519], {
+      absences: [null, { hidden: true }], links: ['/search', '/pay/zed-5521'],
+    }), {
+      aside: { 1: 'hidden' }, nowhere: ['zed-5521', ...hiddenNumbers], boxLinks: { 0: search }, linkTargets: { 0: search },
+      sameWhateverHidden: true,
+    }),
     map('links/an-amount-that-is-not-known-keeps-the-link', flat([5, null], {
       absences: at(1, { reason: 'unknown' }), links: [null, '/search'],
     }), { boxes: [0], aside: { 1: 'unknown' }, linkTargets: { 1: search } }),
@@ -622,7 +638,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
 
     // Short numbers.
     map('short/a-hidden-amount-stays-out', withHidden(), {
-      boxAmounts: { 0: short(6), 1: short(7), 4: short(4) }, sumSeen: short(17), sumTold: full(17), sumInTable: full(17),
+      boxAmounts: { 0: short(6), 1: short(7), 4: short(4) }, sumSeen: short(17), sumTold: full(17), sumInTableIfAny: full(17),
       nowhere: hiddenNumbers, sameWhateverHidden: true,
     }, { fit: threeFit, attributes: compact }),
     vector('short/the-text-on-hover-gives-no-hidden-number', [
@@ -632,7 +648,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       render(withHidden(), { fit: threeFit, attributes: compact }), focus('box', 0),
     ], { tipBefore: {}, tip: { 0: everyPart }, tipAmounts: { 0: full(6) }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
     map('short/a-sub-1e-20-value-stays-nonzero', flat([1e-21]), {
-      boxAmounts: { 0: full(1e-21) }, sumSeen: full(1e-21), sumTold: full(1e-21), sumInTable: full(1e-21),
+      boxAmounts: { 0: full(1e-21) }, sumSeen: full(1e-21), sumTold: full(1e-21), sumInTableIfAny: full(1e-21),
     }, { fit: { 0: 'all' }, attributes: compact }),
     vector('short/an-unknown-word-warns-once-across-redraws', [
       render(large(), { attributes: { number: 'short' } }),
@@ -669,10 +685,23 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       sumToldSays: ['at-least'], sumInTable: full(999999),
     }, { ...roomy, attributes: compact }),
     map('short/the-amount-of-other-is-short', withOther(0), {
-      boxes: [0, 1, 'other'], atLeast: [0], otherSays: [2, 999999], otherAmountIfAny: short(999999),
+      boxes: [0, 1, 'other'], atLeast: [0], otherSays: [2, 999999], otherSaysAtLeast: false,
+      otherAmountIfAny: short(999999),
     }, { attributes: { ...compact, 'max-boxes': '3' } }),
     map('short/the-amount-of-other-is-cut-down-when-partly-known', withOther(3), {
-      boxes: [0, 1, 'other'], atLeast: [3], otherSays: [2, 999999], otherAmountIfAny: cut(999999),
+      boxes: [0, 1, 'other'], atLeast: [3], otherSays: [2, 999999], otherSaysAtLeast: true,
+      otherAmountIfAny: cut(999999),
+    }, { attributes: { ...compact, 'max-boxes': '3' } }),
+    map('short/what-is-missing-below-cuts-the-box-down', flat([999999, null], {
+      parents: [null, 'zq-a'], absences: at(1, { reason: 'unknown' }),
+    }), {
+      boxes: [0], atLeast: [0], boxAmounts: { 0: cut(999999) }, sumSeen: cut(999999), sumSeenSays: ['at-least'],
+    }, { ...roomy, attributes: compact }),
+    map('short/what-is-missing-below-cuts-the-box-for-others-down', flat([3000000, 2000000, 600000, 399999, null], {
+      parents: [null, null, null, null, 'zq-d'], absences: at(4, { reason: 'unknown' }),
+    }), {
+      boxes: [0, 1, 'other'], atLeast: [3], otherSays: [2, 999999], otherSaysAtLeast: true,
+      otherAmountIfAny: cut(999999),
     }, { attributes: { ...compact, 'max-boxes': '3' } }),
     map('short/what-is-left-out-is-full', flat([158400000, 123456789, 2500000], { parents: [null, null, 'zq-z'] }), {
       boxAmounts: bothShort, leftOutAmounts: { 2: full(2500000) }, warned: true,
@@ -735,7 +764,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       boxSeries: { 0: 3, 2: 3, 3: 3 },
     }),
     map('colour/above-six-begins-again', flat([9, 7], { series: [7, 1] }), {
-      boxColours: { 0: 1, 1: 1 }, boxSeries: { 0: 6, 1: 0 }, edgesSeen: true, warnings: 0,
+      boxColours: { 0: 1, 1: 1 }, boxSeries: { 0: 6, 1: 0 }, rowSeries: { 0: 6, 1: 0 }, edgesSeen: true, warnings: 0,
     }),
     map('colour/neighbours-of-one-colour-have-an-edge', flat([5, 5, 5, 5], { series: [2, 2, 2, 2] }), {
       boxColours: { 0: 2, 1: 2, 2: 2, 3: 2 }, edgesSeen: true,
@@ -761,6 +790,9 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     vector('colour/two-bad-series-entries-warn-once-each', [
       render(flat([9, 7, 5], { series: [0, 4, 2.5] })), set({ properties: { values: [8, 7, 5] } }), set({ width: 700 }),
     ], { boxColours: { 0: 1, 1: 4, 2: 3 }, warnings: 2 }),
+    vector('colour/one-bad-value-on-two-records-warns-for-each', [
+      render(flat([9, 7, 5], { series: [0, 4, 0] })), set({ properties: { values: [8, 7, 5] } }), set({ width: 700 }),
+    ], { boxColours: { 0: 1, 1: 4, 2: 3 }, warnings: 2 }),
     vector('colour/set-later', [render(flat([9, 7, 5])), set({ properties: { series: [3, 5, 2] } })], {
       boxColours: { 0: 3, 1: 5, 2: 2 }, boxSeries: { 0: 2, 1: 4, 2: 1 }, events: [],
     }),
@@ -780,6 +812,20 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
         { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'),
     ], {
       boxes: [3, 4, 0, 5], sumSeen: full(11), sumSeenSays: ['at-least'], sumTold: full(11), sumToldSays: ['at-least'],
+    }),
+    vector('sum/of-opened-other-leaves-out-what-is-missing-outside-it', [
+      render({ ...five(), coverage: at(1, { used: 1, of: 2, missing: 1 }) },
+        { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'),
+    ], {
+      boxes: [3, 4, 5], sumSeenSaysBefore: ['at-least'], sumSeen: full(9), sumSeenSays: [], sumTold: full(9),
+      sumToldSays: [],
+    }),
+    vector('sum/of-opened-other-with-something-missing-stays-in-sight', [
+      render({ ...five(), coverage: at(3, { used: 1, of: 2, missing: 1 }) },
+        { attributes: { level: 'zq-p', 'max-boxes': '3', ...sumOff } }), press('other'),
+    ], {
+      boxes: [3, 4, 5], sumSeenSaysBefore: ['at-least'], sumSeen: full(9), sumSeenSays: ['at-least'], sumTold: full(9),
+      sumToldSays: ['at-least'],
     }),
     vector('sum/follows-new-amounts', [
       render(large(), { attributes: compact }), set({ properties: { values: [258400000, 123456789] } }),
@@ -829,7 +875,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('sum/a-whole-level-beside-a-missing-amount', holed(), { sumSeen: null, sumTold: full(7), sumToldSays: [] },
       { attributes: { ...sumOff, level: 'zq-b' } }),
     map('sum/short-and-out-of-sight', large(), {
-      boxAmounts: bothShort, sumSeen: null, sumTold: full(281856789), sumInTable: full(281856789),
+      boxAmounts: bothShort, sumSeen: null, sumTold: full(281856789), sumInTableIfAny: full(281856789),
     }, { ...roomy, attributes: { ...compact, ...sumOff } }),
     map('sum/short-and-incomplete-stays-in-sight', justUnder(), {
       sumSeen: cut(999999), sumSeenSays: ['at-least'], sumTold: full(999999), sumInTable: full(999999),
@@ -837,7 +883,8 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('sum/short-over-a-tree-with-something-hidden', tree({
       values: [2000000, 2000000, null, 3000000, 4000000, 73519, 1000000, 5000000], absences: at(5, { reason: 'hidden' }),
     }), {
-      sumSeen: short(17000000), sumSeenSays: ['hidden'], sumTold: full(17000000), sumInTable: full(17000000),
+      sumSeen: short(17000000), sumSeenSays: ['hidden'], sumTold: full(17000000), sumToldSays: ['hidden'],
+      sumInTable: full(17000000),
       nowhere: hiddenNumbers, sameWhateverHidden: true,
     }, { attributes: compact }),
   ],
