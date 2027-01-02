@@ -386,7 +386,8 @@ jobs:
           test_args=(npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs))
           rc=0
           timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
-          # A crash of the test program with no failed test runs once more, whole (scripts/ci/crash-rerun.mjs: exit 75).
+          # A crash of the test program with no failed test, or a run that failed by time limits alone, runs once more,
+          # whole (scripts/ci/crash-rerun.mjs: exit 75).
           again=0
           if [ "$rc" -ne 0 ]; then
             node scripts/ci/crash-rerun.mjs --part="test-shard (${{ matrix.shard }})" --exit="$rc" --log="$RUNNER_TEMP/shard-${{ matrix.shard }}.log" --report=coverage/timing-unit-${{ matrix.shard }}.json --clean=coverage/coverage-final.json || again=$?
@@ -1049,7 +1050,8 @@ jobs:
     # on main at 8cd0b3d12. Its new 17-min timeout (`vitest.soak.config.ts`) must stay below this job cap.
     # The cap still kills a HUNG shard long before GitHub's 360-min default would.
     # 60 = room for two whole runs of the slowest shard (~20 min): a crash with no failed test runs once more
-    # (scripts/ci/crash-rerun.mjs). Each run by itself is still stopped after 40 min.
+    # (scripts/ci/crash-rerun.mjs), and so does a run that failed by time limits alone: two runs of ~27 min fit.
+    # Each run by itself is still stopped after 40 min; a job that reaches this limit is red.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -1081,12 +1083,12 @@ jobs:
         id: suite
         run: |
           set -o pipefail
-          test_args=(npm run test:soak:shard -- --shard=${{ matrix.shard }}/12 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (${{ matrix.shard }})"))
+          test_args=(npm run test:soak:shard -- --shard=${{ matrix.shard }}/12 --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/part.json" $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (${{ matrix.shard }})"))
           rc=0
           timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/part.log" || rc=$?
           again=0
           if [ "$rc" -ne 0 ]; then
-            node scripts/ci/crash-rerun.mjs --part="soak-shard (${{ matrix.shard }})" --exit="$rc" --log="$RUNNER_TEMP/part.log" || again=$?
+            node scripts/ci/crash-rerun.mjs --part="soak-shard (${{ matrix.shard }})" --exit="$rc" --log="$RUNNER_TEMP/part.log" --report="$RUNNER_TEMP/part.json" || again=$?
           fi
           if [ "$again" -eq 75 ]; then
             rc=0; timeout --kill-after=30s 40m "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/part.log" || rc=$?
