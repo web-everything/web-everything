@@ -762,6 +762,10 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         const $hold = (value: unknown): $Held => {
           try { return { value, copy: $copy(value) }; } catch { return { value, copy: value }; } // an opaque value keeps its identity
         };
+        // What to give back: what stood there itself, as a setter may take only members of its own list; its copy where it was changed since.
+        const $own = ({ value, copy }: $Held): unknown => {
+          try { return $same(value, copy) ? value : copy; } catch { return copy; }
+        };
         // Whether it reads as something else. Where two reads differ, what they hold is compared; where that can't be told, unsure.
         const $moved = (name: string, from: unknown, unsure = false, copy = from) => {
           const now = $element[name];
@@ -778,7 +782,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             $kind = Object.getPrototypeOf($element);
             for (const name of [...$waiting]) if (!$keeps(name)) $waiting.delete(name);
             for (const [name, value] of [...$settled]) try {
-              // A retained value may have been mutated before definition; its old contents do not mean it was replaced.
+              // Compared with what it read then, not with the copy: a list changed in place is still there, so nobody has replaced it.
               if ($moved(name, value.value, true)) $lost.add(name); // also where it can't be told: then the given value is written again
               $settled.set(name, $hold($element[name]));
             } catch { $settled.delete(name); $lost.add(name); $unread.add(name); } // it can't be read: looked at again at the next draw
@@ -882,7 +886,8 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             if (!$turn) $owed.delete(name);
             const $due = !$turn && (($back.length ? $changed(name) : $lost.has(name)) || !$previous.has(name) || !Object.is($previous.get(name), value));
             const $stand = $stands.get(name);
-            const $to = $due ? value : ($wanted.get(name) ?? $stand)?.copy;
+            const $held = $wanted.get(name) ?? $stand;
+            const $to = $due ? value : $held && $own($held);
             if (!$due) try {
               // One that could not be read after its own write is compared with what was written.
               if ($stand ? !$moved(name, $stand.value, false, $stand.copy) : !$mends || !$wanted.has(name)) continue;

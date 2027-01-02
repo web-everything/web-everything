@@ -870,6 +870,47 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       expect(setItems).not.toHaveBeenCalled();
     });
 
+    it.each([['the same list', (kept) => kept], ['a fresh list at each read', (kept) => [...kept]]])('a list changed in place before the definition is not replaced, so its setter does not run: %s', async (_, read) => {
+      const items = [{ id: 1 }, { id: 2 }];
+      const element = {};
+      const update = mounted(['items', 'chosen', 'size', 'step'], element, { items, size: 4, step: 1 });
+      const writes = [];
+      let kept = [];
+      let chosen = 0;
+      takeOver(element, {
+        get items() { return read(kept); }, set items(to) { writes.push('items'); kept = to; chosen = 0; },
+        get chosen() { return chosen; }, set chosen(to) { writes.push('chosen'); chosen = to; },
+      });
+      items[0].id = 5;
+      if (_ === 'the same list') items.push({ id: 3 });
+      element.size = 1;
+      await define();
+      element.chosen = 2;
+      writes.length = 0;
+      update({ items, size: 4, step: 2 });
+      expect([element.chosen, element.size, element.step, writes]).toEqual([2, 4, 2, []]);
+    });
+
+    it.each([[['items', 'chosen']], [['chosen', 'items']]])('what comes back is the record that stood there, where a setter takes only members of its list, in the order %j', async (names) => {
+      const element = {};
+      const record = { id: 1, tags: ['new'] };
+      const given = [record];
+      const update = mounted([...names, 'step'], element, { items: given, chosen: record, step: 1 });
+      let items = [];
+      let chosen = null;
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; chosen = null; },
+        get chosen() { return chosen; }, set chosen(to) { chosen = given.includes(to) ? to : null; },
+      });
+      chosen = record; // the definition keeps the choice and loses the items
+      await define();
+      update({ items: given, chosen: record, step: 2 });
+      expect(element.items).toBe(given);
+      expect(element.chosen).toBe(record);
+    });
+
     it.each([[['items', 'chosen']], [['chosen', 'items']]])('another given value that writing a replaced one moves is written again, in the order %j', async (names) => {
       const element = {};
       const update = mounted([...names, 'step'], element, { items: 'abc', chosen: 1, step: 1 });
