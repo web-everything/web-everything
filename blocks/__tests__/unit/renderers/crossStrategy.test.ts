@@ -1189,6 +1189,20 @@ describe('sources that were converted wrongly without a word (card 8780)', () =>
 
   const deep = (levels: number) => `${'{xs.map(x => <p>'.repeat(levels)}y${'</p>)}'.repeat(levels)}`;
 
+  it('preserves the reported 52,801-character nested map input with a nesting diagnostic', () => {
+    const source = '{xs.map(x => <p>'.repeat(2400) + 'x' + '</p>)}'.repeat(2400);
+    expect(source).toHaveLength(52_801);
+    expect(lower(source)).toEqual({
+      code: source,
+      lossy: true,
+      diagnostics: [{
+        rule: 'nested-too-deep',
+        message: expect.stringContaining('100'),
+        fragment: source.slice(0, 80),
+      }],
+    });
+  });
+
   it('converts 100 loops in one another', () => {
     const { code, diagnostics } = lower(deep(100));
     expect(code.match(/<template is="for-each"/g)).toHaveLength(100);
