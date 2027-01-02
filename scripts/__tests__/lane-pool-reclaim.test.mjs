@@ -462,6 +462,21 @@ describe('reclaim --salvage and the lane’s own settings', () => {
   });
 
   describe('a clean lane that is only behind main', () => {
+    it.each([['trim', ['trim', '--max=2']], ['remove', ['remove', '--lane=3']]])(
+      '%s keeps a lane whose tracking history has a missing loose ancestor', (_name, args) => {
+        const dir = lanePath(3);
+        const tree = git(['rev-parse', 'HEAD^{tree}'], dir);
+        const parent = git([...own, 'commit-tree', tree, '-p', 'HEAD', '-m', 'tracking ancestor'], dir);
+        const tip = git([...own, 'commit-tree', tree, '-p', parent, '-m', 'tracking tip'], dir);
+        git(['update-ref', 'refs/remotes/origin/side', tip], dir);
+        rmSync(join(dir, '.git', 'objects', parent.slice(0, 2), parent.slice(2)));
+        const r = runPool([...args, ...poolArgs()]);
+        expect(existsSync(dir), r.out + r.err).toBe(true);
+        expect(r.out + r.err).toContain('its history cannot be read in full (an object is missing or damaged)');
+        expect(git(['rev-parse', 'refs/remotes/origin/side'], dir)).toBe(tip);
+      },
+    );
+
     const ahead = () => {
       const other = join(base, 'elsewhere');
       git(['clone', '--quiet', '--branch', 'main', originDir, other], base);
@@ -489,6 +504,58 @@ describe('reclaim --salvage and the lane’s own settings', () => {
       expect(() => git(['cat-file', '-e', tip], dir)).toThrow();
     });
 
+    /** Lane 3 remembers a branch of origin, which then goes on, or is written anew, from another clone. */
+    const sideMoves = (anew) => {
+      const dir = lanePath(3);
+      const start = git(['rev-parse', 'HEAD'], dir);
+      onlyHere(dir, () => git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], dir));
+      const other = join(base, 'elsewhere');
+      git(['clone', '--quiet', '--branch', 'side', originDir, other], base);
+      if (anew) git(['reset', '--quiet', '--hard', start], other);
+      git([...own, 'commit', '--quiet', '--allow-empty', '-m', 'next'], other);
+      git(['push', '--quiet', '--force', 'origin', 'side'], other);
+      return dir;
+    };
+
+    it.each([['trim', ['trim', '--max=2']], ['remove', ['remove', '--lane=3']]])('goes with %s when another branch went on as well', (_name, args) => {
+      const dir = sideMoves(false);
+      const r = runPool([...args, ...poolArgs()]);
+      expect(r.code, r.err).toBe(0);
+      expect(existsSync(dir), r.err).toBe(false);
+    });
+
+    it('stays when origin wrote that branch anew, and the message names the ref', () => {
+      const dir = sideMoves(true);
+      const r = runPool(['trim', '--max=2', ...poolArgs()]);
+      expect(existsSync(dir)).toBe(true);
+      expect(r.err + r.out).toMatch(/lane-3: keep .*not on origin \("refs\/remotes\/origin\/side"\)/);
+    });
+
+    it('stays with a local branch of its own, which the message names', () => {
+      const dir = lanePath(3);
+      git([...own, 'commit', '--quiet', '--allow-empty', '-m', 'only here'], dir);
+      git(['branch', 'aside'], dir);
+      git(['reset', '--quiet', '--hard', 'origin/main'], dir);
+      const r = runPool(['trim', '--max=2', ...poolArgs()]);
+      expect(existsSync(dir)).toBe(true);
+      expect(r.err + r.out).toContain('"refs/heads/aside"');
+    });
+
+    it.each(['refs/bisect/bad', 'refs/rewritten/onto', 'refs/worktree/kept'])('stays when a worktree in it keeps a commit under %s', (ref) => {
+      const dir = lanePath(3);
+      appendFileSync(join(dir, '.git', 'info', 'exclude'), 'spare\n');
+      const at = join(dir, 'spare', 'wt-1');
+      git(['worktree', 'add', '--quiet', '--detach', at, 'origin/main'], dir);
+      git([...own, 'commit', '--quiet', '--allow-empty', '-m', 'only here'], at);
+      git(['update-ref', ref, 'HEAD'], at);
+      git(['reset', '--quiet', '--hard', 'origin/main'], at);
+      expect(git(['for-each-ref', '--format=%(refname)', ref], dir)).toBe('');
+      for (const args of [['trim', '--max=2'], ['remove', '--lane=3']]) {
+        const r = runPool([...args, ...poolArgs()]);
+        expect(existsSync(at), r.err).toBe(true);
+      }
+    });
+
     it('stays with a commit of its own beside it', () => {
       ahead();
       const dir = lanePath(3);
@@ -500,7 +567,7 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     });
   });
 
-  it('trim keeps a forward tracking ref until the new remote tip can be compared', () => {
+  it('trim removes a lane whose branch went on at origin: its commit is part of what origin has now', () => {
     const dir = lanePath(3);
     onlyHere(dir, () => git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], dir));
     const other = join(base, 'elsewhere');
@@ -509,7 +576,7 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     git(['push', '--quiet', 'origin', 'side'], other);
     const r = runPool(['trim', '--max=2', ...poolArgs()]);
     expect(r.code, r.err).toBe(0);
-    expect(existsSync(dir)).toBe(true);
+    expect(existsSync(dir), r.err).toBe(false);
   });
 
   it.each([['side', 'unknown'], ['side', 'present'], ['main', 'unknown'], ['main', 'present']])(

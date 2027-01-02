@@ -28,8 +28,8 @@ function expectRegistryDropped(...numbers) {
     Object.fromEntries(Object.entries(registryEntries).filter(([, entry]) => !numbers.includes(entry.lane))));
 }
 
-function extracted(name, seams) {
-  const body = source.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))?.[0];
+function extracted(name, seams, from = source) {
+  const body = from.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))?.[0];
   if (!body) throw Error(`missing function ${name}`);
   return runInNewContext(`(${body})`, seams);
 }
@@ -609,7 +609,7 @@ describe.skipIf(!inScope)('launch-lane guard sinks', () => {
           GIT_ALLOW_PROTOCOL: 'ext:file',
         } },
       };
-      seams.isolatedOrigin = extracted('isolatedOrigin', seams);
+      seams.isolatedOrigin = extracted('isolatedOrigin', { ...seams, ASK_MS: 20_000 }, readFileSync(new URL('../lib/origin-proof.mjs', import.meta.url), 'utf8'));
       const probe = extracted(name, seams);
       const result = probe({ originUrl: 'mirror/web-everything.git' }, 'decoy');
       return { result, calls, removed };

@@ -10,7 +10,8 @@
  *   - `*.patch` / `*.diff`: copied into the salvage store and indexed FIRST, then removed (work, not litter).
  *   - other loose files (logs, txt, json): removed.
  *   - a directory that is a git clone: salvaged like a lane (verified bundle of any unique commits/edits,
- *     indexed) FIRST, then removed. A failed salvage keeps it.
+ *     indexed) FIRST, then removed. A failed salvage keeps it, and so does an origin that cannot be asked or has rewritten
+ *     its main since the clone last fetched: the save leaves out what is on origin.
  *   - any other directory: scratch, removed.
  *   - dispatch scratch dirs (`<workspace>/.operations/dispatch/<uuid>`) older than the same age and not the cwd
  *     of a live `claude agents` session: removed (backstop to `session-reaper.mjs`'s finished-session reap).
@@ -23,6 +24,7 @@ import { execFileSync } from 'node:child_process';
 import { readGit } from './proc-read.mjs';
 import { chmodSync, copyFileSync, existsSync, lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
+import { trackedBranchOnOrigin } from './origin-proof.mjs';
 import { resolveSalvageRoot, salvageLane, salvageStamp, appendSalvageIndex, readLiveCwds, pidsWithCwdIn, goneWorktreesHolding, privateDir } from './lane-salvage.mjs';
 
 export const LEFTOVER_MAX_AGE_DAYS = 7;
@@ -117,7 +119,9 @@ export function sweepPoolLeftovers({
           prs: [], changedFiles: [], refs: [], snapshots: [], landed: false, poolLeftover: name,
         });
       } else if (cls.action === 'salvage-then-delete') {
-        salvageLane({ dir: path, lane: name, pool, branchRef, salvageRoot, now: new Date(nowMs), reason: `stray clone in the pool dir (${name})`, includeLocalBranches: true });
+        // The clone goes, so origin itself must still hold what the save leaves out as being on origin.
+        const onOrigin = trackedBranchOnOrigin(path, branchRef.replace(/^(?:refs\/remotes\/)?origin\//, ''));
+        salvageLane({ dir: path, lane: name, pool, branchRef, liveShas: () => [onOrigin], salvageRoot, now: new Date(nowMs), reason: `stray clone in the pool dir (${name})`, includeLocalBranches: true });
       }
       rmSync(path, { recursive: true, force: true });
       row.done = true;

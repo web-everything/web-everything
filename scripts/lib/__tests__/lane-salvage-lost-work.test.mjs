@@ -4,7 +4,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-const fault = vi.hoisted(() => ({ exec: null, lockTimeoutMs: null, lockWaits: [] }));
+const fault = vi.hoisted(() => ({ exec: null, openDir: null, lockTimeoutMs: null, lockWaits: [] }));
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal();
+  const opendirSync = (path) => fault.openDir ? fault.openDir(real.opendirSync, path) : real.opendirSync(path);
+  return { ...real, opendirSync, default: { ...real, opendirSync } };
+});
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal();
   const execFileSync = (file, args, opts) => (fault.exec ? fault.exec(real.execFileSync, file, args, opts) : real.execFileSync(file, args, opts));
@@ -28,6 +33,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { salvageLane, appendSalvageIndex, notInStore } from '../lane-salvage.mjs';
 import { updateSalvageIndex, salvageHintLine } from '../salvage-index.mjs';
 import { sweepPoolLeftovers } from '../pool-leftovers.mjs';
+import { fetchOriginBranches } from '../origin-proof.mjs';
 
 const NOW = new Date('2026-09-27T02:00:00Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -68,7 +74,7 @@ beforeEach(() => {
   git(lane, 'add', '.'); git(lane, 'commit', '-qm', 'base'); git(lane, 'push', '-q', 'origin', 'main');
 });
 afterEach(() => {
-  fault.exec = null; fault.lockTimeoutMs = null; fault.lockWaits = [];
+  fault.exec = null; fault.openDir = null; fault.lockTimeoutMs = null; fault.lockWaits = [];
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -742,4 +748,406 @@ describe('a copied nested repository with a linked store', () => {
       expect(save).toThrow(/"nested"/);
       expect(rows()).toEqual([]);
     });
+});
+
+describe('the sweep asks origin itself before a clone goes', () => {
+  beforeEach(() => {
+    // These made-up clones have no borrowers; do not inspect the host's process table.
+    fault.exec = (real, file, args, opts) => file === 'lsof' ? '' : real(file, args, opts);
+  });
+
+  it('fetchOriginBranches leaves the borrowed repository unchanged', () => {
+    const borrowed = join(root, 'borrowed');
+    git(root, 'clone', '-q', '--no-hardlinks', origin, borrowed);
+    writeFileSync(join(lane, 'a.txt'), 'new objects needed by the proof\n');
+    git(lane, 'commit', '-qam', 'forward');
+    git(lane, 'push', '-q', 'origin', 'main');
+    const tip = git(lane, 'rev-parse', 'HEAD');
+    expect(() => git(borrowed, 'cat-file', '-e', tip)).toThrow();
+    // Include every file, including refs, logs, config, index and loose/packed objects.
+    const snapshot = (dir) => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+      .map((entry) => {
+        const path = join(dir, entry.name);
+        const stat = statSync(path);
+        return [entry.name, stat.mode, stat.mtimeMs, entry.isDirectory() ? snapshot(path) : readFileSync(path)];
+      });
+    const before = snapshot(borrowed);
+    const folder = join(root, 'proof');
+    mkdirSync(folder);
+    fetchOriginBranches(folder, { originUrl: origin, objects: join(borrowed, '.git', 'objects'), branches: ['main'] });
+    expect(snapshot(borrowed)).toEqual(before);
+    expect(git(folder, 'rev-parse', 'refs/heads/main')).toBe(tip);
+    expect(git(folder, 'show', `${tip}:a.txt`)).toBe('new objects needed by the proof');
+    expect(() => git(borrowed, 'cat-file', '-e', tip)).toThrow();
+  });
+
+  it('keeps a stray clone with a leading-dash origin and passes it after the option separator', () => {
+    const { dir } = strayClone();
+    const address = '--not-a-git-option:unused';
+    git(dir, 'config', 'remote.origin.url', address);
+    const fetches = [];
+    fault.exec = (real, file, args, opts) => {
+      if (file === 'lsof') return '';
+      if (args.includes('fetch')) {
+        fetches.push(args);
+        // Refuse this inert address without invoking any transport.
+        throw new Error('test transport unavailable');
+      }
+      return real(file, args, opts);
+    };
+    const [row] = sweep().actions;
+    expect(fetches).toHaveLength(1);
+    const args = fetches[0];
+    expect(args[args.indexOf(address) - 1]).toBe('--');
+    expect(row.error).toMatch(/origin could not be asked/);
+    expect(row.done).toBeUndefined();
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it.each([
+    ['.', () => '.'],
+    ['a relative path back to itself', () => '../stray'],
+    ['its absolute path', (dir) => dir],
+    ['its Git directory', (dir) => join(dir, '.git')],
+    ['a file URL', (dir) => pathToFileURL(dir).href],
+    ['a symlink outside the clone', (dir) => {
+      const alias = join(root, 'origin-alias');
+      symlinkSync(dir, alias);
+      return alias;
+    }],
+    ['a percent-encoded file URL through a symlink', (dir) => {
+      const alias = join(root, 'origin alias');
+      symlinkSync(dir, alias);
+      return pathToFileURL(alias).href;
+    }],
+    ['a file URL with a literal fragment', (dir) => {
+      const alias = `${origin}#self`;
+      symlinkSync(dir, alias);
+      return `file://${alias}`;
+    }],
+    ['a file URL with a literal query', (dir) => {
+      const alias = `${origin}?self`;
+      symlinkSync(dir, alias);
+      return `file://${alias}`;
+    }],
+    ['a file URL with a literal trailing space', (dir) => {
+      const alias = `${origin} `;
+      symlinkSync(dir, alias);
+      return `file://${alias}`;
+    }],
+    ['a file URL with a symlink before dot-dot', (dir) => {
+      const child = join(dir, 'child');
+      mkdirSync(child);
+      symlinkSync(child, join(root, 'url-parent'));
+      symlinkSync(dir, join(dir, 'origin.git'));
+      return `file://${root}/url-parent/../origin.git`;
+    }],
+    ['a repository inside the clone', (dir) => {
+      const nested = join(dir, 'nested.git');
+      git(root, 'clone', '-q', '--bare', dir, nested);
+      return nested;
+    }],
+    ['a bare shared copy outside the clone', (dir) => {
+      const copy = join(root, 'shared.git');
+      git(root, 'clone', '-q', '--bare', '--shared', dir, copy);
+      return copy;
+    }],
+    ['an indirect relative alternates chain', (dir) => {
+      const first = join(root, 'first.git');
+      const second = join(root, 'second.git');
+      git(root, 'clone', '-q', '--bare', '--shared', dir, first);
+      git(root, 'clone', '-q', '--bare', '--shared', first, second);
+      writeFileSync(join(second, 'objects', 'info', 'alternates'), '../../first.git/objects\n');
+      return second;
+    }],
+    ['a linked objects folder outside the clone', (dir) => {
+      const copy = join(root, 'linked-objects.git');
+      git(root, 'clone', '-q', '--bare', '--no-local', dir, copy);
+      renameSync(join(copy, 'objects'), join(root, 'unused-objects'));
+      symlinkSync(join(dir, '.git', 'objects'), join(copy, 'objects'));
+      return copy;
+    }],
+    ['a plain folder beside a .git link to the clone', (dir) => {
+      const parent = join(root, 'parent');
+      git(root, 'init', '-q', parent);
+      const plain = join(parent, 'foo');
+      mkdirSync(plain);
+      symlinkSync(dir, `${plain}.git`);
+      return plain;
+    }],
+    ...['pack folder', 'loose folder', 'loose object', 'pack file'].map((part) => [
+      `a linked ${part} outside the clone`, (dir) => {
+        const copy = join(root, 'linked-part.git');
+        if (part.startsWith('pack')) git(dir, 'repack', '-adq');
+        git(root, 'clone', '-q', '--bare', '--no-hardlinks', dir, copy);
+        let partPath;
+        if (part.startsWith('loose')) {
+          const sha = git(dir, 'rev-parse', 'HEAD');
+          partPath = join('objects', sha.slice(0, 2), ...(part === 'loose object' ? [sha.slice(2)] : []));
+        } else {
+          const pack = readdirSync(join(dir, '.git', 'objects', 'pack')).find((name) => name.endsWith('.pack'));
+          partPath = join('objects', 'pack', ...(part === 'pack file' ? [pack] : []));
+        }
+        renameSync(join(copy, partPath), join(root, 'unused-part'));
+        symlinkSync(join(dir, '.git', partPath), join(copy, partPath));
+        return copy;
+      },
+    ]),
+    ['a linked worktree outside the clone', (dir) => {
+      const worktree = join(root, 'linked');
+      git(dir, 'worktree', 'add', '-q', '--detach', worktree, 'main');
+      return worktree;
+    }],
+  ])('keeps a stray clone whose origin is itself via %s', (_name, address) => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    writeFileSync(join(dir, 'a.txt'), 'once on main\n');
+    git(dir, 'commit', '-qam', 'once on main');
+    git(dir, 'push', '-q', 'origin', 'main');
+    const sha = git(dir, 'rev-parse', 'HEAD');
+    git(lane, 'commit', '-q', '--allow-empty', '-m', 'instead');
+    git(lane, 'push', '-q', '--force', 'origin', 'main');
+    git(dir, 'config', 'remote.origin.url', address(dir));
+
+    const [row] = sweep().actions;
+    expect(row.done).toBeUndefined();
+    expect(row.error).toMatch(/origin could not be asked.*independently of this clone/);
+    expect(existsSync(dir)).toBe(true);
+    expect(git(dir, 'cat-file', '-t', sha)).toBe('commit');
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(['shallow', 'partial', 'promisor setting', 'partial-clone setting', 'promisor pack', 'missing blob', 'linked refs', 'linked heads', 'grafted history'])(
+    'keeps a stray clone when its local origin is an incomplete %s copy', (kind) => {
+      const dir = join(pool, 'stray');
+      clone(dir);
+      const oldBlob = git(dir, 'rev-parse', 'HEAD:a.txt');
+      writeFileSync(join(dir, 'a.txt'), 'new contents\n');
+      git(dir, 'commit', '-qam', 'second version');
+      const tracked = git(dir, 'rev-parse', 'HEAD');
+      git(dir, 'update-ref', 'refs/remotes/origin/main', tracked);
+      const copy = join(root, 'incomplete.git');
+      if (kind === 'partial') git(dir, 'config', 'uploadpack.allowFilter', 'true');
+      const flags = kind === 'shallow' ? ['--depth=1'] : kind === 'partial' ? ['--filter=blob:none'] : [];
+      git(root, 'clone', '-q', '--bare', '--no-hardlinks', ...flags,
+        ...(flags.length ? [pathToFileURL(dir).href] : [dir]), copy);
+      if (kind === 'shallow') expect(existsSync(join(copy, 'shallow'))).toBe(true);
+      if (kind === 'partial') expect(git(copy, 'config', 'remote.origin.promisor')).toBe('true');
+      if (kind === 'promisor setting') git(copy, 'config', 'remote.origin.promisor', 'true');
+      if (kind === 'partial-clone setting') git(copy, 'config', 'extensions.partialClone', 'origin');
+      if (kind === 'promisor pack') writeFileSync(join(copy, 'objects', 'pack', 'orphan.promisor'), '');
+      if (kind === 'grafted history') writeFileSync(join(copy, 'info', 'grafts'), `${tracked}\n`);
+      if (kind === 'missing blob') {
+        renameSync(join(copy, 'objects', oldBlob.slice(0, 2), oldBlob.slice(2)), join(root, 'missing-blob'));
+      }
+      if (kind.startsWith('linked')) {
+        const refs = kind === 'linked refs' ? 'refs' : 'refs/heads';
+        renameSync(join(copy, refs), join(root, 'unused-refs'));
+        symlinkSync(join(dir, '.git', refs), join(copy, refs));
+      }
+      git(dir, 'config', 'remote.origin.url', copy);
+
+      const [row] = sweep().actions;
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/origin could not be asked.*independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      expect(git(dir, 'cat-file', '-p', oldBlob)).toBe('base');
+      expect(rows()).toEqual([]);
+    });
+
+  it.each([
+    ['an empty file', () => ''],
+    ['a damaged file', () => 'not an object'],
+  ])('keeps a stray clone when its local origin holds an old version only as %s', (_name, contents) => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    const oldBlob = git(dir, 'rev-parse', 'HEAD:a.txt');
+    writeFileSync(join(dir, 'a.txt'), 'new contents\n');
+    git(dir, 'commit', '-qam', 'second version');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD'));
+    const copy = join(root, 'damaged.git');
+    git(root, 'clone', '-q', '--bare', '--no-hardlinks', dir, copy);
+    const object = join(copy, 'objects', oldBlob.slice(0, 2), oldBlob.slice(2));
+    renameSync(object, join(root, 'good-object'));
+    writeFileSync(object, contents());
+    git(dir, 'config', 'remote.origin.url', copy);
+
+    const [row] = sweep().actions;
+    expect(row.done).toBeUndefined();
+    expect(row.error).toMatch(/origin could not be asked/);
+    expect(existsSync(dir)).toBe(true);
+    expect(git(dir, 'cat-file', '-p', oldBlob)).toBe('base');
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(['config failure', 'config empty', 'walk failure', 'walk empty', 'walk timeout', 'walk oversized'])(
+    'keeps the clone when independent origin completeness has a %s', (mode) => {
+      const { dir } = strayClone();
+      let checked = false;
+      fault.exec = (real, file, args, opts) => {
+        if (file === 'lsof') return '';
+        if (file === 'git' && args.includes('--git-dir') &&
+          (mode.startsWith('config') ? args.includes('--list') : args.includes('--missing=error'))) {
+          checked = true;
+          if (mode.endsWith('empty')) return '';
+          if (mode.endsWith('timeout')) return timedOut();
+          if (mode.endsWith('oversized')) throw Object.assign(new Error('output too large'), { code: 'ENOBUFS' });
+          return failed();
+        }
+        return real(file, args, opts);
+      };
+      const [row] = sweep().actions;
+      expect(checked).toBe(true);
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      expect(rows()).toEqual([]);
+    });
+
+  it.each(['unreadable', 'too many entries', 'too many folders'])(
+    'keeps the clone when local origin refs inspection is %s', (mode) => {
+      const { dir } = strayClone();
+      let closed = false;
+      fault.openDir = (real, path) => {
+        if (path !== join(origin, 'refs')) return real(path);
+        if (mode === 'unreadable') throw new Error('refs unreadable');
+        let count = 0;
+        return {
+          readSync: () => ({ name: String(count++), isSymbolicLink: () => false,
+            isDirectory: () => mode === 'too many folders', isFile: () => true }),
+          closeSync: () => { closed = true; },
+        };
+      };
+      const [row] = sweep().actions;
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      if (mode !== 'unreadable') expect(closed).toBe(true);
+    });
+
+  it.each(['empty', 'failed'])('keeps a clone when the local origin Git common directory read is %s', (answer) => {
+    const { dir } = strayClone();
+    fault.exec = (real, file, args, opts) => {
+      if (file === 'lsof') return '';
+      if (file === 'git' && args.includes('--git-common-dir')) {
+        if (answer === 'failed') throw new Error('unreadable Git common directory');
+        return '';
+      }
+      return real(file, args, opts);
+    };
+    const [row] = sweep().actions;
+    expect(row.error).toMatch(/origin could not be asked.*independently of this clone/);
+    expect(row.done).toBeUndefined();
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it('keeps a stray linked worktree whose origin is its outside common repository', () => {
+    const dir = join(pool, 'stray');
+    mkdirSync(pool);
+    git(lane, 'worktree', 'add', '-q', '--detach', dir, 'main');
+    git(lane, 'config', 'remote.origin.url', lane);
+    const [row] = sweep().actions;
+    expect(row.done).toBeUndefined();
+    expect(row.error).toMatch(/independently of this clone/);
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(['unreadable', 'too many entries', 'too many folders'])(
+    'keeps the clone when its local origin object inspection is %s', (mode) => {
+      const { dir } = strayClone();
+      let closed = false;
+      fault.openDir = (real, path) => {
+        if (path !== join(origin, 'objects')) return real(path);
+        if (mode === 'unreadable') throw new Error('objects unreadable');
+        let count = 0;
+        return {
+          readSync: () => ({ name: String(count++), isSymbolicLink: () => false,
+            isDirectory: () => mode === 'too many folders', isFile: () => true }),
+          closeSync: () => { closed = true; },
+        };
+      };
+      const [row] = sweep().actions;
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      expect(rows()).toEqual([]);
+      if (mode !== 'unreadable') expect(closed).toBe(true);
+    });
+
+  it.each(['bare', 'working tree'])('removes a clone proved by a full independent %s copy and fetches the verified Git directory', (kind) => {
+    const { dir, sha } = strayClone();
+    const copy = join(root, 'full-copy.git');
+    git(root, 'clone', '-q', ...(kind === 'bare' ? ['--bare'] : []), '--no-local', dir, copy);
+    git(dir, 'config', 'remote.origin.url', copy);
+    const fetched = [];
+    const walked = [];
+    fault.exec = (real, file, args, opts) => {
+      if (file === 'lsof') return '';
+      if (args.includes('fetch')) fetched.push(args[args.indexOf('--', args.indexOf('fetch')) + 1]);
+      if (args.includes('--missing=error')) {
+        walked.push(args[args.indexOf('--git-dir') + 1]);
+        expect(opts.env).toMatchObject({ GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ALLOW_PROTOCOL: '' });
+        expect(opts.env.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBeUndefined();
+        expect(opts.env.GIT_OBJECT_DIRECTORY).toBeUndefined();
+      }
+      return real(file, args, opts);
+    };
+    expect(sweep().actions[0]).toMatchObject({ done: true });
+    expect(fetched).toEqual([kind === 'bare' ? copy : join(copy, '.git')]);
+    expect(walked).toEqual(fetched);
+    expect(existsSync(dir)).toBe(false);
+    expect(git(copy, 'cat-file', '-t', sha)).toBe('commit');
+  });
+
+  it('keeps a clone that remembers a main origin has written anew since', () => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    writeFileSync(join(dir, 'a.txt'), 'once on main\n'); git(dir, 'commit', '-qam', 'once on main'); git(dir, 'push', '-q', 'origin', 'main');
+    const sha = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+    git(lane, 'commit', '-q', '--allow-empty', '-m', 'instead'); git(lane, 'push', '-q', '--force', 'origin', 'main');
+    const [row] = sweep().actions;
+    expect(row.error).toMatch(/no longer holds/);
+    expect(row.done).toBeUndefined();
+    expect(git(dir, 'cat-file', '-t', sha)).toBe('commit');
+    expect(rows()).toEqual([]);
+  });
+
+  it('keeps a clone when origin cannot be asked', () => {
+    const { dir } = strayClone();
+    renameSync(origin, `${origin}.away`);
+    const [row] = sweep().actions;
+    expect(row.error).toMatch(/could not be asked/);
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(['a local path', 'a file URL', 'a symlink to origin'])('removes a clone that is only behind %s, and leaves no folder of its own behind', (address) => {
+    const { dir, sha } = strayClone();
+    if (address === 'a file URL') git(dir, 'config', 'remote.origin.url', pathToFileURL(origin).href);
+    if (address === 'a symlink to origin') {
+      const alias = join(root, 'origin-alias');
+      symlinkSync(origin, alias);
+      git(dir, 'config', 'remote.origin.url', alias);
+    }
+    git(lane, 'commit', '-q', '--allow-empty', '-m', 'forward'); git(lane, 'push', '-q', 'origin', 'main');
+    const proofs = () => readdirSync(tmpdir()).filter((name) => name.startsWith('lane-origin-proof-'));
+    const before = proofs();
+    expect(sweep().actions[0]).toMatchObject({ done: true });
+    expect(existsSync(dir)).toBe(false);
+    expect(git(lane, 'bundle', 'list-heads', rows()[0].bundle)).toContain(sha);
+    expect(proofs().filter((name) => !before.includes(name))).toEqual([]);
+  });
+
+  it('writes no second save when an earlier sweep stopped between the save and the removal', () => {
+    const { dir } = strayClone();
+    salvageLane({ dir, lane: 'stray', pool: 'p', branchRef: 'origin/main', salvageRoot, now: new Date(Date.now() + 8 * DAY_MS - 60_000), reason: 'stopped', includeLocalBranches: true });
+    git(dir, 'reset', '-q', '--hard');
+    expect(rows()).toHaveLength(1);
+    expect(sweep().actions[0]).toMatchObject({ done: true });
+    expect(rows().filter((r) => r.bundle)).toHaveLength(1);
+  });
 });

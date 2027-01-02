@@ -1,6 +1,7 @@
 export { validateRaisedBy } from './lib/raised-by.mjs';
 import { readTestsFirstPolicy } from './lib/tests-first-policy.mjs';
 import { DEFAULT_LEASE_TTL_MINUTES } from './lib/lane-lease.mjs';
+import { GIT_GLOBAL_VALUE_OPTIONS } from './lib/push-gate-lint.mjs';
 /**
  * check-standards-rules.mjs — pure, individually-testable rule bodies for the validator.
  *
@@ -33,6 +34,95 @@ import { scrubPublish } from './lib/secret-scrub.mjs';
 import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
+
+/** Git transport argv must end option parsing before a computed repository address.
+ * With a baseline, report newly introduced argv only, so existing callers migrate without an unrelated sweep. */
+export function scanGitRemoteOptionSeparators(docs) {
+  const ts = requireCjs('typescript');
+  const findings = [];
+  const commands = new Set(['fetch', 'ls-remote', 'clone']);
+  const globalValueOptions = new Set(GIT_GLOBAL_VALUE_OPTIONS);
+  const valueOptions = new Set(['-c', '--config', '-o', '--server-option', '--upload-pack', '--exec', '-u',
+    '-b', '--branch', '--origin', '--depth', '--deepen', '--sort', '--filter', '--shallow-since', '--shallow-exclude',
+    '--reference', '--reference-if-able', '--separate-git-dir', '--template', '--revision',
+    '--refmap', '--negotiation-tip', '-j', '--jobs']);
+  for (const { file, content, baseline } of docs) {
+    if (!/\.[cm]?[jt]s$/.test(file) || /__tests__|__fixtures__|\.test\.|\.spec\./.test(file)) continue;
+    const inspect = source => {
+      const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+      const hits = [];
+      const wrapped = node => ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
+        || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node);
+      const unwrap = node => wrapped(node) ? unwrap(node.expression) : node;
+      const literal = node => ts.isStringLiteralLike(unwrap(node)) ? unwrap(node).text : null;
+      const option = node => {
+        node = unwrap(node);
+        const text = literal(node);
+        if (text !== null) return text.startsWith('-') && text !== '--';
+        return ts.isConditionalExpression(node) && option(node.whenTrue) && option(node.whenFalse);
+      };
+      const globalOption = node => {
+        node = unwrap(node);
+        if (option(node)) return true;
+        if (ts.isTemplateExpression(node)) return node.head.text.startsWith('-');
+        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          return literal(node.left)?.startsWith('-') || globalOption(node.left);
+        }
+        return ts.isConditionalExpression(node) && globalOption(node.whenTrue) && globalOption(node.whenFalse);
+      };
+      const visit = node => {
+        // Argv arrays may also be returned, assigned later, or nested in properties and conditionals.
+        if (ts.isArrayLiteralExpression(node)) {
+          const args = [...node.elements];
+          let index = literal(args[0] ?? node) === 'git' ? 1 : 0;
+          // Git's global options precede the subcommand.
+          // Computed global flags and spreads must not hide a later literal transport command.
+          // This is conservative detection, not permission to execute an unknown prefix.
+          while (index < args.length && (globalOption(args[index]) || ts.isSpreadElement(args[index]))) {
+            index += globalValueOptions.has(literal(args[index])) ? 2 : 1;
+          }
+          const command = literal(args[index] ?? node);
+          if (commands.has(command)) {
+            index++;
+            while (index < args.length) {
+              const text = literal(args[index]);
+              if (text === '--') break;
+              if (option(args[index])) {
+                // `fetch -u` is a flag of its own; in clone and ls-remote -u names the upload-pack program.
+                index += valueOptions.has(text) && !(text === '-u' && command === 'fetch') ? 2 : 1;
+                continue;
+              }
+              // Option lists may be assembled separately; the address must still follow a literal separator.
+              if (ts.isSpreadElement(args[index]) && args.slice(index + 1).some(arg => literal(arg) === '--')) {
+                index++;
+                continue;
+              }
+              if (text === null) hits.push({
+                signature: node.getText(tree),
+                message: `${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1} must put -- before a computed Git transport address`,
+                descriptor: { id: 'git-remote-option-separator', file,
+                  line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 },
+              });
+              // Only the first positional argument is the repository, not branch names/refspecs/destinations.
+              break;
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(tree);
+      return hits;
+    };
+    const old = new Map();
+    for (const hit of baseline === undefined ? [] : inspect(baseline)) old.set(hit.signature, (old.get(hit.signature) ?? 0) + 1);
+    for (const hit of inspect(content)) {
+      const count = old.get(hit.signature) ?? 0;
+      if (count) old.set(hit.signature, count - 1);
+      else findings.push(hit);
+    }
+  }
+  return findings;
+}
 
 /** A failed salvage count must never become zero/NaN through a bare Number conversion. */
 export function scanUnsafeSalvageCounts(docs) {

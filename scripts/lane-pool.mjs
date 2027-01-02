@@ -102,6 +102,7 @@ import { readGit, execRead } from './lib/proc-read.mjs';
 import { createBuildOutputCleaner } from './lib/lane-build-output.mjs';
 import { borrowerLookLimitMs, borrowerPlaces, findLaneBorrowers } from './lib/lane-borrowers.mjs';
 import { boundedGitCommand, BOUNDED_GIT_GRACE_MS } from './lib/git-bounded.mjs';
+import { fetchOriginBranches, isolatedOrigin } from './lib/origin-proof.mjs';
 import { canonicalRepoSlug, ensureLaneAlternates, findPrimaryForPool, poolNameFromLanePath } from './lib/lane-alternates.mjs';
 import { CONSTELLATION_REPOS } from './lib/constellation-repos.mjs';
 // #4415 — live incident 2026-09-29: `deadLeasePlan`'s own `gh pr list --state all` (below) was a bare,
@@ -790,7 +791,7 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     const ref = cloneReferenceArgs(primary);
     log(`  clone ${name} sibling ← ${originUrl} ${ref.length ? `(--reference ${primary})` : '(no --reference: shallow)'} …`);
     try {
-      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, originUrl, dest]);
+      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, '--', originUrl, dest]);
     } catch (e) {
       // Unlike the old symlink (pure filesystem, no network), this is a real `git clone` of `originUrl` —
       // best-effort: a network blip / auth failure / moved remote must WARN and move on, not crash the
@@ -1226,7 +1227,7 @@ function cloneLane(repo, n) {
     mkdirSync(repo.poolDir, { recursive: true });
     const stage = mkdtempSync(join(repo.poolDir, '.clone-'));
     try {
-      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...args, repo.originUrl, stage]);
+      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...args, '--', repo.originUrl, stage]);
       renameSync(stage, dest);
     } catch (e) { rmSync(stage, { recursive: true, force: true }); throw e; }
   };
@@ -1681,29 +1682,6 @@ function effectiveDirtyOrAhead(dir, branch, getRemoteShas, { ownWorktrees = fals
   return { ...raw, dirty, ahead, aheadPushed };
 }
 
-/** How a git call in the empty folder `probeDir` reaches the pool's origin: no setting of a lane takes part. Null when unknown. */
-function isolatedOrigin(repo, probeDir) {
-  const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0', GIT_CEILING_DIRECTORIES: dirname(probeDir) }, { remoteProbe: true });
-  // Expand aliases outside the lane before deciding whether the origin is caller-relative.
-  // This read performs no transport and uses the same scrubbed config as the live proof.
-  const effectiveOrigin = tryGit(['ls-remote', '--get-url', '--', repo.originUrl], probeDir, { timeout: 20_000, env });
-  if (!effectiveOrigin) return null;
-  const remote = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
-    ? repo.originUrl : resolve(effectiveOrigin);
-  // Explicit local pool origins are supported too. Permit file transport only for that canonical
-  // path, in this isolated process; lane protocol settings never participate in this decision.
-  // GIT_ALLOW_PROTOCOL overrides even per-protocol inherited config and a parent's wider allowlist.
-  env.GIT_ALLOW_PROTOCOL = 'https:http:git:ssh';
-  if (isAbsolute(effectiveOrigin) || !/^[^/]*:/.test(effectiveOrigin) || effectiveOrigin.startsWith('file://')) {
-    env.GIT_ALLOW_PROTOCOL += ':file';
-    const i = Number(env.GIT_CONFIG_COUNT);
-    env[`GIT_CONFIG_KEY_${i}`] = 'protocol.file.allow';
-    env[`GIT_CONFIG_VALUE_${i}`] = 'always';
-    env.GIT_CONFIG_COUNT = String(i + 1);
-  }
-  return { remote, env };
-}
-
 /**
  * #4025 — like `liveRemoteShas`, but tells an outright PROBE FAILURE (timeout / unreachable / any git error —
  * `tryGit` returned null) apart from a genuinely empty remote (no heads at all). The two read identically
@@ -1720,7 +1698,7 @@ function liveRemoteShasProbe(repo, { tags = false } = {}) {
     // No lane config, including worktree config or includes, may affect a live proof. A literal
     // URL alone is insufficient: url.*.insteadOf can rewrite it to an executable remote helper.
     probeDir = mkdtempSync(join(tmpdir(), 'lane-remote-probe-'));
-    const at = isolatedOrigin(repo, probeDir);
+    const at = isolatedOrigin(repo.originUrl, probeDir, tryGit);
     if (!at) return { ok: false, shas: new Set() };
     const { remote, env } = at;
     const out = tryGit(['ls-remote', tags ? '--tags' : '--heads', '--', remote], probeDir, { timeout: 20_000, env });
@@ -6094,7 +6072,7 @@ function newWorkIn(repo, n, remoteShasBox) {
   const work = laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas);
   if (remoteShasBox.failed) return { kind: 'unknown', reason: ORIGIN_UNASKED };
   return work
-    ? { kind: 'work', reason: `work appeared after ${cmd} evaluated it (uncommitted or unpushed), kept` } : null;
+    ? { kind: 'work', reason: work === UNREADABLE_HISTORY ? work : `work appeared after ${cmd} evaluated it (uncommitted or unpushed), kept` } : null;
 }
 
 const OTHER_WORK = 'a stash, another branch or another ref holds commits that are not on origin';
@@ -6143,35 +6121,41 @@ export function worktreeHoldsWork(path) {
   try {
     if (operationStopped(path) || contentNotOnDisk(path).length) return true;
   } catch { return true; }
-  // Refs under refs/worktree/ are listed only from inside their own worktree.
-  if (releaseEvidenceGit(['for-each-ref', '--format=%(refname)', 'refs/worktree'], path) !== '') return true;
+  // These refs are a worktree's own: they are listed only from inside it, and go with it.
+  if (releaseEvidenceGit(['for-each-ref', '--format=%(refname)', 'refs/worktree', 'refs/bisect', 'refs/rewritten'], path) !== '') return true;
   const status = releaseEvidenceGit(['status', '--porcelain', '--untracked-files=normal'], path);
   return status === null || planLitterCleanup(status).leaveDirty.length > 0;
 }
 
-let mainHistory = null; // { tip, objects }: one fetch a run, in a folder of its own, gone at the end of the process
+const TRACKING = 'refs/remotes/origin/';
+const UNREADABLE_HISTORY = 'its history cannot be read in full (an object is missing or damaged), so nothing shows that its work is saved elsewhere';
 
-/** The object folder with the history of origin's present integration branch `tip`, for a lane that has not fetched it:
- *  a lane that is merely behind must not count as one with work. Nothing is written to the lane, and none of its settings
- *  is used. Null when it cannot be had; the lane then stays. */
-function presentMainObjects(repo, tip) {
-  if (mainHistory?.tip === tip) return mainHistory.objects;
-  const folder = mkdtempSync(join(tmpdir(), 'lane-main-history-'));
-  process.once('exit', () => rmSync(folder, { recursive: true, force: true }));
-  mainHistory = { tip, objects: null };
+let originHistory = null; // { folder, at, asked }: one folder a run, gone at the end of the process
+
+/** The object folder with the history of origin's present branches in `wanted` (name to commit), for a lane that has not
+ *  fetched them: a lane that is merely behind must not count as one with work. Each branch is fetched once a run. Nothing
+ *  is written to the lane, and none of its settings is used. Null when one cannot be had; the lane then stays. */
+function presentObjects(repo, wanted) {
   try {
-    const at = isolatedOrigin(repo, folder);
-    const shared = repo.referencePath && tryGit(['rev-parse', '--git-common-dir'], repo.referencePath, { timeout: LOCAL_GIT_TIMEOUT_MS });
-    if (!at || !shared) return null;
-    const options = { timeout: NETWORK_GIT_TIMEOUT_MS, env: at.env };
-    git(['init', '--quiet', '--bare'], folder, options);
-    // Only what the reference checkout lacks is fetched.
-    writeFileSync(join(folder, 'objects', 'info', 'alternates'), `${realpathSync(resolve(repo.referencePath, shared, 'objects'))}\n`);
-    git(['fetch', '--quiet', '--no-tags', at.remote, `refs/heads/${repo.branch}`], folder, options);
-    if (commitsPresent(folder, [tip]).length) mainHistory.objects = join(folder, 'objects');
-  } catch { /* the lane stays */ }
-  return mainHistory.objects;
+    if (!originHistory) {
+      const shared = repo.referencePath && tryGit(['rev-parse', '--git-common-dir'], repo.referencePath, { timeout: LOCAL_GIT_TIMEOUT_MS });
+      if (!shared) return null;
+      const folder = mkdtempSync(join(tmpdir(), 'lane-origin-history-'));
+      process.once('exit', () => rmSync(folder, { recursive: true, force: true }));
+      originHistory = { folder, borrowed: resolve(repo.referencePath, shared, 'objects'), asked: new Set() };
+    }
+    const { folder, borrowed, asked } = originHistory;
+    const branches = [...wanted].filter(([name, tip]) => !asked.has(`${name} ${tip}`)).map(([name]) => name);
+    for (const [name, tip] of wanted) asked.add(`${name} ${tip}`);
+    if (branches.length) fetchOriginBranches(folder, { originUrl: repo.originUrl, objects: borrowed, branches });
+    const tips = [...new Set(wanted.values())];
+    return commitsPresent(folder, tips).length === tips.length ? join(folder, 'objects') : null;
+  } catch { return null; }
 }
+
+/** `OTHER_WORK` with the refs by name, so that nobody has to look for them: two of them, then how many more. */
+const otherWorkIn = (names) => (names.length
+  ? `${OTHER_WORK} (${names.slice(0, 2).map((name) => JSON.stringify(name.slice(0, 200))).join(', ')}${names.length > 2 ? ` and ${names.length - 2} more` : ''})` : OTHER_WORK);
 
 /** Why work that a removal would lose, and that HEAD and the work tree do not show, keeps the lane; null when there is
  *  none: stash entries and other branches (by acquire's own rule), then every other ref and the heads of linked
@@ -6179,9 +6163,14 @@ function presentMainObjects(repo, tip) {
 function holdsOtherWork(repo, n, getRemoteShas) {
   const dir = laneDir(repo, n);
   // The remote is asked only when the tracking refs leave something over.
-  if (acquireBlockingWork(repo, dir, new Set()).commits !== ''
-    && acquireBlockingWork(repo, dir, getRemoteShas()).commits !== '') return OTHER_WORK;
-  const refs = releaseEvidenceGit(['for-each-ref', '--format=%(refname) %(objectname) %(objecttype) %(*objecttype) %(symref)'], dir);
+  if (acquireBlockingWork(repo, dir, new Set()).commits !== '') {
+    const { commits } = acquireBlockingWork(repo, dir, getRemoteShas());
+    if (commits !== '') {
+      const local = commits && releaseEvidenceGit(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/stash'], dir);
+      return otherWorkIn((local || '').split('\n').filter((line) => line && commits.split('\n').includes(line.split(' ')[0])).map((line) => line.slice(line.indexOf(' ') + 1)));
+    }
+  }
+  const refs = releaseEvidenceGit(['for-each-ref', '--format=%(refname) %(objectname) %(objecttype) %(*objecttype) %(symref) %(*objectname)'], dir);
   const listed = releaseEvidenceGit(['worktree', 'list', '--porcelain', '-z'], dir);
   if (refs === null || listed === null) return OTHER_WORK;
   // The first entry is the lane itself. A list or a record that cannot be read counts as work.
@@ -6205,7 +6194,7 @@ function holdsOtherWork(repo, n, getRemoteShas) {
   // what excuses a tracking ref below does not excuse a ref of the lane's own that names it.
   const names = new Set(refs.split('\n').map((line) => line.split(' ')[0]));
   const others = refs.split('\n').filter((line) => line && !/^refs\/heads\/|^refs\/stash /.test(line))
-    .map((line) => { const [ref, sha, type, peeled, symref] = line.split(' '); return { ref, sha, tag: type === 'tag', commit: (peeled || type) === 'commit', symref }; })
+    .map((line) => { const [ref, sha, type, peeled, symref, target] = line.split(' '); return { ref, sha, tag: type === 'tag', commit: (peeled || type) === 'commit', symref, target }; })
     .filter((entry) => !(entry.ref.startsWith('refs/remotes/') && names.has(entry.symref)));
   // What an earlier save put in the store, unchanged, is not lost with the lane.
   let overLimit = false;
@@ -6214,7 +6203,8 @@ function holdsOtherWork(repo, n, getRemoteShas) {
     branchRef: `refs/remotes/origin/${repo.branch}`, liveShas: getRemoteShas,
   });
   // A ref to a file or a tree has no history to look for on origin.
-  if (unsaved.some((entry) => !entry.commit)) return OTHER_WORK;
+  const odd = unsaved.filter((entry) => !entry.commit);
+  if (odd.length) return otherWorkIn(odd.map((entry) => entry.ref));
   // An annotated tag has text of its own, which a commit on origin does not keep: origin must list the tag itself.
   const annotated = unsaved.filter((entry) => entry.tag);
   if (annotated.length) {
@@ -6222,20 +6212,38 @@ function holdsOtherWork(repo, n, getRemoteShas) {
     if (annotated.some((entry) => !listed.has(entry.sha))) return TAG_TEXT;
   }
   const heads = linked.map((tree) => tree.head).filter(Boolean);
-  // Only what origin lists now is proof: even the integration tracking ref can outlive a rewrite.
-  const leftOver = (entries, tips, env) => entries.length + heads.length > 0 && releaseEvidenceGit(['rev-list', '--max-count=1', '--stdin'], dir, {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    input: [...entries.map((entry) => entry.sha), ...heads, ...tips.map((sha) => `^${sha}`)].map((line) => `${line}\n`).join(''),
-  }, env) !== '';
-  if (!leftOver(unsaved, [])) return null;
+  if (!unsaved.length && !heads.length) return null;
+  // Only what origin lists now is proof: even the integration tracking ref can outlive a rewrite. The answer: the commits
+  // that `tips` do not reach, or null when git cannot say.
+  const beyond = (tips, env) => {
+    const out = releaseEvidenceGit(['rev-list', '--stdin'], dir, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      input: [...unsaved.map((entry) => entry.sha), ...heads, ...tips.map((sha) => `^${sha}`)].map((line) => `${line}\n`).join(''),
+    }, env);
+    return out === null ? null : new Set(out.split('\n').filter(Boolean));
+  };
   const live = getRemoteShas();
   // Unknown remote tips prove no ancestry: a rewrite and a fast-forward look alike until their objects are read.
   const tips = commitsPresent(dir, [...live]);
-  if (!leftOver(unsaved, tips)) return null;
-  const main = live.byName?.get(`refs/heads/${repo.branch}`);
-  const objects = main && !tips.includes(main) ? presentMainObjects(repo, main) : null;
-  if (objects && !leftOver(unsaved, [...tips, main], { GIT_ALTERNATE_OBJECT_DIRECTORIES: objects })) return null;
-  return overLimit ? UNCHECKED_SAVES : OTHER_WORK;
+  let left = beyond(tips);
+  if (left?.size === 0) return null;
+  // A lane that is behind: origin's present integration branch, then the branches that the refs left over are named for.
+  const wanted = new Map();
+  const nowAt = (branch) => { const tip = live.byName?.get(`refs/heads/${branch}`); return tip && !tips.includes(tip) ? [[branch, tip]] : []; };
+  const holding = () => unsaved.filter((entry) => left.has(entry.target || entry.sha));
+  for (const branches of [() => [repo.branch], () => holding().filter((entry) => entry.ref.startsWith(TRACKING)).map((entry) => entry.ref.slice(TRACKING.length))]) {
+    if (!left) break;
+    const more = branches().flatMap(nowAt).filter(([branch]) => !wanted.has(branch));
+    if (!more.length) continue;
+    const objects = presentObjects(repo, new Map(more));
+    if (!objects) continue;
+    for (const [branch, tip] of more) wanted.set(branch, tip);
+    left = beyond([...tips, ...wanted.values()], { GIT_ALTERNATE_OBJECT_DIRECTORIES: objects });
+    if (left?.size === 0) return null;
+  }
+  if (overLimit) return UNCHECKED_SAVES;
+  if (!left) return UNREADABLE_HISTORY;
+  return otherWorkIn([...holding().map((entry) => entry.ref), ...(heads.some((sha) => left.has(sha)) ? ['HEAD of a linked worktree'] : [])]);
 }
 
 /** Move lane `dir`'s lease marker aside atomically (only one renamer wins) and keep it gone ONLY if `isMine`
