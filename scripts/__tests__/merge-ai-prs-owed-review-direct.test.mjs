@@ -15,54 +15,81 @@ vi.mock('../lib/settings-files.mjs', async (original) => {
   const real = await original();
   return { ...real, readDeclaredSettingsStrict: (at) => {
     const read = real.readDeclaredSettingsStrict(at);
-    return { ...read, settings: { ...read.settings, mergeGate: { ...read.settings?.mergeGate, reviewAfterMerge: setting.value } } };
+    return { ...read, settings: { ...read.settings, mergeGate: { ...read.settings?.mergeGate, reviewAfterMerge: setting.value,
+      ...(setting.byRepo ? { reviewAfterMergeByRepo: setting.byRepo } : {}) } } };
   } };
 });
-const setting = vi.hoisted(() => ({ value: 'on' }));
+// The two-repository pass has one sibling clone; the fake git answers for it.
+vi.mock('../lib/sibling-clone-provision.mjs', async (original) => {
+  const real = await original();
+  return { ...real,
+    provisionMissingSiblingClones: (o) => (setting.sibling ? { provisioned: [], failed: [] } : real.provisionMissingSiblingClones(o)),
+    siblingCloneStatus: (o) => (setting.sibling ? [{ name: 'plateau-app', dir: setting.sibling, present: true, reason: null }] : real.siblingCloneStatus(o)) };
+});
+const setting = vi.hoisted(() => ({ value: 'on', byRepo: null, sibling: null }));
 vi.setConfig({ testTimeout: 120_000 });
 
 const WE = 'web-everything/web-everything';
 const LABEL = 'after-merge-review:owed';
 const sha = 'a'.repeat(40), implSha = 'd'.repeat(40);
-const record = ({ head = sha, body = 'Update the readme.', labels = [] } = {}) => ({
-  user: { type: OUR_ACCOUNTS[0].type, id: OUR_ACCOUNTS[0].id }, head: { sha: head, repo: { full_name: WE } }, base: { repo: { full_name: WE } },
+const PLATEAU = 'plateauapp/plateau-app', otherSha = 'e'.repeat(40);
+const record = ({ head = sha, body = 'Update the readme.', labels = [], repo = WE } = {}) => ({
+  user: { type: OUR_ACCOUNTS[0].type, id: OUR_ACCOUNTS[0].id }, head: { sha: head, repo: { full_name: repo } }, base: { repo: { full_name: repo } },
   body, labels: ['ready-to-merge', ...labels].map((name) => ({ name })) });
 
 /**
  * One pass with direct merges. `unmarkable` lists the requests whose label the repository does not keep. `later` is what
- * the request record holds once the label is written (null: the read fails). `files` is the change list git gives; null
- * makes that read fail. `couple` adds an impl half (#42) ahead of its WE carrier (#43).
+ * the request record holds once the label is written (null: the read fails); `laterFor` limits it to one request. The
+ * record holds the labels that were written, unless `later.stripped`. `files` is the change list git gives; null makes
+ * that read fail. `couple` adds an impl half (#42) ahead of its WE carrier (#43). `twoRepos` adds a second request (#52)
+ * of the same size in plateau-app and sweeps both repositories.
  */
-async function pass({ unmarkable = [], later, files, couple = false, impls = 1, sweep = null, labels = [], additions = 900 } = {}) {
-  const written = new Set(), merged = [], edits = [];
+async function pass({ unmarkable = [], later, laterFor, files, couple = false, impls = 1, sweep = null, labels = [], additions = 900, accepted = false, twoRepos = false } = {}) {
+  const written = new Set(), merged = [], removed = [], events = [];
+  let secondFile = null;
+  // Calls that name plateau-app, or its head, are answered from the second request's own file.
+  const route = (port, args, env, input) => (secondFile && args.join(' ').match(new RegExp(`plateau-app|${otherSha}`))
+    ? port(args, { ...env, PRESTAGE_PR: secondFile, PRESTAGE_REPO: PLATEAU }, input) : port(args, env, input));
   const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }), gh: (args, env, input) => {
     const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
     const refused = { status: 1, stdout: '', stderr: 'refused' };
     const request = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(args[1] ?? '');
     if (args[0] === 'api' && request) {
       const num = Number(request[1]);
-      const head = couple && num !== 43 ? implSha : sha;
-      if (!written.has(num) || later === undefined) return ok(record({ head, labels }));
-      return later === null ? refused : ok(record({ head, ...later }));
+      const head = num === 52 ? otherSha : couple && num !== 43 ? implSha : sha;
+      const repo = num === 52 ? PLATEAU : WE;
+      const kept = written.has(num) ? [LABEL] : [];
+      if (!written.has(num) || later === undefined || (laterFor && num !== laterFor)) return ok(record({ head, repo, labels: [...labels, ...kept] }));
+      if (later === null) return refused;
+      const { stripped, ...over } = later;
+      return ok(record({ head, repo, ...over, labels: [...(over.labels ?? labels), ...(stripped ? [] : kept)] }));
     }
     if (args[0] === 'pr' && args[1] === 'edit' && args.includes(LABEL)) {
-      if (unmarkable.includes(Number(args[2]))) return refused;
-      written.add(Number(args[2]));
+      const num = Number(args[2]);
+      if (args.includes('--remove-label')) { removed.push(num); events.push(`unlabel ${num}`); return ok(''); }
+      if (unmarkable.includes(num)) return refused;
+      written.add(num);
       return ok('');
     }
     const labelRead = /\/issues\/(\d+)\/labels\?per_page=100$/.exec(args[1] ?? '');
     if (args[0] === 'api' && labelRead) return ok(written.has(Number(labelRead[1])) ? [{ name: LABEL }] : []);
-    if (args[0] === 'pr' && args[1] === 'merge') { merged.push(Number(args[2])); return ok(''); }
-    return prestagePorts.gh(args, env, input);
+    if (args[0] === 'pr' && args[1] === 'merge') { merged.push(Number(args[2])); events.push(`merge ${args[2]}`); return ok(''); }
+    // The second repository has no manifest file in its tree.
+    if (twoRepos && args.some((arg) => arg.includes('/contents/.lane-manifest.json'))) return { status: 0, stdout: '', stderr: '' };
+    return route(prestagePorts.gh, args, env, input);
   }, git: (args, env, input) => (files === null && args.includes('--no-relative')
-    ? { status: 128, stdout: '', stderr: 'fatal: the list was cut off' } : prestagePorts.git(args, env, input)) };
+    ? { status: 128, stdout: '', stderr: 'fatal: the list was cut off' } : route(prestagePorts.git, args, env, input)) };
   let out;
-  // A bare sweep names no label, so the harness's `--label` is taken out.
-  const argvFor = (argv) => (sweep === 'bare' ? argv.filter((a) => !a.startsWith('--label=')) : argv);
+  // A bare sweep names no label, so the harness's `--label` is taken out. Two repositories: no `--only`, both swept. The
+  // fake git cannot answer the local repository's old in-tree manifest read, so that context is declared complete.
+  const argvFor = (argv) => {
+    const named = sweep === 'bare' ? argv.filter((a) => !a.startsWith('--label=')) : argv;
+    return twoRepos ? [...named.filter((a) => !['--this-repo', '--only=42'].includes(a)), `--repos=${WE},${PLATEAU}`, '--assume-complete-context'] : named;
+  };
   await createPrestageWorld((argv, options) => runInProcess(argvFor(argv), { ...options, ports }))(async ({ pr, run, dir }) => {
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy: 'drain-direct' } }));
-    pr.labels = ['ready-to-merge', ...labels].map((name) => ({ name }));
-    pr.comments = [];
+    pr.labels = ['ready-to-merge', ...labels, ...(accepted ? ['review:accepted', LABEL] : [])].map((name) => ({ name }));
+    if (!accepted) pr.comments = [];
     pr.mergeStateStatus = 'CLEAN';
     pr.files[0].additions = additions;
     if (files) pr.files = files.map((path) => ({ path, additions }));
@@ -78,9 +105,18 @@ async function pass({ unmarkable = [], later, files, couple = false, impls = 1, 
       const second = { ...structuredClone(pr), number: 44, id: 'PR_SECOND', headRefName: 'lane/second' };
       pr.peers = impls === 2 ? [second, carrier] : [carrier];
     }
+    if (twoRepos) {
+      secondFile = join(dir, 'second-pr.json');
+      setting.sibling = join(dir, '..', 'plateau-app');
+      const second = { ...structuredClone(pr), number: 52, id: 'PR_PLATEAU', headRefName: 'lane/plateau', headRefOid: otherSha };
+      second.commits = [{ ...second.commits[0], oid: otherSha }];
+      second.statusCheckRollup[0] = { ...second.statusCheckRollup[0], head_sha: otherSha };
+      writeFileSync(secondFile, JSON.stringify(second));
+    }
     const next = await run(false, { args: sweep === 'relief' ? ['--no-review-escalation'] : [] });
-    out = { ...next, merged, written: [...written] };
+    out = { ...next, merged, removed, events, written: [...written] };
   }, { slug: WE, overlapYield: couple });
+  setting.sibling = null;
   return out;
 }
 
@@ -104,8 +140,40 @@ describe('a direct merge of a request that owes its review', () => {
     ['a person is asked for', { labels: ['review:human'] }, 'the label review:human'],
     ['its head changed', { head: 'c'.repeat(40) }, 'the head changed'],
     ['it cannot be read', null, 'could not be read again'],
+    ['the label was taken off between the two reads', { stripped: true }, `the label ${LABEL} is not on the request`],
   ])('does not merge when %s', async (_, later, words) => {
     refusedAgain(await pass({ later }), words);
+  });
+
+  it('takes a label left on an accepted request off before it merges it', async () => {
+    const out = await pass({ accepted: true });
+    expect(out.events, out.stderr).toEqual(['unlabel 42', 'merge 42']);
+  });
+
+  it('leaves the label on a request that owes its review', async () => {
+    const out = await pass();
+    expect(out.removed, out.stderr).toEqual([]);
+  });
+
+  // Each repository is judged with its own value: plateau-app is on, web-everything is on the general report.
+  it('merges the large request of the repository that is on, and not the other one', async () => {
+    Object.assign(setting, { value: 'report', byRepo: { 'plateau-app': 'on' } });
+    try {
+      const out = await pass({ twoRepos: true, additions: 500 });
+      expect([out.merged, out.written], out.stderr).toEqual([[52], [52]]);
+      expect(out.stderr).toContain('change-kind (report): #42 kind A');
+      expect(out.stderr).toContain('change-kind (on): #52 kind A');
+    } finally { Object.assign(setting, { value: 'on', byRepo: null }); }
+  });
+
+  // A pass without escalation holds and judges only the requests of a repository that is on.
+  it('in a bare sweep of two repositories labels only the request of the repository that is on', async () => {
+    Object.assign(setting, { value: 'report', byRepo: { 'plateau-app': 'on' } });
+    try {
+      const out = await pass({ twoRepos: true, additions: 500, sweep: 'bare' });
+      expect(out.written, out.stderr).toEqual([52]);
+      expect(out.stderr).not.toContain('#42 kind');
+    } finally { Object.assign(setting, { value: 'on', byRepo: null }); }
   });
 
   it('does not merge when the label cannot be set and read back', async () => {
@@ -177,10 +245,16 @@ describe('a carrier with two impl halves', () => {
     const out = await pass({ couple: true, impls: 2, unmarkable: [num] });
     expect(out.merged, out.stderr).toEqual([]);
   });
+
+  it.each([42, 43, 44])('merges none when the last look refuses #%s', async (num) => {
+    const out = await pass({ couple: true, impls: 2, laterFor: num, later: { labels: ['review:human'] } });
+    expect(out.merged, out.stderr).toEqual([]);
+    expect(out.stderr).toContain('the label review:human was found');
+  });
 });
 
 describe('revalidateOwedReview', () => {
-  const facts = { owner: 'ours', body: 'A change.', labels: [{ name: 'review:pending' }], head: sha };
+  const facts = { owner: 'ours', body: 'A change.', labels: [{ name: 'review:pending' }, { name: LABEL }], head: sha };
   const judge = (over) => revalidateOwedReview({ headSha: sha, repo: WE, paths: ['src/css/card.css'], complete: true, read: () => facts, ...over });
 
   it('refuses an unknown head and a pending review, unless this pass was told to waive the pending one', () => {

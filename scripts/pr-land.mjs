@@ -1699,7 +1699,7 @@ async function runCli() {
     const sig = computeNetDiffSignals({ exec, remote: REMOTE, base: BASE, baseRev, rev: refSha });
     if (sig.netDiffText.scored) process.stderr.write(`pr-land net-diff basis: base=${sig.netDiffText.base} head=${sig.netDiffText.rev}\n`);
     // What the rubric needs to tell the kind of change; read only when `mergeGate.reviewAfterMerge` is not `off`.
-    sig.changeKindInput = laneChangeKindInput({ mode: loadReviewAfterMerge().value, num: prNum, slug: originSlug,
+    sig.changeKindInput = laneChangeKindInput({ mode: loadReviewAfterMerge({ forRepo: originSlug }).value, num: prNum, slug: originSlug,
       headSha: refSha, base: BASE, cwd: REPO, exec, gh: parsedGh(execFileSync) });
     const changedFiles = sig.changedFiles;
     const diffLines = sig.diffLines;
