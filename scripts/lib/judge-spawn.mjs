@@ -76,11 +76,11 @@
  */
 
 import { CLAUDE_HELPER_MODEL_DEFAULT, resolveClaudeHelperRoute } from './claude-helper-route.mjs';
-import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
+import { execFile, execFileSync, spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve as resolvePath, dirname, join, basename } from 'node:path';
-import { realpathSync, statSync, existsSync, readFileSync, mkdtempSync, writeFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { realpathSync, statSync, existsSync, readFileSync, mkdtempSync, writeFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, renameSync, rmdirSync, promises as fsp } from 'node:fs';
 import { markWorkerEnv } from '../operations/session-role.mjs';
 // #landing-freeze-2779 — a juror's spawn (below) built its env straight off the caller's `env` (default
 // `process.env`) with no sanitize step, the same gap named in full in
@@ -391,6 +391,133 @@ function allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, 
   }
   log(`judge-spawn: probe-dir ${name} created`);
   return dir;
+}
+
+/** The most a review's result waits for the clean-up at its end. */
+export const REVIEW_COPIES_LIMIT_MS = 30_000;
+
+/** The only things the clean-up ever removes: the copies of the repository that the reviewer's rules name. */
+const REVIEW_COPIES = ['tree', 'tree2'];
+
+/** A listing counts only when it ran to its end: exit 0, no signal, and not one warning. */
+const wholeListing = (bin, args) => new Promise((done, fail) => {
+  const options = { encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 256 << 20, env: { ...process.env, LC_ALL: 'C' } };
+  execFile(bin, args, options, (error, stdout, stderr) => {
+    if (!error && !stderr.trim()) done(stdout);
+    else fail(Object.assign(new Error('the listing failed'), { code: error ? error.code ?? error.signal : 'WARNED' }));
+  });
+});
+const COPY_LISTINGS = {
+  processes: () => wholeListing(process.platform === 'darwin' ? '/bin/ps' : 'ps', ['-A', '-o', 'pid=,uid=,ruid=,stat=,lstart=']),
+  files: () => wholeListing(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof', ['-n', '-P', '-F', 'pfn']),
+  marked: (marker) => listMarkedPids(marker),
+};
+
+/** pid → who runs it, its state and when it started. */
+const processTable = (text) => new Map([...text.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/gm)]
+  .map((m) => [Number(m[1]), { euid: Number(m[2]), ruid: Number(m[3]), stat: m[4], start: m[5] }]));
+
+/** From `lsof -F pfn`: every path each process has open, and which processes have a readable working folder. */
+function openPaths(text) {
+  const paths = new Map(), cwd = new Set();
+  let pid, fd;
+  for (const line of text.split('\n')) {
+    const value = line.slice(1);
+    if (line[0] === 'p') { pid = Number(value); paths.set(pid, []); } else if (line[0] === 'f') fd = value;
+    else if (line[0] === 'n' && value.startsWith('/') && paths.has(pid)) {
+      // Linux gives the reason where it could not read the link.
+      if (/ \((?:readlink|stat|opendir): [^)]*\)$/.test(value)) continue;
+      paths.get(pid).push(value);
+      if (fd === 'cwd') cwd.add(pid);
+    }
+  }
+  return { paths, cwd };
+}
+
+/**
+ * Processes of this user whose working folder cannot be read. Zombies hold nothing, and one that is gone after the
+ * listing is no longer there to use anything. A program that runs as another user (macOS `login`, one per terminal
+ * window) is never readable; one that was there before this review cannot have been started by it. Processes of other
+ * users alone are left out of the listing without a word: they cannot enter the folder, which is closed to them.
+ */
+function unreadableProcesses({ before, after, files, uid, since }) {
+  return [...after].filter(([pid, now]) => {
+    if (now.euid !== uid && now.ruid !== uid) return false;
+    const there = files.paths.has(pid) || before.get(pid)?.start === now.start;
+    if (!there || now.stat.startsWith('Z') || files.cwd.has(pid)) return false;
+    // A start time that cannot be read counts as new. `ps` cuts it to whole seconds.
+    return now.euid === uid || !(Date.parse(now.start) < since - 1000);
+  }).length;
+}
+
+/** The processes with a working folder or an open file at or below `folder`, by inode and device of each parent. */
+async function processesUsing(paths, dir, folder) {
+  const stats = new Map([[dir, folder]]);
+  const known = (path) => stats.get(path) ?? (() => { throw new Error('no such folder'); })();
+  const parents = (path) => { const all = [path]; while (dirname(all.at(-1)) !== all.at(-1)) all.push(dirname(all.at(-1))); return all; };
+  const wanted = new Set([...paths.values()].flat().flatMap(parents));
+  wanted.delete(dir);
+  for (const path of wanted) { try { stats.set(path, await fsp.stat(path)); } catch { /* not there: its parents still count */ } }
+  return [...paths].filter(([, open]) => open.some((path) => parents(path).some((at) => sameDirectory(at, dir, known)))).map(([pid]) => pid);
+}
+
+/**
+ * REVIEW-REMOVES-ITS-COPIES: a review that has ended, however it ended, removes the copies of the repository it made
+ * (`tree`, `tree2`). Nobody reads them again: the verdict names the commit. Nothing else in the scratch folder is
+ * touched, and the folder stays. In any doubt both stay: the listing must be whole, every process of this user must
+ * have a readable working folder, and none may work in the folder, hold a file under it or carry its TEMP marker.
+ * Each copy is moved into a private folder first and removed only if it is still the folder that was noted.
+ * Waits at most `limitMs`. Never throws. `io` is for tests.
+ */
+export async function removeReviewCopies(dir, { since = Date.now(), log = () => {}, limitMs = REVIEW_COPIES_LIMIT_MS, io = {} } = {}) {
+  const name = basename(dir);
+  const say = (what) => { try { log(`judge-spawn: probe-dir ${name} ${what}`); } catch { /* the review's result stands */ } };
+  const keep = (why) => say(`keeps its copies; ${why}`);
+  const list = { ...COPY_LISTINGS, ...io };
+  let late = false;
+  const remove = async () => {
+    const folder = lstatSync(dir);
+    if (!folder.isDirectory()) return keep('the folder is no longer a folder');
+    const copies = REVIEW_COPIES.flatMap((copy) => {
+      try { const at = lstatSync(join(dir, copy)); return at.isDirectory() ? [{ copy, at }] : []; } catch { return []; }
+    });
+    if (!copies.length) return;
+    const uid = process.getuid();
+    if (folder.uid !== uid || folder.mode & 0o077) return keep('the folder is open to other users');
+    const before = processTable(await list.processes());
+    const files = openPaths(await list.files());
+    const after = processTable(await list.processes());
+    // This process is in every whole listing.
+    if (!before.has(process.pid) || !files.cwd.has(process.pid)) return keep('the listing is not complete');
+    const unreadable = unreadableProcesses({ before, after, files, uid, since });
+    if (unreadable) return keep(`${unreadable} process(es) cannot be read`);
+    const users = new Set([...list.marked(`TEMP=${dir}`), ...await processesUsing(files.paths, dir, folder)]);
+    if (users.size) return keep(`${users.size} process(es) still use the folder`);
+    if (late) return;
+    const same = (a, b) => a.ino === b.ino && a.dev === b.dev;
+    // Beside the scratch folder, so on the same disk; mkdtemp makes it with mode 0700.
+    const aside = mkdtempSync(join(dirname(dir), `${name}.rm-`));
+    try {
+      for (const { copy, at } of copies) {
+        if (late) return;
+        const from = join(dir, copy), to = join(aside, copy);
+        try {
+          // Nothing may be awaited between this check and the move.
+          if (!same(lstatSync(dir), folder) || !same(lstatSync(from), at)) { keep(`${copy} or the folder was replaced`); continue; }
+          renameSync(from, to);
+          const moved = lstatSync(to);
+          if (!moved.isDirectory() || !same(moved, at)) { renameSync(to, from); keep(`${copy} was replaced while it was moved`); continue; }
+          await fsp.rm(to, { recursive: true, force: true });
+        } catch (error) { say(`could not remove ${copy} (${error?.code ?? 'UNKNOWN'}); what is left of it is in the folder or beside it`); }
+      }
+    } finally { try { rmdirSync(aside); } catch { /* something is left in it: it stays */ } }
+  };
+  let timer;
+  const limit = new Promise((done) => {
+    timer = setTimeout(() => { late = true; say('clean-up passed its time limit; the review goes on'); done(); }, limitMs);
+  });
+  await Promise.race([remove().catch((error) => keep(`it could not be checked (${error?.code ?? 'UNKNOWN'})`)), limit]);
+  clearTimeout(timer);
 }
 
 /**
@@ -1303,7 +1430,13 @@ export function loadedContextTokens(usage = {}) {
  *                    wallMs: number, numTurns: number, stopReason: string, usage: object,
  *                    loadedContextTokens: number, argv: string[], attempts: number, failedAttempts: object[]}>}
  */
-export async function judgeSpawn({
+export async function judgeSpawn(opts = {}) {
+  const made = { since: Date.now() };
+  try { return await runJuror(opts, made); } finally { if (made.dir) await removeReviewCopies(made.dir, made); }
+}
+
+/** {@link judgeSpawn} without the clean-up at its end. `made` is told the scratch folder, if there is one. */
+async function runJuror({
   mandate,
   input,
   shape,
@@ -1328,7 +1461,7 @@ export async function judgeSpawn({
   spawnFn = nodeSpawn,
   retries,
   log = (line) => { try { process.stderr.write(line + '\n'); } catch { /* best effort */ } },
-} = {}) {
+}, made) {
   if (typeof input !== 'string' || !input.trim()) {
     throw new TypeError('judge-spawn: `input` must be a non-empty string — there is nothing to judge');
   }
@@ -1363,6 +1496,7 @@ export async function judgeSpawn({
   const firstArgv = buildJudgeArgv({ mandate, shape, model, effort, budget, sessionId: sid, allowedTools });
   assertNoForbiddenArgv(firstArgv);
   const probeDir = allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId: sid, log });
+  Object.assign(made, { dir: probeDir, log });
   const rule = probeRepo === CONSTELLATION_REPOS.we.slug ? PROBE_DIR_RULE : PROBE_COPIED_DIR_RULE;
   const spawnMandate = probeDir ? mandate + '\n\n' + rule : mandate;
   const setting = retries === undefined ? resolveUnparseableRetries({ env }) : { value: retries, source: 'caller' };

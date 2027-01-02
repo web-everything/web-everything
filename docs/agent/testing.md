@@ -3392,9 +3392,19 @@ After input and lane validation, successful allocation redirects `TMPDIR`, `TMP`
 and appends `PROBE_DIR_RULE` to the mandate; `.we-probe.json` records run, lens, PR, repo,
 session and creation time (absent run/lens are explicit nulls). Allocation failure or
 ineligibility preserves the existing environment and mandate; attribution-write failure
-retains the directory and redirect with a run-identifying diagnostic. The review process
-never deletes or registers this probe directory for exit/signal cleanup: removal belongs
-only to the tmp-hygiene sweeper, after its separate holder-detection and activation gate.
+retains the directory and redirect with a run-identifying diagnostic. When the review has
+ended, after its last attempt and however it ended, it removes the two copies it made there,
+`tree` and `tree2`, and nothing else. In any doubt both stay: the process and open-file listings
+(`ps`, `lsof`) must be whole, every process of this user must have a readable working folder,
+and none may work in the directory, hold a file under it or carry it as `TEMP`. A process of
+this user that runs as another one (a terminal's `login`) counts only if it started after the
+review did. Folders are compared by inode and device. Each copy is moved into a private folder
+beside the directory, checked to be the same folder, and then removed. The clean-up never changes
+the review's result, and the result waits at most 30 seconds for it. A process that sits
+elsewhere, holds nothing there and shows no environment (a macOS system program) is not seen.
+The directory itself stays, with its marker, logs and probes: the review process never deletes it
+or registers it for exit/signal cleanup; that belongs only to the tmp-hygiene sweeper, after its
+separate holder-detection and activation gate. A review process that is killed leaves its copies.
 
 **One tree for planted errors.** A reviewer of a web-everything PR that has a shell and a scratch folder runs all its planted errors one at a time in one active tree, counts a result only when that tree passed a check against its own saved clean state at the pinned head commit before the error was planted, and may replace a tree that cannot be put back exactly once; it stops planting errors only when the replacement cannot be put back either. The active tree is `$TMPDIR/tree`, or `$TMPDIR/tree2` once that exists; each has its own saved state, `tree.clean` or `tree2.clean`. The only setup difference allowed is a link named `node_modules`, saved with its target. A tree left by an earlier attempt without a saved state cannot be used. The commands are in `PROBE_TREE_SCRIPT` in `scripts/lib/judge-spawn.mjs`, and `probe.log` in the scratch folder records each start, end and check.
 
