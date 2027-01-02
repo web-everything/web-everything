@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { gzipSync, deflateSync, deflateRawSync } from 'node:zlib';
 import { partitionLocal, partitionFindings } from '../../readiness/claimScope.mjs';
-import { scanUnrealpathedCliGuards } from '../../check-standards-rules.mjs';
+import { scanUnrealpathedCliGuards, scanGitRemoteOptionSeparators } from '../../check-standards-rules.mjs';
 import { introducedCredentials } from '../secret-scrub.mjs';
 import { PATTERNS, scanText, loadAllowlist, selectChangedFiles, introducedFindings, decodePrivacyContent } from '../privacy-terms.mjs';
 
@@ -663,10 +663,30 @@ function gate({ changes = { changedFiles: ['changed.md'], deletedFiles: [] }, lo
     introducedPrivacyFindings: introducedFindings, SCOPE_TO_FILES: local && localFiles !== null,
     LOCAL_FILES_LIST: localFiles, privacyChangedFiles: selectChangedFiles, loadPrivacyAllowlist: loadAllowlist,
     scanPrivacyText: scanText, readFileSync: read, lstatSync: file => ({ isSymbolicLink: () => file in symlinks }),
-    readlinkSync: readlink, scanUnrealpathedCliGuards, introducedCredentials, decodePrivacyContent, err });
+    readlinkSync: readlink, scanUnrealpathedCliGuards, scanGitRemoteOptionSeparators,
+    introducedCredentials, decodePrivacyContent, err });
   return { err, read, readlink };
 }
 describe('R971 standards producer', () => {
+  it('reports new Git option-separator and privacy findings together, preserving baseline exemptions', () => {
+    const file = 'scripts/example.mjs';
+    const unsafe = "readGit(['fetch', remote]);";
+    const privacy = '// /ho' + 'me/alice/projects/';
+    const options = { changes: { changedFiles: [file], deletedFiles: [] },
+      contents: { [file]: `${unsafe}\n${privacy}` } };
+    const { err } = gate(options);
+    expect(err.mock.calls).toEqual([
+      [expect.stringContaining('must put -- before a computed Git transport address'),
+        { id: 'git-remote-option-separator', file, line: 1 }],
+      [expect.stringContaining('home-path'), { kind: 'privacy-terms', file }],
+    ]);
+    for (const control of [{ ...options, baseline: unsafe },
+      { ...options, contents: { [file]: `readGit(['fetch', '--', remote]);\n${privacy}` } }]) {
+      expect(gate(control).err.mock.calls).toEqual([
+        [expect.stringContaining('home-path'), { kind: 'privacy-terms', file }],
+      ]);
+    }
+  });
   it('reports CLI guard and privacy findings together through the real scanners', () => {
     const file = 'scripts/example.mjs';
     const content = 'if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();\n'

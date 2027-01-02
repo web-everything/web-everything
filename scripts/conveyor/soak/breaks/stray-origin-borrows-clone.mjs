@@ -19,7 +19,7 @@ export default {
     for (const shape of ['shared', 'linked objects', 'parent discovery']) {
       const fixture = mkdtempSync(join(tmpdir(), 'stray-origin-soak-'));
       const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 }).trim();
+        stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }).trim();
       try {
         const clone = join(fixture, 'stray');
         git('init', '-q', '-b', 'main', clone);
