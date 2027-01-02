@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { REARM_COMMENT_MARKER } from '../../conveyor/rearm-review.mjs';
 import { CONTROL_OPS, planOperatorControl, buildOperatorActionComment, parseOperatorActions, operatorControlOperation } from '../operator-controls.mjs';
 import { createOperatorControlsSinks, createOperatorControlsReader } from '../operator-controls-io.mjs';
+import { repoProfile } from '../../lib/repo-profile.mjs';
 
 const input = { repo: 'web-everything/web-everything', pr: 7, actor: 'chalbert', channel: 'operator-session', reason: 'because <this>\nverbatim', kind: 'fix', n: 1 };
 const contexts = {
@@ -75,6 +76,16 @@ function sinkFixture(name, extra = {}, initial = contexts[name]) {
   return { sink: sinks['operator.control'], calls, writeRecord };
 }
 describe('sanctioned wrappers', () => {
+  it.each([input.repo, 'frontier-ui/frontierui'])('runs clear-human from the target checkout for %s', async repo => {
+    const root = '/fixture/control-checkout';
+    const f = sinkFixture('unpark', ({ set, calls }) => ({ root, run: (exe, argv, options) => {
+      calls.push([exe, argv, options]); set({ labels: ['review:accepted'] }); return '{"ok":true}';
+    } }));
+    await f.sink(planOperatorControl('unpark', contexts.unpark, { ...input, repo }));
+    expect(f.calls[0][1][0]).toBe(join(root, 'scripts/review-set-label.mjs'));
+    expect(f.calls[0][1]).toContain(`--repo=${repo}`);
+    expect(f.calls[0][2].cwd).toBe(repo === input.repo ? root : repoProfile(repo).checkoutPath);
+  });
   it('unpark PR passes actor, reason and channel to clearance', async () => {
     const f = sinkFixture('unpark', ({ set, calls }) => ({ run: (exe, argv) => { calls.push([exe, argv]); set({ labels: ['review:accepted'] }); return '{"ok":true}'; } }));
     await f.sink(plan('unpark'));

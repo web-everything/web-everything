@@ -38,6 +38,17 @@ describe('GH_ARGV is byte-identical to the pre-port inline calls', () => {
     expect(GH_ARGV.removeLabel(7, 'ready-to-merge')).toEqual(['pr', 'edit', '7', '--remove-label', 'ready-to-merge']);
   });
 
+  it.each(['one,two', '"one"', "'one'", 'one\ntwo', 'one\rtwo', 'one\u2028two', 'one\u2029two'])('refuses a list or quoted/multiline label %j at every edit boundary', label => {
+    expect(() => buildCreateArgs({ base: 'main', head: 'lane/fixture', labels: [label] })).toThrow(/one plain label/);
+    expect(() => buildAddLabelArgs({ pr: 7, label })).toThrow(/one plain label/);
+    expect(() => GH_ARGV.removeLabel(7, label)).toThrow(/one plain label/);
+    const exec = vi.fn();
+    const provider = createGhLandProvider({ exec });
+    expect(() => provider.addLabel(7, label)).toThrow(/one plain label/);
+    expect(() => provider.removeLabel(7, label)).toThrow(/one plain label/);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
   it('creates a label WITHOUT --force — pr-land recreates best-effort, never force-updates', () => {
     expect(GH_ARGV.labelCreate('ready-to-merge', { color: '0E8A16', description: 'go' }))
       .toEqual(['label', 'create', 'ready-to-merge', '--color', '0E8A16', '--description', 'go']);

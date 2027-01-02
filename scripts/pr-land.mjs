@@ -136,7 +136,7 @@ import { soakPrecheckAtOpen, soakPrecheckEnabled, parseSoakNameStatus } from './
 import { isOperatorParked, WITHDRAWN_LABEL, validatePrLabels } from './conveyor/draft-promotion-rule.mjs';
 import { acquireLiveOwnerWatchLock } from './conveyor/pr-live-owner-lock.mjs';
 import { createHash } from 'node:crypto';
-import { createGhLandProvider, buildCreateArgs } from './lib/forge-land-provider.mjs'; // #3585 — the forge-land port
+import { createGhLandProvider, buildCreateArgs, assertPlainLabel } from './lib/forge-land-provider.mjs'; // #3585 — the forge-land port
 export { mergeMethodFlag, buildCreateArgs, buildMergeArgs, buildAddLabelArgs } from './lib/forge-land-provider.mjs'; // re-exported for backward compat — callers/tests still import these off pr-land.mjs
 import { numberPendingHashes, isPostLandTreeDirty } from './lane-drain.mjs'; // JIT numbering + dirty-probe, shared single source (#2288/#xzxc92d/#2348)
 import { withNumberingLock } from './readiness/drain-lock.mjs'; // #2391 — the numbering-critical-section mutex (sole-serial-writer)
@@ -182,12 +182,11 @@ import { laneRelevantChangeSinceForRecord } from './lib/verify-lane-gate.mjs'; /
 const argv = process.argv.slice(2);
 const flags = {};
 for (const a of argv) {
+  // Preserve the whole value before the generic parser's `$` can discard a trailing line break.
+  const guarded = a.match(/^--(delegation|label)=([\s\S]*)$/);
+  if (guarded) { flags[guarded[1]] = guarded[2]; continue; }
   const m = a.match(/^--([^=]+)(?:=(.*))?$/);
   if (m) { flags[m[1]] = m[2] === undefined ? true : m[2]; continue; }
-  // #3690 — keep malformed multiline --delegation values visible to bad-delegation validation;
-  // scope this exception to that flag so every other flag retains its ordinary non-dotAll parsing.
-  const md = a.match(/^--delegation=([\s\S]*)$/);
-  if (md) flags.delegation = md[1];
 }
 const expandHome = (p) => (p && p.startsWith('~') ? p.replace(/^~/, homedir()) : p);
 // Read a PR body from a file (the #2170 lane-review-composed body). Missing/unreadable → null (falls back
@@ -1125,6 +1124,10 @@ async function runCli() {
   if (DRAFT_HOLD && DRAFT_OPT_OUT) emit({ repo: REPO, merged: false, reason: 'draft-conflict', detail: '--draft conflicts with --no-draft' }, 3);
   if (DRAFT_HOLD && PLAN.mode !== 'park') emit({ repo: REPO, merged: false, reason: 'draft-needs-park', detail: '--draft requires --park; no write attempted' }, 3);
   // This command sets the go-ahead label and takes it off again, so that label is never one of the review labels.
+  if (LABEL !== null) {
+    try { assertPlainLabel(LABEL); }
+    catch (error) { emit({ repo: REPO, merged: false, reason: 'bad-label', detail: error.message }, 3); }
+  }
   const reviewNamed = Object.values(REVIEW_LABELS).find((name) => name === LABEL?.trim().toLowerCase());
   if (reviewNamed) emit({ repo: REPO, merged: false, reason: 'bad-label', detail: `--label names the review label ${reviewNamed}; give the go-ahead another name — no write attempted` }, 3);
 
@@ -1654,6 +1657,7 @@ async function runCli() {
     };
     const before = liveLabels();
     if (!before) {
+      strip(); // An earlier run may have left the go-ahead in place; remove it even when its presence is unknown.
       if (!AS_JSON) process.stderr.write(`pr-land [${REPO}] · the labels of #${prNum} cannot be read — "${LABEL}" not applied\n`);
       return;
     }

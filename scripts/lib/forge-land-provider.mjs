@@ -93,7 +93,7 @@ export function buildCreateArgs({ base, head, title, body, draft, labels = [] })
   else if (title != null) args.push('--body', '');
   if (title == null && body == null) args.push('--fill');
   if (draft === true) args.push('--draft');
-  for (const label of labels) args.push('--label', label);
+  for (const label of labels) args.push('--label', assertPlainLabel(label));
   return args;
 }
 
@@ -108,7 +108,14 @@ export function buildMergeArgs({ pr, method }) {
  *  Pure — returns the `gh` argv array (or null). */
 export function buildAddLabelArgs({ pr, label }) {
   if (!label || pr == null) return null;
-  return ['pr', 'edit', String(pr), '--add-label', label];
+  return ['pr', 'edit', String(pr), '--add-label', assertPlainLabel(label)];
+}
+
+/** gh accepts CSV label lists; these single-label operations must never expand one value into several labels. */
+export function assertPlainLabel(label) {
+  if (typeof label !== 'string' || !label.trim() || /[,"'\r\n\u2028\u2029]/u.test(label))
+    throw new Error(`give one plain label name without commas, quotes or line breaks: ${String(label).trim().toLowerCase()}`);
+  return label;
 }
 
 /**
@@ -126,7 +133,7 @@ export const GH_ARGV = Object.freeze({
    *  re-composed PR body already held in memory (the manifest/author-stamp backfill, the escalation-reason
    *  reconcile) — matching what `ghC` executed inline before. */
   editBody: (pr, body) => ['pr', 'edit', String(pr), '--body', body],
-  removeLabel: (pr, label) => ['pr', 'edit', String(pr), '--remove-label', label],
+  removeLabel: (pr, label) => ['pr', 'edit', String(pr), '--remove-label', assertPlainLabel(label)],
   /** No `--force`, unlike `review-label-provider.mjs`'s `ensureLabel` — `pr-land.mjs`'s labels are its OWN
    *  small, long-lived set (`ready-to-merge`, the review-escalation labels, a caller's `--park` label), created
    *  once and re-created best-effort (wrapped in a try/catch at every call site) rather than force-updated on

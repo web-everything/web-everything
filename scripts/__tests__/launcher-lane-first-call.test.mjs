@@ -568,10 +568,16 @@ describe('pr-land after the check has refused', () => {
   }, 120_000);
 
   /** A forge that keeps the labels it was given. `arrives` adds a hold at the moment the forge is asked for `at`. */
-  const keeping = (sha, { at = null, arrives = 'review:human' } = {}) => `${green(sha)},
-    viewPr: (number, fields) => { if (fields === ${JSON.stringify(at)}) (globalThis.held ??= new Set()).add(${JSON.stringify(arrives)});
+  const keeping = (sha, { at = null, arrives = 'review:human', initial = [], fails = null } = {}) => `${green(sha)},
+    viewPr: (number, fields, options) => { globalThis.held ??= new Set(${JSON.stringify(initial)});
+      if (fields === "labels") {
+        if (${JSON.stringify(fails)} === "before" || (${JSON.stringify(fails)} === "after" && globalThis.goAheadAdded)) throw Error("labels unreadable");
+        if (!options?.fresh) return { labels: ${JSON.stringify(initial)}.map(name => ({ name })) };
+      }
+      if (fields === ${JSON.stringify(at)}) globalThis.held.add(${JSON.stringify(arrives)});
       return { headRefOid: ${JSON.stringify(sha)}, labels: [...(globalThis.held ?? [])].map((name) => ({ name })), comments: [], body: "Update a leaf card.", mergeStateStatus: "CLEAN", mergeable: "MERGEABLE" }; },
     addLabel: (number, label) => { (globalThis.held ??= new Set()).add(label); process.stderr.write("LABEL " + label + "\\n");
+      if (label === "ready-to-merge") globalThis.goAheadAdded = true;
       if (label === ${JSON.stringify(at)}) { globalThis.held.add(${JSON.stringify(arrives)}); process.stderr.write("ARRIVED\\n"); } },
     removeLabel: (number, label) => { globalThis.held?.delete(label); process.stderr.write("REMOVED " + label + "\\n"); }`;
 
@@ -593,6 +599,28 @@ describe('pr-land after the check has refused', () => {
     expect(ran.result, ran.out).toMatchObject({ held: true, labelApplied: false });
   }, 120_000);
 
+  it.each([[[]], [['ready-to-merge']]])('removes any existing go-ahead when the pre-label read fails (%j)', (initial) => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--label-on-green'], gate: false,
+      pr: keeping(git(dir, 'rev-parse', 'HEAD'), { initial, fails: 'before' }) });
+    expect(ran.status, ran.out).toBe(0);
+    expect(ran.out).not.toContain('LABEL ready-to-merge');
+    expect(ran.out, ran.out).toContain('REMOVED ready-to-merge');
+    expect(ran.result, ran.out).toMatchObject({ labelApplied: false });
+  }, 120_000);
+
+  it('removes the go-ahead when the post-label read fails', () => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--label-on-green'], gate: false,
+      pr: keeping(git(dir, 'rev-parse', 'HEAD'), { fails: 'after' }) });
+    expect(ran.status, ran.out).toBe(0);
+    expect(ran.out).toContain('LABEL ready-to-merge');
+    expect(ran.out, ran.out).toContain('REMOVED ready-to-merge');
+    expect(ran.result, ran.out).toMatchObject({ labelApplied: false });
+  }, 120_000);
+
   it('sets a park label again when it is gone after the size score', () => {
     const { dir, sha } = oversized();
     const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
@@ -602,6 +630,20 @@ describe('pr-land after the check has refused', () => {
     const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, realSizeAdmission: true, recordBatch: true, pr });
     expect(ran.result, ran.out).toMatchObject({ reason: 'parked', reviewLabelApplied: true });
     expect(ran.out.match(/LABEL review:human/g), ran.out).toHaveLength(2);
+  }, 120_000);
+
+  it('preserves the human park ledger entry after a weaker score', () => {
+    const { dir, sha } = oversized();
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ledger = join(root, 'verdicts');
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, realSizeAdmission: true, recordBatch: true,
+      pr: keeping(sha), env: { WE_VERDICT_LEDGER_DIR: ledger, WE_VERDICT_LEDGER_STORE: 'home' } });
+    expect(ran.status, ran.out).toBe(0);
+    // The score really requested a weaker hold, independently of the explicit human park.
+    expect(ran.out, ran.out).toContain('LABEL review:pending');
+    const rows = readFileSync(join(ledger, 'web-everything-web-everything.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    expect(rows.at(-1)).toMatchObject({ pr: 7, verdict: 'human', reason: 'producer --park review:human', coverage: { headSha: sha } });
+    expect(rows.some(row => row.verdict === 'pending')).toBe(false);
   }, 120_000);
 
   it('keeps telling the forge the checked repository after the lane names another', () => {
@@ -615,7 +657,10 @@ describe('pr-land after the check has refused', () => {
     expect(ran.out).not.toContain('REPO o/other');
   }, 120_000);
 
-  it.each(['review:human', ' Review:Human ', 'REVIEW:PENDING', 'review:accepted'])('refuses --label=%j before the forge is asked anything', (label) => {
+  it.each(['review:human', ' Review:Human ', 'REVIEW:PENDING', 'review:accepted',
+    'ready-to-merge,review:accepted', 'go,review:human', '"review:accepted"', "'review:accepted'",
+    'go\nreview:accepted', 'go\rreview:human', 'go\u2028review:human', 'go\u2029review:human', 'go,other',
+    '\ngo', 'go\n', 'go\r', 'go\u2028', 'go\u2029'])('refuses --label=%j before the forge is asked anything', (label) => {
     const dir = checkout(HTTPS);
     const { bin, calls } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
     // Every forge method writes its name down.
