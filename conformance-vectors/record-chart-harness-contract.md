@@ -58,7 +58,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `signOrName` | whether RC-16 holds for small marks, sign or name: every mark shows its sign whole, as `signsMatch` counts it, or is named beside the drawing with its record and part; a part with such marks in more than three records is named once instead, with their number and where their numbers are read; and no words name a mark that is not there |
 | `noElement` | the expected element names of which the chart has no element made from a host text, in the page or inside a drawing (SVG) |
 | `images` | how many images assistive technology finds in the chart |
-| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws, nor where one of its links goes (the full address that a press would follow); what assistive technology is told, as a name, a description or an announcement, counts as words; a text that ends in `%` or `percent` counts only where no other digit or decimal sign stands before it. A right chart may hold any number in a coordinate, a length, a path or an identifier that the part makes up itself. So where an expected text that is only a number (digits, with signs, separators or `%`) is found only in one of these, the driver builds the same chart once more, on a new page that never held a build with the hidden input and with nothing left in script state or storage, with `null` in the place of each hidden value, part and partial count and of every entry in `texts`, whatever it holds: what stands at the same place there too doesn't count, and what is gone or changed does. Any other text, such as a name, an address, a wording or `40K`, counts in these places as everywhere else |
+| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws, nor where one of its links goes (the full address that a press would follow); what assistive technology is told, as a name, a description or an announcement, counts as words; a text that ends in `%` or `percent` counts only where it isn't the end of a longer number: no digit stands before it, and no decimal sign that follows a digit. A right chart may hold any number in a coordinate, a length, a path or an identifier that the part makes up itself. So where an expected text that is only a number (digits, with signs, separators or `%`) is found only in one of these, the driver builds the same chart once more, on a new page that never held a build with the hidden input and with nothing left in script state or storage, with `null` in the place of each hidden value, part and partial count and of every entry in `texts`, whatever it holds: what stands at the same place there too doesn't count, and what is gone or changed does. An identifier that also differs between two builds with the same input, each made on a new page of its own with nothing left in script state or storage, is partly drawn at random: it is excused only where the expected text doesn't stand at that place again in the second of these. Where it stands there again, it counts. Any other text, such as a name, an address, a wording or `40K`, counts in these places as everywhere else |
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
@@ -92,7 +92,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `captionSeenBefore` | `captionSeen` as read before the last `set` |
 | `saidMissing` | the records that words in sight, with nothing opened, say have no value or only a partial count, by name, in record order, each once; a list item that says so counts, and so does a line beside the drawing; `null` for one that is said without a name. That a value is said to be hidden does not make its record one of them, also where the lists hold a partial count for it; it is one where such words say besides that the record has a partial count or that a part of it is missing |
 | `itemSeries` | per record, the `data-series` of its list item, `null` where it has none |
-| `partSigns` | in the form `parts`, whether each part drawn and the list item of its record show one and the same sign (a pattern, a shape or a number, not colour alone), seen whole with nothing opened, and no two records have the same sign |
+| `partSigns` | in the form `parts`, whether each part drawn and the list item of its record show one and the same sign (a pattern, a shape or a number, not colour alone), seen whole with nothing opened, and no two records have the same sign. Where a part is drawn too narrow for its sign, so that a line beside the drawing explains it, the case is reported as incomplete, naming this key |
 | `heightsBefore` | on a line, per record, how high its point stood before the last `set`, with zero where the point of the record to which that `set` gives the value 0 stands afterwards: one less the distance of its point below the highest point before the `set`, divided by the distance of that zero point below the highest point after it; distances are vertical, between the middles of the points. Where the room that the part has for its points, from the lowest place that a point can have to the highest, has another height after the `set`, the distance of the zero point is first multiplied by the height of that room before the `set` and divided by its height after it. The driver reads the two heights from the part, for example from the box of the plot less its padding or from the axis line, and never works them out from where the points stand or from the expected heights; where the scale ends at another value after the `set`, for example at 150 in place of 110, the distance is also multiplied by that value and divided by the one before; where it can't read them, the case is reported as incomplete, naming this key. Where zero isn't below the highest point after the `set`, every record gives `null`; rounded to two decimals; `null` where the record had no point; a height within 0.015 of the expected one, or less than one CSS pixel from it (the difference times the distance of zero below the highest point, as worked out for the drawing before the `set`), is returned as that one. Where the page gives no layout, the case is reported as not run |
 | `shares` | per record, the length of its part along the drawing, or its angle on a round one, divided by that of all parts together, gaps not counted, rounded to two decimals; `0` where it has no part; a share within 0.015 of the expected one, or less than one CSS pixel from it along the drawing, is returned as that one. A driver that can't read the drawing's lengths or angles reports the case as incomplete, naming the key. Where the page gives no layout, the case is reported as not run |
 | `nameWhy` | for each record whose text says that it has no name, in record order, the reason given: `hidden`, `unknown` or `none` |
@@ -102,7 +102,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `restTakesNoToned` | whether every record with a tone has an item of its own in the list and a part of its own in the drawing |
 | `restAfterSix` | whether each of the first six records without a tone has an item and a part of its own |
 | `restNamed` | whether each part drawn for several records is named as the rest (*Other*, or the implementation's wording for it) with a number equal to the number of records that have no part of their own in the drawing; `true` when no part is drawn so |
-| `restCounted` | whether, when a record without a part of its own in the drawing has no value, the rest gives its partial count, with the numbers that those records give; `true` otherwise |
+| `restCounted` | where one part of the drawing stands for several records (the rest) and one of these has no value, whether that part gives its partial count, with the numbers that those records give; `true` where the drawing has no such part, or each of its records has a value |
 | `toneWithoutColour` | per record, its tone when it can be told, without opening anything and without colour, from what is visible (the tone word or the implementation's wording for it, or a shape or pattern that stands for that tone alone), else `null` |
 | `text` | the expected texts that the visible words of the chart contain |
 | `linkNames` | by record, the name that assistive technology gets for the record's link in the list or the table, the same in both; `null` where the name is the words that say, in the place of the name, that the record has none; a tone word that the part writes before the record's name is left out |
@@ -1477,6 +1477,44 @@ records that open for which it has no line here.
 | puts a hidden name into an identifier of its own | `only-a-hidden-name-takes-the-record-tone-parts` | `nowhere` |
 | puts a hidden name into an identifier of its own | `only-a-hidden-name-takes-the-record-tone-columns` | `nowhere` |
 | puts a hidden name into an identifier of its own | `only-a-hidden-name-takes-the-record-tone-line` | `nowhere` |
+| tells the parts apart by colour alone | `parts-without-a-tone-carry-a-sign` | `partSigns` |
+| scales each record to the full length | `a-line-with-every-value-is-drawn-from-zero` | `heightsBefore` |
+| joins the hidden partial count to an end that changes | `a-hidden-record-shows-no-count` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-part-hides-the-count-of-its-record` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-first-part-hides-the-count-of-its-record` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-middle-part-hides-the-count-of-its-record` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-part-hidden-later-takes-the-count-along` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-null-shows-no-count` | `nowhere` |
+| joins the hidden partial count to an end that changes | `columns-give-no-count-of-a-hidden-record` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-value-keeps-its-partial-count-back-bars` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-number-keeps-its-partial-count-back-bars` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-item-keeps-the-partial-count-back-bars` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-value-hidden-later-takes-its-partial-count-along-bars` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-value-keeps-its-partial-count-back-parts` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-number-keeps-its-partial-count-back-parts` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-item-keeps-the-partial-count-back-parts` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-value-hidden-later-takes-its-partial-count-along-parts` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-value-keeps-its-partial-count-back-columns` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-number-keeps-its-partial-count-back-columns` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-item-keeps-the-partial-count-back-columns` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-value-hidden-later-takes-its-partial-count-along-columns` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-value-keeps-its-partial-count-back-line` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-number-keeps-its-partial-count-back-line` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-hidden-item-keeps-the-partial-count-back-line` | `nowhere` |
+| joins the hidden partial count to an end that changes | `a-value-hidden-later-takes-its-partial-count-along-line` | `nowhere` |
+| joins the hidden partial count to an end that changes | `parts-do-not-say-that-a-hidden-value-is-partial` | `nowhere` |
+| does not hear of a caption-hidden set later without a value | `a-caption-hidden-later-still-names-the-chart` | `captionSeen` |
+| starts the scale at the lowest value | `a-line-with-every-value-is-drawn-from-zero` | `heightsBefore` |
+| takes a missing value for zero when it looks for the lowest | `a-line-with-every-value-is-drawn-from-zero` | `heightsBefore` |
+| gives a part a sign only where a tone is given | `parts-without-a-tone-carry-a-sign` | `partSigns` |
+| takes caption-hidden only where it has no value | `a-caption-hidden-later-with-a-value-still-names-the-chart` | `captionSeen` |
+| gives the chart no name | `a-caption-hidden-later-with-a-value-still-names-the-chart` | `chartName` |
+| shows the name of a chart whose caption is hidden | `a-caption-hidden-later-with-a-value-still-names-the-chart` | `captionSeen` |
+| takes the name from assistive technology with the caption | `a-caption-hidden-later-with-a-value-still-names-the-chart` | `chartName` |
+| reads the caption setting only at the first drawing | `a-caption-hidden-later-with-a-value-still-names-the-chart` | `captionSeen` |
+| never shows the caption | `a-caption-hidden-later-with-a-value-still-names-the-chart` | `captionSeenBefore` |
+| puts the sign on the part and not on its list item | `parts-without-a-tone-carry-a-sign` | `partSigns` |
+| keeps its first drawing when a value is set later | `a-line-with-every-value-is-drawn-from-zero` | `heightsBefore` |
 
 A case name that starts with `link/` is short for `record-chart/<name>`; every other one is short for
 `record-chart/split/<name>`. The sample "says nothing of opening, whatever words it adds for records with links" may,
@@ -1507,7 +1545,7 @@ stand after `record-chart/split/`, or begin with `link/`.
 |---|---|---|
 | RC-1 | the lists are matched by position | `an-empty-list-of-part-names-is-none` |
 | RC-1 | a figure named by `label` | `a-missing-name-is-said-with-its-reason` `no-record-says-the-name-and-the-empty-text-bars` `no-record-says-the-name-and-the-empty-text-line` |
-| RC-1 | `caption-hidden` hides the name from sight only | `a-hidden-caption-still-names-the-chart-bars` `a-hidden-caption-still-names-the-chart-parts` `a-hidden-caption-still-names-the-chart-columns` `a-hidden-caption-still-names-the-chart-line` `a-caption-hidden-later-still-names-the-chart` `a-caption-shown-again-is-seen` `a-hidden-caption-still-names-a-chart-with-no-record` |
+| RC-1 | `caption-hidden` hides the name from sight only | `a-hidden-caption-still-names-the-chart-bars` `a-hidden-caption-still-names-the-chart-parts` `a-hidden-caption-still-names-the-chart-columns` `a-hidden-caption-still-names-the-chart-line` `a-caption-hidden-later-still-names-the-chart` `a-caption-hidden-later-with-a-value-still-names-the-chart` `a-caption-shown-again-is-seen` `a-hidden-caption-still-names-a-chart-with-no-record` |
 | RC-1 | a missing label is said to be missing, with its reason | `a-missing-name-is-said-with-its-reason` |
 | RC-2 | the drawing is hidden from assistive technology | `columns-one-order-one-key` `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` |
 | RC-2 | label and value of every record as text, in order; columns behind a keyboard control | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-line-ignores-part-names` `parts-ignore-part-names` |
@@ -1516,7 +1554,7 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-2 | a line writes its latest value, with its label when it is not the last record, and no label that is hidden | `a-line-breaks-at-a-gap` `a-line-says-which-records-have-missing-values` `a-hidden-name-is-not-said-beside-the-latest-value` |
 | RC-3 | split bars and columns are drawn from zero on one scale | `columns-one-order-one-key` `bars-say-every-part-and-total` `a-very-small-part-is-seen-and-signed-or-named` |
 | RC-3 | bars and columns that are not split are drawn from zero on one scale | `bars-not-split-say-what-is-not-drawn` `columns-not-split-with-a-missing-value-and-a-partial-count` `columns-not-split-with-a-value-below-zero` |
-| RC-3 | a line is drawn from zero | `a-line-is-drawn-from-zero` |
+| RC-3 | a line is drawn from zero | `a-line-is-drawn-from-zero` `a-line-with-every-value-is-drawn-from-zero` |
 | RC-3 | parts show shares of the whole | `parts-show-shares-of-the-whole` |
 | RC-3 | the target is drawn from zero, on the scale of the records | Not graded: the pages give no data name for the target's mark, so a driver can't tell in every browser which drawn line it is and read its height |
 | RC-3 | a very small value may get a smallest size | Not graded: it permits |
@@ -1540,7 +1578,7 @@ stand after `record-chart/split/`, or begin with `link/`.
 | RC-8 | a mark it cannot use is said to be not shown | `a-target-that-cannot-be-used-is-said` |
 | RC-8 | which marks cannot be used besides a text that is no number | Not graded: the rule does not say |
 | RC-9 | each part is told apart without colour, and a mark too narrow for its sign is explained beside (split charts) | `toned-parts` `two-parts-of-one-tone` `a-very-small-part-is-seen-and-signed-or-named` `a-part-small-in-three-records-is-signed-or-named` |
-| RC-9 | in the form `parts`, each part and its list item carry one `data-series` and a visible sign | `parts-carry-one-place-and-a-sign` `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` |
+| RC-9 | in the form `parts`, each part and its list item carry one `data-series` and a visible sign | `parts-carry-one-place-and-a-sign` `parts-without-a-tone-carry-a-sign` `parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own` |
 | RC-9 | in the form `parts`, a line beside the drawing explains a mark too narrow for its sign | Not graded: the rule does not say what that line has to name or say |
 | RC-9 | what the colour of a record’s tone says is visible in words or a shape | `a-tone-is-told-without-colour-bars` `a-tone-is-told-without-colour-parts` `a-tone-is-told-without-colour-columns` `a-tone-is-told-without-colour-line` |
 | RC-10 | marks, items, rows and points of a line carry `data-record` | Not graded: no case yet; no key reads it |

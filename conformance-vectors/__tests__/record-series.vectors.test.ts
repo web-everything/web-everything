@@ -30,7 +30,7 @@ const lines = contract
 describe('small form of record series on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordSeriesSuite)).not.toThrow();
-    expect(cases).toHaveLength(71);
+    expect(cases).toHaveLength(74);
   });
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {

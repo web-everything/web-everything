@@ -31,7 +31,7 @@ export const samples = [
   'lets an edge cut the area', 'lets the area give something to scroll', 'moves the words away from an edge',
   'reaches out of a box that cuts off', 'keeps its full size where there is no room',
   // PA-6: the whole row
-  'covers the row with a mouse too', 'never covers the row', 'covers no table row', 'covers no marked row',
+  'covers no row where the words are on two lines', 'covers the row with a mouse too', 'never covers the row', 'covers no table row', 'covers no marked row',
   'takes the outermost row', 'lays the row over what else can be pressed', 'lays the row over another press area',
   'gives each of two rows the whole row', 'says nothing of a second row', 'says nothing when there is no row',
   'takes an unknown value of row as always', 'does not warn about an unknown value of row',
@@ -268,7 +268,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       if (t.holder === 'label' && !is('takes a label round the link for no neighbour')) continue;
       if (t.holder === 'summary' && !is('takes a summary round the link for no neighbour')) continue;
       if (t.holder === 'card' && is('takes a card that holds the link for a neighbour')) continue;
-      if (t.broken && !is('lays one box round all the lines of a broken link')) continue;
+      // Words on two lines get no larger area of their own (PA-2), but the row is covered (PA-6).
+      const rowAlone = t.broken === true && !is('lays one box round all the lines of a broken link');
+      if (rowAlone && (t.row === undefined || is('covers no row where the words are on two lines'))) continue;
       if (firstBroken.has(t.name) && is('gives no area back to a link that is on one line again')) continue;
       const words = t.rect;
       const links = believed(t);
@@ -366,7 +368,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       const least = is('tells at exactly 24') ? 24.5 : 24;
       const narrow = width(area) < least || height(area) < least;
       const other = is('names the neighbour that comes after') ? cutBy[cutBy.length - 1] : cutBy[0];
-      if (narrow && other !== undefined && width(words) < Math.max(size, 24)) {
+      if (!rowAlone && narrow && other !== undefined && width(words) < Math.max(size, 24)) {
         const inLine = t.line === true && (t.kind === 'link' || is('calls a button in a line a note'));
         const note = (inLine && !is('always warns, also in a line of text')) || (t.kind === 'link' && is('calls every link a note'));
         const names = is('names only the one that is too small') ? [t.name] : [t.name, other].sort();
@@ -396,7 +398,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
           : t.in === 'next row' ? NEXT_ROW : ROW;
         result.push({ owner: t.name, rect: whole, row: true });
       }
-      result.push({ owner: t.name, rect: area, row: false });
+      if (!rowAlone) result.push({ owner: t.name, rect: area, row: false });
     }
     return result;
   }

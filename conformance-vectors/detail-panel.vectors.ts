@@ -22,7 +22,9 @@ const reload = { do: 'call', call: 'reload' };
 const pageSets = { do: 'page-sets', text: 'from the page' };
 // DP-9: reading
 const reading = (using: 'normal' | 'held' | 'failing') => ({ do: 'reading', with: using });
-const answerRead = (row: string, using: 'record' | 'failure' | 'nobody' = 'record') => ({ do: 'answer-read', row, with: using });
+/** `which`: only the first or the last asked of the reads of the record that still wait for an answer. */
+const answerRead = (row: string, using: 'record' | 'failure' | 'nobody' = 'record', which?: 'first' | 'last') =>
+  ({ do: 'answer-read', row, with: using, ...(which ? { which } : {}) });
 const retry = { do: 'retry' };
 const scrollContent = { do: 'scroll-content' };
 // DP-3 to DP-6: address and history
@@ -103,7 +105,7 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
     && later.every((read) => near(read.id, read.shown) && (!read.running || near(read.id, last)));
 }
 /** The cases whose wrong keys below are what a part that reads farther ahead gets wrong. */
-const READ_AHEAD_CASES = /\/(abort-on-another-row|abort-every-older-read|abort-after-a-row-beside(-upward)?)$/;
+const READ_AHEAD_CASES = /\/(abort-on-another-row|abort-every-older-read|abort-after-a-row-beside(-upward)?|abort-after-a-sort)$/;
 
 /**
  * The judgement of one case from what a driver observed, or `'not-run'` for a case that has not been run. A case that
@@ -280,6 +282,10 @@ const loading = [
     [...twoHeld, answerRead('2'), answerRead('1', 'nobody')], { ...second, saysNotThere: false }),
   graded('loading/late-answer-cannot-replace-current/older-comes-first', 'DP-9', [...twoHeld, answerRead('1')],
     { title: 'Job 2', contentOf: null, addressRecord: '2', stillLoading: true }),
+  // Two reads of one record: the later one is answered first, and then the earlier one fails.
+  graded('loading/late-answer-cannot-replace-current/older-failure-of-the-same-record', 'DP-9',
+    [page(390), reading('held'), choose('5'), reload, answerRead('5', 'record', 'last'), answerRead('5', 'failure', 'first')],
+    { shown: '5', title: 'Report on job 5', contentOf: '5', stillLoading: false, saysFailed: false, readAnew: ['5'] }),
 
   graded('loading/title-and-status/while-loading', 'DP-9', [page(390), reading('held'), choose('5')],
     { title: 'Job 5', stillLoading: true, statusHas: ['loading'] }),
@@ -876,6 +882,14 @@ const inUse = [
     { asked: 1, shown: '5' }),
   fields('file', 'DP-7', [...withFields(390), set('file', 'made-up.txt'), close('Close'), keep],
     { asked: 1, shown: '2', fileName: 'made-up.txt' }),
+  // Keeping must not count as saving: the next close asks again.
+  fields('file-close-again', 'DP-7',
+    [...withFields(390), set('file', 'made-up.txt'), close('Close'), keep, close('Close'), keep],
+    { asked: 2, shown: '2', fileName: 'made-up.txt' }),
+  // One field is put back and another stays changed.
+  fields('one-field-restored', 'DP-7',
+    [...withFields(390), type('new words'), set('box', 'ticked'), set('box', 'unticked'), close('Close'), keep],
+    { asked: 1, shown: '2', noteText: 'new words', boxTicked: false }),
 
   boundary('just-under-a-pane-width-in-inches', 'DP-1', open2(1103, { sizes: { '--detail-pane-min': '11.5in' } }),
     { form: 'drawer' }),

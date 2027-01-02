@@ -29,7 +29,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(339);
+    expect(cases).toHaveLength(342);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -236,6 +236,13 @@ describe('detail panel cases on the model', () => {
   });
 
   const lifecycle = (name: string) => cases.find((one) => short(one.id) === `api/load-lifecycle/${name}`)!;
+
+  it('names the rule on reading ahead when a read is left running after a sort', () => {
+    const got = { abortedReads: [] as string[], liveReads: ['3'] };
+    expect(judged(lifecycle('abort-after-a-sort'), got)).toMatchObject({
+      passed: false, wrong: ['abortedReads'], message: expect.stringContaining('five rows'),
+    });
+  });
 
   it('fails a part that reads farther only after a jump, on the case that jumps into the middle', () => {
     const kind = { window: 3, afterAJump: 8 };

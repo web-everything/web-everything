@@ -104,6 +104,10 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
     }, { times: ['2026-03-08T01:30:00-05:00', '2026-03-08T03:30:00-04:00'], values: [40, 60] }, {
       nameHas: ['60'], nameTimes: ['2026-03-08T07:30:00Z'], strokes: [[0, 1]], across: [0.375, 0.625],
     }, 'America/New_York'),
+    // The times are written in UTC and the reader is in Auckland, so that 11:00 reads as midnight on 3 March.
+    small('name/in-the-readers-zone-from-another-offset', { zone: undefined }, { times: hours('10:00', '11:00'), values: [40, 60] }, {
+      nameHas: ['60'], nameTimes: hours('11:00'),
+    }, 'Pacific/Auckland'),
     // 11:00 UTC is midnight at the start of 3 March in Auckland.
     small('name/in-the-zone-of-the-part', { zone: 'Pacific/Auckland' }, { times: hours('10:00', '11:00'), values: [40, 60] }, {
       nameHas: ['60'], nameTimes: hours('11:00'),
@@ -179,6 +183,11 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       times: hours('08:00', '09:00', '10:00'), values: [40, 777, 60],
       absences: [null, [{ reason: 'unknown' }, { reason: 'hidden' }], null],
     }, { strokes: [[0], [2]], missingCount: 1, reasonsSaid: ['hidden'], nowhere: ['777'] }),
+    // Hidden wins wherever it stands among the entries (RV-1).
+    small('gap/hidden-before-another-entry', {}, {
+      times: hours('08:00', '09:00', '10:00'), values: [40, 777, 60],
+      absences: [null, [{ reason: 'hidden' }, { reason: 'unknown' }], null],
+    }, { strokes: [[0], [2]], missingCount: 1, reasonsSaid: ['hidden'], nowhere: ['777'] }),
     small('gap/unknown-value-says-why', {}, {
       times: hours('08:00', '09:00', '10:00'), values: [40, '', 60], absences: [null, { reason: 'unknown' }, null],
     }, {
@@ -231,11 +240,18 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
     small('left-out/after-the-period', {}, { times: hours('09:00', '10:00', '13:00'), values: [40, 60, 82] }, {
       strokes: [[0, 1]], leftOutCount: 1, nameHas: ['60'], nameTimes: hours('10:00'), nameLacks: ['82'],
     }),
+    // A reading at `to` is inside the period: drawn, not counted, and the latest.
+    small('left-out/a-reading-at-the-end', {}, { times: hours('09:00', '10:00', '12:00'), values: [40, 60, 82] }, {
+      strokes: [[0, 1, 2]], leftOutCount: 0, nameHas: ['82'], nameTimes: hours('12:00'),
+    }),
     // Times are compared as instants, whatever their offset (SS-1, SS-3, SS-9): 09:00, 10:00, 11:00 and 16:30 UTC.
     small('left-out/times-with-other-offsets', {}, {
       times: ['2026-03-02T10:00:00+01:00', '2026-03-02T05:00:00-05:00', '2026-03-02T16:30:00+05:30', '2026-03-02T11:30:00-05:00'],
       values: [40, 60, 50, 82],
-    }, { strokes: [[0, 1, 2]], leftOutCount: 1, nameHas: ['50'], nameTimes: hours('11:00'), nameLacks: ['82'] }),
+    }, {
+      strokes: [[0, 1, 2]], across: [0.25, 0.5, 0.75], leftOutCount: 1, nameHas: ['50'], nameTimes: hours('11:00'),
+      nameLacks: ['82'],
+    }),
     // A time is a date and time with an offset (SS-1).
     small('left-out/time-without-an-offset', {}, { times: [...hours('09:00', '10:00'), '2026-03-02T11:00'], values: [40, 60, 82] }, {
       strokes: [[0, 1]], leftOutCount: 1, nameHas: ['60'], nameTimes: hours('10:00'), nameLacks: ['82'],
