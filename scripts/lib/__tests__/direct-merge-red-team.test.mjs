@@ -2,7 +2,7 @@
 // A repository that is merged directly: what the whole drain pass asks the red team right before its own merge.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { prestagePorts } from '../../__tests__/fixtures/merge-ai-prs-fake-ports.mjs';
 import { runInProcess } from '../../__tests__/fixtures/merge-ai-prs-cli-harness.mjs';
 import { createPrestageWorld } from '../../__tests__/fixtures/merge-ai-prs-prestage-world.mjs';
@@ -14,7 +14,24 @@ import { OUR_ACCOUNTS } from '../github-app-identity.mjs';
 import { gqlAccount } from './helpers/our-account-facts.mjs';
 
 vi.mock('node:child_process', async () => (await import('../../__tests__/fixtures/merge-ai-prs-cli-harness.mjs')).childProcessMock);
-const stored = vi.hoisted(() => ({ evidence: null, asked: 0 }));
+const stored = vi.hoisted(() => ({ evidence: null, asked: 0, mixed: false, reviewAfterMerge: false }));
+// Synthetic sibling repositories use the same fake git/gh ports as the local repository.
+// No real repository metadata is created or mutated by this fixture.
+vi.mock('../sibling-clone-provision.mjs', async (original) => {
+  const actual = await original();
+  const statuses = (cwd) => ['frontierui', 'plateau-app'].map((name) => ({ name, dir: join(cwd, '..', name), present: true, reason: null }));
+  return { ...actual,
+    siblingCloneStatus: (options = {}) => stored.mixed ? statuses(options.cwd ?? process.cwd()) : actual.siblingCloneStatus(options),
+    provisionMissingSiblingClones: (options) => stored.mixed ? { provisioned: [], failed: [] } : actual.provisionMissingSiblingClones(options),
+  };
+});
+vi.mock('../settings-files.mjs', async (original) => {
+  const actual = await original();
+  return { ...actual, readDeclaredSettingsStrict: (options) => {
+    const read = actual.readDeclaredSettingsStrict(options);
+    return stored.reviewAfterMerge ? { ...read, settings: { ...read.settings, mergeGate: { reviewAfterMerge: 'on' } } } : read;
+  } };
+});
 vi.mock('../drain-red-team-evidence.mjs', async (original) => ({ ...await original(),
   readDrainRedTeamEvidence: () => {
     stored.asked += 1;
@@ -24,6 +41,7 @@ vi.mock('../drain-red-team-evidence.mjs', async (original) => ({ ...await origin
 vi.setConfig({ testTimeout: 120_000 });
 
 const WE = 'web-everything/web-everything';
+const FUI = 'frontier-ui/frontierui';
 const sha = 'a'.repeat(40), implSha = 'd'.repeat(40);
 const NONE = { loopPayload: null, inFlight: false, scheduled: false, recorded: false };
 const SENSITIVE = 'could-let-somebody-in: yes';
@@ -45,28 +63,46 @@ const ruled = (pr) => {
 const notOwed = (pr) => [bot(`${redTeamMarker(pr, sha)}\nRed team not required on this head: card-only diff.`)];
 
 /** One drain pass with direct merges. `comments(num)` is each request's thread; `couple` adds an impl half (#42) ahead of its carrier (#43). */
-async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple = false, liveLabels } = {}) {
+async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple = false, liveLabels,
+  mixed = false, wait = 'on', classificationFailure, files, changedFiles = 1, liveHead } = {}) {
   const merged = [], labelled = [];
-  const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }), gh: (args, env, input) => {
+  stored.mixed = mixed;
+  const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }),
+    git: (args, env, input) => prestagePorts.git(args, mixed && args.some((arg) => arg.endsWith('/frontierui'))
+      ? { ...env, PRESTAGE_REPO: FUI, PRESTAGE_PR: join(dirname(env.PRESTAGE_PR), 'impl.json') } : env, input),
+    gh: (args, env, input) => {
     const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
+    if (mixed && args.some((arg) => arg.includes('/contents/.lane-manifest.json')))
+      return { status: 0, stdout: '', stderr: '' }; // The impl has no legacy tree manifest.
+    const fileRead = args.includes('--slurp') && args.some((arg) => /\/pulls\/\d+\/files/.test(arg));
     const request = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(args[1] ?? '');
+    if ((classificationFailure === 'files' && fileRead) || (classificationFailure === 'request' && args[0] === 'api' && request))
+      return { status: 1, stdout: '', stderr: 'isolated classification read failed' };
+    if (fileRead && files) return ok([files]);
     if (args[0] === 'api' && request) {
       const head = recordHead ?? (couple && Number(request[1]) !== 43 ? implSha : sha);
       return ok({ user: { type: OUR_ACCOUNTS[0].type, id: OUR_ACCOUNTS[0].id }, head: { sha: head, repo: { full_name: WE } },
-        base: { repo: { full_name: WE } }, body, changed_files: 1, labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }] });
+        base: { repo: { full_name: WE } }, body, changed_files: changedFiles, labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }] });
     }
     if (args[0] === 'pr' && args[1] === 'edit' && args.includes('--add-label')) { labelled.push(args.at(-1)); return ok(''); }
     if (args[0] === 'pr' && args[1] === 'merge') { merged.push(Number(args[2])); return ok(''); }
+    if (mixed) {
+      const slug = args[args.indexOf('--repo') + 1];
+      const fui = slug === FUI || args.some((arg) => arg.includes(`repos/${FUI}/`) || arg === 'owner=frontier-ui'
+        || arg.includes('repository(owner:"frontier-ui"'));
+      if (fui) env = { ...env, PRESTAGE_REPO: FUI, PRESTAGE_PR: join(dirname(env.PRESTAGE_PR), 'impl.json') };
+    }
     const response = prestagePorts.gh(args, env, input);
-    if (liveLabels !== undefined && args[0] === 'pr' && args[1] === 'view'
+    if ((liveLabels !== undefined || liveHead !== undefined) && args[0] === 'pr' && args[1] === 'view'
       && args.includes('headRefOid,labels,reviews')) {
-      return ok({ ...JSON.parse(response.stdout), labels: liveLabels });
+      return ok({ ...JSON.parse(response.stdout), ...(liveLabels !== undefined ? { labels: liveLabels } : {}),
+        ...(liveHead !== undefined ? { headRefOid: liveHead } : {}) });
     }
     return response;
   } };
   let out;
   await createPrestageWorld((argv, options) => runInProcess(argv, { ...options, ports }))(async ({ pr, run, dir }) => {
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy: 'drain-direct' } }));
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy: mixed ? 'github-merge-queue' : 'drain-direct' } }));
     pr.mergeStateStatus = 'CLEAN';
     const accepted = pr.comments;
     pr.comments = [...accepted, ...comments(42)];
@@ -82,8 +118,13 @@ async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple 
       // The impl half was accepted on its own head.
       pr.comments = [{ ...accepted[0], body: buildReviewedShaMarker(implSha) }, ...comments(42)];
       pr.peers = [carrier];
+      if (mixed) {
+        writeFileSync(join(dir, 'impl.json'), JSON.stringify({ ...pr, peers: [] }));
+        Object.assign(pr, carrier, { peers: [] });
+      }
     }
-    const next = await run(false, { mainOnlyEnv: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'on' } });
+    const next = await run(false, { mainOnlyEnv: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: wait === 'default' ? undefined : wait },
+      ...(mixed ? { thisRepo: false, args: [`--repos=${WE},${FUI}`] } : {}) });
     out = { ...next, merged, labelled };
   }, { slug: WE, overlapYield: couple });
   return out;
@@ -95,9 +136,45 @@ const heldBy = (out, words) => {
   expect(out.report.enqueueOutcomes[0].reason).toContain(words);
 };
 
-beforeEach(() => { stored.evidence = NONE; stored.asked = 0; });
+beforeEach(() => { stored.evidence = NONE; stored.asked = 0; stored.mixed = false; stored.reviewAfterMerge = false; });
 
 describe('a direct merge of a change that could let somebody in', () => {
+  it('holds by default with no wait override', async () => {
+    heldBy(await pass({ wait: 'default' }), 'unknown(missing)');
+  });
+
+  it('holds with reviewAfterMerge enabled', async () => {
+    stored.reviewAfterMerge = true;
+    const out = await pass();
+    heldBy(out, 'unknown(missing)');
+    expect(out.stderr).toContain('change-kind (on)');
+  });
+
+  it('merges on the next pass after current-head clearance', async () => {
+    heldBy(await pass(), 'unknown(missing)');
+    const released = await pass({ comments: (pr) => [result(pr)] });
+    expect(released.merged, released.stderr).toEqual([42]);
+  });
+
+  it('holds for an incomplete file list', async () => {
+    heldBy(await pass({ body: 'Update the readme.', changedFiles: 2 }), 'file list missing or cut off');
+  });
+
+  it('classifies a guarded previous filename conservatively', async () => {
+    heldBy(await pass({ body: 'Update the readme.', files: [{ filename: 'README.md', previous_filename: '.github/guard.yml' }] }), '.github/guard.yml');
+  });
+
+  it('holds when the live head changes', async () => {
+    heldBy(await pass({ liveHead: 'c'.repeat(40), comments: (pr) => [result(pr)] }), 'the head changed');
+  });
+
+  // Operator ruling: unreadable classification means kind B, not an unconditional hold.
+  it.each(['files', 'request'])('requires current-head clearance when the classification %s read fails', async (classificationFailure) => {
+    heldBy(await pass({ body: 'Update the readme.', classificationFailure }), 'request facts unreadable');
+    const cleared = await pass({ body: 'Update the readme.', classificationFailure, comments: (pr) => [result(pr)] });
+    expect(cleared.merged, cleared.stderr).toEqual([42]);
+  });
+
   it('is held while there is no red-team result', async () => {
     const out = await pass();
     heldBy(out, 'unknown(missing)');
@@ -173,6 +250,32 @@ describe('a direct merge of a plain change', () => {
 });
 
 describe('two requests held together', () => {
+  it('holds a direct half when its queued carrier lacks clearance', async () => {
+    const out = await pass({ couple: true, mixed: true, comments: (pr) => pr === 42 ? [result(pr, implSha)] : [] });
+    expect(out.merged, out.stderr).toEqual([]);
+    expect(out.calls.filter((args) => args.some((arg) => arg.includes('enqueuePullRequest'))), out.stderr).toEqual([]);
+    expect(out.report.enqueueOutcomes, out.stderr).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 42, kind: 'red-team-pending', reason: expect.stringContaining('#43:') }),
+    ]));
+  });
+
+  it('merges the direct half and enqueues its cleared carrier', async () => {
+    const out = await pass({ couple: true, mixed: true, comments: (pr) => [result(pr, pr === 43 ? sha : implSha)] });
+    expect(out.merged, out.stderr).toEqual([42]);
+    expect(out.report.enqueueOutcomes, out.stderr).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 43, outcome: 'enqueued' }),
+    ]));
+  });
+
+  it('holds the mixed couple when only the queued carrier has clearance', async () => {
+    const out = await pass({ couple: true, mixed: true, comments: (pr) => pr === 43 ? [result(pr)] : [] });
+    expect(out.merged, out.stderr).toEqual([]);
+    expect(out.calls.filter((args) => args.some((arg) => arg.includes('enqueuePullRequest'))), out.stderr).toEqual([]);
+    expect(out.report.enqueueOutcomes, out.stderr).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 42, kind: 'red-team-pending', reason: expect.stringContaining('#42:') }),
+    ]));
+  });
+
   it('both merge when both have a result', async () => {
     const out = await pass({ couple: true, comments: (pr) => [result(pr, pr === 43 ? sha : implSha)] });
     expect(out.merged, out.stderr).toEqual([42, 43]);
@@ -181,6 +284,19 @@ describe('two requests held together', () => {
   it.each([[42], [43]])('neither merges while #%s has none', async (missing) => {
     const out = await pass({ couple: true, comments: (pr) => (pr === missing ? [] : [result(pr, pr === 43 ? sha : implSha)]) });
     expect(out.merged, out.stderr).toEqual([]);
+  });
+});
+
+describe('the wait switch', () => {
+  it('reads no facts or evidence when disabled', () => {
+    const gh = vi.fn(() => { throw new Error('unexpected request read'); });
+    const readEvidence = vi.fn(() => { throw new Error('unexpected evidence read'); });
+    const readStanding = vi.fn(() => { throw new Error('unexpected standing read'); });
+    expect(directMergeRedTeamHold({ slug: WE, num: 42, headSha: sha,
+      env: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off' }, gh, readEvidence, readStanding })).toBeNull();
+    expect(gh).not.toHaveBeenCalled();
+    expect(readEvidence).not.toHaveBeenCalled();
+    expect(readStanding).not.toHaveBeenCalled();
   });
 });
 
@@ -248,6 +364,22 @@ describe('a failed read is said without the error text', () => {
 });
 
 describe('a repository behind the merge queue', () => {
+  it('holds a queued candidate when its direct peer lacks clearance', () => {
+    const c = { num: 42, repo: FUI };
+    const carrier = { num: 43, repo: WE, listedHeadSha: sha };
+    const hold = vi.fn(({ slug }) => slug === WE ? 'no current-head clearance' : null);
+    expect(directMergeRedTeamGate({ c, halves: [carrier], headSha: implSha, localSlug: FUI,
+      enqueues: (repo) => repo === FUI, env: {}, hold })).toMatchObject({ skipped: 'red-team-pending', reason: `${WE}#43: no current-head clearance` });
+    expect(hold.mock.calls.map(([request]) => [request.slug, request.headSha])).toEqual([[FUI, implSha], [WE, sha]]);
+  });
+
+  it('leaves a couple with only queued members to queue admission', () => {
+    const hold = vi.fn(() => 'held');
+    expect(directMergeRedTeamGate({ c: { num: 1, repo: null }, halves: [{ num: 2, repo: null }],
+      headSha: sha, localSlug: WE, enqueues: () => true, env: {}, hold })).toBeNull();
+    expect(hold).not.toHaveBeenCalled();
+  });
+
   it('is the queue\'s to judge', () => {
     const hold = vi.fn(() => 'held');
     expect(directMergeRedTeamGate({ c: { num: 1, repo: null }, headSha: sha, localSlug: WE, enqueues: () => true, env: {}, hold })).toBeNull();

@@ -92,13 +92,13 @@ function handToReview({ slug, num, live, evidence, gh, log }) {
 
 /**
  * The drain's hook, inside its land lock: the request about to be merged and every unmerged other half of its couple
- * (`halves`), so a couple is held whole. A repository behind the queue is the queue's to judge.
+ * (`halves`), including queued peers. Mixed couples are checked in either entry order so neither member is
+ * submitted with an uncleared peer. Queue-only requests keep their own admission gate.
  * @returns {{skipped:string, reason:string}|null}
  */
 export function directMergeRedTeamGate({ c, halves = [], headSha, localSlug, enqueues, env, hold = directMergeRedTeamHold }) {
-  if (enqueues(c.repo)) return null;
+  if (enqueues(c.repo) && halves.every((x) => enqueues(x.repo))) return null;
   for (const x of [c, ...halves]) {
-    if (enqueues(x.repo)) continue;
     const slug = x.repo || localSlug;
     const reason = hold({ slug, num: x.num, headSha: x === c ? headSha : x.listedHeadSha || x.headSha, env });
     if (reason) return { skipped: DIRECT_MERGE_HOLD, reason: `${x.repo ? `${x.repo}#` : '#'}${x.num}: ${reason}` };
