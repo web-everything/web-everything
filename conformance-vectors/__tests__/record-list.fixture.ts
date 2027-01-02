@@ -206,7 +206,7 @@ export const samples = [
   'drops the range', 'leaves out a range with one end', 'turns a range round',
   'leaves out a range that does not hold the likely day', 'leaves out the day a forecast was made',
   'lets a forecast count over the value', 'does not tell of a value beside a forecast',
-  'tells twice of a value beside a forecast', 'says nothing of a forecast without a likely day',
+  'says nothing of a forecast without a likely day',
   'says nothing of a forecast without the day it was made', 'says the settings of a hidden value',
   'keeps the settings of a hidden value in a tip', 'says the bound of a missing value',
   'says the basis of a missing value', 'drops the span and the age with a missing value',
@@ -231,6 +231,19 @@ export const samples = [
   'empties a field that moves to another place', 'loses the focus of a field that moves',
   'leaves a moved element where it was', 'lets nothing be typed in a field of the page',
   'lets no field of the page keep the focus', 'lets no row of a group keep the focus',
+  // A hidden heading or value that stays somewhere (RV-1, RV-16).
+  'keeps the old heading of a hidden group as its name',
+  'keeps the old heading of a hidden group in a tooltip until the redraw',
+  'takes the added words of a hidden value away only with the redraw',
+  'says a warning beside a partial count', 'says the tone word twice beside the value',
+  'writes a new heading into a hidden group', 'drops a heading set while the group is hidden',
+  'writes a hidden group heading at level two', 'leaves out the last row of a group where nothing was cut',
+  // A forecast, an age, and a row's settings (RL-18).
+  'calls an unreadable likely day missing', 'calls a likely day that is not given unreadable',
+  'leaves the year out of an old day of another year', 'takes a forecast on a row only beside an end',
+  'lets a forecast stand in place of a text at the end', 'reads the settings of a row only when it connects',
+  'rounds an age to the nearest unit', 'takes a moment only for the likely day',
+  'does nothing on a press when the count cannot be read',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -464,7 +477,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     elementsClear: !is("lets the row's press area cover an element"),
     warned,
     saysMissing: missing,
-    saysHidden: hidden && place('title', false).some(Boolean),
+    saysHidden: hidden && !is('shows a hidden title') && place('title', false).some(Boolean),
     focusKept: !is('loses the focus when the row draws again'),
   };
 }
@@ -474,6 +487,9 @@ export const rightKinds = [
   'a rounded action under a stretched title link', 'a compact row that ends in its action',
   'a tile whose name sets the tone word off by a blank alone', 'a tile that says a missing label in other words in the name',
   'a driver that reads a followed address in full',
+  'a part that tells the developer twice of a value beside a forecast',
+  'a tile that shows its tone as a word beside the value', 'a part that names its pieces by ids of its own',
+  'a group that draws the link of a row without the focus anew',
 ] as const;
 export type RightKind = (typeof rightKinds)[number];
 
@@ -484,7 +500,7 @@ interface Entry { name: string | null; tone?: string; lacks: boolean; unreadable
  * What a right list, tile set, group or list of texts, or one with a named fault, shows and tells (RL-1, RL-3, RL-5 to
  * RL-7).
  */
-function runList(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+function runList(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   const steps = vector.steps as unknown as Array<{
     do: string; list?: string; attributes?: Record<string, string>; records: number; entries?: unknown[];
@@ -492,7 +508,19 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   const { attributes: givenAttributes = {}, list, entries: listed } = steps[0]!;
   // What the page sets on a group after it is drawn, and where it had put the focus (RV-16).
   const later = (is('keeps its first drawing when something is set later') ? [] : steps.filter((one) => one.do === 'set-list'));
-  const attributes = later.reduce((all, one) => ({ ...all, ...one.attributes }), givenAttributes);
+  let hiddenThen = hides((steps[0] as { properties?: { absence?: Absence } }).properties?.absence);
+  let headingSetWhileHidden: string | undefined;
+  let attributes: Record<string, string> = givenAttributes;
+  for (const one of later) {
+    const { properties = {} } = one as { properties?: { absence?: Absence } };
+    if ('absence' in properties) hiddenThen = hides(properties.absence);
+    const next: Record<string, string> = { ...one.attributes };
+    if (hiddenThen && next.heading !== undefined) {
+      headingSetWhileHidden = next.heading;
+      if (is('drops a heading set while the group is hidden')) delete next.heading;
+    }
+    attributes = { ...attributes, ...next };
+  }
   // The last one that was set counts, also when it is set back to nothing.
   const absence = [steps[0]!, ...later].map((one) => (one as { properties?: { absence?: Absence } }).properties ?? {})
     .filter((one) => 'absence' in one).at(-1)?.absence;
@@ -549,6 +577,8 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   if (is('leaves out a record that has a tone')) drawn = drawn.filter((one) => !one.tone);
   if (is('leaves out a record that lacks a value or a name')) drawn = drawn.filter((one) => !one.lacks);
   if (is('draws and tells the records last first')) drawn = [...drawn].reverse();
+  if (is('leaves out the last row of a group where nothing was cut') && list === 'group'
+    && attributes.shown === attributes.count) drawn = drawn.slice(0, -1);
   const names = drawn.map((one) => one.name);
   const shownNames = is('draws the records in another order than it tells them') ? [...names].reverse() : names;
   const toldNames = is('tells the records in another order than it draws them') ? [...names].reverse() : names;
@@ -576,10 +606,15 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   const heading = headless ? '' : [headingWords, is('takes the count into the heading') ? countShown : '']
     .filter(Boolean).join(' ');
   const level = attributes['heading-level'];
-  const headingLevel = headless ? null : is('writes every group heading at level three') ? 3
+  const headingLevel = headless ? null : hidden && is('writes a hidden group heading at level two') ? 2
+    : is('writes every group heading at level three') ? 3
     : level === undefined ? (is('writes a heading at level two where no level is given') ? 2 : 3) : Number(level);
 
-  const seen = [heading, countShown, ...shownNames.map((name) => name ?? 'Not readable'), after].join(' ');
+  const written = hidden && is('writes a new heading into a hidden group') ? headingSetWhileHidden ?? '' : '';
+  const seen = [heading, written, countShown, ...shownNames.map((name) => name ?? 'Not readable'), after].join(' ');
+  /** The old heading, where a faulty part leaves it as the name of the hidden group. */
+  const oldName = hidden && is('keeps the old heading of a hidden group as its name') ? givenAttributes.heading ?? '' : '';
+  const told = [seen, oldName].join(' ');
   const expected = vector.expect as Record<string, unknown>;
   const wanted = (key: string) => (expected[key] as string[] | undefined) ?? [];
   return {
@@ -596,9 +631,9 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     saidAfter: wanted('saidAfter').filter((part) => after.includes(part)),
     noText: wanted('noText').filter((part) => !seen.includes(part)),
     headingName: heading,
-    groupName: is('leaves a group without a name') ? null : heading || null,
-    groupNamedAsHeading: heading !== '' && !is('leaves a group without a name'),
-    nowhere: wanted('nowhere').filter((part) => !seen.includes(part)),
+    groupName: is('leaves a group without a name') ? null : oldName || heading || null,
+    groupNamedAsHeading: heading !== '' && oldName === '' && !is('leaves a group without a name'),
+    nowhere: wanted('nowhere').filter((part) => !told.includes(part)),
     headingLevel,
     rowsToldAs: records > 0 && !is('holds the rows of a group in no list') ? 'list' : null,
     countShown,
@@ -614,16 +649,19 @@ function runList(vector: ConformanceVector, fault?: Sample): Record<string, unkn
     const stood = focused === undefined || is('lets no row of a group keep the focus') ? 'page' : ['link', focused];
     const beforeTheLast = () => runList({
       ...vector, expect: {}, steps: vector.steps.slice(0, vector.steps.findLastIndex((one) => (one as { do: string }).do === 'set-list')),
-    } as ConformanceVector, fault);
+    } as ConformanceVector, fault, kind);
+    /** As the contract has a driver read it after a `set-list`: the rows, which are the page's, and not their links. */
+    const driverNodesKept = (found: { rows: boolean; links: boolean }) => found.rows;
+    const linkAnew = redrawn && kind === 'a group that draws the link of a row without the focus anew';
     return {
       // Only where a case asks for it: reading it draws the group once more.
       ...('headingNameBefore' in expected ? { headingNameBefore: beforeTheLast().headingName } : {}),
       focusBefore: stood,
       focusOn: stood === 'page' ? 'page' : toGroup ? 'part' : lost ? 'page' : stood,
-      nodesKept: !anew,
+      nodesKept: driverNodesKept({ rows: !anew, links: !anew && !linkAnew }),
       said: redrawn && is('announces that a group was drawn again') ? [headingWords] : [],
-      notTold: wanted('notTold').filter((part) => !seen.includes(part)),
-      saysHidden: hidden && headingWords !== '',
+      notTold: wanted('notTold').filter((part) => !told.includes(part)),
+      saysHidden: hidden && headingWords === 'Hidden',
     };
   }
 }
@@ -644,7 +682,8 @@ function runMore(vector: ConformanceVector, fault?: Sample): Record<string, unkn
   const full = ['Show', is('names the button without the number') ? '' : said, 'more', where].filter(Boolean).join(' ');
   const button = offered && !is('draws a link in place of the button');
   const name = button ? full : '';
-  const pressed = button && later.some((step) => step.do === 'press');
+  const pressed = button && later.some((step) => step.do === 'press')
+    && !(unknown && is('does nothing on a press when the count cannot be read'));
   const sent = is('sends an event of another name') ? 'show-more' : 'record-more';
   const events = !pressed || is('sends an event that stays inside its shadow root') ? []
     : is('sends the event twice for one press') ? [sent, sent] : [sent];
@@ -907,7 +946,7 @@ function runTile(vector: ConformanceVector, fault?: Sample, kind?: RightKind): R
     saysRefused: tile.refusedSaid,
     saysWarning: tile.warning,
     saysMissing: tile.missingSaid || tile.silent,
-    saysHidden: tile.hidden && tile.value !== '',
+    saysHidden: tile.hidden && tile.value === 'Hidden',
     warned: tile.silent || (is('warns about an element beside a hidden value') && tile.hidden && elements.length > 0)
       || (is('warns about a link in the note where the value is refused') && tile.barred && elements.length > 0),
     text: list('text').filter((part) => tile.seen.includes(part)),
@@ -941,7 +980,7 @@ function runTile(vector: ConformanceVector, fault?: Sample, kind?: RightKind): R
 }
 
 /** What the contract has a driver read in the turn of a refusal or a hidden entry, without waiting. */
-const AT_ONCE = ['noText', 'notTold', 'pressTitle', 'pressAction', 'pressValue', 'followed'];
+const AT_ONCE = ['noText', 'notTold', 'nowhere', 'sameAsWithout', 'pressTitle', 'pressAction', 'pressValue', 'followed'];
 
 /** Whether a step refuses a link or hides an entry; with `hiddenOnly`, whether a `set-rows` hides one. */
 function takesAway(step: unknown, hiddenOnly = false): boolean {
@@ -959,11 +998,16 @@ function takesAway(step: unknown, hiddenOnly = false): boolean {
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const observed = runSteps(vector, fault, kind);
+  const figure = (vector.steps[0] as { do: string }).do === 'render-figure';
   const late = fault === 'takes away what is refused or hidden only with the redraw' ? AT_ONCE
-    : fault === 'keeps the link of a hidden title until the redraw' ? ['pressTitle'] : [];
+    : fault === 'keeps the link of a hidden title until the redraw' ? ['pressTitle']
+      : fault === 'keeps the old heading of a hidden group in a tooltip until the redraw' ? ['nowhere']
+        : fault === 'takes the added words of a hidden value away only with the redraw' && figure ? ['sameAsWithout'] : [];
   // The part that is late for a hidden title alone is not late for a row's refused link.
   const taken = (step: unknown) => takesAway(step, fault === 'keeps the link of a hidden title until the redraw'
-    && (step as { do: string }).do === 'set-rows');
+    && (step as { do: string }).do === 'set-rows')
+    && (fault !== 'keeps the old heading of a hidden group in a tooltip until the redraw'
+      || (step as { do: string }).do === 'set-list');
   if (!late.length || !vector.steps.some(taken)) return observed;
   // At once such a part still has what it drew before.
   const before = runSteps({ ...vector, steps: vector.steps.filter((step) => !taken(step)) }, fault, kind);
@@ -1015,7 +1059,7 @@ function rowFacts(vector: ConformanceVector, row: RowGiven, fault?: Sample, kind
     titleElement: titles.find((one) => shown.includes(one.id))?.id,
     shown,
     kept: (elements?.elementsKept ?? []) as string[],
-    hidden: elements ? elements.saysHidden === true : plain.hiddenWord !== '',
+    hidden: elements ? elements.saysHidden === true : plain.observed.saysHidden === true,
     warned: elements?.warned === true,
   };
 }
@@ -1331,7 +1375,7 @@ function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): R
   const vector = widened(given, fault);
   if (vector.steps[0]?.do === 'render-figure') return runFigure(vector, fault, kind);
   if (vector.steps[0]?.do === 'render-rows') return runCurrent(vector, fault, kind);
-  if (vector.steps[0]?.do === 'render-list') return runList(vector, fault);
+  if (vector.steps[0]?.do === 'render-list') return runList(vector, fault, kind);
   if (vector.steps[0]?.do === 'render-more') return runMore(vector, fault);
   if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault, kind);
   if (!('elements' in vector.steps[0])) return runRow(vector, fault, kind).observed;
@@ -1526,7 +1570,8 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     // A right part's press area is the least one; the faulty one's is as tall as its line of text.
     actionBigEnough: limits.pressAreaBigEnough(24, is('makes a small press area') ? 16 : 24),
     saysRefused: refusedNote !== '',
-    saysHidden: hiddenWord !== '',
+    // The title itself, shown, is not words that say it is hidden.
+    saysHidden: hiddenWord !== '' && titleShown === hiddenWord,
     actionShown: wordShown && !hidden,
     actionNamedAsShown: actionStop[0] === `${word}: ${titleShown}`,
     sideScroll: (narrow && is('keeps one line on a narrow screen')) || scrolls,
@@ -1607,10 +1652,15 @@ function drawFigure(
   const numberAtEnd = end !== undefined && /^-?\d+(\.\d+)?$/.test(end);
   const textAtEnd = end !== undefined && !numberAtEnd;
   const elementAtEnd = (given.elements ?? []).some((one) => one.slot === 'end');
+  /** A forecast stands in the place of `end` where no `end` is given. */
+  const forecastAlone = end === undefined && (properties.forecast ?? undefined) !== undefined
+    && !is('takes a forecast on a row only beside an end');
+  const overText = textAtEnd && (properties.forecast ?? undefined) !== undefined
+    && is('lets a forecast stand in place of a text at the end');
   const rowTakes = !is('takes no settings on a row') && (elementAtEnd
     ? is("adds its words beside the page's element at the end")
-    : textAtEnd ? is('adds its words beside a text at the end')
-      : numberAtEnd || (end === undefined && is('adds its words to a row without an end')))
+    : textAtEnd ? is('adds its words beside a text at the end') || overText
+      : numberAtEnd || forecastAlone || (end === undefined && is('adds its words to a row without an end')))
     && (!given.story || is('adds its words in a story'));
   const takes = isTile || rowTakes;
   const hidden = base?.hidden ?? false;
@@ -1619,7 +1669,7 @@ function drawFigure(
   const entry = is('takes no forecast') ? undefined : properties.forecast ?? undefined;
   const value = isTile ? a.value : end;
   const beside = entry !== undefined && value !== undefined;
-  const fromForecast = takes && entry !== undefined && (value === undefined || is('lets a forecast count over the value'));
+  const fromForecast = takes && entry !== undefined && (value === undefined || is('lets a forecast count over the value') || overText);
   const likelyDay = entry?.likely !== undefined && isDay(entry.likely) ? entry.likely : null;
   const likelyTime = entry?.likely !== undefined ? momentOf(entry.likely) : null;
   const noFigure = fromForecast && likelyDay === null && likelyTime === null;
@@ -1690,11 +1740,16 @@ function drawFigure(
       else if (!is('says nothing of a moment that tells nothing')) age = [own('unreadable', { of: 'as-of' })];
     } else {
       const ago = (n: number, unit: string) => [own('as-of', { ago: { n, unit } })];
+      const cut = (n: number) => (is('rounds an age to the nearest unit') ? Math.round(n) : Math.floor(n));
       if (seconds < 60) age = [own('as-of', { ago: 'now' })];
-      else if (seconds < 3600) age = ago(Math.floor(seconds / 60), 'minute');
-      else if (seconds < 86_400) age = ago(Math.floor(seconds / 3600), 'hour');
-      else if (seconds < 30 * 86_400 || is('counts an old age in days for ever')) age = ago(Math.floor(seconds / 86_400), 'day');
-      else age = [own('as-of', { day: dayIn(time, zoneOfWriting) })];
+      else if (seconds < 3600) age = ago(cut(seconds / 60), 'minute');
+      else if (seconds < 86_400) age = ago(cut(seconds / 3600), 'hour');
+      else if (seconds < 30 * 86_400 || is('counts an old age in days for ever')) age = ago(cut(seconds / 86_400), 'day');
+      else {
+        const day = dayIn(time, zoneOfWriting);
+        const year = day.slice(0, 4) !== dayIn(at, zoneOfWriting).slice(0, 4);
+        age = [own('as-of', { day, year: year && !is('leaves the year out of an old day of another year') })];
+      }
       if (a.full !== undefined && !is('takes no full')) {
         const day = dayIn(time, zoneOfWriting);
         const today = dayIn(at, zoneOfWriting);
@@ -1712,7 +1767,13 @@ function drawFigure(
   const fullRange = entry?.from !== undefined && entry.to !== undefined;
   const wide = fullRange && Date.parse(entry!.to!) - Date.parse(entry!.from!) >= DAY;
   if (fromForecast && (!hidden || is('says the settings of a hidden value'))) {
-    if (noFigure) likely = is('says nothing of a forecast without a likely day') ? [] : [own('no-figure')];
+    const given = entry!.likely !== undefined;
+    const calledMissing = given ? is('calls an unreadable likely day missing')
+      : !is('calls a likely day that is not given unreadable');
+    if (noFigure) {
+      likely = is('says nothing of a forecast without a likely day') ? []
+        : [calledMissing ? own('missing') : own('unreadable', { of: 'likely' })];
+    }
     else {
       if (likelyDay !== null) {
         const day = givenDay(likelyDay);
@@ -1733,20 +1794,29 @@ function drawFigure(
       }
       const holds = !fullRange || (entry!.from! <= (likelyDay ?? entry!.likely!).slice(0, 10)
         && entry!.to! >= (likelyDay ?? entry!.likely!).slice(0, 10));
-      if (!is('drops the range') && !(is('leaves out a range that does not hold the likely day') && !holds)) {
+      /** A day stays that day; a moment is written as its day for the reader. */
+      const asDay = (text: string) => {
+        const moment = momentOf(text);
+        return moment === null ? text : dayIn(moment, zoneOfWriting);
+      };
+      const daysAlone = is('takes a moment only for the likely day');
+      const momentGiven = [entry!.from, entry!.to].some((text) => text !== undefined && momentOf(text) !== null);
+      if (!is('drops the range') && !(daysAlone && momentGiven) && !(is('leaves out a range that does not hold the likely day') && !holds)) {
         if (fullRange) {
           let [from, to] = [entry!.from!, entry!.to!];
           if (is('turns a range round') && from > to) [from, to] = [to, from];
-          range = [own('range', { from: givenDay(from), to: givenDay(to) })];
+          range = [own('range', { from: givenDay(asDay(from)), to: givenDay(asDay(to)) })];
         } else if (!is('leaves out a range with one end')) {
-          if (entry!.from !== undefined) range = [own('range-from', { from: givenDay(entry!.from) })];
-          if (entry!.to !== undefined) range = [own('range-to', { to: givenDay(entry!.to) })];
+          if (entry!.from !== undefined) range = [own('range-from', { from: givenDay(asDay(entry!.from)) })];
+          if (entry!.to !== undefined) range = [own('range-to', { to: givenDay(asDay(entry!.to)) })];
         }
       }
       if (entry!.made === undefined) {
         if (!is('says nothing of a forecast without the day it was made')) made = [own('unreadable', { of: 'made' })];
+      } else if (daysAlone && momentOf(entry!.made) !== null) {
+        made = [own('unreadable', { of: 'made' })];
       } else if (!is('leaves out the day a forecast was made')) {
-        const on = givenDay(entry!.made);
+        const on = givenDay(asDay(entry!.made));
         made = [named(on) ?? own('made', { on })];
       }
     }
@@ -1781,7 +1851,19 @@ function drawFigure(
     } as unknown as ConformanceVector, fault, kind);
     reads = plain.parts.filter(Boolean).flatMap((words) => (words === end
       ? [...figureWords, ...added] : [page(words)]));
-    if (end === undefined) reads = [...reads, ...figureWords, ...added];
+    // Without `end`, what stands in its place comes before the action, which is the last of the row's parts.
+    if (end === undefined) {
+      const action = plain.parts[plain.parts.length - 1] ? 1 : 0;
+      reads = [...reads.slice(0, reads.length - action), ...figureWords, ...added, ...reads.slice(reads.length - action)];
+    }
+  }
+  if (isTile && a.tone !== undefined && kind === 'a tile that shows its tone as a word beside the value') {
+    const after_ = reads.indexOf(figureWords[figureWords.length - 1]!) + 1;
+    reads = [...reads.slice(0, after_), own('tone', { tone: a.tone }), ...reads.slice(after_)];
+  }
+  if (partial.length && a.tone === undefined && is('says a warning beside a partial count')) reads = [...reads, own('tone', { tone: 'warning' })];
+  if (isTile && a.tone !== undefined && is('says the tone word twice beside the value')) {
+    reads = [...reads, own('tone', { tone: a.tone }), own('tone', { tone: a.tone })];
   }
   const without = (pieces: Piece[], words: Piece[]) => pieces.filter((one) => !words.includes(one));
   let tells = reads;
@@ -1829,9 +1911,11 @@ function drawFigure(
   return {
     reads: english(given.direction === 'rtl' && is('puts the words in the other order from right to left')
       ? [...reads].reverse() : reads),
-    tells: english(tells), nameParts, afterLink, tip,
-    warnedTimes: beside && takes
-      ? (is('does not tell of a value beside a forecast') ? 0 : is('tells twice of a value beside a forecast') ? 2 : 1)
+    tells: english(tells), nameParts, afterLink, tip, valueHidden: hidden,
+    // A forecast beside a text as `end` is told of too: `end` counts.
+    warnedTimes: beside && (takes || (textAtEnd && !given.story && !is('takes no settings on a row')))
+      ? (is('does not tell of a value beside a forecast') ? 0
+        : kind === 'a part that tells the developer twice of a value beside a forecast' ? 2 : 1)
       : entry !== undefined && is('tells of every forecast') ? 1 : 0,
   };
 }
@@ -1844,7 +1928,17 @@ function runFigure(vector: ConformanceVector, fault?: Sample, kind?: RightKind):
   let attributes: Record<string, string> = { ...first };
   let properties: FigureProperties = { ...given.properties };
   let passed = 0;
-  const draw = () => drawFigure(given, attributes, properties, passed, first, fault, kind);
+  /** As the contract has a driver read it: one word that says the tone given, and nothing else, is left out. */
+  const untoned = (pieces: Piece[], hidden: boolean) => {
+    const at = hidden || attributes.tone === undefined ? -1
+      : pieces.findIndex((one) => one.own === 'tone' && one.tone === attributes.tone);
+    return pieces.filter((_, i) => i !== at);
+  };
+  const whole = () => drawFigure(given, attributes, properties, passed, first, fault, kind);
+  const draw = () => {
+    const drawn = whole();
+    return { ...drawn, reads: untoned(drawn.reads, drawn.valueHidden), tells: untoned(drawn.tells, drawn.valueHidden) };
+  };
   const readings: Record<string, unknown>[] = [];
   for (const step of later) {
     if (step.do === 'pass') passed += step.ms!;
@@ -1852,7 +1946,8 @@ function runFigure(vector: ConformanceVector, fault?: Sample, kind?: RightKind):
       const seen = draw() as Record<string, unknown>;
       readings.push(Object.fromEntries(step.of!.map((key) => [key, seen[key]])));
     }
-    if (step.do === 'set' && !is('keeps its first drawing when something is set later')) {
+    if (step.do === 'set' && !is('keeps its first drawing when something is set later')
+      && !(given.row && is('reads the settings of a row only when it connects'))) {
       const next: Record<string, string> = { ...attributes };
       for (const [name, value] of Object.entries(step.attributes ?? {})) {
         if (value !== null) next[name] = value;
@@ -1868,7 +1963,14 @@ function runFigure(vector: ConformanceVector, fault?: Sample, kind?: RightKind):
     .filter(([name]) => !['bound', 'basis', 'over', 'as-of', 'full'].includes(name)));
   const { forecast: _, ...plainProperties } = properties;
   const plain = drawFigure(given, plainAttributes, plainProperties, passed, first, fault, kind);
-  const written = (one: typeof drawn) => JSON.stringify([one.reads, one.tells, one.nameParts, one.tip]);
+  let serial = 0;
+  const written = (one: typeof drawn) => {
+    const ids = kind === 'a part that names its pieces by ids of its own' ? [`id-${serial++}`, `id-${serial++}`] : [];
+    const text = JSON.stringify([one.reads, one.tells, one.nameParts, one.tip, ids]);
+    // As the contract has a driver compare: a generated id by the order in which it first stands.
+    const found = [...new Set(text.match(/id-\d+/g) ?? [])];
+    return text.replace(/id-\d+/g, (id) => `generated-${found.indexOf(id)}`);
+  };
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const narrow = given.width <= 320;
@@ -1879,7 +1981,8 @@ function runFigure(vector: ConformanceVector, fault?: Sample, kind?: RightKind):
     afterLink: drawn.afterLink,
     readings,
     warnedTimes: drawn.warnedTimes,
-    sameAsWithout: written(drawn) === written(plain),
+    warned: drawn.warnedTimes > 0,
+    sameAsWithout: written(whole()) === written(plain),
     noText: list('noText').filter((part) => !JSON.stringify(drawn.reads).includes(part)),
     nowhere: list('nowhere').filter((part) => !written(drawn).includes(part)),
     sideScroll: narrow && (is('scrolls sideways where the words do not fit') || is('keeps one line on a narrow screen')),
