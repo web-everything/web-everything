@@ -152,6 +152,7 @@ export function normalizeToCem(surface, opts = {}) {
   const prefix = (opts.tagPrefix || 'we').replace(/-+$/, '');
   const tagName = `${prefix}-${kebab(surface.name)}`;
   assertDistinct('property', surface.props.map((p) => [camel(p.name), p.name]));
+  assertDistinct('attribute', surface.props.filter((p) => p.primitive).map((p) => [kebab(p.name), p.name]));
   assertDistinct('event', surface.events.map((e) => [e.name, e.source]));
   assertDistinct('slot', surface.slots.map((s) => [s.name, s.source]));
 
