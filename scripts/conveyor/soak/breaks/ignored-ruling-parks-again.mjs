@@ -44,7 +44,7 @@ const evidence = (head, min) => ({ id: 'review-pr-' + head[0], repo, pr: 3794, h
   parked: true, pending: [key], attempted: true, persistenceFailed: false, count: 1, rulings: [] });
 const thread = (n) => [c(mk(H[0], 'run-1'), 1), c(mk(H[0], 'run-1', ['block']), 3), ...(n > 1 ? [c(mk(H[1], 'run-2'), 20)] : []), ...(n > 2 ? [c(mk(H[2], 'run-3'), 40)] : [])];
 const plan = (headIdx, comments, minutes) => {
-  let pr = { number: 3794, state: 'OPEN', headRefName: 'lane/xcs4nce', headRefOid: H[headIdx], labels: [{ name: 'review:human' }, { name: 'advisory:changes' }],
+  let pr = { number: 3794, state: 'OPEN', requestOwner: 'ours', headRefName: 'lane/xcs4nce', headRefOid: H[headIdx], labels: [{ name: 'review:human' }, { name: 'advisory:changes' }],
     mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments };
   if (pass.enrichPrsWithIgnoredRulings) [pr] = pass.enrichPrsWithIgnoredRulings([pr]);
   pr = { ...pr, referralHold: hold.decideReferralHold(pr, [evidence(H[headIdx], minutes)], { repo, now: at + (minutes + 10) * 60000 }) };
@@ -54,7 +54,7 @@ import { readFileSync } from 'node:fs';
 const fx = JSON.parse(readFileSync(join(src, 'scripts/conveyor/soak/fixtures/pr-3794-live-thread.json'), 'utf8'));
 const liveHeads = {};
 for (const cm of fx.comments) for (const r of jury.readReferralRecords([cm], {}).records) liveHeads[r.head.slice(0, 9)] = r.head;
-const livePlan = (head, upto) => { let pr = { number: 3794, state: 'OPEN', headRefName: 'lane/prepare-main-protection', headRefOid: head,
+const livePlan = (head, upto) => { let pr = { number: 3794, state: 'OPEN', requestOwner: 'ours', headRefName: 'lane/prepare-main-protection', headRefOid: head,
     labels: [{ name: 'review:human' }, { name: 'advisory:changes' }], mergeStateStatus: 'CLEAN',
     statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: fx.comments.filter((cm) => cm._liveIndex <= upto) };
   if (pass.enrichPrsWithIgnoredRulings) [pr] = pass.enrichPrsWithIgnoredRulings([pr]);

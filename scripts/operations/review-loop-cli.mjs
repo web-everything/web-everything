@@ -64,7 +64,7 @@ import { fileURLToPath } from 'node:url';
 import {
   cwdFlagValue, driveRun, hasJsonFlag, outcomePayload, parseOperationArgv, renderOutcome, runOperationCli,
 } from './cli-adapter.mjs';
-import { startRun, runStatus, rewindRunToStep } from './engine.mjs';
+import { startRun, runStatus, rewindRunToStep, sanitizeRunFindings } from './engine.mjs';
 import { createFileRunStore, newRunId, newReviewRunId } from './run-store.mjs';
 import { REPO_ROOT as SCAFFOLD_ROOT } from './scaffold-io.mjs';
 import { resolveOperation, createCliJudgeFactory } from './operation-bindings.mjs';
@@ -1237,6 +1237,23 @@ function renderReviewOutcome({ outcome, json = false, declaration = null }) {
   return { code: 1, lines: json ? [JSON.stringify(payload, null, 2)] : diagnosticLines(outcome.reviewError) };
 }
 
+/** How many follow-up filings wait in the outbox, for a start that is refused and so finishes none; `''` when none. Reads only. */
+export function owedFilingsLine(outbox) {
+  try {
+    const { records, unreadable } = outbox.list();
+    const owed = records.length + unreadable.length;
+    return owed ? `follow-up outbox: ${owed} filing(s) still owed; a later review start that passes finishes them` : '';
+  } catch {
+    return 'follow-up outbox: the number of owed filings could not be read';
+  }
+}
+
+/** Both lines printed by the CLI's refused-start branch. Reads the outbox without finishing filings. */
+export function reviewStartRefusalLines(refusal, outbox) {
+  const owed = owedFilingsLine(outbox);
+  return [refusal, ...(owed ? [owed] : [])];
+}
+
 /**
  * The line that refuses a start, or `null` when the request is ours. The PR and repository come from the flags, else
  * from the saved run being resumed. With no PR at all there is nothing to ask about: the run refuses on its own input.
@@ -1491,10 +1508,16 @@ async function driveReviewRound({
   // The review takes a while: the cards are looked up afresh for this start's own accept.
   backlog = undefined;
 
+  const refuseSavedRun = (parked, reason) => {
+    // A changed roster can prevent privacy migration. Keep the refusal, but withhold the saved record.
+    let shown = null;
+    try { shown = sanitizeRunFindings(parked, { registry }); } catch { /* never replace a refusal with a fresh panel */ }
+    return { code: 2, run: shown, stopped: 'refused', lines: [`error: run ${parked.id} ${reason}`] };
+  };
+
   // Both entry points must preserve the saved CI hold, even when timing settings or clearance change.
   const resumeCiHeldRecord = (parked, ciHeldRecordRetryMax) => {
-    const refuse = reason => ({ refusal: { code: 2, run: parked, stopped: 'refused',
-      lines: [`error: run ${parked.id} ${reason}`] } });
+    const refuse = reason => ({ refusal: refuseSavedRun(parked, reason) });
     const evidence = reviewRunEvidence(parked)?.ciHeldRecordRetry;
     if (!ciHeldRecordRetryCountersValid(evidence)) {
       return refuse('malformed CI-held record retry counters; inspect and repair the run store before retrying.');
@@ -1524,6 +1547,7 @@ async function driveReviewRound({
     if (run.op !== declaration.name) {
       return { code: 2, lines: [`error: run ${run.id} is a \`${run.op}\` run, not \`${declaration.name}\``], run: null, stopped: 'refused' };
     }
+    run = sanitizeRunFindings(run, { registry });
   }
   if (parsed.control.resume && reviewRunEvidence(run)?.ciHeldRecordRetry) {
     const { ciHeldRecordRetryMax } = redTeamOnSkipSettings({ log: advisoryLog }).value;
@@ -1544,11 +1568,11 @@ async function driveReviewRound({
         ? defaultFindResumableRun({ repo: parsed.input.repo, pr: parsed.input.pr, ciHeldRecordRetryMax }, { readPr: readResumePr })
         : findResumableRun({ repo: parsed.input.repo, pr: parsed.input.pr, ciHeldRecordRetryMax }); } catch { resumedId = null; }
     }
-    // Any doubt (an unreadable record, a run that cannot be rewound) falls back to a fresh review, never aborts the round.
+    // A fresh-review fallback is allowed only after checking the saved run's no-fresh-panel refusals.
     let rewound = null;
     let persistSpent = null;
     try {
-      const parked = resumedId ? store.read(resumedId) : null;
+      let parked = resumedId ? store.read(resumedId) : null;
       // A run parked on a confirm, or one an earlier resume rewound and never finished (it died or threw part-way).
       // "Unfinished" = the earlier resume never got through `advise` (the same test `reviewRunEvidence` applies).
       const unfinishedResume = Boolean(parked?.resumeOf) && !parked.stepTimings?.find((t) => t.step === 'advise')?.finishedAt;
@@ -1579,8 +1603,8 @@ async function driveReviewRound({
             && refusedReferralsAreRuled({ ...readAcceptancePr(parked.input), number: parked.input.pr }, parkedEvidence,
               { repo: parked.input.repo, cardReadable });
         } catch { /* unreadable live evidence keeps the refusal */ }
-        if (!ruled) return { code: 2, run: parked, stopped: 'refused',
-          lines: [`error: run ${parked.id} still requires readable standing referral rulings on its reviewed head; resume after ruling every finding.`] };
+        if (!ruled) return refuseSavedRun(parked,
+          'still requires readable standing referral rulings on its reviewed head; resume after ruling every finding.');
       }
       const resumeAdvise = parkedEvidence?.resumeAdvise === true;
       const adviseAttempts = Math.max(0, Number(parked?.resumeOf?.adviseAttempts) || 0);
@@ -1588,14 +1612,25 @@ async function driveReviewRound({
       // even after the advisory retry budget is spent; a person must resolve the saved effect outcome.
       if (resumeAdvise && adviseAttempts >= RESUME_MAX_ATTEMPTS
         && parked.effects?.some(e => e.step === 'advise' && e.status === 'pending' && !e.idempotent)) {
-        return { code: 2, run: parked, stopped: 'refused', lines: [`error: run ${parked.id} has an unresolved advisory effect; `
-          + 'automatic retries are spent and no fresh panel is started. Resolve the saved effect outcome first.'] };
+        return refuseSavedRun(parked, 'has an unresolved advisory effect; '
+          + 'automatic retries are spent and no fresh panel is started. Resolve the saved effect outcome first.');
       }
       if (suspendedEffect && effectAttempts >= RESUME_MAX_ATTEMPTS) {
-        return { code: 2, run: parked, stopped: 'refused', lines: [`error: run ${parked.id} suspended referral resume attempts spent; inspect run store and ruling.`] };
+        return refuseSavedRun(parked, 'suspended referral resume attempts spent; inspect run store and ruling.');
       }
-      if (retryableRecordEffect && !ciHeldRecordRetry && recordAttempts >= RESUME_MAX_ATTEMPTS) {
-        return { code: 2, run: parked, stopped: 'refused', lines: [`error: run ${parked.id} record effect resume attempts spent; inspect run store and body-file refusal before retrying.`] };
+      if (retryableRecordEffect && recordAttempts >= RESUME_MAX_ATTEMPTS) {
+        return refuseSavedRun(parked, 'record effect resume attempts spent; inspect run store and body-file refusal before retrying.');
+      }
+      const persistBudgetSpent = parkedEvidence?.persistenceFailed
+        && (persistRetryBudgetSpent(parkedEvidence) || attempts >= RESUME_MAX_ATTEMPTS);
+      // An unfinished effect belongs to its saved panel, even if the new roster or retry
+      // budget would otherwise select the fresh-review fallback.
+      if (!persistBudgetSpent && parked?.op === declaration.name && parked.pending?.kind === 'effect') {
+        if (!rosterMatches) return refuseSavedRun(parked,
+          'the declaration changed under a suspended run; refusing to resume it.');
+        try { parked = sanitizeRunFindings(parked, { registry }); }
+        catch { return refuseSavedRun(parked,
+          'the declaration changed under a suspended run; refusing to resume it.'); }
       }
       // Every visited step (including finished earlier seats), the parked seat and every saved answer must
       // retain its name at the same index. New seats after those positions are still asked by driveRun.
@@ -1604,16 +1639,19 @@ async function driveReviewRound({
         && [...parked.stepTimings, parked.pending, ...parked.prefilledSeats].every(s =>
           Number.isSafeInteger(s?.stepIndex) && s.stepIndex >= 0
           && typeof s.step === 'string' && declaration.steps[s.stepIndex]?.name === s.step);
-      if (parkedEvidence?.persistenceFailed && (persistRetryBudgetSpent(parkedEvidence) || attempts >= RESUME_MAX_ATTEMPTS)) {
+      if (persistBudgetSpent) {
         persistSpent = parked.id;
       } else if (parked && parked.op === declaration.name && (resumeAdvise ? adviseAttempts : attempts) < RESUME_MAX_ATTEMPTS && rosterMatches
         && (parked.pending?.kind === 'confirm' || unfinishedResume || parkedEvidence?.referralStageRefused || suspendedEffect || retryableRecordEffect || seatResume)) {
         const prepared = ciHeldRecordRetry ? resumeCiHeldRecord(parked, ciHeldRecordRetryMax) : null;
         if (prepared?.refusal) return prepared.refusal;
+        try { parked = sanitizeRunFindings(prepared?.run ?? parked, { registry }); }
+        catch { return refuseSavedRun(parked,
+          'the saved run is incompatible with this declaration; refusing to resume it.'); }
         // Continue an interrupted advisory step in place: its effect history skips applied writes and refuses
         // unknown non-idempotent outcomes. Rewinding it would discard both protections. Persistence attempts do
         // not consume this later step's retry budget.
-        rewound = prepared ? prepared.run : seatResume ? { ...parked, seatTimeoutResume: { attempts: 1, at: now() } }
+        rewound = prepared ? parked : seatResume ? { ...parked, seatTimeoutResume: { attempts: 1, at: now() } }
           : retryableRecordEffect ? { ...parked, resumedAt: now(), recordEffectResumeAttempts: recordAttempts + 1 }
           : suspendedEffect ? { ...parked, resumedAt: now(), referralEffectResumeAttempts: effectAttempts + 1 } : resumeAdvise ? { ...parked, resumedAt: now() }
           : rewindRunToStep(parked, { registry, step: RESUME_STEP, at: now() });
@@ -2142,7 +2180,7 @@ if (IS_CLI) {
   // Asked again at the start, before any AI seat.
   const refusal = reviewStartRefusal(argv, { store, cwd: cwdFlagValue(argv) ?? undefined });
   if (refusal) {
-    writeAllSync(2, `${refusal}\n`);
+    writeAllSync(2, `${reviewStartRefusalLines(refusal, createCliOutbox()).join('\n')}\n`);
     process.exit(1);
   }
   runReviewLoopCliOnce({

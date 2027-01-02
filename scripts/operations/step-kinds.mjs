@@ -103,13 +103,18 @@ function seal(step) {
  * @param {object} spec
  * @param {string[]} [spec.reads] - dotted paths this step may see (`input.pr`, `findings.diff`, `verdict`).
  * @param {(view: object) => *} spec.fn - the pure function. It is given no io handles, ever.
+ * @param {(value: *) => *} [spec.sanitize] - public representation, also applied to saved findings on resume.
+ *   Return the same value when already sanitized; never mutate the supplied value.
  * @returns {object} a frozen `compute` step.
  */
-export function compute({ reads, fn } = {}) {
+export function compute({ reads, fn, sanitize } = {}) {
   if (typeof fn !== 'function') {
     throw new TypeError('operations: `compute` step needs an `fn` function');
   }
-  return seal({ kind: 'compute', reads: normalizeReads(reads, 'compute'), fn });
+  if (sanitize !== undefined && typeof sanitize !== 'function') {
+    throw new TypeError('operations: `compute` step `sanitize` must be a function');
+  }
+  return seal({ kind: 'compute', reads: normalizeReads(reads, 'compute'), fn, ...(sanitize ? { sanitize } : {}) });
 }
 
 /**
@@ -121,13 +126,16 @@ export function compute({ reads, fn } = {}) {
  * @param {object} spec
  * @param {string[]} [spec.reads]
  * @param {(view: object) => {mandate: string, input: string, shape: object}} spec.request
+ * @param {string[]} [spec.keptApart] - answer fields stored in the run record's `private` field instead of the
+ *   step's finding. A later step that reads the finding still sees them; no output or log does.
  * @returns {object} a frozen `judge` step.
  */
-export function judge({ reads, request } = {}) {
+export function judge({ reads, request, keptApart } = {}) {
   if (typeof request !== 'function') {
     throw new TypeError('operations: `judge` step needs a `request` function returning {mandate, input, shape}');
   }
-  return seal({ kind: 'judge', reads: normalizeReads(reads, 'judge'), request });
+  return seal({ kind: 'judge', reads: normalizeReads(reads, 'judge'), request,
+    ...(keptApart ? { keptApart: Object.freeze([...keptApart]) } : {}) });
 }
 
 /**

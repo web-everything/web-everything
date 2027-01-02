@@ -145,9 +145,9 @@ const stubReader = () => ({ pr, repo }) => ({
   net: { paths: NET_PATHS, base: 'abc123', rev: HEAD_1, scored: true },
   diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true },
 });
-const setup = (readPr = stubReader()) => {
+const setup = (readPr = stubReader(), seats = {}) => {
   // Replay the original two-seat panel, independently of the minimum for new reviews.
-  const declaration = reviewPrOperation({ readPr, minNonClaudeSeats: 0 });
+  const declaration = reviewPrOperation({ readPr, minNonClaudeSeats: 0, ...seats });
   const registry = createRegistry();
   registry.register(declaration);
   return { declaration, registry };
@@ -277,6 +277,15 @@ describe('stale stageVerdict referral refusal', () => {
     expect(out.stopped).toBe('refused');
     expect(out.run.verdict.pendingReferrals).toEqual(refused.run.verdict.pendingReferrals);
     expect(judge.mock.calls.length).toBe(count);
+    for (const seats of [{ codexAdvisory: true }, { securitySeat: false }]) {
+      const mintRunId = vi.fn(() => 'must-not-start');
+      const shifted = await runReviewLoopOnce({ ...common, ...setup(stubReader(), seats), argv,
+        findResumableRun: () => runId, mintRunId });
+      expect(shifted).toMatchObject({ code: 2, stopped: 'refused' });
+      expect(shifted.lines.join(' ')).toContain('still requires readable standing referral rulings');
+      expect(mintRunId).not.toHaveBeenCalled();
+      expect(judge.mock.calls.length).toBe(count);
+    }
   });
 });
 
@@ -700,7 +709,7 @@ describe('runReviewLoopOnce — a ruling on an unchanged head resumes the paused
 
   // Codex audit of the fix above: resumes that die part-way must spend the budget too, or three of them reach the
   // RESUME_MAX_ATTEMPTS fresh-panel fallback with the budget unspent and the retries never run out.
-  it('a persist retry that dies part-way still spends a slot, so the hold is exhausted before the fresh-panel fallback', async () => {
+  it.each([{}, { codexAdvisory: true }, { securitySeat: false }])('a spent persist refuses a fresh panel even after the seat list changes (%j)', async seats => {
     const { declaration, registry } = setup();
     const store = createMemoryRunStore();
     const makeJudge = () => async () => judgeOutcome(REFERRAL_ANSWER, {});
@@ -718,10 +727,19 @@ describe('runReviewLoopOnce — a ruling on an unchanged head resumes the paused
     expect(decideReferralHold(p, [reviewRunEvidence(store.read('r-1'))], { repo: 'o/n', now: Date.now() + 86_400_000 }))
       .toMatchObject({ exhausted: true, retryAt: null });
     // Spent: even if a review is dispatched anyway, it never falls back to a fresh panel; the round refuses.
-    const refused = await runReviewLoopOnce({ declaration, registry, argv, store, sinks: dies, makeJudge,
-      mintRunId: () => 'must-not-be-minted', findResumableRun: () => 'r-1' });
+    const saved = store.read('r-1');
+    const mintRunId = vi.fn(() => 'must-not-be-minted');
+    const judge = vi.fn(async () => judgeOutcome({ summary: 'clean', findings: [] }, {}));
+    const effects = [];
+    const refused = await runReviewLoopOnce({ ...setup(stubReader(), seats), argv, store,
+      sinks: sinksWith({ seen: effects, ruled: { value: true } }), makeJudge: () => judge,
+      mintRunId, findResumableRun: () => 'r-1' });
     expect(refused).toMatchObject({ code: 2, stopped: 'refused' });
     expect(refused.lines.join('\n')).toMatch(/persist retries are spent/);
+    expect(mintRunId).not.toHaveBeenCalled();
+    expect(judge).not.toHaveBeenCalled();
+    expect(effects).toEqual([]);
+    expect(store.read('r-1')).toEqual(saved);
     expect(store.read('must-not-be-minted')).toBeFalsy();
   });
 
@@ -795,6 +813,16 @@ describe('runReviewLoopOnce — a ruling on an unchanged head resumes the paused
       }
       expect(capped).toMatchObject({ code: 2, stopped: 'refused' });
       expect(capped.lines.join('\n')).toContain('unresolved advisory effect');
+      const saved = store.read('r-1');
+      for (const seats of [{ codexAdvisory: true }, { securitySeat: false }]) {
+        const mintRunId = vi.fn(() => 'must-not-be-minted');
+        const shifted = await runReviewLoopOnce({ ...args, ...setup(stubReader(), seats),
+          sinks: recovered, findResumableRun, mintRunId });
+        expect(shifted).toMatchObject({ code: 2, stopped: 'refused' });
+        expect(shifted.lines.join('\n')).toContain('unresolved advisory effect');
+        expect(mintRunId).not.toHaveBeenCalled();
+        expect(store.read('r-1')).toEqual(saved);
+      }
       expect(advisoryFailures).toBe(1); // Unknown non-idempotent outcomes are never automatically replayed.
       // Public diagnostics are classified; the replay refusal remains available in the private log.
       expect(done.lines[0]).toBe('error: drive-run:unknown');
@@ -1231,6 +1259,51 @@ describe('defaultFindResumableRun — the wiring from the PR thread to the hold 
 });
 
 
+it.each(['mandatoryReferrals', 'record', 'CI-held record', 'advise'].flatMap(stage =>
+  [0, RESUME_MAX_ATTEMPTS].flatMap(attempts => [
+    { stage, attempts, seats: { codexAdvisory: true } },
+    { stage, attempts, seats: { securitySeat: false } },
+  ])))('refuses an incompatible suspended review without minting a new run: %j', async ({ stage, attempts, seats }) => {
+  const readPr = input => {
+    const view = stubReader()(input);
+    return stage === 'advise' ? view : { ...view, body: '<!-- authored-by-actor: author -->',
+      detail: { ...view.detail, humanRequired: false, labels: ['review:pending'], reviewClass: 'agent' } };
+  };
+  const store = createMemoryRunStore(), seen = [];
+  const judge = vi.fn(async () => judgeOutcome(stage === 'mandatoryReferrals' ? REFERRAL_ANSWER : { summary: 'clean', findings: [] }, {}));
+  const sinks = sinksWith({ seen, ruled: { value: true } });
+  const effect = stage === 'mandatoryReferrals' ? REVIEW_EFFECTS.MANDATORY_REFERRALS
+    : stage === 'advise' ? REVIEW_EFFECTS.ADVISORY_NOTE : REVIEW_EFFECTS.LABEL;
+  sinks[effect] = async () => { throw Error(stage === 'CI-held record' ? 'CI still pending on reviewed head'
+    : stage === 'record' ? '--body-file=gone is unreadable (ENOENT)' : 'interrupted effect'); };
+  const args = { ...setup(readPr, { codexAdvisory: false }), argv, store, sinks, makeJudge: () => judge,
+    readAcceptancePr: () => ({ headRefOid: HEAD_1, body: '<!-- authored-by-actor: author -->', createdAt: '', comments: [] }),
+    advisorySettings: () => ({ value: { mode: 'off' } }),
+    redTeamOnSkipSettings: () => ({ value: { ciHeldRecordRetryMax: 3 } }) };
+  await runReviewLoopOnce({ ...args, mintRunId: () => 'suspended' });
+  const saved = structuredClone(store.read('suspended'));
+  expect(saved.pending).toMatchObject({ kind: 'effect', step: stage === 'CI-held record' ? 'record' : stage });
+  const pendingEffect = saved.effects.find(e => e.type === effect);
+  Object.assign(pendingEffect, { status: stage === 'CI-held record' ? 'failed' : 'pending',
+    unknownAttempts: stage === 'CI-held record' ? 1 : 0 });
+  if (stage === 'mandatoryReferrals') saved.referralEffectResumeAttempts = attempts;
+  else if (stage === 'advise') saved.resumeOf = { attempts: 1, adviseAttempts: attempts };
+  else saved.recordEffectResumeAttempts = attempts;
+  if (stage === 'CI-held record') expect(reviewRunEvidence(saved).ciHeldRecordRetry).toEqual({ attempts: 1, resumeAttempts: attempts });
+  if (stage === 'advise') expect(reviewRunEvidence(saved).resumeAdvise).toBe(true);
+  store.write(saved);
+  judge.mockClear();
+  seen.length = 0;
+  const mintRunId = vi.fn(() => 'must-not-start');
+  const result = await runReviewLoopOnce({ ...args, ...setup(readPr, seats), findResumableRun: () => saved.id, mintRunId });
+  expect(result).toMatchObject({ code: 2, stopped: 'refused' });
+  expect(mintRunId).not.toHaveBeenCalled();
+  expect(judge).not.toHaveBeenCalled();
+  expect(seen).toEqual([]);
+  expect(store.read(saved.id)).toEqual(saved);
+  expect(store.read('must-not-start')).toBeFalsy();
+});
+
 it('resumes a body-file-refused record in place without replaying the panel or applied effects, and bounds retries', async () => {
   const { declaration, registry } = setup(input => {
     const view = stubReader()(input);
@@ -1278,6 +1351,37 @@ it('resumes a body-file-refused record in place without replaying the panel or a
   expect(seen).toHaveLength(effectCount);
   expect(store.read(saved.id).recordEffectResumeAttempts).toBe(RESUME_MAX_ATTEMPTS);
   expect(judge).toHaveBeenCalledTimes(count);
+  for (const seats of [{ codexAdvisory: true }, { securitySeat: false }]) {
+    const mintRunId = vi.fn(() => 'must-not-start');
+    const shifted = await runReviewLoopOnce({ ...args, ...setup(stubReader(), seats), findResumableRun, mintRunId });
+    expect(shifted).toMatchObject({ code: 2, stopped: 'refused' });
+    expect(shifted.lines.join(' ')).toContain('record effect resume attempts spent');
+    expect(mintRunId).not.toHaveBeenCalled();
+    expect(seen).toHaveLength(effectCount);
+    expect(judge).toHaveBeenCalledTimes(count);
+  }
+  // CI-held record retries use the same refusal path, including malformed persisted counters.
+  for (const attempts of [1, null]) {
+    const ciHeld = structuredClone(store.read(saved.id));
+    Object.assign(ciHeld.effects.find(e => e.type === REVIEW_EFFECTS.LABEL), {
+      status: 'failed', error: 'CI still pending on reviewed head', unknownAttempts: attempts,
+    });
+    store.write(ciHeld);
+    expect(reviewRunEvidence(ciHeld).ciHeldRecordRetry).toEqual({ attempts, resumeAttempts: RESUME_MAX_ATTEMPTS });
+    for (const seats of [{ codexAdvisory: true }, { securitySeat: false }]) {
+      const mintRunId = vi.fn(() => 'must-not-start');
+      const shifted = await runReviewLoopOnce({ ...args, ...setup(stubReader(), seats),
+        redTeamOnSkipSettings: () => ({ value: { ciHeldRecordRetryMax: 3 } }),
+        findResumableRun: () => ciHeld.id, mintRunId });
+      expect(shifted).toMatchObject({ code: 2, stopped: 'refused' });
+      expect(shifted.lines.join(' ')).toContain(attempts === null
+        ? 'malformed CI-held record retry counters' : 'record effect resume attempts spent');
+      expect(mintRunId).not.toHaveBeenCalled();
+      expect(store.read(ciHeld.id)).toEqual(ciHeld);
+      expect(seen).toHaveLength(effectCount);
+      expect(judge).toHaveBeenCalledTimes(count);
+    }
+  }
 });
 
 it('R746 resumes an effect-pending referral in place after the operator ruling, with no new panel', async () => {
@@ -1321,4 +1425,15 @@ it('R746 resumes an effect-pending referral in place after the operator ruling, 
   const refused = await runReviewLoopOnce({ ...args, sinks, findResumableRun, mintRunId: () => { throw Error('new panel forbidden'); } });
   expect(refused.stopped).toBe('refused'); expect(refused.lines.join(' ')).toContain('attempts spent');
   expect(judge).toHaveBeenCalledTimes(count);
+  const exhausted = store.read(saved.id), effectCount = seen.length;
+  for (const seats of [{ codexAdvisory: true }, { securitySeat: false }]) {
+    const mintRunId = vi.fn(() => 'must-not-start');
+    const shifted = await runReviewLoopOnce({ ...args, ...setup(stubReader(), seats), sinks, findResumableRun, mintRunId });
+    expect(shifted).toMatchObject({ code: 2, stopped: 'refused' });
+    expect(shifted.lines.join(' ')).toContain('suspended referral resume attempts spent');
+    expect(mintRunId).not.toHaveBeenCalled();
+    expect(store.read(saved.id)).toEqual(exhausted);
+    expect(seen).toHaveLength(effectCount);
+    expect(judge).toHaveBeenCalledTimes(count);
+  }
 });

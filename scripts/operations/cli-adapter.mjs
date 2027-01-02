@@ -1,4 +1,5 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
+import { withoutRunLetInWay } from '../lib/let-in-answer.mjs';
 import { seatTiming, withSeatTiming } from './review-seat-timing-core.mjs';
 /**
  * @file scripts/operations/cli-adapter.mjs
@@ -1551,6 +1552,7 @@ export async function runOperationCli({ declaration, argv, registry, store, sink
 
   // The command line genuinely is a person at a terminal.
   const outcome = await driveRun({ run, registry, store, sinks, judge: activeJudge, resume, attemptedBy: 'human' });
+  outcome.run = withoutRunLetInWay(outcome.run);
   // #3451 — ONE call-log line per CLI invocation, once the drive actually settled (never on a pre-drive
   // refusal like --help, a bad argv, or a stale --resume — those never reached `driveRun` at all).
   // `callLog` is INJECTED, exactly like `store`: a caller that does not need it (most tests) passes
@@ -1618,6 +1620,7 @@ function redactStrings(value) {
  * @returns {object}
  */
 export function outcomePayload({ run, stopped, error = null, applied = [], ownedBy = null, step = null }) {
+  run = withoutRunLetInWay(run);
   // #3316 — THE SKILL THAT OWNS THE REST OF THE RUN, for the headless caller. The engine stamps it onto
   // `pending`, so a suspend carries it on the record itself and every route that echoes the record gets it
   // free. That is not enough on its own: a `step-refused` stop clears `pending`, and a refusal is exactly the
@@ -1706,7 +1709,8 @@ export function refusedEffects(run) {
 
 /** Turn a `driveRun` outcome into exit code + lines. PURE. */
 export function renderOutcome({ outcome, json = false, declaration = null }) {
-  const { run, stopped, error, applied } = outcome;
+  const { stopped, error, applied } = outcome;
+  const run = withoutRunLetInWay(outcome.run);
   // #3316 — the declaration is the fallback source for the pointer, and the ONLY one on a `step-refused` stop,
   // where `pending` has already been cleared.
   const ownedBy = run.pending?.ownedBy ?? declaration?.ownedBy ?? null;

@@ -94,6 +94,7 @@
 import { advanceWhileRunning, runStatus, startRun } from './engine.mjs';
 import { isReadOnlyOperation, validateInput } from './registry.mjs';
 import { coerceInputValue, driveRun, buildCliSpec, outcomePayload } from './cli-adapter.mjs';
+import { withoutRunLetInWay } from '../lib/let-in-answer.mjs';
 
 /**
  * Append a call-log line without letting a telemetry failure crash a request that otherwise settled
@@ -583,6 +584,7 @@ async function driveAndRespond({ run, registry, store, sinks, judge, resume, bas
     // A NETWORK CLIENT, which this adapter cannot identify — it could be a person in a console or another
     // machine. `unknown` is excluded from both retry populations rather than padding either.
     outcome = await driveRun({ run, registry, store, sinks, judge, resume, attemptedBy: 'unknown' });
+    outcome.run = withoutRunLetInWay(outcome.run);
   } catch (e) {
     // #3451 — one call-log line per request, on the run-record path too (the stateful start/advance
     // routes both funnel through here), matching the read-only branch above.

@@ -112,7 +112,8 @@ export function projectReads(run, reads = []) {
       }
     } else if (root === 'findings') {
       view.findings = view.findings && typeof view.findings === 'object' ? view.findings : {};
-      view.findings[leaf] = frozenCopy(run.findings?.[leaf]);
+      view.findings[leaf] = frozenCopy(run.private?.[leaf]
+        ? { ...run.findings?.[leaf], ...run.private[leaf] } : run.findings?.[leaf]);
     }
   }
   if (view.input) Object.freeze(view.input);
@@ -254,9 +255,37 @@ function pendingOn(declaration, fields) {
 
 /** Record a step's result: its finding, and the run verdict when the declaration says this step sets it. */
 function withFinding(run, declaration, stepName, value) {
-  const findings = { ...run.findings, [stepName]: frozenCopy(value) ?? null };
-  const verdict = declaration.verdictFrom === stepName ? (frozenCopy(value) ?? null) : run.verdict;
-  return { ...run, findings, verdict };
+  const step = declaration.steps.find((s) => s.name === stepName)?.step;
+  if (step?.sanitize) value = step.sanitize(value);
+  // A step's `keptApart` fields go to `run.private`, which no projection of the run includes.
+  const apart = step?.keptApart ?? [];
+  const held = apart.filter((key) => isPlainObject(value) && value[key] !== undefined);
+  const shown = held.length ? Object.fromEntries(Object.entries(value).filter(([key]) => !held.includes(key))) : value;
+  const findings = { ...run.findings, [stepName]: frozenCopy(shown) ?? null };
+  const verdict = declaration.verdictFrom === stepName ? (frozenCopy(shown) ?? null) : run.verdict;
+  return { ...run, findings, verdict, ...(held.length ? { private: { ...run.private,
+    [stepName]: { ...run.private?.[stepName], ...frozenCopy(Object.fromEntries(held.map((key) => [key, value[key]]))) } } } : {}) };
+}
+
+/** Apply current privacy declarations to older records before executing or returning a saved run. PURE. */
+export function sanitizeRunFindings(run, { registry = defaultRegistry } = {}) {
+  if (run == null) return run;
+  assertRunRecord(run);
+  const declaration = declarationFor(run, registry);
+  let current = run;
+  for (const { name, step } of declaration.steps) {
+    if (!Object.hasOwn(current.findings, name)) continue;
+    const value = current.findings[name];
+    const held = (step.keptApart ?? []).some(key => isPlainObject(value) && value[key] !== undefined);
+    const shown = step.sanitize ? step.sanitize(value) : value;
+    if (held || shown !== value) {
+      // The saved verdict may differ from this finding; sanitize it separately below.
+      current = { ...withFinding(current, declaration, name, shown), verdict: current.verdict };
+    }
+  }
+  const sanitize = declaration.steps.find(s => s.name === declaration.verdictFrom)?.step.sanitize;
+  const verdict = sanitize && current.verdict != null ? sanitize(current.verdict) : current.verdict;
+  return verdict === current.verdict ? current : { ...current, verdict };
 }
 
 /** Turn one declared effect descriptor into a run-record entry. Refuses a malformed descriptor. */
@@ -400,6 +429,7 @@ function withTelemetry(run, kind, stepName, stepIndex, resume) {
 export function advance(run, { registry = defaultRegistry, resume = null } = {}) {
   assertRunRecord(run, 'run record passed to advance');
   const declaration = declarationFor(run, registry);
+  run = sanitizeRunFindings(run, { registry });
 
   if (run.pending) return resolvePending(run, declaration, resume);
 
@@ -512,6 +542,7 @@ export function advance(run, { registry = defaultRegistry, resume = null } = {})
 export function rewindRunToStep(run, { registry = defaultRegistry, step, at = null } = {}) {
   assertRunRecord(run, 'run record passed to rewindRunToStep');
   const declaration = declarationFor(run, registry);
+  run = sanitizeRunFindings(run, { registry });
   const target = declaration.steps.find((s) => s.name === step);
   if (!target) throw new Error(`operations: \`${declaration.name}\` has no step \`${step}\` to rewind run ${run.id} to.`);
   const index = target.index;
@@ -525,6 +556,7 @@ export function rewindRunToStep(run, { registry = defaultRegistry, step, at = nu
     cursor: index,
     pending: null,
     findings,
+    ...(run.private ? { private: Object.fromEntries(Object.entries(run.private).filter(([name]) => !drop.has(name))) } : {}),
     verdict: null,
     effects: (run.effects ?? []).filter((e) => e.stepIndex < index),
     stepTimings: (run.stepTimings ?? []).filter((t) => t.stepIndex < index),

@@ -1,19 +1,24 @@
 /** The security seat's run-along "could this let somebody in?" answer: asked of one seat, stored, and only a label on it. */
 import { afterAll, describe, it, expect } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { advance, advanceWhileRunning, runStatus, startRun } from '../engine.mjs';
+import { advance, advanceWhileRunning, rewindRunToStep, runStatus, sanitizeRunFindings, startRun } from '../engine.mjs';
+import { buildOutcome } from '../call-log.mjs';
+import { outcomePayload, renderOutcome, runOperationCli } from '../cli-adapter.mjs';
+import { handleOperationRequest } from '../http-adapter.mjs';
 import { applyPendingEffects } from '../effect-executor.mjs';
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { REVIEW_EFFECTS, REVIEW_PR_OP, REVIEW_JUDGE_SHAPE, SECURITY_LENS, DEFAULT_LENS, SECURITY_JUDGE_MODEL,
   buildReviewJudgeRequest, reviewPrOperation } from '../review-pr.mjs';
-import { LET_IN_FINGERPRINT, LET_IN_QUESTION, LET_IN_SCHEMA, readLetIn } from '../../lib/let-in-answer.mjs';
+import { LET_IN_FINGERPRINT, LET_IN_QUESTION, LET_IN_SCHEMA, readLetIn, withoutRunLetInWay } from '../../lib/let-in-answer.mjs';
 import { acceptAnyLetIn, buildJudgeArgv } from '../../lib/judge-spawn.mjs';
 import { requireAllProperties, stripNulls } from '../../lib/codex-judge-spawn.mjs';
-import { buildLetInReport, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
+import { buildLetInReport, readReviewRecords, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
+import { newRunRecord } from '../run-record.mjs';
 import { createReviewPrSinks } from '../review-pr-io.mjs';
+import { runReviewLoopOnce } from '../review-loop-cli.mjs';
 
 const MARKER = 'MARKED-WAY-7731';
 const HEAD = 'c'.repeat(40);
@@ -28,7 +33,7 @@ const readPr = (labels) => ({ pr, repo }) => ({
 });
 
 /** Drive one whole review, applying every effect to a recorder. */
-async function drive(securityAnswer, labels = ['review:pending']) {
+async function drive(securityAnswer, labels = ['review:pending'], stopAt = null) {
   const registry = createRegistry();
   registry.register(reviewPrOperation({ readPr: readPr(labels), codexAdvisory: true }));
   const store = createMemoryRunStore(), effects = [], requests = {};
@@ -40,6 +45,7 @@ async function drive(securityAnswer, labels = ['review:pending']) {
   run = advanceWhileRunning(run, { registry });
   for (let turn = 0; turn < 60; turn += 1) {
     const status = runStatus(run, { registry });
+    if (stopAt && status === `awaiting-${stopAt}`) break;
     if (status === 'awaiting-judge') {
       const step = run.pending.step;
       requests[step] = run.pending.request;
@@ -54,11 +60,28 @@ async function drive(securityAnswer, labels = ['review:pending']) {
       run = advance(run, { registry });
     } else break;
   }
-  return { run, effects, requests, status: runStatus(run, { registry }) };
+  return { run, effects, requests, registry, status: runStatus(run, { registry }) };
 }
 const without = ({ letIn: _letIn, ...rest }) => rest;
 
+function legacyAnswer(run, way = MARKER) {
+  const saved = structuredClone(run);
+  delete saved.private;
+  saved.findings.judgeSecurity.letIn = { answer: 'no', way };
+  for (const value of [saved.findings.reduce, saved.findings.referralVerdict, saved.verdict]) {
+    const { answer, wayNamed: _wayNamed, ...metadata } = value.letIn;
+    value.letIn = { answer, way, ...metadata };
+  }
+  return saved;
+}
+
 describe('reading the answer', () => {
+  it.each([{}, { findings: null }])('projects a partial run without requiring findings: %j', partial => {
+    const run = { op: REVIEW_PR_OP, ...partial, verdict: { letIn: { answer: 'no', way: MARKER } } };
+    expect(withoutRunLetInWay(run)).toEqual({ ...run, verdict: { letIn: { answer: 'no', wayNamed: true } } });
+    expect(run.verdict.letIn.way).toBe(MARKER);
+  });
+
   it.each([
     ['no', { answer: 'no', way: '' }, { answer: 'no', way: '' }],
     ['yes', { answer: 'yes', way: 'an open route' }, { answer: 'yes', way: 'an open route' }],
@@ -148,10 +171,158 @@ describe('nothing depends on the answer', () => {
     }
   });
 
-  it('keeps the answer for this head in the run record', async () => {
+  it('keeps the answer for this head in the run record, the words apart', async () => {
     const { run } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } });
-    expect(run.verdict.letIn).toMatchObject({ answer: 'yes', way: MARKER, question: LET_IN_FINGERPRINT });
+    expect(run.private.judgeSecurity).toEqual({ letIn: { answer: 'yes', way: MARKER } });
+    expect(run.verdict.letIn).toEqual({ answer: 'yes', wayNamed: true, question: LET_IN_FINGERPRINT, model: SECURITY_JUDGE_MODEL, effort: 'high' });
     expect(run.findings.read.netBasis.rev).toBe(HEAD);
+  });
+
+  it.each(['confirm', 'complete'])('shows the way in no output and no call-log line (%s)', async (at) => {
+    const { run } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } }, ['review:pending'], at);
+    const logged = buildOutcome({ stopped: at, error: null, pending: run.pending, verdict: run.verdict });
+    const outcome = { run, stopped: at, applied: [] };
+    const shown = JSON.stringify([outcomePayload(outcome), renderOutcome({ outcome }),
+      renderOutcome({ outcome, json: true }), logged]);
+    expect(shown).not.toContain(MARKER);
+  });
+
+  it('drops the kept-apart words when the run goes back before the seat', async () => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } }, ['review:pending'], 'confirm');
+    expect(rewindRunToStep(run, { registry, step: 'judgeSecurity' }).private).toEqual({});
+  });
+
+  it.each(['mandatoryReferrals', 'reduce'])('keeps a legacy saved answer private when resuming at %s', async (step) => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }, ['review:pending'], 'confirm');
+    const saved = legacyAnswer(run);
+    const before = JSON.stringify(saved);
+    let resumed = rewindRunToStep(saved, { registry, step });
+    const store = createMemoryRunStore();
+    const sinks = Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => ({ ok: true })]));
+    resumed = advanceWhileRunning(resumed, { registry });
+    while (runStatus(resumed, { registry }) === 'awaiting-effect') {
+      ({ run: resumed } = await applyPendingEffects(resumed, { store, sinks }));
+      resumed = advanceWhileRunning(resumed, { registry });
+    }
+    expect(runStatus(resumed, { registry })).toBe('awaiting-confirm');
+    const outcome = { run: resumed, stopped: 'confirm', applied: [] };
+    expect(JSON.stringify(outcomePayload(outcome))).not.toContain(MARKER);
+    expect(JSON.stringify(renderOutcome({ outcome, json: true }))).not.toContain(MARKER);
+    expect(JSON.stringify(buildOutcome({ stopped: 'confirm', verdict: resumed.verdict, pending: resumed.pending }))).not.toContain(MARKER);
+    expect(resumed.private.judgeSecurity).toEqual({ letIn: { answer: 'no', way: MARKER } });
+    expect(resumed.verdict.letIn).toMatchObject({ answer: 'no', wayNamed: true });
+    expect(resumed.effects.some(e => e.type === REVIEW_EFFECTS.LET_IN_LABEL)).toBe(true);
+    expect(JSON.stringify(saved)).toBe(before);
+  });
+
+  it.each(['confirm', 'complete', 'parked'])('sanitizes a legacy CLI resume (%s)', async (at) => {
+    const parked = at === 'parked';
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }, ['review:pending'], parked ? 'confirm' : at);
+    const store = createMemoryRunStore();
+    store.write(legacyAnswer(run));
+    const out = await runReviewLoopOnce({
+      declaration: registry.get(REVIEW_PR_OP), registry,
+      argv: [...(parked ? ['--pr=1', '--repo=web-everything/web-everything'] : [`--resume=${run.id}`]), '--json'], store,
+      sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => ({ ok: true })])),
+      makeJudge: () => async () => { throw new Error('must reuse saved seats'); },
+      findResumableRun: () => run.id,
+      autoConfirm: () => null, findFiledPrevention: () => null, findFiledRoundCards: () => null,
+      findHeldRoundFindings: () => [], advisorySettings: () => ({ value: { mode: 'off' } }),
+      readAcceptancePr: () => ({ headRefOid: HEAD, comments: [], labels: ['review:pending'] }),
+      appendLearning: () => ({ path: 'fixture-queued-accept.md' }),
+    });
+    expect(out.stopped).toBe(parked ? 'confirm' : at);
+    expect(out.code).toBe(0);
+    expect(out.lines.join('\n')).not.toContain(MARKER);
+    expect(out.run.private.judgeSecurity.letIn.way).toBe(MARKER);
+    expect(out.run.verdict.letIn).toEqual(run.verdict.letIn);
+    expect(sanitizeRunFindings(out.run, { registry })).toBe(out.run);
+    if (parked) expect(out.run.resumeOf.verdict.letIn).toEqual(run.verdict.letIn);
+  });
+
+  it.each(['persist', 'effect'].flatMap(hold => [
+    { codexAdvisory: true }, { codexAdvisory: false }, { codexAdvisory: true, correctnessAdvisory: true }, { securitySeat: false },
+  ].map(seats => [hold, seats])))('a legacy %s refusal keeps its private answer hidden under roster %j', async (hold, seats) => {
+    const { run, registry: savedRegistry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }, ['review:pending'], 'confirm');
+    const saved = legacyAnswer(run);
+    const steps = savedRegistry.get(REVIEW_PR_OP).steps;
+    const at = '2026-12-01T12:00:00.000Z';
+    // The small manual engine driver above does not write CLI step timings; persistence evidence needs them.
+    saved.stepTimings = ['read', 'referralVerdict', 'advise'].map(name => ({
+      step: name, stepIndex: steps.find(s => s.name === name).index, startedAt: at, finishedAt: at, durationMs: 0,
+    }));
+    if (hold === 'persist') {
+      saved.findings.referralVerdict.pendingReferrals = ['referral-persistence-failed'];
+      saved.resumeOf = { persistRetries: 99 };
+    } else {
+      const stepIndex = steps.find(s => s.name === 'mandatoryReferrals').index;
+      saved.cursor = stepIndex;
+      saved.pending = { kind: 'effect', step: 'mandatoryReferrals', stepIndex };
+      saved.referralEffectResumeAttempts = 99;
+    }
+    const store = createMemoryRunStore();
+    store.write(saved);
+    const before = store.read(saved.id);
+    const registry = createRegistry();
+    const declaration = reviewPrOperation({ readPr: readPr(['review:pending']), minNonClaudeSeats: 0, ...seats });
+    registry.register(declaration);
+    const mintRunId = () => { throw new Error('must not start a fresh panel'); };
+    const out = await runReviewLoopOnce({ declaration, registry, store,
+      argv: ['--pr=1', '--repo=web-everything/web-everything', '--json'],
+      sinks: {}, makeJudge: () => async () => { throw new Error('must not judge again'); },
+      findResumableRun: () => saved.id, mintRunId,
+    });
+    expect(out).toMatchObject({ code: 2, stopped: 'refused' });
+    expect(out.lines.join('\n')).toContain(hold === 'persist' ? 'persist retries are spent' : 'suspended referral resume attempts spent');
+    expect(out.lines.join('\n')).not.toContain(MARKER);
+    if (out.run) {
+      expect(out.run.private.judgeSecurity.letIn.way).toBe(MARKER);
+      expect(JSON.stringify(outcomePayload({ run: out.run, stopped: 'refused', applied: [] }))).not.toContain(MARKER);
+    } else expect(out.run).toBeNull();
+    expect(store.read(saved.id)).toEqual(before);
+  });
+
+  it('migrates a blank legacy way without inventing a named way or changing metadata', async () => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: '' } });
+    const saved = legacyAnswer(run, ' \n ');
+    const migrated = advance(saved, { registry });
+    expect(migrated.verdict.letIn).toEqual(run.verdict.letIn);
+    expect(migrated.findings.reduce.letIn).toEqual(run.findings.reduce.letIn);
+    expect(migrated.private.judgeSecurity.letIn.way).toBe(' \n ');
+    expect(rewindRunToStep(saved, { registry, step: 'judgeSecurity' }).private).toEqual({});
+  });
+
+  it.each(['confirm', 'complete'])('withholds a legacy way through generic CLI and HTTP output (%s)', async at => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }, ['review:pending'], at);
+    const store = createMemoryRunStore();
+    const saved = legacyAnswer(run);
+    store.write(saved);
+    const declaration = registry.get(REVIEW_PR_OP);
+    const calls = [];
+    const callLog = { append: call => calls.push(call) };
+    const cli = await runOperationCli({ declaration, registry, store, callLog, argv: [`--resume=${run.id}`, '--json'] });
+    expect(cli.stopped).toBe(at);
+    expect(JSON.stringify(cli.run)).not.toContain(MARKER);
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(calls)).not.toContain(MARKER);
+    expect(buildOutcome(calls[0].source).digest).not.toContain(MARKER);
+    expect(cli.lines.join('\n')).not.toContain(MARKER);
+    expect(renderOutcome({ outcome: { run: saved, stopped: at, applied: [] }, declaration }).lines.join('\n')).not.toContain(MARKER);
+    const http = await handleOperationRequest({ method: 'GET', url: `/operations/review-pr/runs/${run.id}` }, {
+      resolve: () => ({ declaration, registry, sinks: {} }), names: () => [REVIEW_PR_OP], newRunId: () => 'unused', store,
+    });
+    expect(http.status).toBe(200);
+    expect(JSON.stringify(http.body)).not.toContain(MARKER);
+    expect(http.body.verdict.letIn).toMatchObject({ answer: 'no', wayNamed: true });
+    const advanced = await handleOperationRequest({ method: 'POST', url: `/operations/review-pr/runs/${run.id}/advance`, body: {} }, {
+      resolve: () => ({ declaration, registry, sinks: {} }), names: () => [REVIEW_PR_OP], newRunId: () => 'unused', store, callLog,
+    });
+    expect(advanced.status).toBe(200);
+    expect(JSON.stringify(advanced.body)).not.toContain(MARKER);
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls)).not.toContain(MARKER);
+    expect(buildOutcome(calls[1].source).digest).not.toContain(MARKER);
+    expect(store.read(run.id)).toEqual(saved);
   });
 });
 
@@ -169,6 +340,19 @@ describe('the label a yes puts on the request', () => {
     for (const letIn of [undefined, null, '', 'no idea', { answer: 'not sure', way: '' }, { answer: 'no, unless the flag is on', way: '' }]) {
       expect(labelled(await drive({ ...CLEAN, letIn })), JSON.stringify(letIn)).toBe(1);
     }
+  });
+
+  it('is declared again when a run saved with the way in its finding goes back to this step', async () => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } });
+    const labelsAfter = (letIn) => {
+      const saved = structuredClone(run);
+      saved.findings.reduce.letIn = letIn;
+      const back = advanceWhileRunning(rewindRunToStep(saved, { registry, step: 'mandatoryReferrals' }), { registry });
+      return back.effects.filter((e) => e.type === REVIEW_EFFECTS.LET_IN_LABEL).length;
+    };
+    const { wayNamed: _wayNamed, ...older } = run.findings.reduce.letIn;
+    expect(labelsAfter({ ...older, way: MARKER })).toBe(1);
+    expect(labelsAfter({ ...older, way: ' ' })).toBe(0);
   });
 
   it('is created and added, never removed', async () => {
@@ -240,10 +424,86 @@ describe('the report', () => {
     expect(out.sums).toMatchObject({ headsWithSecurityBreak: 1 });
   });
 
+  it('orders answers by when the security seat answered, not by when the file was last written', () => {
+    const dir = mkdtempSync(join(root, 'order-'));
+    const save = (id, answeredAt, writtenAt, model) => {
+      const path = join(dir, `review-pr-${id}.json`);
+      writeFileSync(path, JSON.stringify({ ...newRunRecord({ id: `review-pr-${id}`, op: 'review-pr',
+        input: { pr: 1, repo: 'web-everything/web-everything' } }),
+        stepTimings: [{ step: 'judgeSecurity', stepIndex: 2, startedAt: answeredAt, finishedAt: answeredAt, durationMs: 0 }],
+        telemetry: [{ step: 'judgeSecurity', model, effort: 'high' }],
+        verdict: { letIn: { question: 'q1', answer: 'no' } }, findings: { read: { netBasis: { rev: HEAD } } } }));
+      utimesSync(path, new Date(writtenAt), new Date(writtenAt));
+    };
+    save('old', '2026-01-01T00:00:00Z', '2026-03-01T00:00:00Z', 'older-model');
+    save('new', '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z', 'opus');
+    const at = (found) => found.records.map((r) => r.run.telemetry[0].model).sort();
+    expect(buildLetInReport({ records: readReviewRecords(dir).records, rows: [row(1, [])] }).counted.model).toBe('opus');
+    expect(at(readReviewRecords(dir, { since: Date.parse('2026-01-15T00:00:00Z') }))).toEqual(['opus']);
+  });
+
+  it('keeps only the small answer part of each record it reads', () => {
+    const dir = mkdtempSync(join(root, 'slim-'));
+    writeFileSync(join(dir, 'review-pr-a.json'), JSON.stringify({ ...newRunRecord({ id: 'review-pr-a', op: 'review-pr' }),
+      findings: { read: { netBasis: { rev: HEAD }, diff: MARKER }, reduce: { text: MARKER } }, private: { judgeSecurity: { letIn: { way: MARKER } } } }));
+    expect(JSON.stringify(readReviewRecords(dir).records)).not.toContain(MARKER);
+  });
+
+  it('reads bounded record byte ranges, including when a file grows after the size check', () => {
+    const dir = mkdtempSync(join(root, 'ranges-'));
+    const path = join(dir, 'review-pr-a.json');
+    const source = JSON.stringify(newRunRecord({ id: 'review-pr-a', op: 'review-pr' }));
+    writeFileSync(path, source);
+    const ranges = [];
+    let grow = false;
+    const read = (fd, buffer, offset, length, position) => {
+      if (grow) { grow = false; writeFileSync(path, `${source}${' '.repeat(1024 * 1024)}`); }
+      const bytes = readSync(fd, buffer, offset, length, position);
+      ranges.push({ position, length, bytes });
+      return bytes;
+    };
+    const limits = { records: 1, recordBytes: Buffer.byteLength(source) + 16 };
+    expect(readReviewRecords(dir, { limits, read }).records).toHaveLength(1);
+    expect(ranges.length).toBeGreaterThan(0);
+    expect(ranges.reduce((n, r) => n + r.bytes, 0)).toBe(Buffer.byteLength(source));
+    ranges.length = 0;
+    grow = true;
+    expect(readReviewRecords(dir, { limits, read })).toMatchObject({ records: [], damaged: 1 });
+    expect(ranges.reduce((n, r) => n + r.bytes, 0)).toBe(limits.recordBytes + 1);
+    expect(ranges.every(r => r.position + r.length <= limits.recordBytes + 1)).toBe(true);
+    ranges.length = 0;
+    expect(readReviewRecords(dir, { limits, read })).toMatchObject({ records: [], damaged: 1 });
+    expect(ranges).toEqual([]);
+  });
+
+  it('reads each head once, and counts a row with an unreadable identity as damaged', () => {
+    let reads = 0;
+    const counted = { ...row(1, []), get status() { reads += 1; return 'ok'; } };
+    const answers = [record(1, 30, { answer: 'no', way: '' }), record(1, 20, { answer: 'no', way: '' })];
+    const once = buildLetInReport({ records: answers.slice(0, 1), rows: [counted] });
+    const first = reads;
+    reads = 0;
+    buildLetInReport({ records: answers, rows: [counted] });
+    expect(reads).toBe(first);
+    const bad = buildLetInReport({ records: answers, rows: [row(1, []), row({ toString: null }, []), row(1, [], { repo: { toString: 1 } })] });
+    expect(bad.damaged).toBe(2);
+    expect(bad.lines).toHaveLength(once.lines.length);
+  });
+
   it('prints neither way nor finding texts', () => {
     const out = report();
     for (const text of [JSON.stringify(out), renderLetInReport(out)]) expect(text).not.toContain(MARKER);
   });
+
+  it.each(['invalid', '', ' ', 'NaN', 'Infinity', NaN, Infinity, -Infinity, 0, -1, 1.5, null, true])(
+    'counts an invalid PR identity as damaged while preserving valid rows (%s)', pr => {
+      const out = buildLetInReport({ records: [record(1, 30, { answer: 'no' }),
+        record(pr, 40, { answer: 'yes' }, { model: 'newer-invalid-model' })], rows: [row(pr, []), row('1', [])] });
+      expect(out.damaged).toBe(2);
+      expect(out.lines).toHaveLength(1);
+      expect(out.lines[0].request).toBe('web-everything/web-everything#1');
+      expect(out.counted.model).toBe('opus');
+    });
 
   it('reads the run folder and the usage records, skips a damaged record, and refuses an unknown flag', () => {
     writeFileSync(join(root, 'review-pr-broken.json'), '{not json');

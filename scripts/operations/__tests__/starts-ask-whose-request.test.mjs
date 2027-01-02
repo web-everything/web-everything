@@ -25,7 +25,9 @@ import { dispatchFix, resumeBgSession } from '../../conveyor/reconcile-fix-dispa
 import { dispatchCiHeal } from '../ci-heal-pr-dispatch.mjs';
 import { dispatchReview } from '../review-dispatch.mjs';
 import { runReviewJob } from '../review-job.mjs';
-import { reviewStartRefusal } from '../review-loop-cli.mjs';
+import { owedFilingsLine, reviewStartRefusal, reviewStartRefusalLines } from '../review-loop-cli.mjs';
+import { createFileOutbox } from '../../lib/follow-up-outbox.mjs';
+import { createLiveOwnerWatchIo } from '../../conveyor/pr-live-owner-watch-io.mjs';
 import { dispatchInspection, noInspectionStarted } from '../../conveyor/stuck-pr-inspect-dispatch.mjs';
 import { dispatchConvertAdvisory } from '../../conveyor/convert-advisory-dispatch.mjs';
 import { reviewPreparePr } from '../../conveyor/prep-review.mjs';
@@ -98,6 +100,9 @@ describe('planner', () => {
     ['another account', row(1, OTHER)],
     ['a fork', row(1, OURS, { isCrossRepository: true })],
     ['an unread owner', row(1, OURS, { requestOwner: 'unknown' })],
+    ['another account with a settled pause', row(1, OTHER, {
+      referralHold: { kind: 'same-head', head: 'a'.repeat(40), count: 1, attemptsSinceWake: 1 },
+      referralHoldAutoResolve: { outcome: 'resume', head: 'a'.repeat(40), why: 'every finding is ruled' } })],
   ])('orders and notes nothing for %s', (_name, pr) => {
     const out = plan([pr]);
     expect(out.dispatch).toEqual([]);
@@ -187,7 +192,7 @@ describe('each program asks again at its start', () => {
 
   it('repair', () => {
     const spawnAgent = vi.fn();
-    const out = dispatchFix(planned, { readOwner: notOurs, spawnAgent });
+    const out = dispatchFix(planned, { root: '/fixture/control', readOwner: notOurs, spawnAgent });
     expect(out).toMatchObject({ refused: true, notStarted: true, outcome: 'not-our-request' });
     expect(out.reason).toContain('our own accounts');
     expect(out.held).toBeUndefined();
@@ -247,17 +252,57 @@ describe('each program asks again at its start', () => {
       expect(readOwner).toHaveBeenCalled();
       for (const extra of [{}, { spawnAgent: vi.fn() }, { spawnAgent: vi.fn(), executorDecision: direct, wrapFix: true }]) {
         readOwner = asked();
-        dispatchFix(sentinel, { readOwner, ...extra });
+        dispatchFix(sentinel, { root: '/fixture/control', readOwner, ...extra });
         expect(readOwner).toHaveBeenCalled();
       }
       // An ordinary request asks with the marker set and every launcher stubbed.
       const spawnAgent = vi.fn(), stubbed = { spawnAgent, executorDecision: direct, wrapFix: false };
-      expect(dispatchFix(planned, { readOwner: asked(), ...stubbed }).outcome).toBe('not-our-request');
+      expect(dispatchFix(planned, { root: '/fixture/control', readOwner: asked(), ...stubbed }).outcome).toBe('not-our-request');
       expect(spawnAgent).not.toHaveBeenCalled();
       readOwner = asked();
       await dispatchCiHeal(sentinel, { readOwner, pollAttempts: () => [] });
       expect(readOwner).toHaveBeenCalled();
     } finally { vi.unstubAllEnvs(); }
+  });
+  it('the review command prints the owner refusal and owed filing count on stderr', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'review-refused-cli-'));
+    try {
+      const outbox = createFileOutbox(join(dir, 'follow-up-outbox'));
+      outbox.owe({ repo: 'o/r', pr: 12, head: 'a'.repeat(40), part: 'p1' }, 'run-1');
+      const before = outbox.list();
+      // The child has no external executables: the owner read deterministically refuses unread evidence.
+      const script = join(dirname(fileURLToPath(import.meta.url)), '../review-loop-cli.mjs');
+      const child = spawnSync(process.execPath, [script, '--pr=12', '--repo=o/r', `--cwd=${dir}`], {
+        encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
+        env: { PATH: dir, TMPDIR: dir, CONVEYOR_STATE_ROOT: dir, WE_COORDINATION_ROOT: dir,
+          REVIEW_LOOP_CLI_DEBUG_LOG: join(dir, 'review-loop-cli-debug.log'),
+          WE_DAEMON_JOBS_ROOT: join(dir, 'jobs'), WE_GH_THROTTLE_LOCK_ROOT: join(dir, 'locks'),
+          WE_GH_THROTTLE_PERSONAL_ROUTE: '0', WE_GH_ETAG_CACHE: '0' },
+      });
+      expect(child.status, child.stderr).toBe(1);
+      expect(child.stderr).toContain('review-loop: not started (owner-unread).');
+      expect(child.stderr).toContain('follow-up outbox: 1 filing(s) still owed; a later review start that passes finishes them');
+      expect(outbox.list()).toEqual(before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
+  it('a refused review start says how many filings are owed and leaves them as they were', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owed-'));
+    try {
+      const outbox = createFileOutbox(dir);
+      expect(owedFilingsLine(outbox)).toBe('');
+      outbox.owe({ repo: 'o/r', pr: 12, head: 'a'.repeat(40), part: 'p1' }, 'run-1');
+      expect(reviewStartRefusalLines('error: request is not ours', outbox)).toEqual([
+        'error: request is not ours',
+        'follow-up outbox: 1 filing(s) still owed; a later review start that passes finishes them',
+      ]);
+      outbox.owe({ repo: 'o/r', pr: 13, head: 'a'.repeat(40), part: 'p1' }, 'run-2');
+      const before = outbox.list();
+      expect(owedFilingsLine(outbox)).toBe('follow-up outbox: 2 filing(s) still owed; a later review start that passes finishes them');
+      expect(outbox.list()).toEqual(before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    expect(owedFilingsLine({ list: () => { throw new Error('x'); } }))
+      .toBe('follow-up outbox: the number of owed filings could not be read');
   });
   it('a missing reader is a refusal, not a pass', async () => {
     const claim = vi.fn();
@@ -337,7 +382,7 @@ describe('an unread owner starts nothing, with each program\'s own reader', () =
 
   it('repair', () => {
     const spawnAgent = vi.fn(), acquireClaim = vi.fn(() => ({ ok: false }));
-    expect(dispatchFix(planned, { spawnAgent, acquireClaim }).outcome).toBe('owner-unread');
+    expect(dispatchFix(planned, { root: '/fixture/control', spawnAgent, acquireClaim }).outcome).toBe('owner-unread');
     expect(spawnAgent).not.toHaveBeenCalled();
     expect(acquireClaim).not.toHaveBeenCalled();
   });
@@ -412,6 +457,42 @@ describe('an unread owner starts nothing, with each program\'s own reader', () =
     // The same inputs with an answered owner reach the write, so the hold above is the owner check.
     expect(step({ readOwner: () => 'ours' }).ready).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('the readers and starts a program brings itself', () => {
+  const slug = 'web-everything/web-everything', head = 'a'.repeat(40);
+
+  it('a CI repair of an ordinary request asks, with the smoke marker set and sinks handed in', async () => {
+    vi.stubEnv('WE_SMOKE_DRYRUN_ONLY', '');
+    try {
+      const readOwner = vi.fn(() => 'not-ours'), acquireClaim = vi.fn(() => ({ ok: false }));
+      const out = await dispatchCiHeal({ pr: 12, itemNum: null, lane: 3, scope: [], headRefOid: head },
+        { readOwner, acquireClaim, sinks: {}, pollAttempts: () => [] });
+      expect(out.reason).toBe('not-our-request');
+      expect(readOwner).toHaveBeenCalled();
+      expect(acquireClaim).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('the live owner watch reads the owner of the row it observed, through its own GitHub reader', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-watch-'));
+    try {
+      writeFileSync(join(dir, 'platform.json'), '{}');
+      const reconcileFixDispatch = vi.fn(() => ({ dispatched: [] }));
+      const readGhText = vi.fn((args) => {
+        if (args[1] === '-X') return JSON.stringify(pull(OTHER));
+        if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0 } } } } });
+        return '[]';
+      });
+      const io = await createLiveOwnerWatchIo({ home: dir, root: dir, env: { GH_REPO: slug, WE_LIVE_OWNER_WATCH_ACT: '1',
+        WE_PLATFORM_PREFERENCES_FILE: join(dir, 'platform.json'), WE_COORDINATION_ROOT: join(dir, 'coordination'),
+        WE_LIVE_OWNER_WATCH_DIR: join(dir, 'watch'), WE_NEEDS_YOU_FEED: join(dir, 'feed.jsonl'), WE_POLICY_CASCADE_LOG: '0' },
+      adapters: { readGhText, reconcileFixDispatch, resolveLiveQueueBaseline: () => ({ slots: 1, backlogMinutes: 0, maxWaitMinutes: 30 }),
+        buildFixThrottle: () => ({ tryAdmit: () => ({ admit: false }) }) } });
+      await io.execute({ action: 'fix-dispatch', pr: { repo: slug, number: 12, headRefOid: head, labels: [] } });
+      expect(reconcileFixDispatch.mock.calls[0][0].readPrs()[0].requestOwner).toBe('not-ours');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
 });
 
 describe('the shared list file the runner hands to its passes', () => {
