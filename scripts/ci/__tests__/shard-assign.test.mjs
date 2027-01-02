@@ -76,7 +76,10 @@ describe('shard-assign — the groups CI runs hold every real test file exactly 
 
   it('unit: the covered groups and the group without coverage', async () => {
     const files = await listUnitTestFiles();
-    const { covered, nocov } = await classifyTests(files);
+    // Use the real config through this runner's TS loader. Starting a second runner here makes its
+    // CommonJS config loader probe host lane ancestors outside the hermetic checkout.
+    const { default: config } = await import('../../../vitest.config.ts');
+    const { covered, nocov } = await classifyTests(files, { include: config.test.coverage.include });
     const { unit } = loadTimings();
     once([...assignByTime(covered, unit, UNIT_COVERED_GROUPS), ...assignByTime(nocov, unit, 1)], files);
   }, 120_000);

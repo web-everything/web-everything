@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { createReach, makeIsCovered, planeDirsFromInclude } from '../coverage-reach.mjs';
+import { dirname, join, relative, sep } from 'node:path';
+import { createPathScan, createReach, makeIsCovered, planeDirsFromInclude } from '../coverage-reach.mjs';
 
 function withRepo(files, fn) {
   const root = mkdtempSync(join(tmpdir(), 'cov-reach-'));
@@ -20,6 +20,21 @@ function withRepo(files, fn) {
 const isCovered = makeIsCovered(['blocks'], ['scripts/lib/tier.mjs']);
 
 describe('coverage-reach (card 12)', () => {
+  it('never probes outside the checkout while resolving literal, emitted or index candidates', () => {
+    withRepo({
+      'entry.mjs': "const paths = ['../outside', '../outside.js', '.', './plain.mjs'];",
+      'index.mjs': 'export const root = 1;',
+      'plain.mjs': 'export const plain = 1;',
+    }, (repoRoot) => {
+      const probe = vi.fn((path) => {
+        if (relative(repoRoot, path).split(sep)[0] === '..') throw new Error('outside checkout');
+        return existsSync(path);
+      });
+      expect(createPathScan({ repoRoot, exists: probe })('entry.mjs').deps).toEqual(['index.mjs', 'plain.mjs']);
+      expect(probe).toHaveBeenCalled();
+    });
+  });
+
   it('derives plane directories from coverage.include globs', () => {
     expect(planeDirsFromInclude(['scripts/lib/x.mjs', 'blocks/**/*.ts', 'guard/**/*.ts'])).toEqual(['blocks', 'guard']);
   });

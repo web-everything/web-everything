@@ -63,19 +63,21 @@ export function makeIsCovered(planeDirs, tierFiles = TRUST_CHAIN_TIER_FILES) {
   return (rel) => tier.has(rel) || planeDirs.some((d) => rel.startsWith(`${d}/`));
 }
 
-function resolveFile(base) {
+function resolveFile(base, repoRoot, exists) {
+  // Check every candidate before IO, including extension candidates beside the checkout itself.
+  const within = (path) => relative(repoRoot, path).split(sep)[0] !== '..';
   for (const ext of EXTS) {
     const p = base + ext;
-    if (existsSync(p) && statSync(p).isFile()) return p;
+    if (within(p) && exists(p) && statSync(p).isFile()) return p;
   }
   const emitted = /\.(m?js|cjs)$/.exec(base)?.[0];
   for (const ext of SOURCE_EXT[emitted] ?? []) {
     const p = base.slice(0, -emitted.length) + ext;
-    if (existsSync(p) && statSync(p).isFile()) return p;
+    if (within(p) && exists(p) && statSync(p).isFile()) return p;
   }
   for (const ext of EXTS.slice(1)) {
     const p = join(base, `index${ext}`);
-    if (existsSync(p)) return p;
+    if (within(p) && exists(p)) return p;
   }
   return null;
 }
@@ -85,7 +87,7 @@ const toRel = (repoRoot, abs) => relative(repoRoot, abs).split(sep).join('/');
 /** Cached per-file path scan shared by coverage reach and the spec test picker.
  * Unreadable source is opaque; callers requiring readable evidence must also read it themselves.
  */
-export function createPathScan({ repoRoot = REPO_ROOT } = {}) {
+export function createPathScan({ repoRoot = REPO_ROOT, exists = existsSync } = {}) {
   const edges = new Map();
   function scan(rel) {
     if (edges.has(rel)) return edges.get(rel);
@@ -103,7 +105,7 @@ export function createPathScan({ repoRoot = REPO_ROOT } = {}) {
       // package / alias specifier, not a WE file. Safe only while no vitest `resolve.alias` points into a coverage
       // plane; coverage-reach.test.mjs pins that against the real config, so a new alias reddens there.
       if (lit.startsWith('@')) continue;
-      const abs = lit.startsWith('.') ? resolveFile(resolve(dir, lit)) : resolveFile(resolve(repoRoot, lit));
+      const abs = resolveFile(lit.startsWith('.') ? resolve(dir, lit) : resolve(repoRoot, lit), repoRoot, exists);
       if (!abs) continue;
       const dep = toRel(repoRoot, abs);
       if (dep.startsWith('..') || dep.startsWith('node_modules/') || dep === rel || seen.has(dep)) continue;
