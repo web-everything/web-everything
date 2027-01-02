@@ -21,9 +21,9 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readGit } from './proc-read.mjs';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { resolveSalvageRoot, salvageLane, salvageStamp, appendSalvageIndex, readLiveCwds, pidsWithCwdIn, goneWorktreesHolding } from './lane-salvage.mjs';
+import { resolveSalvageRoot, salvageLane, salvageStamp, appendSalvageIndex, readLiveCwds, pidsWithCwdIn, goneWorktreesHolding, privateDir } from './lane-salvage.mjs';
 
 export const LEFTOVER_MAX_AGE_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -106,7 +106,8 @@ export function sweepPoolLeftovers({
       if (cls.action === 'index-then-delete') {
         const stamp = salvageStamp(new Date(nowMs));
         const outDir = join(salvageRoot, pool, stamp, 'pool-leftovers');
-        mkdirSync(outDir, { recursive: true, mode: 0o700 }); // the store is for its owner only
+        // The store is for its owner only, folders that already exist included, before anything is put in it.
+        for (const folder of [salvageRoot, join(salvageRoot, pool), join(salvageRoot, pool, stamp), outDir]) privateDir(folder);
         const dest = join(outDir, name);
         copyFileSync(path, dest);
         chmodSync(dest, 0o600);

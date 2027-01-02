@@ -15,6 +15,7 @@
  */
 import { isUnderTest } from './under-test.mjs';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync, lstatSync, realpathSync, writeFileSync, renameSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { withFileLock } from './atomic-json-file.mjs';
@@ -43,9 +44,15 @@ export function updateSalvageIndex(root, mutate) {
   const p = salvageIndexPath(root);
   return withFileLock(`${p}.lock`, () => {
     const next = mutate(readSalvageIndex(root));
-    const tmp = `${p}.${process.pid}.tmp`;
-    writeFileSync(tmp, next.map((e) => JSON.stringify(e)).join('\n') + (next.length ? '\n' : ''), { mode: 0o600 });
-    renameSync(tmp, p);
+    // A name of its own, made new: nothing already there is opened or written through.
+    const tmp = `${p}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, next.map((e) => JSON.stringify(e)).join('\n') + (next.length ? '\n' : ''), { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, p);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
     return next;
   });
 }
@@ -66,7 +73,10 @@ export function salvageHintLine(matches) {
   if (!matches.length) return null;
   const where = matches.map((e) => e.bundle || e.outDir).filter(Boolean);
   return `Earlier unfinished work for this item was salvaged at ${where.join(', ')} — inspect/reuse before starting over ` +
-    `(\`git fetch <bundle> 'refs/salvage/*:refs/salvage/*'\`, or apply the .uncommitted.patch next to it).`;
+    `(\`git fetch <bundle> 'refs/salvage/*:refs/salvage/*'\`, or apply the .uncommitted.patch next to it).` +
+    (matches.some((e) => e.stagedContent)
+      ? ' A save here holds staged content that its patch leaves out: fetch the bundle and read the second parent of the -wip commit.'
+      : '');
 }
 
 /** IO: the hint for a dispatch, never throwing (a dispatch must not fail over a hint). */

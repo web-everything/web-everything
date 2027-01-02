@@ -77,7 +77,7 @@ fs.renameSync = (from, to) => {
 // FIXTURE_PROBE_THROWS: the remote probe cannot clean up after itself, so it throws instead of answering.
 const remove = fs.rmSync;
 fs.rmSync = (path, options) => {
-  if (process.env.FIXTURE_PROBE_THROWS && String(path).includes('lane-remote-probe-')) throw Error('made-up probe fault');
+  if (process.env.FIXTURE_PROBE_THROWS && fs.existsSync(process.env.FIXTURE_PROBE_THROWS) && String(path).includes('lane-remote-probe-')) throw Error('made-up probe fault');
   return remove(path, options);
 };
 const clockStart = performance.now();
@@ -317,11 +317,13 @@ it.each(['trim --max=0', 'remove --lane=2'])('%s parks a renewed lane it cannot 
 
 it('trim takes its lock off when the work check of a locked lane throws', async () => {
   // A commit made after the first look sends the second look to the remote, and that probe breaks off.
+  const failure = join(base, 'probe-fails');
   const { status, err } = await pausedAt('evaluated', ['trim', '--max=0', '--json'], () => {
     writeFileSync(join(lane(2), 'work.txt'), 'new');
     git(['add', 'work.txt'], lane(2));
     git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'work'], lane(2));
-  }, { FIXTURE_PROBE_THROWS: '1' });
+    writeFileSync(failure, '');
+  }, { FIXTURE_PROBE_THROWS: failure });
   expect(status).not.toBe(0);
   expect(err).toContain('made-up probe fault');
   bothThere();
@@ -432,10 +434,10 @@ describe('remove', () => {
     bothThere();
   });
 
-  it('removes a lane with uncommitted work, and one with a lease, as before', () => {
+  it('explicit discard removes a lane with uncommitted work, and one with a lease', () => {
     writeFileSync(join(lane(1), 'work.txt'), 'x');
     expect(run(['acquire', '--lane=2', '--session=holder', '--no-reset']).status).toBe(0);
-    const r = run(['remove', '--all']);
+    const r = run(['remove', '--all', '--discard']);
     expect(r.status, r.stderr).toBe(0);
     expect(existsSync(lane(1)) || existsSync(lane(2))).toBe(false);
     nothingLeft();

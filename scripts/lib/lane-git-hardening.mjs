@@ -1079,7 +1079,10 @@ export function workTreeElsewhere(dir, listing, { run = execFileSync } = {}) {
  * @param {Record<string,string|undefined>} env
  * @returns {Record<string,string|undefined>}
  */
-export function laneEnvWithoutOwnFilters(dir, env) {
+export function laneEnvWithoutOwnFilters(dir, given) {
+  // `GIT_CONFIG` would make the settings read below list another file than the lane's.
+  const env = { ...given };
+  delete env.GIT_CONFIG;
   // A lane with a nested repository has no status that can be trusted: what is unsaved in there is not listed.
   const nested = nestedRepositoryReason(nestedRepositoryState(dir, env));
   if (nested) throw new Error(`the lane is kept: ${nested}`);

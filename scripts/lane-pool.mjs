@@ -46,7 +46,7 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  *   node scripts/lane-pool.mjs adopt   --lane=N [--force] [--json]   # #2997 r2 the dispatcher → worker OCCUPANCY hand-off: declare the CALLING session the agent working in lane-N (stamps `workerSession`), which is what arms guard-lane.mjs's Edit/Write refusal against every OTHER session. `ownerSession` cannot do this job — it records whoever RAN `acquire`, which for a dispatched lane is the dispatcher, not the worker. Idempotent; a lane already declared-occupied by a different LIVE session needs --force (a deliberate takeover, which names who is displaced).
  *   node scripts/lane-pool.mjs renew   --lane=N --session=<holder> [--ttl-minutes=M] [--exact-ttl] [--json] # extend the current holder's lease, even if expired; marker only, no reset or acquire. TTL overrides cap at 1440 and floor at 240 unless --exact-ttl.
  *   node scripts/lane-pool.mjs release (--lane=N | --all | --all-pools (--session=<slug> | --item=<num>)) [--session=<slug>] [--pool=<name>] [--force] [--release-reserved] [--discard]   # #2275 hand a leased lane back to the pool (own lease, or --force); refuses unpushed commits or tracked changes unless --discard explicitly accepts their loss; #2350 --release-reserved is the deliberate un-reserve for a PERMANENT reserved lane (--force alone never drops one); #2667 --all-pools --session sweeps EVERY pool under POOL_ROOT and releases that session's leases (cross-locus couple cleanup in one call), and --pool=<name> selects a pool by dir-name (no checkout path needed); #2748 --all-pools --item=<num> is the by-ITEM sweep the drain's release-on-land uses (matches every lease whose session encodes that item number — needs no exact slug); #2997 a CONTESTED lease (another live lease — in ANY pool under POOL_ROOT, per r2 — shares its ownerSession, i.e. a sibling agent of yours holds a lane) is never released on the ownerSession match alone — pass `--session=<the holder slug acquire printed>` or `--force`. A STALE lease is never contested (r2): a dead holder has nothing to prove, so an expired lease releases without --force exactly as on main.
- *   node scripts/lane-pool.mjs remove  (--lane=N | --all) [--dry-run] # tear down lane(s); #2350 REFUSES a reserved lane (even --all/--force) — deliberate teardown is `remove --lane=N --release-reserved`; keeps a lane another copy still borrows from (exit 1)
+ *   node scripts/lane-pool.mjs remove  (--lane=N | --all) [--dry-run] [--discard] # tear down lane(s) only when their work is preserved; --discard explicitly gives up the lane's own work; #2350 REFUSES a reserved lane (even --all/--force) — deliberate teardown is `remove --lane=N --release-reserved`; keeps a lane another copy still borrows from (exit 1), and one whose .git is not wholly its own unless --discard
  *   node scripts/lane-pool.mjs salvage-unpushed [--dry-run]  # park free lanes’ branch/HEAD/stash tips on origin, verify all SHAs, then reset; never touches live leases
  *   node scripts/lane-pool.mjs trim    [--max=N] [--dry-run] [--json]  # #4025 shrink the pool toward a cap (default per-repo, `LANE_POOL_TRIM_MAX` overridable): deletes HIGHEST-numbered lane dirs first among those with no live (or provably dead) lease, never reserved, nothing uncommitted beyond the scratch allowlist, and every ahead commit provably pushed — a lane with real unpushed/uncommitted work is reported, never removed. Crash-safe (rename to `.trash-<n>` then delete). Wired into `scripts/conveyor/lane-pool-health-watch.mjs`'s periodic pass.
  *   node scripts/lane-pool.mjs map     --lane=N --item=NNN[,NNN…]   # register item(s) → lane page-port (#2139 proxy)
@@ -197,7 +197,7 @@ import { guessCardIds } from './lib/lane-whois-core.mjs';
 import { realSalvageIo, redactUrlCredentials, releasePushTarget, salvagePushLane, salvageRefName } from './lib/lane-pool-salvage-push.mjs';
 import {
   salvageLane, removeLitterWorktrees, listLitterWorktrees, laneLivenessGate, contentNotOnDisk, operationStopped,
-  notInStore, findRepositories, resolveSalvageRoot, refsTrouble, commitsPresent, parseWorktreeList, goneWorktreesHolding,
+  notInStore, resolveSalvageRoot, refsTrouble, commitsPresent, parseWorktreeList, goneWorktreesHolding, submoduleRepository, findRepositories,
 } from './lib/lane-salvage.mjs';
 // #x5n4zn3 — the SAME shared budget policy `we:scripts/lib/bounded-child.mjs`'s async `runBounded` rollout
 // uses elsewhere (dispatch-plan.mjs's collectors), reused here for its CONSTANTS only (`resolveChildTimeoutMs`
@@ -1616,14 +1616,36 @@ function batchPatchIds(dir, shas) {
  * On any read failure, returns `rawDirty` UNCHANGED — an inconclusive read must never be reported as clean.
  * @param {string} dir
  * @param {boolean} rawDirty
+ * @param {{ownWorktrees?: boolean}} [opts] - true: the lane's own linked worktrees do not count ({@link onlyOwnWorktrees}).
  * @returns {boolean}
  */
-function litterAdjustedDirty(dir, rawDirty) {
+function litterAdjustedDirty(dir, rawDirty, { ownWorktrees = false } = {}) {
   if (!rawDirty) return false;
   const porcelain = tryGit(['status', '--porcelain', '--untracked-files=normal'], dir);
   if (porcelain === null) return rawDirty;
   const { leaveDirty } = planLitterCleanup(porcelain);
-  return leaveDirty.length > 0;
+  return leaveDirty.length > 0 && !(ownWorktrees && onlyOwnWorktrees(dir, porcelain));
+}
+
+/** Is everything that a status lists, scratch aside, a linked worktree of the lane's own? Git lists such a folder as
+ *  untracked. Only `remove` asks: it judges each of those worktrees itself ({@link worktreeHoldsWork}). */
+function onlyOwnWorktrees(dir, porcelain) {
+  const dirty = (path) => planLitterCleanup(`?? ${path}`).leaveDirty.length > 0;
+  const lines = porcelain.split('\n').filter(Boolean);
+  // A changed file, or a name that git quotes, is never such a folder.
+  if (lines.some((line) => !line.startsWith('?? ') || line.startsWith('?? "'))) return false;
+  const folders = lines.map((line) => line.slice(3)).filter(dirty);
+  if (!folders.length || folders.some((folder) => !folder.endsWith('/'))) return false;
+  const listed = tryGit(['status', '--porcelain', '-z', '--untracked-files=all', '--', ...folders.map((folder) => `:(literal)${folder}`)], dir);
+  if (!listed) return false;
+  try {
+    const root = realpathSync(dir);
+    return listed.split('\0').filter(Boolean).every((entry) => {
+      if (!entry.startsWith('?? ')) return false;
+      const path = entry.slice(3);
+      return !dirty(path) || (path.endsWith('/') && leadsToOwnRecord(root, join(root, path)));
+    });
+  } catch { return false; }
 }
 
 /**
@@ -1637,10 +1659,10 @@ function litterAdjustedDirty(dir, rawDirty) {
  * @param {() => Set<string>} getRemoteShas
  * @returns {{dirty: boolean, uncommitted: number, ahead: number|null, aheadPushed?: boolean}}
  */
-function effectiveDirtyOrAhead(dir, branch, getRemoteShas) {
+function effectiveDirtyOrAhead(dir, branch, getRemoteShas, { ownWorktrees = false } = {}) {
   const raw = laneDirtyOrAhead(dir, branch);
   // Eligibility consumes dirty/ahead; an unreadable probe must disqualify the lane too.
-  const dirty = raw.probeFailed || litterAdjustedDirty(dir, raw.dirty);
+  const dirty = raw.probeFailed || litterAdjustedDirty(dir, raw.dirty, { ownWorktrees });
   let ahead = raw.ahead;
   let aheadPushed = false;
   if (ahead > 0) {
@@ -1662,7 +1684,7 @@ function effectiveDirtyOrAhead(dir, branch, getRemoteShas) {
  * lanes chasing a headroom that a live probe would never have needed. Any caller that must react differently
  * to "we don't know" than to "we checked and there is genuinely nothing" needs `ok`, not just `shas`.
  */
-function liveRemoteShasProbe(repo) {
+function liveRemoteShasProbe(repo, { tags = false } = {}) {
   if (!repo.originUrl) return { ok: false, shas: new Set() };
   let probeDir;
   try {
@@ -1687,9 +1709,13 @@ function liveRemoteShasProbe(repo) {
       env[`GIT_CONFIG_VALUE_${i}`] = 'always';
       env.GIT_CONFIG_COUNT = String(i + 1);
     }
-    const out = tryGit(['ls-remote', '--heads', '--', remote], probeDir, { timeout: 20_000, env });
+    const out = tryGit(['ls-remote', tags ? '--tags' : '--heads', '--', remote], probeDir, { timeout: 20_000, env });
     if (out === null) return { ok: false, shas: new Set() };
-    return { ok: true, shas: new Set(out.split('\n').filter(Boolean).map((l) => l.split(/\s+/)[0]).filter(Boolean)) };
+    const listed = out.split('\n').filter(Boolean).map((l) => l.split(/\s+/)).filter(([sha]) => sha);
+    // The names travel with the shas: a removal asks whether origin still has a tracking ref's branch.
+    const shas = new Set(listed.map(([sha]) => sha));
+    shas.byName = new Map(listed.map(([sha, ref]) => [ref, sha]));
+    return { ok: true, shas };
   } catch {
     return { ok: false, shas: new Set() };
   } finally {
@@ -1848,6 +1874,15 @@ function refreshLane(repo, n, { force = false } = {}) {
     if (probeFailed || dirty || ahead > 0) {
       log(`  lane-${n}: SKIPPED (dirty/ahead — ${uncommitted} uncommitted, ${ahead} ahead) — use --force to override`);
       return { skipped: true, dirty, uncommitted, ahead };
+    }
+    // A status does not say everything: an edit in a file marked to be skipped, and an operation stopped part way,
+    // are looked for as trim and reclaim do.
+    let apart;
+    try { apart = contentNotOnDisk(dir).length > 0 || !!operationStopped(dir); }
+    catch { apart = true; }
+    if (apart) {
+      log(`  lane-${n}: SKIPPED (it holds work its status does not list, or that cannot be told) — use --force to override`);
+      return { skipped: true, dirty: true, uncommitted: 0, ahead };
     }
   }
   // #4370 — `refresh --force` is an operator's explicit override of the dirty/ahead guard, so it may destroy
@@ -5535,8 +5570,14 @@ function cmdRemove(repo) {
     if (!dryRun) process.exitCode = 1;
   };
   const why = whyBorrowed(repo, present);
+  const remoteShasBox = { value: null };
   const free = present.filter((n) => {
     if (unreadableLeases.has(n)) { keep(n, unreadableLeases.get(n)); return false; }
+    // Without --discard, refuse a foreign git folder before asking git what the lane holds.
+    if (!flags.discard && foreignGitDir(laneDir(repo, n))) {
+      keep(n, `${FOREIGN_GIT_DIR}, so unsaved or unpushed work in it cannot be checked; --discard deletes it anyway`);
+      return false;
+    }
     // No switch of `remove` deletes a lane with another repository in it.
     let nested = heldRepositoryReason(laneDir(repo, n), leases.get(n));
     // Nor one whose own settings put its work tree elsewhere, or cannot be read.
@@ -5544,6 +5585,13 @@ function cmdRemove(repo) {
       try { laneEnvWithoutOwnFilters(laneDir(repo, n), LANE_GIT_ENV); } catch { nested = 'its work tree is another folder, or its settings cannot be read'; }
     }
     if (nested) { keep(n, nested); return false; }
+    if (!flags.discard) {
+      const work = newWorkIn(repo, n, remoteShasBox);
+      if (work || remoteShasBox.failed) {
+        keep(n, work?.reason ?? ORIGIN_UNASKED);
+        return false;
+      }
+    }
     const borrowed = why(n);
     if (borrowed) keep(n, borrowed.reason);
     return !borrowed;
@@ -5557,7 +5605,7 @@ function cmdRemove(repo) {
   const { trashed, kept } = moveUnborrowedToTrash(repo, free.map((lane) => {
     const lease = leases.get(lane);
     return isLeaseStale(lease, Date.now(), ttlMsFromFlags()) ? { lane, expired: lease } : { lane, lease };
-  }));
+  }), remoteShasBox, { discard: !!flags.discard });
   for (const [n, { reason }] of kept) keep(n, reason);
   // A torn-down lane must stop receiving proxied page requests (#2139); a kept lane still serves.
   unmapLanes(repo, removable.filter((n) => trashed.has(n) || !present.includes(n)));
@@ -5630,13 +5678,17 @@ export function heldRepositoryReason(dir, lease) {
  *  come off again from every lane that stays, also when something throws.
  *  @param {Array<{lane: number, expired?: object|null, lease?: object|null}>} picks
  *  @returns {{trashed: Map<number, string>, kept: Map<number, {kind: string, reason: string}>, failed: string|null}} */
-function moveUnborrowedToTrash(repo, picks, remoteShasBox = null) {
+function moveUnborrowedToTrash(repo, picks, remoteShasBox = { value: null }, { discard = false } = {}) {
+  // Omitting proof is safe by default. Only remove's explicit --discard opts out.
+  if (!discard && !remoteShasBox) throw new Error('removal requires preservation evidence');
+  // Selection may already have asked origin. The checks under our claims need their own fresh answer.
+  if (!discard) remoteShasBox.value = null;
   const trashed = new Map();
   const kept = new Map();
   const held = [];
   try {
     for (const { lane, expired = null, lease = null } of picks) {
-      const claim = lease ? { lease } : claimLaneForRemoval(repo, lane, expired, remoteShasBox);
+      const claim = lease ? { lease } : claimLaneForRemoval(repo, lane, expired, discard ? null : remoteShasBox);
       if (claim.keep) kept.set(lane, claim.keep);
       else { held.push({ lane, ...claim }); trimTestBarrier('claimed'); }
     }
@@ -5646,7 +5698,9 @@ function moveUnborrowedToTrash(repo, picks, remoteShasBox = null) {
       const { lane } = hold;
       const pick = picks.find((p) => p.lane === lane);
       const holds = heldRepositoryReason(laneDir(repo, lane), pick.lease ?? pick.expired);
-      const stays = why(lane) || (holds && { kind: 'work', reason: holds }) || (remoteShasBox && newWorkIn(repo, lane, remoteShasBox))
+      const stays = why(lane) || (holds && { kind: 'work', reason: holds }) || (!discard && newWorkIn(repo, lane, remoteShasBox))
+        // Also after a later lane's question: once origin could not be asked, the run removes nothing more.
+        || (!discard && remoteShasBox.failed ? { kind: 'unknown', reason: ORIGIN_UNASKED } : null)
         || (stillHeld(laneDir(repo, lane), hold) ? null : TRIM_REACQUIRED);
       const moved = stays ? { keep: stays } : moveClaimedLaneToTrash(repo, lane, hold);
       if (moved.keep) kept.set(lane, moved.keep);
@@ -5914,6 +5968,8 @@ function laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReas
   };
   const held = laneHoldRefuses(dir, 'remove'); // xbdixjc
   if (held) return { eligible: false, kind: 'work', reason: held.reason };
+  // Named first: no git call runs in such a lane, so every later look would give another reason.
+  if (foreignGitDir(dir)) return { eligible: false, kind: 'work', reason: FOREIGN_GIT_DIR };
   if (laneMayHideWork(dir)) return { eligible: false, kind: 'work', reason: HIDING_SETTING };
   // A lane whose refs cannot all be read is kept before anything is concluded from them.
   const damaged = damagedRefs(dir);
@@ -5927,6 +5983,8 @@ function laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReas
   if (stopped) return { eligible: false, kind: 'work', reason: stopped };
   // A removal takes everything, not only what HEAD and the work tree show.
   const other = holdsOtherWork(repo, n, getRemoteShas);
+  // Without origin's answer nothing is known to be the lane's own: that is the reason, not work that may not be there.
+  if (other && remoteShasBox?.failed) return { eligible: false, kind: 'unknown', reason: ORIGIN_UNASKED };
   if (other) return { eligible: false, kind: 'work', reason: other };
   const holds = heldRepositoryReason(dir, lease);
   if (holds) return { eligible: false, kind: 'work', reason: holds };
@@ -5961,16 +6019,25 @@ function unseenContent(dir) {
   }
 }
 
+const ORIGIN_UNASKED = 'origin could not be asked for its branches; nothing is removed';
+
 /** Work that appeared in a lane since it was judged, or null. */
 function newWorkIn(repo, n, remoteShasBox) {
   const dir = laneDir(repo, n);
   const getRemoteShas = () => {
-    if (remoteShasBox.value === null) remoteShasBox.value = liveRemoteShas(repo);
+    if (remoteShasBox.value === null) {
+      const origin = liveRemoteShasProbe(repo);
+      remoteShasBox.value = origin.shas;
+      remoteShasBox.failed = !origin.ok;
+    }
     return remoteShasBox.value;
   };
-  const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas);
-  return laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas)
-    ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
+  // `remove` is told which lane to take. `trim` picks for itself, and a worktree in the lane may be somebody's at work.
+  const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas, { ownWorktrees: cmd === 'remove' });
+  const work = laneMayHideWork(dir) || damagedRefs(dir) || dirty || ahead > 0 || unseenContent(dir) || stoppedOperation(dir) || holdsOtherWork(repo, n, getRemoteShas);
+  if (remoteShasBox.failed) return { kind: 'unknown', reason: ORIGIN_UNASKED };
+  return work
+    ? { kind: 'work', reason: `work appeared after ${cmd} evaluated it (uncommitted or unpushed), kept` } : null;
 }
 
 const OTHER_WORK = 'a stash, another branch or another ref holds commits that are not on origin';
@@ -5993,6 +6060,8 @@ function stoppedOperation(dir) {
 
 const WORKTREE_WORK = 'a linked worktree holds changes of its own';
 
+const TAG_TEXT = 'an annotated tag is not on origin';
+
 /** Is `folder` a worktree of the lane at `root` as it was registered: its `.git` a file that leads to a record of the
  *  lane, and that record back to it? Anything else there is a repository of its own. */
 function leadsToOwnRecord(root, folder) {
@@ -6012,9 +6081,13 @@ export function worktreeHoldsWork(path) {
   if (!existsSync(path)) return false;
   // A linked worktree can have settings of its own; check them before trusting its content probes.
   if (laneMayHideWork(path)) return true;
+  // The status below does not go into a nested repository.
+  if (nestedRepositoryState(path, LANE_GIT_ENV) !== null) return true;
   try {
     if (operationStopped(path) || contentNotOnDisk(path).length) return true;
   } catch { return true; }
+  // Refs under refs/worktree/ are listed only from inside their own worktree.
+  if (releaseEvidenceGit(['for-each-ref', '--format=%(refname)', 'refs/worktree'], path) !== '') return true;
   const status = releaseEvidenceGit(['status', '--porcelain', '--untracked-files=normal'], path);
   return status === null || planLitterCleanup(status).leaveDirty.length > 0;
 }
@@ -6027,20 +6100,32 @@ function holdsOtherWork(repo, n, getRemoteShas) {
   // The remote is asked only when the tracking refs leave something over.
   if (acquireBlockingWork(repo, dir, new Set()).commits !== ''
     && acquireBlockingWork(repo, dir, getRemoteShas()).commits !== '') return OTHER_WORK;
-  const refs = releaseEvidenceGit(['for-each-ref', '--format=%(refname) %(objectname) %(objecttype) %(*objecttype)'], dir);
+  const refs = releaseEvidenceGit(['for-each-ref', '--format=%(refname) %(objectname) %(objecttype) %(*objecttype) %(symref)'], dir);
   const listed = releaseEvidenceGit(['worktree', 'list', '--porcelain', '-z'], dir);
   if (refs === null || listed === null) return OTHER_WORK;
   // The first entry is the lane itself. A list or a record that cannot be read counts as work.
   let linked;
   let gone;
   try {
+    if (submoduleRepository(dir)) return 'a submodule repository in the git folder is not proven saved elsewhere';
     linked = parseWorktreeList(listed).slice(1);
     gone = goneWorktreesHolding(dir, { branchRef: `refs/remotes/origin/${repo.branch}`, liveShas: getRemoteShas });
   } catch { return OTHER_WORK; }
+  // Any other repository inside the lane goes with it, ignored or not, and nothing here proves its commits saved.
+  try {
+    const root = realpathSync(dir);
+    const worktreePaths = new Set(linked.map((tree) => tree.path).filter((folder) => leadsToOwnRecord(root, folder)));
+    const [inner] = findRepositories(root).filter((folder) => !worktreePaths.has(folder));
+    if (inner) return `a repository inside the lane is not proven saved elsewhere (${JSON.stringify(relative(root, inner).slice(0, 200))})`;
+  } catch { return 'the lane cannot be searched for repositories'; }
   if (gone.length) return `a linked worktree whose folder is gone still holds work (${gone.join(', ')})`;
   if (linked.some((tree) => worktreeHoldsWork(tree.path))) return WORKTREE_WORK;
-  const others = refs.split('\n').filter((line) => line && !/^refs\/(heads|remotes)\/|^refs\/stash /.test(line))
-    .map((line) => { const [ref, sha, type, peeled] = line.split(' '); return { ref, sha, commit: (peeled || type) === 'commit' }; });
+  // Under refs/remotes/ a symbolic ref to a ref of this list is answered by that ref. Every other one is looked at itself:
+  // what excuses a tracking ref below does not excuse a ref of the lane's own that names it.
+  const names = new Set(refs.split('\n').map((line) => line.split(' ')[0]));
+  const others = refs.split('\n').filter((line) => line && !/^refs\/heads\/|^refs\/stash /.test(line))
+    .map((line) => { const [ref, sha, type, peeled, symref] = line.split(' '); return { ref, sha, tag: type === 'tag', commit: (peeled || type) === 'commit', symref }; })
+    .filter((entry) => !(entry.ref.startsWith('refs/remotes/') && names.has(entry.symref)));
   // What an earlier save put in the store, unchanged, is not lost with the lane.
   let overLimit = false;
   const unsaved = notInStore(dir, others, {
@@ -6049,17 +6134,22 @@ function holdsOtherWork(repo, n, getRemoteShas) {
   });
   // A ref to a file or a tree has no history to look for on origin.
   if (unsaved.some((entry) => !entry.commit)) return OTHER_WORK;
-  const tips = [
-    ...unsaved.map((entry) => entry.sha),
-    ...linked.map((tree) => tree.head).filter(Boolean),
-  ];
-  if (!tips.length) return null;
-  // Proof is the integration branch and what origin lists now; a tracking ref can outlive its branch.
-  const leftOver = (remoteShas) => releaseEvidenceGit(['rev-list', '--max-count=1', '--stdin'], dir, {
+  // An annotated tag has text of its own, which a commit on origin does not keep: origin must list the tag itself.
+  const annotated = unsaved.filter((entry) => entry.tag);
+  if (annotated.length) {
+    const listed = liveRemoteShasProbe(repo, { tags: true }).shas;
+    if (annotated.some((entry) => !listed.has(entry.sha))) return TAG_TEXT;
+  }
+  const heads = linked.map((tree) => tree.head).filter(Boolean);
+  // Only what origin lists now is proof: even the integration tracking ref can outlive a rewrite.
+  const leftOver = (entries, remoteShas) => entries.length + heads.length > 0 && releaseEvidenceGit(['rev-list', '--max-count=1', '--stdin'], dir, {
     stdio: ['pipe', 'pipe', 'pipe'],
-    input: [...tips, ...[`refs/remotes/origin/${repo.branch}`, ...commitsPresent(dir, [...remoteShas])].map((sha) => `^${sha}`)].map((line) => `${line}\n`).join(''),
+    input: [...entries.map((entry) => entry.sha), ...heads, ...commitsPresent(dir, [...remoteShas]).map((sha) => `^${sha}`)].map((line) => `${line}\n`).join(''),
   }) !== '';
-  if (!(leftOver([]) && leftOver(getRemoteShas()))) return null;
+  if (!leftOver(unsaved, [])) return null;
+  const live = getRemoteShas();
+  // Unknown remote tips prove no ancestry: a rewrite and a fast-forward look alike until their objects are read.
+  if (!leftOver(unsaved, live)) return null;
   return overLimit ? UNCHECKED_SAVES : OTHER_WORK;
 }
 
@@ -6100,7 +6190,7 @@ function takeMarkerIf(dir, isMine, n) {
  * removeClaimedLane} then re-confirms the marker is still trim's own after the directory is out of reach, since
  * `tryClaimLane`'s stale-reclaim and own-lease rewrite paths can replace a marker without O_EXCL.
  * A trim killed after claiming leaves only an ordinary TTL lease, which expires like any other.
- * `remove` passes no `remoteShasBox`: it takes the lane whatever work is in it.
+ * `remove --discard` alone passes no `remoteShasBox`: its operator explicitly gives up the lane's own work.
  * @returns {{session:string} | {keep:{kind:'leased'|'work', reason:string}}}
  */
 function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {
@@ -6291,7 +6381,7 @@ function cmdTrim(repo) {
   // Origin is asked at most once per run; when that read fails, the run removes nothing.
   if (remoteShasBox.failed) {
     for (const d of decisions) {
-      if (d.eligible) Object.assign(d, { eligible: false, kind: 'unknown', reason: 'origin could not be asked for its branches; nothing is removed' });
+      if (d.eligible) Object.assign(d, { eligible: false, kind: 'unknown', reason: ORIGIN_UNASKED });
     }
   }
   const why = whyBorrowed(repo, decisions.filter((d) => d.eligible).map((d) => d.lane));
@@ -6412,7 +6502,11 @@ function laneReclaimPreservationProof(dir, branch, repo) {
     return !!primary && filePreservedInMain(dir, path, primary, local, refs);
   };
   // The proof above reads files on disk only. What the index alone holds, or what its flags hide, is listed too.
-  const unpreservedFiles = [...new Set([...dirtyPaths.filter((p) => !provenFile(p)), ...contentNotOnDisk(dir), ...[operationStopped(dir)].filter(Boolean)])];
+  // A comparison that fails is a lane not proven empty: it is returned as such, so the caller refuses and releases.
+  let apart;
+  try { apart = [...contentNotOnDisk(dir), ...[operationStopped(dir)].filter(Boolean)]; }
+  catch { apart = ['(the content of the lane cannot be compared)']; }
+  const unpreservedFiles = [...new Set([...dirtyPaths.filter((p) => !provenFile(p)), ...apart])];
   // A read that failed counts as unsaved work, never as an empty answer.
   if (unread) unpreservedFiles.push('(the status of the lane cannot be read)');
   if (commits.unread) unpreservedFiles.push('(the commits of the lane cannot be read)');
@@ -6429,6 +6523,8 @@ function laneReclaimPreservationProof(dir, branch, repo) {
   return {
     preserved, dirtyCount: dirtyPaths.length, aheadCount: commits.length,
     unpreservedFiles, unpreservedCommitShas: unpreservedCommits.map((c) => c.sha), reason,
+    // A line of our own, in brackets, says that something could not be looked at.
+    unseen: unpreservedFiles.some((line) => /^\(.* cannot be (read|compared)\)$/.test(line)),
   };
 }
 
@@ -6501,6 +6597,13 @@ function cmdReclaim(repo) {
     return;
   }
   const proof = laneReclaimPreservationProof(dir, repo.branch, repo);
+  // --override stands for what its user was shown. What could not be looked at was shown to nobody.
+  if (override && proof.unseen) {
+    log(`  lane-${n}: NOT reclaimed — ${proof.reason}; --override does not cover this`);
+    if (!dryRun) journalReclaimRefusal(dir, repo, `not reclaimed — ${proof.reason}`, { unpushed: true });
+    if (flags.json) process.stdout.write(`${JSON.stringify({ lane: n, path: dir, dryRun, reclaimed: false, kept: true, keptReason: proof.reason, ...proof }, null, 2)}\n`);
+    return;
+  }
   // SNAPSHOT-THEN-RECLAIM (`--salvage`): content that is NOT provably on a remote ref is saved durably first
   // (bundle + patch + refs/salvage/*, indexed) and only then reset — see `we:scripts/lib/lane-salvage.mjs`.
   // Its own liveness gate (no live owner session, no process cwd inside the lane, quiet period) runs here,
@@ -6610,6 +6713,7 @@ function cmdReclaim(repo) {
   // a concurrent push finished landing — strictly safer, still allowed).
   const isSubset = (a, b) => a.every((x) => b.includes(x));
   const overrideStillCovers = overriding
+    && !reproof.unseen
     && isSubset(reproof.unpreservedFiles, proof.unpreservedFiles)
     && isSubset(reproof.unpreservedCommitShas, proof.unpreservedCommitShas);
   if (!reproof.preserved && !overrideStillCovers) {
@@ -6657,9 +6761,9 @@ function cmdReclaim(repo) {
       return;
     }
   }
-  // The lane's settings are read again here: the fetch and the looks above take long enough for them to change.
-  scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; } });
   if (!stays) stays = notPartOfFetch(repo, dir);
+  // The lane's settings are read again here, last: the fetch and the looks above take long enough for them to change.
+  scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; } });
   if (stays) { keepLane(!reproof.preserved); return; }
   execFileSync('git', ['reset', '--hard', `refs/remotes/origin/${repo.branch}`], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: { ...laneGitHardeningEnv(LANE_GIT_ENV), GIT_WORK_TREE: dir } });
   execFileSync('git', ['clean', '-fd'], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: { ...laneGitHardeningEnv(LANE_GIT_ENV), GIT_WORK_TREE: dir } });
@@ -6768,8 +6872,9 @@ function cmdReclaimSalvage(repo, { n, dir, dryRun, lease, proof }) {
   }
   const before = laneStateSnapshot(dir, `origin/${repo.branch}`);
   const removedWorktrees = removeLitterWorktrees(dir, salvage.worktrees);
-  scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; }, origin: repo.originUrl });
   if (!stays) stays = unfetched || notPartOfFetch(repo, dir);
+  // The settings are read last, right before the reset.
+  scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; }, origin: repo.originUrl });
   if (stays) {
     giveBack();
     log(`  lane-${n}: saved, NOT reset — ${stays}`);

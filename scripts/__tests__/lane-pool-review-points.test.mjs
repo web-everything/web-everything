@@ -46,6 +46,33 @@ describe('the switch for nested repositories', () => {
   });
 });
 
+describe('recursion switched on in a lane', () => {
+  it.each([
+    ['reset', ['reset', '--hard', '--quiet']],
+    ['checkout', ['checkout', '--force', '--quiet', 'HEAD', '--', '.']],
+    ['checkout of a branch', ['checkout', '--force', '--quiet', '-B', 'main', 'HEAD']],
+  ])('%s leaves the files of a nested repository alone', (_name, args) => {
+    const inner = join(base, 'inner');
+    const dir = join(base, 'repo');
+    git(['init', '--quiet', '--initial-branch=main', inner], base);
+    commit(inner, 'inner.txt');
+    git(['init', '--quiet', '--initial-branch=main', dir], base);
+    commit(dir, 'file.txt');
+    git(['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', inner, 'sub'], dir);
+    git([...who, 'commit', '--quiet', '-m', 'holds a repository'], dir);
+    git(['config', 'submodule.recurse', 'true'], dir);
+    const edited = join(dir, 'sub', 'inner.txt');
+    const under = (env) => {
+      writeFileSync(edited, 'only here\n');
+      execFileSync('git', args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      return readFileSync(edited, 'utf8');
+    };
+    expect(under(laneGitHardeningEnv(process.env))).toBe('only here\n');
+    // The same call without the lane's own switches does go into the nested repository.
+    expect(under(process.env)).toBe('inner.txt\n');
+  });
+});
+
 describe('settings that do not belong in a lane', () => {
   const listed = (key) => `local\0${key}\nvalue\0`;
   it.each(['remote.pushDefault', 'remote.pushdefault', 'push.default', 'core.sshcommand', 'core.fsmonitor', 'core.pager',
@@ -346,11 +373,14 @@ describe('a lane that cannot be read', () => {
   };
 
   it.each([['remove', ['remove', '--lane=2']], ['trim', ['trim', '--max=1']]].flatMap(([command, args]) =>
-    Object.keys(held).map((kind) => [command, kind, args])))('%s keeps a lane that holds another repository: %s', (_command, kind, args) => {
+    Object.keys(held).map((kind) => [command, kind, args])))('%s keeps a lane that holds another repository: %s', (command, kind, args) => {
     const file = held[kind]();
     const r = run(args);
     if (kind === 'a deinitialised submodule stored in .git/modules') {
-      expect(r.text).toContain('it holds stored submodule repositories (.git/modules)');
+      // Both say why; `trim` looks for unsaved work first.
+      expect(r.text).toContain(command === 'trim'
+        ? 'a submodule repository in the git folder is not proven saved elsewhere'
+        : 'it holds stored submodule repositories (.git/modules)');
     }
     expect(existsSync(file), r.text).toBe(true);
     expect(existsSync(join(two, '.git')), r.text).toBe(true);
