@@ -3489,6 +3489,15 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
     expect(f.io.runRedTeam).not.toHaveBeenCalled();
     expect(existsSync(f.path)).toBe(false);
   }, { run: stored({ operatorClearedHead: head }) }));
+  it('a review that replaced the one read first is not run under its proof', () => setup(f => {
+    const read = f.io.readSourceRedTeamWitness;
+    f.io.readSourceRedTeamWitness = key => {
+      const w = read(key);
+      return { ...w, newest: { ...w.newest, verdict: { ...w.newest.verdict, verdict: 'accept' } } };
+    };
+    expect(f.invoke().outcome).toBe('red-team-not-owed');
+    expect(f.io.runRedTeam).not.toHaveBeenCalled();
+  }));
   it('a clearance withdrawn between the check and the admission admits nothing', () => setup(f => {
     const write = f.io.redTeamStatus;
     f.io.redTeamStatus = input => {

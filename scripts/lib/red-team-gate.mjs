@@ -776,20 +776,33 @@ function firstReviewIndex(records, pr, head) {
 const HOLDING_OUTCOMES = Object.freeze([GATE_OUTCOMES.ROUND_CAP, GATE_OUTCOMES.SENT_BACK, 'operator-block']);
 
 /** This head's red-team results and gate records from trusted authors, in thread order. PURE. */
+const headRecords = (records, pr, sha) => records.flatMap(r => {
+  const body = recordBody(r), result = parseRedTeamComment(body), gate = parseRedTeamGateMarker(body);
+  const id = r.c?.node_id ?? r.c?.id ?? null;
+  if (result?.pr === Number(pr) && result.rev === sha) return [{ what: 'a red-team result', holds: true, id, body, at: r.at }];
+  if (gate?.pr !== Number(pr) || gate.rev !== sha) return [];
+  const what = gate.outcome === GATE_OUTCOMES.ROUND_CAP ? 'a round-cap hold' : 'a red-team gate record';
+  return [{ what, holds: HOLDING_OUTCOMES.includes(gate.outcome), id, body, at: r.at }];
+});
 export function redTeamHeadRecords(comments, pr, head) {
-  const sha = String(head ?? '').toLowerCase();
-  return indexedRecords(comments).flatMap(r => {
-    const body = recordBody(r), result = parseRedTeamComment(body), gate = parseRedTeamGateMarker(body);
-    const id = r.c?.node_id ?? r.c?.id ?? null;
-    if (result?.pr === Number(pr) && result.rev === sha) return [{ what: 'a red-team result', holds: true, id, body }];
-    if (gate?.pr !== Number(pr) || gate.rev !== sha) return [];
-    const what = gate.outcome === GATE_OUTCOMES.ROUND_CAP ? 'a round-cap hold' : 'a red-team gate record';
-    return [{ what, holds: HOLDING_OUTCOMES.includes(gate.outcome), id, body }];
-  });
+  return headRecords(indexedRecords(comments), pr, String(head ?? '').toLowerCase());
 }
 
+/** What the results and holds among `records` say, so a clearance stops counting once one of them is edited. PURE. */
+export const clearedRecordsDigest = records => createHash('sha256').update(JSON.stringify(records
+  .filter(r => r.holds).map(r => String(r.body).replace(/\r\n/g, '\n').trim()))).digest('hex');
+
 /** The newest result or hold a clearance had seen, written beside its `cleared-human` marker. */
-export const buildClearedSeenMarker = id => (/^[\w=-]+$/.test(String(id ?? '')) ? `<!-- cleared-seen: ${id} -->` : '');
+export const buildClearedSeenMarker = (id, digest = null) => (/^[\w=-]+$/.test(String(id ?? ''))
+  ? `<!-- cleared-seen: ${id} -->${/^[0-9a-f]{64}$/.test(digest ?? '') ? ` <!-- cleared-records: ${digest} -->` : ''}` : '');
+const CLEARED_RECORDS_RE = /<!-- cleared-records: ([0-9a-f]{64}) -->/;
+const CLEARED_RECORDS_OPEN_RE = /<!--\s*cleared[-_\s]*records/gi;
+/** As {@link clearedSeen}, for the digest of what was seen. PURE. */
+const clearedRecords = body => {
+  const opened = body.match(CLEARED_RECORDS_OPEN_RE)?.length ?? 0;
+  if (!opened) return undefined;
+  return (opened === 1 && CLEARED_RECORDS_RE.exec(body)?.[1]) || null;
+};
 const CLEARED_SEEN_RE = /<!-- cleared-seen: ([\w=-]+) -->/;
 const CLEARED_SEEN_OPEN_RE = /<!--\s*cleared[-_\s]*seen/gi;
 /** The comment id a clearance says it had seen, wherever the field stands: undefined when it has none (written before
@@ -846,7 +859,10 @@ function operatorRuled(records, pr, head, index) {
     const seen = cleared ? clearedSeen(recordBody(cleared)) : undefined;
     const upTo = seen === undefined ? Infinity
       : records.find(r => [r.c?.id, r.c?.node_id].some(id => id != null && String(id) === seen))?.at ?? -1;
-    if (cap && cleared && !reaccepted && cleared.at > result.at && result.at <= upTo && gates.every(r =>
+    const digest = cleared ? clearedRecords(recordBody(cleared)) : undefined;
+    const asSeen = digest === undefined
+      || digest === clearedRecordsDigest(headRecords(records, pr, sha).filter(r => r.at <= upTo));
+    if (cap && cleared && asSeen && !reaccepted && cleared.at > result.at && result.at <= upTo && gates.every(r =>
       !holds(r) || (cleared.at > r.at && r.at <= upTo))) return cleared;
     // A ruling inherited through a carry cannot approve this head's own later gate decisions.
     if (gates.some(r => !r.from && holds(r))) return false;
