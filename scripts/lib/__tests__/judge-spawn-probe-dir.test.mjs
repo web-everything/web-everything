@@ -1,7 +1,7 @@
 /** @repo-scanning-test scope=files — the dependency pin reads an injected temporary source tree. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter, once } from 'node:events';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs, { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -17,11 +17,45 @@ import { sanitizeSpawnEnv } from '../gh-app-shim.mjs';
 import { LANE_GIT_CONFIG_PINS, laneGitHardeningEnv, scrubInheritedGitEnv } from '../lane-git-hardening.mjs';
 import gitHardeningSource from '../lane-git-hardening.mjs?raw';
 import source from '../judge-spawn.mjs?raw';
+import * as boundedChild from '../bounded-child.mjs';
 import { scanScope } from '../repo-scan-tests.mjs';
 import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
 import { deriveVerdict, scopeFindingsToCitedFiles } from '../jury-core.mjs';
 import { roundBudgetDecision } from '../review-loop-policy.mjs';
+
+// Keep command output scoped before the cleanup can turn listed paths into filesystem reads.
+const ownReviewListing = (bin, table, pids) => bin === 'lsof'
+  ? table.split(/(?<=\n)(?=p\d+\n)/).filter((part) => pids.has(Number(part.match(/^p(\d+)\n/)?.[1]))).join('')
+  : `${table.split('\n').filter((line) => pids.has(Number(line.trim().split(/\s+/)[0]))).join('\n')}\n`;
+
+// Whole-host listings exercise process visibility, but only fixture paths need real inode/device checks.
+const reviewFsPort = (roots, stat = fs.promises.stat) => ({ promises: { ...fs.promises, stat: async (at) => {
+  if (!roots.some((root) => at === root || at.startsWith(root + path.sep))) {
+    throw Object.assign(new Error('outside the review fixture'), { code: 'ENOENT' });
+  }
+  return stat(at);
+} } });
+
+it('review listing ports exclude unrelated processes and their open paths', () => {
+  const pids = new Set([123, 456]);
+  expect(ownReviewListing('ps', ' 123 1 1 S start\n 999 1 1 S start\n 456 1 1 S start\n', pids))
+    .toBe(' 123 1 1 S start\n 456 1 1 S start\n');
+  expect(ownReviewListing('lsof', 'p123\nfcwd\nn/fixture\np999\nfcwd\nn/unrelated-lane\nf7\nn/unrelated-operations\np456\nf8\nn/fixture/open\n', pids))
+    .toBe('p123\nfcwd\nn/fixture\np456\nf8\nn/fixture/open\n');
+});
+
+it('whole-host review stats never read outside the fixture roots', async () => {
+  const stat = vi.fn(async () => ({ ino: 1, dev: 2 }));
+  const port = reviewFsPort(['/fixture', '/canonical/fixture'], stat);
+  for (const at of ['/fixture', '/fixture/tree/file', '/canonical/fixture/tree2']) {
+    await expect(port.promises.stat(at)).resolves.toEqual({ ino: 1, dev: 2 });
+  }
+  for (const at of ['/', '/fixture-other/file', '/unrelated-lane/file', '/unrelated-operations/file']) {
+    await expect(port.promises.stat(at)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+  expect(stat.mock.calls.map(([at]) => at)).toEqual(['/fixture', '/fixture/tree/file', '/canonical/fixture/tree2']);
+});
 
 // Import actual module text in a fixture tree. Its dependency ports cannot consult host settings,
 // resolve a real CLI, or read a real checkout; only the injected lane and probe root exist here.
@@ -54,7 +88,7 @@ function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
 // Compile the actual module, then inject every dependency and process/clock port. No test-only
 // branch or IO bypass is added to production, and no generated module needs Vite's temp-path resolver.
 const compiled = transformSync(source, { format: 'cjs', platform: 'node', logLevel: 'silent' }).code;
-function loadJudge({ root, driver, processPort, failAttribution = false, compiledSource = compiled, hardening = laneGitHardeningEnv, fsPort = {} }) {
+function loadJudge({ root, driver, processPort, failAttribution = false, compiledSource = compiled, hardening = laneGitHardeningEnv, fsPort = {}, ports = {} }) {
   const modules = {
     'node:fs': { ...fs, existsSync: () => false, writeFileSync: (...args) => {
       if (failAttribution && String(args[0]).endsWith('/.we-probe.json')) {
@@ -62,7 +96,7 @@ function loadJudge({ root, driver, processPort, failAttribution = false, compile
       }
       return writeFileSync(...args);
     }, ...fsPort },
-    'node:child_process': { spawn: () => { throw new Error('fixture requires spawnFn'); } },
+    'node:child_process': { spawn: () => { throw new Error('fixture requires spawnFn'); }, ...ports.childProcess },
     'node:path': path, 'node:url': url, 'node:crypto': crypto,
     './claude-helper-route.mjs': { CLAUDE_HELPER_MODEL_DEFAULT: 'haiku', resolveClaudeHelperRoute: () => ({ model: 'haiku' }) },
     '../operations/session-role.mjs': { markWorkerEnv: env => markWorkerEnv(env, {
@@ -71,10 +105,10 @@ function loadJudge({ root, driver, processPort, failAttribution = false, compile
     './gh-app-shim.mjs': { sanitizeSpawnEnv },
     './lane-git-hardening.mjs': { laneGitHardeningEnv: hardening, scrubInheritedGitEnv },
     './provider-quota-hold.mjs': { quotaHoldRow: () => null },
-    './bounded-child.mjs': {}, // used only when a juror with a real pid is stopped
+    './bounded-child.mjs': ports.boundedChild ?? {}, // used when a juror with a real pid is stopped, and at a clean-up
     './constellation-repos.mjs': { CONSTELLATION_REPOS, PENDING_REPOS },
   };
-  Object.assign(processPort, { cwd: () => driver, execPath: join(root, 'fake-node'), env: {}, stderr: { write() {} } });
+  Object.assign(processPort, { cwd: () => driver, execPath: join(root, 'fake-node'), env: {}, stderr: { write() {} } }, ports.process);
   const module = { exports: {} };
   runInNewContext(compiledSource, { module, exports: module.exports, require: specifier => {
     if (!Object.hasOwn(modules, specifier)) throw new Error(`unprovided fixture dependency: ${specifier}`);
@@ -578,6 +612,260 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
       expect(entries.every(name => statSync(join(probeRoot, name, '.we-probe.json')).isFile())).toBe(true);
     }
     expect(dirs(root)).toHaveLength(5);
+  });
+  // The real `ps` and `lsof` list this host; the folders, the reviewer and what it leaves running are made up here.
+  const LSOF = process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof';
+  const hasLsof = !spawnSync(LSOF, ['-v']).error;
+  describe.skipIf(!hasLsof)('a review that has ended removes its copies', { timeout: 60_000 }, () => {
+    const ALIKE = 'FVZFBes7sSfwGzLD7iivN', EMPTY = 'twenty-one-letters-xy';
+    const KEPT = ['.we-probe.json', ALIKE, 'own', 'probe.log', 'repro', EMPTY].sort();
+    const ALL = [...KEPT, 'tree', 'tree2'].sort();
+    const mac = process.platform === 'darwin';
+    let outside, workers, uid, tamper, real, port;
+
+    // The process table is cut to this test and what it started: which other processes a host has, and whether they
+    // can be read, is not this test's to say (a Linux host reached over SSH always has some that cannot). The open
+    // files are cut to those same pids before tampering; `lsof` and `ps` themselves are the real ones.
+    const ours = (bin, table) => {
+      const pids = new Set([process.pid, ...workers.map((child) => child.pid)]);
+      return ownReviewListing(bin, table, pids);
+    };
+    // The real commands, with a chance to change what they say.
+    const childProcess = {
+      execFileSync: (bin, args, options) => tamper(basename(bin), execFileSync(bin, args, options)).stdout,
+      execFile: (bin, args, options, done) => execFile(bin, args, options, (error, stdout, stderr) => {
+        const said = tamper(basename(bin), ours(basename(bin), stdout));
+        done(said.error ?? error, said.stdout, said.stderr ?? stderr);
+      }),
+    };
+    const load = (fsPort = {}) => loadJudge({ root, driver, processPort: port, fsPort, ports: {
+      childProcess,
+      boundedChild,
+      process: { pid: process.pid, getuid: () => uid, platform: process.platform, env: { ...process.env } },
+    } });
+    beforeEach(() => {
+      vi.useRealTimers();
+      workers = []; uid = process.getuid(); port = new EventEmitter();
+      tamper = (_bin, stdout) => ({ stdout });
+      real = load();
+    });
+    afterEach(() => { for (const child of workers) child.kill('SIGKILL'); });
+
+    /** What a reviewer leaves: two copies with a link to the lane's packages, and its own small things. */
+    const leave = (dir) => {
+      outside = join(root, 'outside'); mkdirSync(outside, { recursive: true }); writeFileSync(join(outside, 'package.json'), '{}');
+      for (const name of ['tree', 'tree2']) {
+        mkdirSync(join(dir, name, 'src'), { recursive: true }); writeFileSync(join(dir, name, 'src', 'a.mjs'), 'x');
+        if (!fs.existsSync(join(dir, name, 'node_modules'))) fs.symlinkSync(outside, join(dir, name, 'node_modules'));
+      }
+      // The reviewer's own probe, named and filled like a folder a test run leaves, and an empty one.
+      for (const sub of ['web', 'ssr']) { mkdirSync(join(dir, ALIKE, sub), { recursive: true }); writeFileSync(join(dir, ALIKE, sub, 'note'), 'x'); }
+      mkdirSync(join(dir, EMPTY), { recursive: true });
+      for (const name of ['own', 'repro']) { mkdirSync(join(dir, name), { recursive: true }); writeFileSync(join(dir, name, 'note'), 'x'); }
+      writeFileSync(join(dir, 'probe.log'), 'line\n');
+    };
+    /** A process the reviewer leaves running. It has done `code` when this returns. */
+    const worker = (code, { cwd: at = root, env = {} } = {}) => {
+      const ready = join(root, `ready-${workers.length}`);
+      const child = spawn(process.execPath, ['-e', keepAliveScript({ prelude: `${code};require('fs').writeFileSync(${JSON.stringify(ready)}, '1');` })],
+        { cwd: at, env: { PATH: process.env.PATH, ...env }, stdio: 'ignore' });
+      workers.push(child);
+      const nap = new Int32Array(new SharedArrayBuffer(4));
+      for (let i = 0; i < 600 && !fs.existsSync(ready); i += 1) Atomics.wait(nap, 0, 0, 50);
+      if (!fs.existsSync(ready)) throw new Error('the worker did not start');
+      return child;
+    };
+    const run = async ({ outcomes = ['ok'], prepare = leave, using = real, ...extra } = {}) => {
+      const spawned = fakeSpawn(outcomes), seen = [];
+      let dir;
+      const spawnFn = (...args) => { dir = args[2].env.TMPDIR; seen.push(readdirSync(dir)); prepare(dir); return spawned.spawnFn(...args); };
+      const result = await using.judgeSpawn({ ...request, timeoutMs: 100, ...extra, spawnFn }).catch((error) => error);
+      return { result, seen, dir, left: readdirSync(dir).sort() };
+    };
+    const lines = () => log.mock.calls.flat().filter((line) => / cop|clean-up|could not remove/.test(line) && !line.includes(' COPY '));
+    const kept = (left, why) => {
+      expect(left).toEqual(ALL);
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toMatch(why);
+    };
+
+    it.each([['ok', undefined], ['empty', /parseable JSON/], ['timeout', /exceeded 100ms/], ['throw', /could not start/], ['error', /failed to run/]])(
+      'a plain finished review loses its two copies and nothing else: after %s', async (outcome, message) => {
+        const { result, left } = await run({ outcomes: [outcome] });
+        if (message) expect(result.message).toMatch(message); else expect(result.value).toEqual({ verdict: 'accept' });
+        expect(lines()).toEqual([]);
+        expect(left).toEqual(KEPT);
+        expect(readdirSync(outside)).toEqual(['package.json']);
+        expect(dirs(root)).toHaveLength(1); // the private folder they were moved into is gone too
+      });
+    // macOS only: on a Mac the rule has to let the copies go with the whole real process table, terminal logins and all.
+    it.skipIf(!mac)('on macOS they go with the whole process table of the host', async () => {
+      const whole = loadJudge({ root, driver, processPort: port, ports: {
+        childProcess: { execFileSync, execFile }, boundedChild,
+        process: { pid: process.pid, getuid: () => uid, platform: process.platform, env: { ...process.env } },
+      }, fsPort: reviewFsPort([root, fs.realpathSync(root)]) });
+      const { left } = await run({ using: whole });
+      expect(lines()).toEqual([]);
+      expect(left).toEqual(KEPT);
+    });
+    it('only after the last attempt: the second one still finds them', async () => {
+      const { seen, left } = await run({ outcomes: ['empty', 'ok'], retries: 1 });
+      expect(seen[1]).toEqual(expect.arrayContaining(['tree', 'tree2']));
+      expect(left).toEqual(KEPT);
+    });
+    it('a copy that is a link stays, and so does what it leads to', async () => {
+      const { left } = await run({ prepare: (dir) => {
+        outside = join(root, 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'file'), 'x'); fs.symlinkSync(outside, join(dir, 'tree'));
+      } });
+      expect(left).toEqual(['.we-probe.json', 'tree']); expect(readdirSync(outside)).toEqual(['file']);
+    });
+
+    describe('point 1: a process elsewhere that still uses the folder', () => {
+      it('holds an open file in a copy', async () => {
+        const { left } = await run({ prepare: (dir) => { leave(dir); worker(`require('fs').openSync(${JSON.stringify(join(dir, 'tree', 'src', 'a.mjs'))})`); } });
+        kept(left, /1 process\(es\) still use the folder$/);
+      });
+      it('carries the folder as TEMP and holds nothing there', async () => {
+        const { left } = await run({ prepare: (dir) => { leave(dir); worker('0', { env: { TEMP: dir } }); } });
+        kept(left, /1 process\(es\) still use the folder$/);
+      });
+    });
+
+    describe('point 2: in doubt both stay', () => {
+      const inTree = (dir) => { leave(dir); return worker('0', { cwd: join(dir, 'tree') }); };
+      it('a child that works in a copy, found by the real listing', async () => {
+        const { left } = await run({ prepare: inTree });
+        kept(left, /1 process\(es\) still use the folder$/);
+      });
+      it.each([['listed without a working folder', /\n(?:fcwd\n)?n[^\n]*/],['left out of the open files', /[^]*/]])(
+        'that child %s', async (_name, cut) => {
+          let pid;
+          tamper = (bin, stdout) => ({ stdout: bin !== 'lsof' ? stdout
+            : stdout.split(/(?<=\n)(?=p\d+\n)/).map((part) => (part.startsWith(`p${pid}\n`) ? part.replace(cut, '') : part)).join('') });
+          const { left } = await run({ prepare: (dir) => { pid = inTree(dir).pid; } });
+          kept(left, /1 process\(es\) cannot be read$/);
+        });
+      const row = (euid, start) => `  999999 ${euid} ${uid} Ss ${start}\n`;
+      it('a program of this user that runs as another one and started during the review', async () => {
+        // One start time, as `ps` gives for one process: taken at the first listing, so after the review began.
+        let start;
+        const now = () => new Date().toString().replace(/^(\w+ \w+ \d+) (\d+) ([\d:]+).*/, '$1 $3 $2');
+        tamper = (bin, stdout) => ({ stdout: bin === 'ps' ? stdout + row(uid + 1, start ??= now()) : stdout });
+        const { left } = await run();
+        kept(left, /1 process\(es\) cannot be read$/);
+      });
+      it('but one that was there before the review, as a terminal login is, does not hold the copies', async () => {
+        tamper = (bin, stdout) => ({ stdout: bin === 'ps' ? stdout + row(uid + 1, 'Mon Jan  1 00:00:00 2001') : stdout });
+        expect((await run()).left).toEqual(KEPT);
+      });
+      it('a folder that other users can enter', async () => {
+        const { left } = await run({ prepare: (dir) => { leave(dir); fs.chmodSync(dir, 0o755); } });
+        kept(left, /the folder is open to other users$/);
+      });
+      it.each([
+        ['warns', () => ({ stderr: 'lsof: WARNING: made up\n' }), /\(WARNED\)$/],
+        ['ends with an error', () => ({ error: Object.assign(new Error('made up'), { code: 1 }) }), /\(1\)$/],
+        ['is cut off', (stdout) => ({ stdout: stdout.slice(0, stdout.indexOf('\nn')) }), /the listing is not complete$/],
+      ])('a listing that %s', async (_name, say, why) => {
+        tamper = (bin, stdout) => ({ stdout, ...(bin === 'lsof' ? say(stdout) : {}) });
+        const { result, left } = await run();
+        expect(result.value).toEqual({ verdict: 'accept' });
+        kept(left, why);
+      });
+      it('what a failed listing said never reaches the log', async () => {
+        const secret = () => crypto.randomBytes(12).toString('hex');
+        const parts = [secret(), secret(), secret(), secret()];
+        const said = `password="two words ${parts[0]}"\napi_token=${parts[1]}\nkey="over\n${parts[2]}\nlines"\ntoken=${parts[3]}`;
+        tamper = (bin, stdout) => ({ stdout, ...(bin === 'lsof' ? { stderr: said, error: Object.assign(new Error(said), { code: 1 }) } : {}) });
+        const { left } = await run();
+        expect(left).toEqual(ALL);
+        for (const part of parts) expect(log.mock.calls.flat().join('\n')).not.toContain(part);
+      });
+    });
+
+    describe('point 3: another spelling of the same folder', () => {
+      it('in what the listing says', async () => {
+        let dir;
+        const alias = join(root, 'alias');
+        tamper = (bin, stdout) => ({ stdout: bin === 'lsof' ? stdout.replaceAll(fs.realpathSync(dir), alias) : stdout });
+        const { left } = await run({ prepare: (made) => { dir = made; leave(made); fs.symlinkSync(made, alias); worker('0', { cwd: join(made, 'tree') }); } });
+        kept(left, /1 process\(es\) still use the folder$/);
+      });
+      // Only macOS spells one folder two ways in the real listing: letter case, and the data volume's firmlink.
+      it.skipIf(!mac).each([['letter case', () => join(root, 'PROBES')], ['a firmlink', () => `/System/Volumes/Data${fs.realpathSync.native(probeRoot)}`]])(
+        'by %s, with the real listing', async (_name, spelled) => {
+          const { left } = await run({ probeRoot: spelled(), prepare: (dir) => { leave(dir); worker('0', { cwd: join(dir, 'tree') }); } });
+          kept(left, /1 process\(es\) still use the folder$/);
+        });
+    });
+
+    it('point 4: a probe that only looks like a folder of built files stays, and so does an empty one', async () => {
+      const { left } = await run();
+      expect(left).toEqual(KEPT);
+      expect(readdirSync(join(probeRoot, dirs(root)[0], ALIKE)).sort()).toEqual(['ssr', 'web']);
+    });
+
+    describe('point 5: what is removed is what was noted', () => {
+      const elsewhere = () => {
+        const other = join(root, 'elsewhere');
+        for (const name of ['tree', 'tree2']) { mkdirSync(join(other, name), { recursive: true }); writeFileSync(join(other, name, 'precious'), 'x'); }
+        return other;
+      };
+      const untouched = (other) => { for (const name of ['tree', 'tree2']) expect(readdirSync(join(other, name))).toEqual(['precious']); };
+      const during = (change) => { let done = false; return (bin, stdout) => { if (bin === 'lsof' && !done) { done = true; change(); } return { stdout }; }; };
+
+      it('the scratch folder is swapped for a link during the listing: nothing is removed anywhere', async () => {
+        const other = elsewhere(), moved = join(root, 'moved');
+        let dir;
+        tamper = during(() => { fs.renameSync(dir, moved); fs.symlinkSync(other, dir); });
+        const { result } = await run({ prepare: (made) => { dir = made; leave(made); } });
+        expect(result.value).toEqual({ verdict: 'accept' });
+        untouched(other);
+        expect(readdirSync(moved).sort()).toEqual(ALL);
+        expect(lines().join('\n')).toContain('or the folder was replaced');
+      });
+      it('a copy is swapped for another folder during the listing: the new one stays', async () => {
+        let dir;
+        tamper = during(() => { fs.renameSync(join(dir, 'tree'), join(root, 'earlier')); mkdirSync(join(dir, 'tree')); writeFileSync(join(dir, 'tree', 'precious'), 'x'); });
+        const { left } = await run({ prepare: (made) => { dir = made; leave(made); } });
+        expect(left).toEqual([...KEPT, 'tree'].sort());
+        expect(readdirSync(join(probeRoot, dirs(root)[0], 'tree'))).toEqual(['precious']);
+        expect(lines()).toEqual([expect.stringContaining('tree or the folder was replaced')]);
+      });
+      it('a copy is swapped between the last check and the move: it is put back', async () => {
+        let swapped = false;
+        const using = load({ renameSync: (from, to) => {
+          if (!swapped) { swapped = true; fs.renameSync(from, join(root, 'earlier')); mkdirSync(from); writeFileSync(join(from, 'precious'), 'x'); }
+          return fs.renameSync(from, to);
+        } });
+        const { left } = await run({ using });
+        expect(left).toEqual([...KEPT, 'tree'].sort());
+        expect(readdirSync(join(probeRoot, dirs(root)[0], 'tree'))).toEqual(['precious']);
+        expect(dirs(root)).toHaveLength(1);
+        expect(lines()).toEqual([expect.stringContaining('tree was replaced while it was moved')]);
+      });
+    });
+
+    // Root removes anything, so no removal can be made to fail that way.
+    it.skipIf(process.getuid() === 0)('a copy that cannot be removed changes nothing in the result, and one line says so', async () => {
+      let locked;
+      try {
+        const { result } = await run({ prepare: (dir) => {
+          leave(dir); locked = join(dir, 'tree', 'src'); fs.chmodSync(locked, 0o500);
+        } });
+        expect(result.value).toEqual({ verdict: 'accept' });
+        expect(lines()).toEqual([expect.stringMatching(/could not remove tree \(E[A-Z]+\)/)]);
+      } finally {
+        for (const name of dirs(root)) { const at = join(probeRoot, name, 'tree', 'src'); if (fs.existsSync(at)) fs.chmodSync(at, 0o700); }
+      }
+    });
+    it('a listing that never ends holds the result no longer than the limit', async () => {
+      const dir = join(probeRoot, 'rev7702.limit0'); mkdirSync(dir, { mode: 0o700 }); leave(dir);
+      const never = () => new Promise(() => {});
+      await real.removeReviewCopies(dir, { log, limitMs: 50, io: { processes: never } });
+      expect(readdirSync(dir)).toEqual(expect.arrayContaining(['tree', 'tree2']));
+      expect(log.mock.calls).toEqual([['judge-spawn: probe-dir rev7702.limit0 clean-up passed its time limit; the review goes on']]);
+    });
   });
   it('all retry attempts reuse one dir and only one probe-dir line is logged', async () => {
     const run = fakeSpawn(['empty', 'ok']);
