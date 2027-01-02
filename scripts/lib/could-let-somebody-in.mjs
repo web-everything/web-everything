@@ -139,8 +139,9 @@ export const NOT_A_WAY_IN = {
 export const OFF_THE_LIST = Object.freeze({
   'plateauapp/plateau-app': Object.freeze({
     folders: ['src/plateau/types/', 'src/plateau/data/'],
+    // live-policy and live-machines-states guard what may leave the computer, so they stay listed.
     files: ['scripts/live-figures-accepted.json',
-      ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-usage-page']
+      ...['live-machines-list36', 'live-machines-only', 'live-figures-machines-now', 'live-usage-page']
         .map(name => `scripts/${name}.test.mjs`)],
     // Lower case: a path and its co-named test are held against these whatever their letter case.
     // figures, format and things-store clear live data; stored-requests tests stored-keys under a different name.
