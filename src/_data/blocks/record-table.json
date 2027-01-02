@@ -25,7 +25,7 @@
     { "name": "zone", "on": ["we-record-table"], "type": "string", "description": "On we-record-table. The time zone in which times are written, an IANA name." },
     { "name": "key", "on": ["we-record-column"], "type": "string", "description": "On we-record-column. The column's name for styling." },
     { "name": "label", "on": ["we-record-column"], "type": "string", "description": "On we-record-column. The column header." },
-    { "name": "format", "on": ["we-record-column"], "type": "'text' | 'number' | 'date-time' | 'status'", "description": "On we-record-column. text (default), number, date-time or status." },
+    { "name": "format", "on": ["we-record-column"], "type": "'text' | 'number' | 'date-time' | 'status'", "default": "text", "description": "On we-record-column. text (default), number, date-time or status." },
     { "name": "duration", "on": ["we-record-column"], "type": "'' | 'largest' | 'two' | 'clock'", "description": "On we-record-column. Numbers are whole or part seconds, written as largest (default when the attribute is empty), two or clock." },
     { "name": "wide-only", "on": ["we-record-column"], "type": "boolean", "description": "On we-record-column. The column may move out of the narrow layout." },
     { "name": "trend-text-hidden", "on": ["we-record-column"], "type": "boolean", "description": "On we-record-column. Hides the text beside a trend line from sight only." }

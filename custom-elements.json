@@ -1078,7 +1078,8 @@
               "type": {
                 "text": "'neutral' | 'info' | 'success' | 'warning' | 'error'"
               },
-              "description": "neutral (default), info, success, warning or error."
+              "description": "neutral (default), info, success, warning or error.",
+              "default": "neutral"
             },
             {
               "name": "icon",
@@ -1427,7 +1428,7 @@
             {
               "name": "variant",
               "type": {
-                "text": "string"
+                "text": "'icon'"
               },
               "description": "\"icon\" shows the icon alone; the label is then its name."
             },
@@ -1441,9 +1442,10 @@
             {
               "name": "type",
               "type": {
-                "text": "string"
+                "text": "'button' | 'submit' | 'reset'"
               },
-              "description": "The type of the native button: button (default) or another the page gives."
+              "description": "The type of the native button: button (default) or another the page gives.",
+              "default": "button"
             },
             {
               "name": "pressed",
@@ -1625,7 +1627,8 @@
               "type": {
                 "text": "number"
               },
-              "description": "On we-card. 2 to 6, default 3."
+              "description": "On we-card. 2 to 6, default 3.",
+              "default": "3"
             }
           ],
           "slots": [
@@ -4495,7 +4498,8 @@
               "type": {
                 "text": "number"
               },
-              "description": "2 to 6, default 3."
+              "description": "2 to 6, default 3.",
+              "default": "3"
             },
             {
               "name": "none-label",
@@ -7718,7 +7722,8 @@
               "type": {
                 "text": "'bars' | 'columns' | 'line' | 'parts'"
               },
-              "description": "bars (default), columns, line or parts."
+              "description": "bars (default), columns, line or parts.",
+              "default": "bars"
             },
             {
               "name": "unit",
@@ -8617,7 +8622,8 @@
               "type": {
                 "text": "number"
               },
-              "description": "On we-record-group. 2 to 6, default 3."
+              "description": "On we-record-group. 2 to 6, default 3.",
+              "default": "3"
             },
             {
               "name": "count",
@@ -9324,7 +9330,8 @@
               "type": {
                 "text": "'number' | 'date' | 'time'"
               },
-              "description": "number (default), date or time."
+              "description": "number (default), date or time.",
+              "default": "number"
             },
             {
               "name": "unit",
@@ -9579,7 +9586,7 @@
             {
               "name": "form",
               "type": {
-                "text": "string"
+                "text": "'small'"
               },
               "description": "small, for the small line."
             },
@@ -9769,7 +9776,7 @@
             {
               "name": "days",
               "type": {
-                "text": "string"
+                "text": "'off'"
               },
               "description": "off: no day headings."
             },
@@ -9778,7 +9785,8 @@
               "type": {
                 "text": "number"
               },
-              "description": "Level of the day headings, 2 to 6, default 3."
+              "description": "Level of the day headings, 2 to 6, default 3.",
+              "default": "3"
             },
             {
               "name": "gap-over",
@@ -9890,7 +9898,8 @@
               "type": {
                 "text": "'equal' | 'share'"
               },
-              "description": "equal (the default) or share."
+              "description": "equal (the default) or share.",
+              "default": "equal"
             },
             {
               "name": "summary",
@@ -10140,7 +10149,8 @@
               "type": {
                 "text": "'text' | 'number' | 'date-time' | 'status'"
               },
-              "description": "On we-record-column. text (default), number, date-time or status."
+              "description": "On we-record-column. text (default), number, date-time or status.",
+              "default": "text"
             },
             {
               "name": "duration",
@@ -10293,7 +10303,7 @@
             {
               "name": "max-boxes",
               "type": {
-                "text": "string"
+                "text": "number"
               },
               "description": "How many boxes a level may have; the rest goes into one box for the others."
             },
@@ -10335,7 +10345,7 @@
             {
               "name": "number",
               "type": {
-                "text": "string"
+                "text": "'compact'"
               },
               "description": "The word compact draws the amounts in the boxes and in the sum in the short form of the page's language."
             },
@@ -10517,7 +10527,8 @@
               "type": {
                 "text": "'number' | 'largest' | 'two' | 'clock'"
               },
-              "description": "number (the default), or largest, two or clock for readings that are seconds."
+              "description": "number (the default), or largest, two or clock for readings that are seconds.",
+              "default": "number"
             },
             {
               "name": "summary",
@@ -12538,7 +12549,7 @@
             {
               "name": "tone",
               "type": {
-                "text": "string"
+                "text": "'neutral' | 'info' | 'success' | 'warning' | 'error'"
               },
               "description": "neutral, info, success, warning or error: the shared sign of that tone is drawn beside the words. Any other word gives no tone and one warning."
             }
@@ -12681,7 +12692,8 @@
               "type": {
                 "text": "'locked' | 'free'"
               },
-              "description": "`locked`, the default: on from a step only when it is all right. `free`: any step at any time."
+              "description": "`locked`, the default: on from a step only when it is all right. `free`: any step at any time.",
+              "default": "locked"
             }
           ],
           "members": [
