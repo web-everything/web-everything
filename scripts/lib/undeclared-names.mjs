@@ -1,7 +1,7 @@
 /**
  * Names a script uses without declaring or importing them. Such a name fails only when its line runs, so a path no test
- * reaches keeps the fault. The TypeScript checker resolves the names; only its "cannot find name" answers are taken,
- * no type of any value is judged, and comments are not read.
+ * reaches keeps the fault. The TypeScript checker resolves the names, including types used as runtime values.
+ * No type of any value is judged, and comments are not read.
  */
 import { createRequire } from 'node:module';
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -34,6 +34,10 @@ const BROWSER = new Map([
   ['scripts/design-refs.mjs', ['window']],
   ['scripts/dev/render-check.mjs', ['document', 'window', 'getComputedStyle']],
 ]);
+// This function is serialized and executed with --input-type=commonjs, outside its enclosing ES module.
+const SERIALIZED_COMMONJS = new Map([
+  ['scripts/operations/urgent-verify.mjs', 'superviseCommand'],
+]);
 
 const BATCH = 100;
 
@@ -62,6 +66,7 @@ export function findUndeclaredNames(root, files, { readFile } = {}) {
     .filter(({ message }) => message.startsWith('Cannot find name'))
     .map(({ code }) => code));
   notFound.add(18004); // A shorthand property with no value in scope.
+  notFound.add(2693); // A type-only name used as a runtime value has no runtime declaration.
   const options = {
     allowJs: true, checkJs: true, noEmit: true, noResolve: true, skipLibCheck: true, types: [],
     target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, lib: ['lib.esnext.d.ts'],
@@ -104,10 +109,39 @@ export function findUndeclaredNames(root, files, { readFile } = {}) {
       const source = program.getSourceFile(join(root, file));
       if (!source) throw new Error(`the checker did not read ${file}`);
       const known = given(file);
+      const names = new Map();
+      const report = (start, name) => { if (!known.has(name)) names.set(start, name); };
       for (const { code, start, length } of program.getSemanticDiagnostics(source)) {
         if (!notFound.has(code)) continue;
         const name = source.text.slice(start, start + length);
-        if (!known.has(name)) found.push({ file, line: source.getLineAndCharacterOfPosition(start).line + 1, name });
+        report(start, name);
+      }
+      if (file.endsWith('.mjs')) {
+        const checker = program.getTypeChecker();
+        const visit = (node, serialized = false) => {
+          if (ts.isFunctionDeclaration(node) && node.parent === source
+            && node.name && node.name.text === SERIALIZED_COMMONJS.get(file)) serialized = true;
+          if (ts.isIdentifier(node) && ['require', 'module', 'exports'].includes(node.text)) {
+            const parent = node.parent;
+            const shorthand = ts.isShorthandPropertyAssignment(parent) && parent.name === node;
+            const reference = shorthand || (!ts.isDeclarationName(node) && ts.isInExpressionContext(node)
+              && !(ts.isPropertyAccessExpression(parent) && parent.name === node));
+            if (reference) {
+              if (serialized) names.delete(node.getStart(source));
+              else {
+                // Resolve in lexical scope: getSymbolAtLocation(module) can return the synthetic export-assignment
+                // symbol even when a real local `module` exists. Synthetic declarations are expressions or a file.
+                const symbol = checker.resolveName(node.text, node, ts.SymbolFlags.Value, false);
+                if (!symbol?.declarations?.some(declaration => ts.isDeclaration(declaration))) report(node.getStart(source), node.text);
+              }
+            }
+          }
+          ts.forEachChild(node, child => visit(child, serialized));
+        };
+        visit(source);
+      }
+      for (const [start, name] of [...names].sort(([a], [b]) => a - b)) {
+        found.push({ file, line: source.getLineAndCharacterOfPosition(start).line + 1, name });
       }
     }
   }

@@ -38,6 +38,63 @@ const standards = (files, io = {}) => {
 };
 
 describe('a name without a declaration or an import', () => {
+  it('reports undeclared CommonJS calls and assignments in an mjs file through the standards gate', () => {
+    writeFiles({ 'scripts/commonjs.mjs': "require('x');\nmodule.exports = 1;\nexports.answer = 42;\n" });
+    expect(standards(['scripts/commonjs.mjs']).map(({ message }) => message)).toEqual([
+      expect.stringContaining('scripts/commonjs.mjs:1 uses `require`'),
+      expect.stringContaining('scripts/commonjs.mjs:2 uses `module`'),
+      expect.stringContaining('scripts/commonjs.mjs:3 uses `exports`'),
+    ]);
+  });
+
+  it.each(['mjs', 'cjs', 'js'])('reports TypeScript built-in types used as runtime values through the standards gate: %s', extension => {
+    const file = `scripts/types.${extension}`;
+    writeFiles({ [file]: 'const d = (on) => on && [Record, Pick, Omit, Partial, Exclude, Extract, PropertyKey, Awaited, ArrayLike];\n' });
+    expect(standards([file]).map(({ message }) => message)).toEqual(
+      ['Record', 'Pick', 'Omit', 'Partial', 'Exclude', 'Extract', 'PropertyKey', 'Awaited', 'ArrayLike']
+        .map(name => expect.stringContaining(`${file}:1 uses \`${name}\``)),
+    );
+  });
+
+  it('reports CommonJS references once per occurrence, including shorthand, computed keys and escaped identifiers', () => {
+    expect(found({ 'scripts/a.mjs': [
+      'require; require.resolve("x"); require?.("x");',
+      'module; module.exports = 1; exports.x = 1;',
+      'const obj = { require, module, exports, [require("x")]: 1 };',
+      'r\\u0065quire("x");',
+    ].join('\n') })).toEqual([
+      'scripts/a.mjs:1 require', 'scripts/a.mjs:1 require', 'scripts/a.mjs:1 require',
+      'scripts/a.mjs:2 module', 'scripts/a.mjs:2 module', 'scripts/a.mjs:2 exports',
+      'scripts/a.mjs:3 require', 'scripts/a.mjs:3 module', 'scripts/a.mjs:3 exports', 'scripts/a.mjs:3 require',
+      'scripts/a.mjs:4 require',
+    ]);
+  });
+
+  it('accepts real declarations, imports and property names that resemble CommonJS globals or built-in types', () => {
+    expect(found({
+      'scripts/imports.mjs': 'import require, { module, exports, Record, Pick } from "x"; require("x"); module.exports = [exports, Record, Pick];',
+      'scripts/locals.mjs': 'const require = () => 1, module = {}, exports = {}, Record = 1, Pick = 2; require("x"); module.exports = [exports, Record, Pick];',
+      'scripts/params.mjs': 'export function f(require, { module, exports }) { require("x"); module.exports = exports; return { require, module, exports }; }',
+      'scripts/properties.mjs': 'const obj = { require: 1, module() {}, exports: 2 }; obj.require; obj.module(); obj.exports; const { require: renamed } = obj;',
+      'scripts/named.mjs': 'const f = function require() { require(); }; const c = class module { f() { return module; } }; try {} catch (exports) { console.log(exports); }',
+      'scripts/common.cjs': 'require("x"); module.exports = exports;',
+      'scripts/common.js': 'require("x"); module.exports = exports;',
+    })).toEqual([]);
+  });
+
+  it('limits the serialized CommonJS exception to its named function in its named file', () => {
+    expect(found({
+      'scripts/operations/urgent-verify.mjs': 'function superviseCommand() { require("x"); require; require.resolve("x"); }\nrequire("x");\nfunction other() { require("x"); }',
+      'scripts/other.mjs': 'function superviseCommand() { require("x"); }',
+      'scripts/anonymous.mjs': 'export default function () { require("x"); }',
+    })).toEqual([
+      'scripts/operations/urgent-verify.mjs:2 require',
+      'scripts/operations/urgent-verify.mjs:3 require',
+      'scripts/other.mjs:1 require',
+      'scripts/anonymous.mjs:1 require',
+    ]);
+  });
+
   it('finds a missing import on a line no test would run', () => {
     expect(found({ 'scripts/a.mjs': 'export function rare(on) {\n  if (on) execFileSync("git", []);\n}\n' }))
       .toEqual(['scripts/a.mjs:2 execFileSync']);
