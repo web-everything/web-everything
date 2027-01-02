@@ -3,7 +3,7 @@
   "attributes": [
     {
       "name": "level",
-      "type": "string",
+      "type": "'auto' | '1' | '2' | '3' | '4' | '5' | '6'",
       "fieldName": "level",
       "description": "On <auto-heading>: an explicit heading level (e.g. \"3\"), clamped to a maximum of 6, is the default source for the resolved <hN> tag. The opt-in value \"auto\" instead computes the level from sectioning-ancestor depth — the document-outline behaviour native HTML never shipped — and overrides any injector-provided level (#2058)."
     },

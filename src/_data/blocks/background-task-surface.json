@@ -3,14 +3,14 @@
   "attributes": [
     {
       "name": "aggregation",
-      "type": "string",
+      "type": "'single' | 'batch'",
       "default": "single",
       "fieldName": "aggregation",
       "description": "Aggregation mode: 'single' (one entry at a time) or 'batch' (many concurrent tasks, each with its own progress and retry)."
     },
     {
       "name": "persistence",
-      "type": "string",
+      "type": "'transient' | 'sticky'",
       "default": "transient",
       "fieldName": "persistence",
       "description": "Resolved-entry persistence: 'transient' (auto-clear on success) or 'sticky' (keep until dismissed); errors are always sticky."

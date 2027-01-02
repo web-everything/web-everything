@@ -19,7 +19,7 @@
     { "name": "not-chosen-label", "type": "string", "description": "The page's own words for the reason not-chosen." }
   ],
   "properties": [
-    { "name": "reason", "type": "string | null", "description": "The attribute reason. Set to null, it takes the reason away." },
+    { "name": "reason", "type": "'none' | 'no-match' | 'part' | 'unread' | 'withheld' | 'reading' | 'not-connected' | 'not-chosen' | null", "description": "The attribute reason. Set to null, it takes the reason away." },
     { "name": "label", "type": "string", "description": "The attribute label." },
     { "name": "text", "type": "string", "description": "The attribute text." },
     { "name": "headingLevel", "type": "number | null", "description": "The attribute heading-level." },

@@ -13,7 +13,7 @@
     { "name": "required", "type": "boolean", "description": "The field must not be empty." },
     { "name": "disabled", "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." },
     { "name": "readonly", "type": "boolean", "description": "The platform's read-only: sent, not changed, and there is no list." },
-    { "name": "type", "type": "string", "description": "As on the text field, such as search; an unknown word is text." },
+    { "name": "type", "type": "'text' | 'search' | 'email' | 'url' | 'tel' | 'password'", "default": "text", "description": "As on the text field, such as search; an unknown word is text." },
     { "name": "placeholder", "type": "string", "description": "Words seen in the empty field. They never stand for the label." },
     { "name": "mark-first", "type": "boolean", "description": "The first suggestion that isn't off is marked as soon as there is a list." },
     { "name": "status", "type": "string", "description": "The page's own words about the suggestions, seen under the list and said instead of the count." }

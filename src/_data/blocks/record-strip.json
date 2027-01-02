@@ -16,8 +16,8 @@
     { "name": "label", "type": "string", "description": "What the strip shows; the name starts with it." },
     { "name": "shape", "type": "'equal' | 'share'", "default": "equal", "description": "equal (the default) or share." },
     { "name": "summary", "type": "string", "description": "Words that stand in the name in place of the list of cells." },
-    { "name": "whole", "type": "string", "description": "For shares: the size that the full width stands for, when larger than the sum." },
-    { "name": "max-cells", "type": "string", "description": "For equal cells: how many of the last cells are shown. 14 when not given." },
+    { "name": "whole", "type": "number", "description": "For shares: the size that the full width stands for, when larger than the sum." },
+    { "name": "max-cells", "type": "number", "default": 14, "description": "For equal cells: how many of the last cells are shown. 14 when not given." },
     { "name": "empty", "type": "string", "description": "What to say when there is no cell. Without it the part uses its own words." },
     { "name": "said-beside", "type": "string", "description": "The id of an element beside the strip whose words say all that the strip says. While it is there, seen and told, the strip is hidden from assistive technology (MT-12, MT-13)." }
   ],

@@ -20,7 +20,7 @@
     { "name": "full", "type": "boolean", "description": "The exact time of as-of is said beside its age, with the day where it is not today, in the reader's zone. It adds nothing where no age is said, and nothing that is seen in the short form." }
   ],
   "properties": [
-    { "name": "state", "type": "string", "description": "The attribute state. Set to undefined or null, it writes an empty one, which counts as unread." },
+    { "name": "state", "type": "'whole' | 'part' | 'unsettled' | 'empty' | 'unread' | 'withheld' | 'reading'", "description": "The attribute state. Set to undefined or null, it writes an empty one, which counts as unread." },
     { "name": "used", "type": "number | null | undefined", "description": "The attribute used; it reads as a number or null. Set to undefined or null, it takes the attribute away." },
     { "name": "of", "type": "number | null | undefined", "description": "The attribute of; it reads as a number or null. Set to undefined or null, it takes the attribute away." },
     { "name": "what", "type": "string", "description": "The attribute what." },
@@ -30,7 +30,7 @@
     { "name": "veryLateAfter", "type": "number | null", "description": "The attribute very-late-after." },
     { "name": "from", "type": "string", "description": "The attribute from." },
     { "name": "why", "type": "string", "description": "The attribute why." },
-    { "name": "tone", "type": "string", "description": "The attribute tone." },
+    { "name": "tone", "type": "'warning' | 'error'", "description": "The attribute tone." },
     { "name": "htmlFor", "type": "string", "description": "The attribute for." },
     { "name": "short", "type": "boolean", "description": "The attribute short." },
     { "name": "full", "type": "boolean", "description": "The attribute full." }
