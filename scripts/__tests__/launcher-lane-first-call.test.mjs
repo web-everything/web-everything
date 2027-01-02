@@ -109,7 +109,7 @@ function land(dir, { bin, args, gate = true, realSizeAdmission = false, recordBa
     './lib/lane-verify.mjs': 'export const readVerifyMarker = () => null; export const verifyGateDecision = () => ({ ok: true });',
     './conveyor/fix-procedure.mjs': 'export const pushRefusal = () => null; export const repoKeyForCheckout = () => "we";',
     ...(realSizeAdmission ? {} : { './lib/pr-size-admission.mjs': 'export const createSizeAdmissionRunner = () => async request => ({ body: request.body, status: "small" });' }),
-    './lib/forge-land-provider.mjs': `export const createGhLandProvider = (options) => (globalThis.forgeOptions = options, { ensureLabel: () => {}, addLabel: () => {}, removeLabel: () => {}, editBody: () => {}, guardBodyWrites: () => {}, ${pr} });`,
+    './lib/forge-land-provider.mjs': `import { execFileSync } from 'node:child_process'; export const createGhLandProvider = (options) => (globalThis.forgeOptions = options, { ensureLabel: () => {}, addLabel: () => {}, removeLabel: () => {}, editBody: () => {}, guardBodyWrites: () => {}, ${pr} });`,
   };
   const loader = join(root, 'loader.mjs');
   const preload = join(root, 'preload.mjs');
@@ -385,7 +385,7 @@ describe('pr-land after the check has refused', () => {
   }, 120_000);
 
   /** Made-up forge code that changes the lane's settings at the moment the forge is asked. */
-  const changeSettings = (dir, file) => `process.getBuiltinModule("node:child_process").execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.uploadpack', file])});`;
+  const changeSettings = (dir, file) => `execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.uploadpack', file])});`;
 
   it('never leaves a request it opened to be parked without its hold', () => {
     const dir = checkout(HTTPS);
@@ -650,7 +650,7 @@ describe('pr-land after the check has refused', () => {
     const dir = checkout(HTTPS);
     const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
     const pr = `${green(git(dir, 'rev-parse', 'HEAD'), { open: false })},
-      create: () => { process.getBuiltinModule("node:child_process").execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.url', 'https://github.com/o/other.git'])}); return "https://github.com/o/r/pull/7"; },
+      create: () => { execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.url', 'https://github.com/o/other.git'])}); return "https://github.com/o/r/pull/7"; },
       addLabel: (number, label) => { process.stderr.write("REPO " + globalThis.forgeOptions.repo?.() + "\\n"); }`;
     const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, pr });
     expect(ran.out, ran.out).toContain(`REPO ${CONSTELLATION_REPOS.we.slug}\n`);
@@ -660,7 +660,7 @@ describe('pr-land after the check has refused', () => {
   it.each(['review:human', ' Review:Human ', 'REVIEW:PENDING', 'review:accepted',
     'ready-to-merge,review:accepted', 'go,review:human', '"review:accepted"', "'review:accepted'",
     'go\nreview:accepted', 'go\rreview:human', 'go\u2028review:human', 'go\u2029review:human', 'go,other',
-    '\ngo', 'go\n', 'go\r', 'go\u2028', 'go\u2029'])('refuses --label=%j before the forge is asked anything', (label) => {
+    '\ngo', 'go\n', 'go\r', 'go\u2028', 'go\u2029', 'review:changeſ', 'review:blocKed'])('refuses --label=%j before the forge is asked anything', (label) => {
     const dir = checkout(HTTPS);
     const { bin, calls } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
     // Every forge method writes its name down.

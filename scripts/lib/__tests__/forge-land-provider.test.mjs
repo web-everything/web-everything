@@ -38,7 +38,15 @@ describe('GH_ARGV is byte-identical to the pre-port inline calls', () => {
     expect(GH_ARGV.removeLabel(7, 'ready-to-merge')).toEqual(['pr', 'edit', '7', '--remove-label', 'ready-to-merge']);
   });
 
-  it.each(['one,two', '"one"', "'one'", 'one\ntwo', 'one\rtwo', 'one\u2028two', 'one\u2029two'])('refuses a list or quoted/multiline label %j at every edit boundary', label => {
+  it.each(['ready-to-merge', 'Ready: v1.2_/ok-0', '0'])('preserves the plain ASCII label %j', label => {
+    expect(buildCreateArgs({ base: 'main', head: 'lane/fixture', labels: [label] }).at(-1)).toBe(label);
+    expect(buildAddLabelArgs({ pr: 7, label }).at(-1)).toBe(label);
+    expect(GH_ARGV.removeLabel(7, label).at(-1)).toBe(label);
+  });
+
+  it.each(['one,two', '"one"', "'one'", 'one\ntwo', 'one\rtwo', 'one\u2028two', 'one\u2029two',
+    'review:changeſ', 'review:blocKed', 'réady', 'ｒeady', 'go\u200b', 'go\t', 'go\0', 'go\n',
+    '`go`', '--go', '../go', ' go'])('refuses a non-plain label %j at every edit boundary', label => {
     expect(() => buildCreateArgs({ base: 'main', head: 'lane/fixture', labels: [label] })).toThrow(/one plain label/);
     expect(() => buildAddLabelArgs({ pr: 7, label })).toThrow(/one plain label/);
     expect(() => GH_ARGV.removeLabel(7, label)).toThrow(/one plain label/);

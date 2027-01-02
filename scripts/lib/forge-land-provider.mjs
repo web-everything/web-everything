@@ -111,10 +111,10 @@ export function buildAddLabelArgs({ pr, label }) {
   return ['pr', 'edit', String(pr), '--add-label', assertPlainLabel(label)];
 }
 
-/** gh accepts CSV label lists; these single-label operations must never expand one value into several labels. */
+/** Keep single-label writes ASCII so local case comparisons agree with gh's Unicode case folding. */
 export function assertPlainLabel(label) {
-  if (typeof label !== 'string' || !label.trim() || /[,"'\r\n\u2028\u2029]/u.test(label))
-    throw new Error(`give one plain label name without commas, quotes or line breaks: ${String(label).trim().toLowerCase()}`);
+  if (typeof label !== 'string' || !/^[A-Za-z0-9]/u.test(label) || /[^A-Za-z0-9 :._/-]/u.test(label))
+    throw new Error(`give one plain label name starting with an ASCII letter or digit, using only ASCII letters, digits, spaces or :._/-: ${String(label).trim().toLowerCase()}`);
   return label;
 }
 
