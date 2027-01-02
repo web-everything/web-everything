@@ -57,5 +57,10 @@
       "usage": "A `role=\"slider\"` (single value) or dual-thumb range over a track, arrow/Home/End keyboard model, with `aria-valuemin/now/max`; native `<input type=\"range\">` where applicable.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/slider-multithumb/"
     }
-  }
+  },
+  "examples": [
+    {"id": "oven-setting", "title": "Set the oven temperature", "shows": "A number chosen along a line, with its name and a line of help.", "view": {"part": "we-slider", "set": {"label": "Oven temperature in °C", "name": "temperature", "min": 160, "max": 280, "step": 5, "value": 230, "help": "Sourdough bakes best between 225 and 240."}}},
+    {"id": "too-hot", "title": "A setting that won't do", "shows": "What is wrong, in the page's words.", "state": "error", "view": {"part": "we-slider", "set": {"label": "Proving cupboard in °C", "name": "proving", "min": 15, "max": 45, "value": 41, "error": "Above 35 °C the butter runs out of the croissants."}}},
+    {"id": "fixed-by-the-recipe", "title": "Fixed by the recipe", "shows": "Turned off: it takes no focus and is not sent.", "state": "disabled", "view": {"part": "we-slider", "set": {"label": "Water in the dough, percent", "name": "water", "min": 50, "max": 90, "value": 72, "disabled": true, "help": "Set by the house recipe."}}}
+  ]
 }

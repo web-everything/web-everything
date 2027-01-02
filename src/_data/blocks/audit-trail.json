@@ -3,7 +3,7 @@
   "name": "Audit",
   "status": "active",
   "type": "Module",
-  "summary": "The history of a thing that can't be changed afterwards: who did what, when, and what it was before and after. Entries are only added; where they are kept can be exchanged.",
+  "summary": "The history of a thing that can't be changed afterwards: who did what and when, and what it was before and after where that is given. Entries are only added; where they are kept can be exchanged.",
   "exports": [
     "DefaultAuditProvider",
     "CustomAuditRegistry",

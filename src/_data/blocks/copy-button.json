@@ -57,5 +57,10 @@
       "usage": "navigator.clipboard.writeText. No older way of copying is tried before the field, because its yes is no proof.",
       "reference": "https://www.w3.org/TR/clipboard-apis/"
     }
-  }
+  },
+  "examples": [
+    {"id": "order-reference", "title": "Copy an order reference", "shows": "Press it: the button copies the text and says whether that worked.", "view": {"part": "copy-button", "set": {"value": "HLB-1042-0203", "label": "Copy order reference"}}},
+    {"id": "delivery-address", "title": "Copy the address on the page", "shows": "The text is read at the press from the line beside the button.", "view": {"arrange": "cluster", "set": {"gap": "sm", "align": "center"}, "in": {"": [{"element": "span", "id": "pier-address", "in": {"": ["North Pier Hotel, side door, 4 Quay Street"]}}, {"part": "copy-button", "set": {"from": "pier-address", "label": "Copy address"}}]}}},
+    {"id": "own-words", "title": "Share the pickup code", "shows": "The page words the button and what it says afterwards.", "view": {"part": "copy-button", "set": {"value": "RYE-27", "label": "Copy pickup code", "copied-label": "Code copied, send it to the driver", "failed-label": "The code could not be copied"}}}
+  ]
 }

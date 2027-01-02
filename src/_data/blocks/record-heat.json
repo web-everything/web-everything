@@ -41,5 +41,10 @@
       "usage": "The number is in the cell; the fill only repeats it and keeps the text readable",
       "reference": "https://www.w3.org/TR/WCAG22/"
     }
-  }
+  },
+  "examples": [
+    {"id": "counter-by-hour", "title": "When the counter is busy", "shows": "Every cell writes its number, and the fill follows it.", "view": {"part": "record-heat", "set": {"caption": "Customers served last week", "row-label": "Day", "column-label": "Hour", "unit": "customers", "rows": ["Mon", "Mon", "Mon", "Mon", "Tue", "Tue", "Tue", "Tue", "Wed", "Wed", "Wed", "Wed", "Thu", "Thu", "Thu", "Thu", "Fri", "Fri", "Fri", "Fri", "Sat", "Sat", "Sat", "Sat"], "columns": ["07:00", "08:00", "09:00", "10:00", "07:00", "08:00", "09:00", "10:00", "07:00", "08:00", "09:00", "10:00", "07:00", "08:00", "09:00", "10:00", "07:00", "08:00", "09:00", "10:00", "07:00", "08:00", "09:00", "10:00"], "values": [34, 61, 38, 22, 31, 58, 35, 24, 33, 64, 41, 20, 36, 66, 43, 27, 44, 79, 52, 39, 18, 47, 92, 88]}}},
+    {"id": "with-gaps", "title": "Loaves left at closing", "shows": "A zero is written as a figure; a day that wasn't counted stays a gap.", "view": {"part": "record-heat", "set": {"caption": "Loaves left at closing", "row-label": "Bread", "column-label": "Day", "unit": "loaves", "rows": ["Sourdough", "Sourdough", "Sourdough", "Sourdough", "Seeded rye", "Seeded rye", "Seeded rye", "Seeded rye", "Focaccia", "Focaccia", "Focaccia", "Focaccia"], "columns": ["Mon", "Tue", "Wed", "Thu", "Mon", "Tue", "Wed", "Thu", "Mon", "Tue", "Wed", "Thu"], "values": [6, 3, null, 0, 2, 4, 5, 1, 0, 0, 7, null], "absences": [null, null, {"reason": "unknown"}, null, null, null, null, null, null, null, null, {"reason": "unknown"}]}}},
+    {"id": "nothing-counted", "title": "A grid with nothing in it", "shows": "With no record the part says so in the page's words.", "state": "empty", "view": {"part": "record-heat", "set": {"caption": "Customers at the summer stall", "rows": [], "columns": [], "values": [], "empty": "The stall opens in June"}}}
+  ]
 }

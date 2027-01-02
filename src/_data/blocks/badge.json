@@ -34,5 +34,10 @@
       "usage": "A badge has no role and no name of its own",
       "reference": "https://www.w3.org/TR/wai-aria-1.2/#generic"
     }
-  }
+  },
+  "examples": [
+    {"id": "order-paid", "title": "An order that is paid", "shows": "A short state word beside the thing it belongs to.", "view": {"element": "p", "in": {"": ["Order 1042 for North Pier Hotel ", {"part": "badge", "set": {"tone": "success"}, "in": {"": ["Paid"]}}]}}},
+    {"id": "all-tones", "title": "Five delivery states", "shows": "The five tones side by side; the word says what the colour says.", "view": {"arrange": "cluster", "set": {"gap": "sm"}, "in": {"": [{"part": "badge", "in": {"": ["Draft"]}}, {"part": "badge", "set": {"tone": "info"}, "in": {"": ["On its way"]}}, {"part": "badge", "set": {"tone": "success"}, "in": {"": ["Delivered"]}}, {"part": "badge", "set": {"tone": "warning"}, "in": {"": ["Running late"]}}, {"part": "badge", "set": {"tone": "error"}, "in": {"": ["Returned"]}}]}}},
+    {"id": "with-marks", "title": "Oven checks with marks", "shows": "A mark before the word, so the tones are told apart without colour.", "view": {"arrange": "cluster", "set": {"gap": "sm"}, "in": {"": [{"part": "badge", "set": {"tone": "success", "icon": "✓"}, "in": {"": ["Oven 1 checked"]}}, {"part": "badge", "set": {"tone": "warning", "icon": "!"}, "in": {"": ["Oven 2 due"]}}, {"part": "badge", "set": {"tone": "error", "icon": "✕"}, "in": {"": ["Oven 3 broken"]}}]}}}
+  ]
 }

@@ -40,5 +40,11 @@
       "usage": "The name and the text stand for the picture; colour means nothing",
       "reference": "https://www.w3.org/TR/WCAG22/"
     }
-  }
+  },
+  "examples": [
+    {"id": "loaves-sold", "title": "Loaves sold, day by day", "shows": "A small line with the last reading written beside it.", "view": {"element": "div", "in": {"": [{"element": "p", "in": {"": ["Loaves sold a day"]}}, {"part": "record-trend", "set": {"label": "Loaves sold a day", "unit": "loaves", "values": [142, 158, 171, 205, 133, 149, 162, 168, 214, 188]}}]}}},
+    {"id": "with-missing-readings", "title": "Takings with a day not counted", "shows": "A missing reading is a break in the line, never a zero.", "view": {"element": "div", "in": {"": [{"element": "p", "in": {"": ["Takings a day"]}}, {"part": "record-trend", "set": {"label": "Takings a day", "unit": "EUR", "values": [1240, 1310, null, 1185, 1420, 1980], "absences": [null, null, {"reason": "unknown"}]}}]}}},
+    {"id": "time-to-pack", "title": "Time to pack the morning round", "shows": "Readings in seconds written as hours and minutes.", "view": {"element": "div", "in": {"": [{"element": "p", "in": {"": ["Packing time"]}}, {"part": "record-trend", "set": {"label": "Packing time", "format": "two", "values": [4200, 3900, 4500, 3300, 3000, 2850]}}]}}},
+    {"id": "no-reading", "title": "A new product", "shows": "With no reading the part says so in the page's words.", "state": "empty", "view": {"part": "record-trend", "set": {"label": "Rhubarb tarts sold", "values": [], "empty": "No sales yet"}}}
+  ]
 }

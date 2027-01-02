@@ -3,7 +3,7 @@
   "name": "Master-Detail",
   "status": "active",
   "type": "Behavior",
-  "summary": "A list with the detail of the chosen record beside it; where there is little room the detail comes in a drawer or a sheet. It says when nothing is chosen and when the detail is still loading.",
+  "summary": "A list with the detail of the chosen record beside it. It fills the place that the page gives for the detail, and says when nothing is chosen or the detail is still loading. A drawer or a sheet is the detail panel's.",
   "implementsIntent": "master-detail",
   "composesIntents": [
     "selection"

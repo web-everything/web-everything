@@ -46,5 +46,10 @@
       "usage": "Native ordered lists and headings, state said in a word, no sideways scrolling in a narrow window",
       "reference": "https://www.w3.org/TR/WCAG22/"
     }
-  }
+  },
+  "examples": [
+    {"id": "order-from-call-to-door", "title": "What happened to order 1043", "shows": "Entries under day headings, each with its time, and long quiet stretches said in words.", "view": {"part": "record-story", "set": {"label": "Order 1043 for Tidewater Café", "zone": "Europe/Dublin", "gap-over": 14400}, "in": {"": [{"part": "we-record-row", "set": {"at": "2027-02-01T10:20:00Z", "who": "Sam Reyes", "title": "Order taken by telephone", "note": "30 cardamom buns"}}, {"part": "we-record-row", "set": {"at": "2027-02-01T10:45:00Z", "title": "Order confirmed by message", "state": "Confirmed", "tone": "info"}}, {"part": "we-record-row", "set": {"at": "2027-02-03T02:30:00Z", "until": "2027-02-03T05:20:00Z", "who": "Inés", "title": "Proved and baked"}}, {"part": "we-record-row", "set": {"at": "2027-02-03T05:40:00Z", "who": "Tom", "title": "Packed in two crates", "state": "Packed", "tone": "success"}}, {"part": "we-record-row", "set": {"at": "2027-02-03T07:05:00Z", "title": "Left at the side door", "state": "Delivered", "tone": "success", "action": "See the photo", "action-href": "#photo-1043"}}]}}},
+    {"id": "newest-first", "title": "Repairs to the oven door", "shows": "Newest first without day headings; older entries left out are counted.", "view": {"part": "record-story", "set": {"label": "Oven door repairs", "order": "newest-first", "days": "off", "before": 4, "zone": "Europe/Dublin"}, "in": {"": [{"part": "we-record-row", "set": {"at": "2027-02-02T14:00:00Z", "goes-on": true, "title": "Waiting for a new seal", "state": "Waiting", "tone": "warning"}}, {"part": "we-record-row", "set": {"at": "2027-01-28T09:30:00Z", "title": "Seal ordered from the maker"}}, {"part": "we-record-row", "set": {"at": "2027-01-27", "title": "Door found leaking heat", "state": "Fault", "tone": "error"}}]}}},
+    {"id": "nothing-happened", "title": "A new order", "shows": "With no entry the part says so in the page's words.", "state": "empty", "view": {"part": "record-story", "set": {"label": "Order 1047", "empty": "Nothing has happened to this order yet"}}}
+  ]
 }

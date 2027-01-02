@@ -34,5 +34,10 @@
       "usage": "Name, value and value text",
       "reference": "https://www.w3.org/TR/wai-aria-1.2/#progressbar"
     }
-  }
+  },
+  "examples": [
+    {"id": "orders-packed", "title": "Packing the morning orders", "shows": "How far a task has come, with the figure in the page's words below.", "view": {"arrange": "stack", "set": {"gap": "xs"}, "in": {"": [{"part": "progress", "set": {"label": "Orders packed", "value": 14, "max": 23, "valuetext": "14 of 23 orders"}}, {"element": "p", "in": {"": ["14 of 23 orders"]}}]}}},
+    {"id": "done", "title": "The dough is proved", "shows": "A finished task.", "view": {"arrange": "stack", "set": {"gap": "xs"}, "in": {"": [{"part": "progress", "set": {"label": "First rise of the sourdough", "value": 1, "valuetext": "Done at 04:40"}}, {"element": "p", "in": {"": ["Done at 04:40"]}}]}}},
+    {"id": "sending-slips", "title": "Sending the packing slips", "shows": "Under way, with no figure for how far.", "state": "loading", "view": {"part": "progress", "set": {"label": "Sending packing slips to the printer"}}}
+  ]
 }
