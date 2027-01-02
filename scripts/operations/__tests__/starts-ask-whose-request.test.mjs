@@ -275,6 +275,7 @@ describe('each program asks again at its start', () => {
       const child = spawnSync(process.execPath, [script, '--pr=12', '--repo=o/r', `--cwd=${dir}`], {
         encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
         env: { PATH: dir, TMPDIR: dir, CONVEYOR_STATE_ROOT: dir, WE_COORDINATION_ROOT: dir,
+          REVIEW_LOOP_CLI_DEBUG_LOG: join(dir, 'review-loop-cli-debug.log'),
           WE_DAEMON_JOBS_ROOT: join(dir, 'jobs'), WE_GH_THROTTLE_LOCK_ROOT: join(dir, 'locks'),
           WE_GH_THROTTLE_PERSONAL_ROUTE: '0', WE_GH_ETAG_CACHE: '0' },
       });
