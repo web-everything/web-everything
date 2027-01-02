@@ -70,7 +70,8 @@ export function worktreeGitEnv(wt, base = process.env) {
  * @param {object} o
  * @param {string} o.board - the checkout whose `origin` owns the branch.
  * @param {string} o.branch - the transport branch, e.g. `ops/review-requests`.
- * @param {Array<{path: string, content: string}>} o.files - repo-relative paths and their bytes.
+ * @param {Array<{path: string, content: string}>|((o: {wt: string}) => Array)} o.files - repo-relative paths and their
+ *   bytes; a function is asked inside the worktree, so the list can follow what the fetched tip holds.
  * @param {string} o.message - the commit message.
  * @returns {{paths: string[], pushed: boolean, reason?: string}}
  */
@@ -274,7 +275,7 @@ export function stageOnTransportBranch({
 } = {}) {
   if (!board || !branch) throw new TypeError('git-transport-branch: `board` and `branch` are both required');
   assertPushRef(branch, allowRef);
-  if (!files.length) throw new TypeError('git-transport-branch: nothing to stage — `files` is empty');
+  if (typeof files !== 'function' && !files.length) throw new TypeError('git-transport-branch: nothing to stage — `files` is empty');
 
   run = withGitError(run);
   const wt = join(board, '.operations', 'transport', `wt-${now()}`);
@@ -341,7 +342,8 @@ function writeCommitPush({ run, runWt, mkdir, write, read, wt, files, message, b
   const guarded = (args, opts = {}) => (opts.cwd === wt ? runWt(args, opts) : run(args, opts));
   if (assertReady) assertReady({ run: guarded, wt, board, branch, created });
 
-  for (const file of files) {
+  const list = typeof files === 'function' ? files({ wt }) : files;
+  for (const file of list) {
     const abs = join(wt, file.path);
     mkdir(dirname(abs), { recursive: true });
     // `content` may be a function of the file's CURRENT bytes on the freshly fetched tip (`null` when absent):
@@ -352,7 +354,7 @@ function writeCommitPush({ run, runWt, mkdir, write, read, wt, files, message, b
   }
 
   const staged = runWt(['diff', '--cached', '--name-only']).trim();
-  if (!staged) return { paths: files.map((f) => f.path), pushed: false, reason: 'identical content already staged' };
+  if (!staged) return { paths: list.map((f) => f.path), pushed: false, reason: 'identical content already staged' };
 
   if (sign) {
     if (!sign.keyPath) throw new Error('transport signing keyPath required');
@@ -363,7 +365,7 @@ function writeCommitPush({ run, runWt, mkdir, write, read, wt, files, message, b
   } else runWt(['commit', '--quiet', '-m', message]);
   // A FULL refname: on a created branch the remote has no `<branch>` for a short name to resolve against.
   runWt(['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]);
-  return { paths: files.map((f) => f.path), pushed: true, ...(created ? { created: true } : {}) };
+  return { paths: list.map((f) => f.path), pushed: true, ...(created ? { created: true } : {}) };
 }
 
 /** The file's current text, or `null` when it does not exist. Any other read error is real and propagates. */

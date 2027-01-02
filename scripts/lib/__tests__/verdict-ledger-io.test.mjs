@@ -22,6 +22,9 @@ const row = (pr, extra = {}) => buildVerdictRecord({
 });
 const noSleep = () => {};
 const noLock = (_key, fn) => fn();
+// What a scripted `git` answers for the tip's commit id and for the one ledger file in it.
+const TIP = 'a'.repeat(40);
+const LISTED = `100644 blob ${'b'.repeat(40)}\t${ledgerGitPath(REPO)}\n`;
 
 describe('readLedgerFromGit: unreadable is never empty', () => {
   it('returns unreadable when the git call throws (transport unreachable)', () => {
@@ -33,13 +36,13 @@ describe('readLedgerFromGit: unreadable is never empty', () => {
   });
 
   it('returns ok with zero records only when the tip was read and the file is absent', () => {
-    const run = () => ''; // fetch ok, ls-tree lists nothing
+    const run = (args) => (args[0] === 'rev-parse' ? TIP : ''); // fetch ok, ls-tree lists nothing
     expect(readLedgerFromGit({ board: '/board', repo: REPO, run })).toMatchObject({ status: 'ok', records: [] });
   });
 
   it('parses the rows of a file that exists', () => {
     const text = `${JSON.stringify(row(7))}\n`;
-    const run = (args) => (args[0] === 'ls-tree' ? 'verdict-ledger/x\n' : args[0] === 'show' ? text : '');
+    const run = (args) => (args[0] === 'rev-parse' ? TIP : args[0] === 'ls-tree' ? LISTED : args[0] === 'show' ? text : '');
     const r = readLedgerFromGit({ board: '/board', repo: REPO, run });
     expect(r.status).toBe('ok');
     expect(r.records).toHaveLength(1);
@@ -47,7 +50,7 @@ describe('readLedgerFromGit: unreadable is never empty', () => {
 });
 
 describe('readLedgerFromGit: every read is fresh unless the caller opts into the TTL cache', () => {
-  const mkRun = (dir, calls) => (args) => { calls.push(args[0]); return args[0] === 'rev-parse' ? `${dir}\n` : ''; };
+  const mkRun = (dir, calls) => (args) => { calls.push(args[0]); return args[0] === 'rev-parse' ? (args.includes('--verify') ? TIP : `${dir}\n`) : ''; };
   const fetchCount = (calls) => calls.filter((c) => c === 'fetch').length;
   it('fresh: true fetches every time; only an explicit fresh: false coalesces', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vlio-ttl-'));
@@ -671,7 +674,7 @@ describe('S0 Git origin writes', () => {
         mkdir: () => {}, write: (path, text) => { if (path.endsWith('.jsonl')) bytes = text; },
         read: () => null, rm: () => {}, exists: () => false, now: () => 1, clock: () => 0, random: () => 0, sleep: noSleep });
       expect(result).toMatchObject({ status: 'appended', rows: 1 });
-      const readRun = args => args[0] === 'ls-tree' ? ledgerGitPath(REPO) : args[0] === 'show' ? bytes : '';
+      const readRun = args => args[0] === 'rev-parse' ? TIP : args[0] === 'ls-tree' ? LISTED : args[0] === 'show' ? bytes : '';
       const loaded = await createGitLedgerStore().read({ board: dir, repo: REPO, run: readRun, env: {}, fresh: true });
       expect(loaded.status).toBe('ok');
       expect(loaded.rows).toHaveLength(1);
