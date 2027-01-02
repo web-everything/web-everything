@@ -27,7 +27,8 @@ import { assertMachineTitle } from '../operations/machine-pr-title.mjs';
  * NO `--repo` FLAG, unlike `review-label-provider.mjs`. Every `pr-land.mjs` call site ran `gh` with `cwd: REPO`
  * (never an explicit `--repo`) and relies on `gh` inferring the repo from the git remote — so `createGhLandProvider`
  * takes `cwd` at construction instead of a `repo` argument per call. Byte-identical to what `ghC` executed
- * before: adding a `--repo` flag here would NOT be byte-identical.
+ * before: adding a `--repo` flag here would NOT be byte-identical. A caller whose `cwd` can be changed under it
+ * passes `repo` at construction, which reaches `gh` as `GH_REPO`.
  *
  * `merge`/`mergeMethodFlag` stay PURE-ONLY, same as `review-label-provider.mjs`'s `currentRepo` staying outside
  * its adapter's write path: `pr-land.mjs` no longer merges (#2290 — the drain is the sole writer to `main`), so
@@ -92,7 +93,7 @@ export function buildCreateArgs({ base, head, title, body, draft, labels = [] })
   else if (title != null) args.push('--body', '');
   if (title == null && body == null) args.push('--fill');
   if (draft === true) args.push('--draft');
-  for (const label of labels) args.push('--label', label);
+  for (const label of labels) args.push('--label', assertPlainLabel(label));
   return args;
 }
 
@@ -107,7 +108,14 @@ export function buildMergeArgs({ pr, method }) {
  *  Pure — returns the `gh` argv array (or null). */
 export function buildAddLabelArgs({ pr, label }) {
   if (!label || pr == null) return null;
-  return ['pr', 'edit', String(pr), '--add-label', label];
+  return ['pr', 'edit', String(pr), '--add-label', assertPlainLabel(label)];
+}
+
+/** Keep single-label writes ASCII so local case comparisons agree with gh's Unicode case folding. */
+export function assertPlainLabel(label) {
+  if (typeof label !== 'string' || !/^[A-Za-z0-9]/u.test(label) || /[^A-Za-z0-9 :._/-]/u.test(label))
+    throw new Error(`give one plain label name starting with an ASCII letter or digit, using only ASCII letters, digits, spaces or :._/-: ${String(label).trim().toLowerCase()}`);
+  return label;
 }
 
 /**
@@ -125,7 +133,7 @@ export const GH_ARGV = Object.freeze({
    *  re-composed PR body already held in memory (the manifest/author-stamp backfill, the escalation-reason
    *  reconcile) — matching what `ghC` executed inline before. */
   editBody: (pr, body) => ['pr', 'edit', String(pr), '--body', body],
-  removeLabel: (pr, label) => ['pr', 'edit', String(pr), '--remove-label', label],
+  removeLabel: (pr, label) => ['pr', 'edit', String(pr), '--remove-label', assertPlainLabel(label)],
   /** No `--force`, unlike `review-label-provider.mjs`'s `ensureLabel` — `pr-land.mjs`'s labels are its OWN
    *  small, long-lived set (`ready-to-merge`, the review-escalation labels, a caller's `--park` label), created
    *  once and re-created best-effort (wrapped in a try/catch at every call site) rather than force-updated on
@@ -145,6 +153,8 @@ export const GH_ARGV = Object.freeze({
  */
 export function createGhLandProvider({
   cwd,
+  // A slug, or a function that gives one: `gh` is then told the repository instead of reading it from `cwd`.
+  repo,
   beforeBodyWrite, onBodyError,
   // The DEFAULT `exec` now routes through `runGhSync` (#3383) rather than a bare `execFileSync` — every
   // method gets the shared concurrency cap + rate-limit retry for free, with IDENTICAL success-return shape
@@ -152,13 +162,17 @@ export function createGhLandProvider({
   // `create()`) passes to opt that one call into extra `throttle` config (e.g. header self-calibration) —
   // every other call site here still invokes `exec(args)` with no second argument, so `callOpts` defaults to
   // `{}` and those calls are unaffected beyond gaining the throttle itself.
-  exec = (args, callOpts = {}) => runGhSync(args, {
-    // Leave timeout and killSignal to ghExecOptions and the operator's shared hold policy.
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024,
-    throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders,
-      ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}),
-      ...(callOpts?.throttle?.noMemo === true ? { noMemo: true } : {}) },
-  }).trim(),
+  exec = (args, callOpts = {}) => {
+    const bound = typeof repo === 'function' ? repo() : repo;
+    return runGhSync(args, {
+      // Leave timeout and killSignal to ghExecOptions and the operator's shared hold policy.
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024,
+      ...(bound ? { env: { ...process.env, GH_REPO: bound } } : {}),
+      throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders,
+        ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}),
+        ...(callOpts?.throttle?.noMemo === true ? { noMemo: true } : {}) },
+    }).trim();
+  },
 } = {}) {
   return {
     name: 'gh',

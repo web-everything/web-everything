@@ -15,6 +15,7 @@ import { refreshOntoMain } from '../conveyor/ci-red-recovery-watch.mjs';
 import { recordRefreshed, refreshedStatePath, requiredCheckFact, loadMergeQueueSettings } from '../lib/merge-queue-hook.mjs';
 import { createExtendRoundsSinks, runRedTeamGateForPr } from './extend-rounds-io.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
+import { repoProfile } from '../lib/repo-profile.mjs';
 import { enrichPrsWithReferralHolds } from '../conveyor/review-referral-hold.mjs';
 import { buildSameHeadWakeComment, REARM_COMMENT_MARKER } from '../conveyor/rearm-review.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
@@ -127,8 +128,8 @@ export function createOperatorControlsSinks({ root = CONTROL_ROOT, coord = resol
       if (!parseOperatorActions(state.comments).some(r => r.key === record.key)) throw new Error('operator action comment verification failed');
     }
   });
-  const child = (script, args) => {
-    const out = run(process.execPath, [join(root, script), ...args], { cwd: root, encoding: 'utf8', timeout: 120000 });
+  const child = (script, args, cwd = root) => {
+    const out = run(process.execPath, [join(root, script), ...args], { cwd, encoding: 'utf8', timeout: 120000 });
     const result = JSON.parse(String(out).trim().split('\n').at(-1));
     if (result.ok !== true || result.error || result.refused) throw new Error(result.error || result.reason || `${script} did not confirm success`);
     return result;
@@ -142,7 +143,9 @@ export function createOperatorControlsSinks({ root = CONTROL_ROOT, coord = resol
       } else {
         const latest = await readContext(name, i);
         if (controlFingerprint(name, latest, i) !== p.fingerprint) throw new Error('state changed since operator plan; re-run');
-        child('scripts/review-set-label.mjs', [String(i.pr), '--to=clear-human', `--expect-head=${latest.head}`, ...attribution, `--reason=${i.reason}`]);
+        // A clearance is recorded from a checkout of the request's own repository.
+        const checkout = repoKeyForSlug(i.repo) === 'we' ? root : repoProfile(i.repo)?.checkoutPath;
+        child('scripts/review-set-label.mjs', [String(i.pr), '--to=clear-human', `--expect-head=${latest.head}`, ...attribution, `--reason=${i.reason}`], checkout);
       }
     } else if (name === 'retry-prepare') {
       const path = join(coord, 'prepare-failures.json');

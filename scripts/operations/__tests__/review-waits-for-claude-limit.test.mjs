@@ -2,7 +2,7 @@
  * @file review-waits-for-claude-limit.test.mjs — a PR review waits while the REQUIRED Claude seat's account is at its
  * limit (live 2026-12-27/28: the review was started again about every three minutes for 27 hours).
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -185,6 +185,29 @@ describe('a broken store neither starts reviews again nor stops them for good', 
     const w = world();
     expect(w.hold.gate()).toBeNull();
     expect(w.logs).toEqual([]);
+  });
+
+  it('reads the completed writer state after acquiring the lock', () => {
+    const w = world();
+    const path = claudeHoldPath(), lock = `${path}.lock`;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ hold: null, heads: {} }));
+    writeFileSync(lock, `${process.pid}\n`);
+    const open = fs.openSync;
+    let attempts = 0;
+    const acquire = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, ...rest) => {
+      // The first attempt sees the writer's lock. Finish its write before the next acquire.
+      if (file === lock && flags === 'wx' && ++attempts === 2) {
+        writeFileSync(path, JSON.stringify({ hold: { account: w.account, since: NOW, until: RESET, nextAt: RESET, tries: 1 }, heads: {} }));
+        unlinkSync(lock);
+      }
+      return open(file, flags, ...rest);
+    });
+    try {
+      expect(w.hold.gate()).toMatchObject({ wait: { retryAt: new Date(RESET).toISOString() } });
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      expect(existsSync(lock)).toBe(false);
+    } finally { acquire.mockRestore(); }
   });
 
   it('an unreadable file holds for one hour from its own change, and says so once per check', async () => {
@@ -846,6 +869,35 @@ describe('after the one try, and around a hold that changes', () => {
     expect(hold.gate()).toMatchObject({ wait: { retryAt } });
     now = NOW + HOUR;
     expect(hold.gate()).toBeNull();
+  });
+
+  it('keeps a sound next try when only the refusal time cannot be cut back', () => {
+    const nextAt = NOW + 2 * HOUR;
+    const hold = unwritable({ account: 'account-a', since: NOW - 2 * HOUR, refusedAt: NOW + 10 * HOUR, tries: 3, nextAt, until: null }, NOW - 2 * HOUR);
+    expect(hold.gate()).toMatchObject({ wait: { retryAt: new Date(nextAt).toISOString() } });
+  });
+
+  it('decides on the hold as it is after the account was told, not as it was before', () => {
+    const old = { account: 'account-a', since: NOW - 2 * HOUR, refusedAt: NOW - 2 * HOUR, tries: 1, nextAt: NOW + HOUR, until: null };
+    put(old);
+    let told = false;
+    const hold = createClaudeLimitHold({ now: () => NOW, publish: null, log: () => {},
+      account: () => { if (!told) { told = true; put({ ...old, refusedAt: NOW }); } return 'account-a'; } });
+    expect(hold.waitAfterAnswer({ askedAt: NOW - 60_000, startedAs: 'account-a' })).not.toBeNull();
+  });
+
+  it('holds when the file turns unreadable while an ended hold is being removed', () => {
+    put({ account: 'account-a', since: NOW - 2 * HOUR, refusedAt: NOW - 2 * HOUR, tries: 1, nextAt: NOW - HOUR, until: NOW - HOUR });
+    mkdirSync(`${claudeHoldPath()}.lock`, { recursive: true });
+    let written = false;
+    const corrupt = () => {
+      writeFileSync(claudeHoldPath(), '{');
+      utimesSync(claudeHoldPath(), (NOW - 1000) / 1000, (NOW - 1000) / 1000);
+    };
+    const hold = createClaudeLimitHold({ account: () => 'account-a', publish: null, log: () => {},
+      lockOptions: { timeoutMs: 30, pollMs: 5, staleMs: 10 * HOUR },
+      now: () => { if (!written) { written = true; corrupt(); } return NOW; } });
+    expect(hold.gate()).toMatchObject({ wait: { retryAt: new Date(NOW - 1000 + HOUR).toISOString() } });
   });
 
   it('does not move back a refusal written shortly after an early clock reading', () => {

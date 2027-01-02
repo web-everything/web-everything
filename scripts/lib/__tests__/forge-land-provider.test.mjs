@@ -38,6 +38,25 @@ describe('GH_ARGV is byte-identical to the pre-port inline calls', () => {
     expect(GH_ARGV.removeLabel(7, 'ready-to-merge')).toEqual(['pr', 'edit', '7', '--remove-label', 'ready-to-merge']);
   });
 
+  it.each(['ready-to-merge', 'Ready: v1.2_/ok-0', '0'])('preserves the plain ASCII label %j', label => {
+    expect(buildCreateArgs({ base: 'main', head: 'lane/fixture', labels: [label] }).at(-1)).toBe(label);
+    expect(buildAddLabelArgs({ pr: 7, label }).at(-1)).toBe(label);
+    expect(GH_ARGV.removeLabel(7, label).at(-1)).toBe(label);
+  });
+
+  it.each(['one,two', '"one"', "'one'", 'one\ntwo', 'one\rtwo', 'one\u2028two', 'one\u2029two',
+    'review:changeſ', 'review:blocKed', 'réady', 'ｒeady', 'go\u200b', 'go\t', 'go\0', 'go\n',
+    '`go`', '--go', '../go', ' go'])('refuses a non-plain label %j at every edit boundary', label => {
+    expect(() => buildCreateArgs({ base: 'main', head: 'lane/fixture', labels: [label] })).toThrow(/one plain label/);
+    expect(() => buildAddLabelArgs({ pr: 7, label })).toThrow(/one plain label/);
+    expect(() => GH_ARGV.removeLabel(7, label)).toThrow(/one plain label/);
+    const exec = vi.fn();
+    const provider = createGhLandProvider({ exec });
+    expect(() => provider.addLabel(7, label)).toThrow(/one plain label/);
+    expect(() => provider.removeLabel(7, label)).toThrow(/one plain label/);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
   it('creates a label WITHOUT --force — pr-land recreates best-effort, never force-updates', () => {
     expect(GH_ARGV.labelCreate('ready-to-merge', { color: '0E8A16', description: 'go' }))
       .toEqual(['label', 'create', 'ready-to-merge', '--color', '0E8A16', '--description', 'go']);
@@ -96,6 +115,19 @@ describe('the gh adapter', () => {
         expect(options).not.toHaveProperty('killSignal');
       }
       expect(run.mock.calls[4][1].throttle.maxAttempts).toBe(1);
+    } finally { run.mockRestore(); }
+  });
+
+  it('tells gh the bound repository, read at each call, and nothing when there is none', () => {
+    const run = vi.spyOn(ghThrottle, 'runGhSync').mockReturnValue('[]');
+    try {
+      let bound = null;
+      const provider = createGhLandProvider({ cwd: '/fixture', repo: () => bound });
+      provider.removeLabel(7, 'one');
+      bound = 'made-up/repo';
+      provider.removeLabel(7, 'two');
+      expect(run.mock.calls[0][1]).not.toHaveProperty('env');
+      expect(run.mock.calls[1][1].env.GH_REPO).toBe('made-up/repo');
     } finally { run.mockRestore(); }
   });
 

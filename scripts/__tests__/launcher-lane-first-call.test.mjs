@@ -4,7 +4,7 @@
  * remote call and keeps all of them on this host.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -109,7 +109,7 @@ function land(dir, { bin, args, gate = true, realSizeAdmission = false, recordBa
     './lib/lane-verify.mjs': 'export const readVerifyMarker = () => null; export const verifyGateDecision = () => ({ ok: true });',
     './conveyor/fix-procedure.mjs': 'export const pushRefusal = () => null; export const repoKeyForCheckout = () => "we";',
     ...(realSizeAdmission ? {} : { './lib/pr-size-admission.mjs': 'export const createSizeAdmissionRunner = () => async request => ({ body: request.body, status: "small" });' }),
-    './lib/forge-land-provider.mjs': `export const createGhLandProvider = () => ({ ensureLabel: () => {}, addLabel: () => {}, removeLabel: () => {}, editBody: () => {}, guardBodyWrites: () => {}, ${pr} });`,
+    './lib/forge-land-provider.mjs': `import { execFileSync } from 'node:child_process'; export const createGhLandProvider = (options) => (globalThis.forgeOptions = options, { ensureLabel: () => {}, addLabel: () => {}, removeLabel: () => {}, editBody: () => {}, guardBodyWrites: () => {}, ${pr} });`,
   };
   const loader = join(root, 'loader.mjs');
   const preload = join(root, 'preload.mjs');
@@ -385,7 +385,7 @@ describe('pr-land after the check has refused', () => {
   }, 120_000);
 
   /** Made-up forge code that changes the lane's settings at the moment the forge is asked. */
-  const changeSettings = (dir, file) => `process.getBuiltinModule("node:child_process").execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.uploadpack', file])});`;
+  const changeSettings = (dir, file) => `execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.uploadpack', file])});`;
 
   it('never leaves a request it opened to be parked without its hold', () => {
     const dir = checkout(HTTPS);
@@ -565,6 +565,161 @@ describe('pr-land after the check has refused', () => {
     expect(ran.status, ran.out).toBe(0);
     expect(ran.result, ran.out).toMatchObject({ labelApplied: true, drainTriggered: false });
     expect(ran.out.match(/LABEL ready-to-merge/g), ran.out).toHaveLength(1);
+  }, 120_000);
+
+  /** A forge that keeps the labels it was given. `arrives` adds a hold at the moment the forge is asked for `at`. */
+  const keeping = (sha, { at = null, arrives = 'review:human', initial = [], fails = null } = {}) => `${green(sha)},
+    viewPr: (number, fields, options) => { globalThis.held ??= new Set(${JSON.stringify(initial)});
+      if (fields === "labels") {
+        if (${JSON.stringify(fails)} === "before" || (${JSON.stringify(fails)} === "after" && globalThis.goAheadAdded)) throw Error("labels unreadable");
+        if (!options?.fresh) return { labels: ${JSON.stringify(initial)}.map(name => ({ name })) };
+      }
+      if (fields === ${JSON.stringify(at)}) globalThis.held.add(${JSON.stringify(arrives)});
+      return { headRefOid: ${JSON.stringify(sha)}, labels: [...(globalThis.held ?? [])].map((name) => ({ name })), comments: [], body: "Update a leaf card.", mergeStateStatus: "CLEAN", mergeable: "MERGEABLE" }; },
+    addLabel: (number, label) => { (globalThis.held ??= new Set()).add(label); process.stderr.write("LABEL " + label + "\\n");
+      if (label === "ready-to-merge") globalThis.goAheadAdded = true;
+      if (label === ${JSON.stringify(at)}) { globalThis.held.add(${JSON.stringify(arrives)}); process.stderr.write("ARRIVED\\n"); } },
+    removeLabel: (number, label) => { globalThis.held?.delete(label); process.stderr.write("REMOVED " + label + "\\n"); }`;
+
+  it('gives no go-ahead to a request that was held after it was scored', () => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    // The comments are the last thing the score reads.
+    const ran = land(dir, { bin, args: ['--label-on-green'], gate: false, pr: keeping(git(dir, 'rev-parse', 'HEAD'), { at: 'comments' }) });
+    expect(ran.out).not.toContain('LABEL ready-to-merge');
+    expect(ran.result, ran.out).toMatchObject({ held: true, labelApplied: false });
+  }, 120_000);
+
+  it('takes the go-ahead off again when a hold arrives while it is set', () => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--label-on-green'], gate: false, pr: keeping(git(dir, 'rev-parse', 'HEAD'), { at: 'ready-to-merge' }) });
+    expect(ran.out).toContain('ARRIVED');
+    expect(ran.out, ran.out).toContain('REMOVED ready-to-merge');
+    expect(ran.result, ran.out).toMatchObject({ held: true, labelApplied: false });
+  }, 120_000);
+
+  it.each([[[]], [['ready-to-merge']]])('removes any existing go-ahead when the pre-label read fails (%j)', (initial) => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--label-on-green'], gate: false,
+      pr: keeping(git(dir, 'rev-parse', 'HEAD'), { initial, fails: 'before' }) });
+    expect(ran.status, ran.out).toBe(0);
+    expect(ran.out).not.toContain('LABEL ready-to-merge');
+    expect(ran.out, ran.out).toContain('REMOVED ready-to-merge');
+    expect(ran.result, ran.out).toMatchObject({ labelApplied: false });
+  }, 120_000);
+
+  it('removes the go-ahead when the post-label read fails', () => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = land(dir, { bin, args: ['--label-on-green'], gate: false,
+      pr: keeping(git(dir, 'rev-parse', 'HEAD'), { fails: 'after' }) });
+    expect(ran.status, ran.out).toBe(0);
+    expect(ran.out).toContain('LABEL ready-to-merge');
+    expect(ran.out, ran.out).toContain('REMOVED ready-to-merge');
+    expect(ran.result, ran.out).toMatchObject({ labelApplied: false });
+  }, 120_000);
+
+  it('sets a park label again when it is gone after the size score', () => {
+    const { dir, sha } = oversized();
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const pr = `${keeping(sha)},
+      viewPr: (number, fields) => { if (fields === "comments") globalThis.held?.delete("review:human");
+        return { headRefOid: ${JSON.stringify(sha)}, labels: [...(globalThis.held ?? [])].map((name) => ({ name })), comments: [], body: "Update a leaf card." }; }`;
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, realSizeAdmission: true, recordBatch: true, pr });
+    expect(ran.result, ran.out).toMatchObject({ reason: 'parked', reviewLabelApplied: true });
+    expect(ran.out.match(/LABEL review:human/g), ran.out).toHaveLength(2);
+  }, 120_000);
+
+  it('preserves the human park ledger entry after a weaker score', () => {
+    const { dir, sha } = oversized();
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ledger = join(root, 'verdicts');
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, realSizeAdmission: true, recordBatch: true,
+      pr: keeping(sha), env: { WE_VERDICT_LEDGER_DIR: ledger, WE_VERDICT_LEDGER_STORE: 'home' } });
+    expect(ran.status, ran.out).toBe(0);
+    // The score really requested a weaker hold, independently of the explicit human park.
+    expect(ran.out, ran.out).toContain('LABEL review:pending');
+    const rows = readFileSync(join(ledger, 'web-everything-web-everything.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    expect(rows.at(-1)).toMatchObject({ pr: 7, verdict: 'human', reason: 'producer --park review:human', coverage: { headSha: sha } });
+    expect(rows.some(row => row.verdict === 'pending')).toBe(false);
+  }, 120_000);
+
+  it('keeps telling the forge the checked repository after the lane names another', () => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const pr = `${green(git(dir, 'rev-parse', 'HEAD'), { open: false })},
+      create: () => { execFileSync(${JSON.stringify(realGit)}, ${JSON.stringify(['-C', dir, 'config', 'remote.origin.url', 'https://github.com/o/other.git'])}); return "https://github.com/o/r/pull/7"; },
+      addLabel: (number, label) => { process.stderr.write("REPO " + globalThis.forgeOptions.repo?.() + "\\n"); }`;
+    const ran = land(dir, { bin, args: ['--park=review:human'], gate: false, pr });
+    expect(ran.out, ran.out).toContain(`REPO ${CONSTELLATION_REPOS.we.slug}\n`);
+    expect(ran.out).not.toContain('REPO o/other');
+  }, 120_000);
+
+  it.each(['review:human', ' Review:Human ', 'REVIEW:PENDING', 'review:accepted',
+    'ready-to-merge,review:accepted', 'go,review:human', '"review:accepted"', "'review:accepted'",
+    'go\nreview:accepted', 'go\rreview:human', 'go\u2028review:human', 'go\u2029review:human', 'go,other',
+    '\ngo', 'go\n', 'go\r', 'go\u2028', 'go\u2029', 'review:changeſ', 'review:blocKed'])('refuses --label=%j before the forge is asked anything', (label) => {
+    const dir = checkout(HTTPS);
+    const { bin, calls } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    // Every forge method writes its name down.
+    const pr = ['listOpenByHead', 'viewPr', 'requiredChecks', 'create', 'ensureLabel', 'addLabel', 'removeLabel', 'editBody']
+      .map((name) => `${name}: () => { process.stderr.write("FORGE ${name}\\n"); return []; }`).join(', ');
+    const ran = land(dir, { bin, args: ['--label-on-green', `--label=${label}`], gate: false, pr });
+    expect(ran.status, ran.out).toBe(3);
+    expect(ran.result, ran.out).toMatchObject({ merged: false, reason: 'bad-label', detail: expect.stringContaining(label.trim().toLowerCase()) });
+    expect(ran.out).not.toContain('FORGE ');
+    expect(calls()).toEqual([]);
+  }, 120_000);
+
+  /** A checkout of its own on main, beside the pool's `.lanes` folder, which the lane borrows objects from. */
+  const lender = (dir, name) => {
+    const at = join(root, name);
+    execFileSync(realGit, ['clone', '-q', '--no-local', dir, at]);
+    git(at, 'checkout', '-qB', 'main');
+    writeFileSync(join(dir, '.git', 'objects', 'info', 'alternates'), `${join(at, '.git', 'objects')}\n`);
+    return at;
+  };
+  const pulls = (all) => all().filter((c) => c.args.includes('pull'));
+  const landed = (dir, bin, pr) => land(dir, { bin, args: [], gate: false, pr });
+
+  it('fast-forwards the primary checkout that the lane borrows from', () => {
+    const dir = checkout(HTTPS);
+    const primary = lender(dir, CONSTELLATION_REPOS.we.dirs[0]);
+    const { bin, all } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = landed(dir, bin, green(git(dir, 'rev-parse', 'HEAD')));
+    expect(pulls(all).map((c) => c.args.slice(0, 2)), ran.out).toEqual([['-C', realpathSync(primary)]]);
+  }, 120_000);
+
+  it('pulls nothing in another folder that the lane says it borrows from', () => {
+    const dir = checkout(HTTPS);
+    lender(dir, 'foreign');
+    const { bin, all } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = landed(dir, bin, green(git(dir, 'rev-parse', 'HEAD')));
+    expect(ran.result, ran.out).toMatchObject({ labelApplied: true, primarySynced: false });
+    expect(pulls(all), ran.out).toEqual([]);
+  }, 120_000);
+
+  it('pulls nothing when the lane check refuses the lane by then', () => {
+    const dir = checkout(HTTPS);
+    lender(dir, CONSTELLATION_REPOS.we.dirs[0]);
+    const { file } = program('git-upload-pack');
+    const { bin, all } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const ran = landed(dir, bin, `${green(git(dir, 'rev-parse', 'HEAD'))},
+      addLabel: () => { ${changeSettings(dir, file)} }`);
+    expect(ran.result, ran.out).toMatchObject({ primarySynced: false });
+    expect(pulls(all), ran.out).toEqual([]);
+  }, 120_000);
+
+  it('says in the dry run that a lane gets no fast drain, and scores before the go-ahead', () => {
+    const dir = checkout(HTTPS);
+    const { bin } = standIn({ fake: ['fetch', 'push', 'ls-remote'] });
+    const { result, out } = land(dir, { bin, args: ['--dry-run'], gate: false });
+    const steps = result.plan.join('\n');
+    expect(steps, out).not.toContain('merge-ai-prs.mjs --only');
+    expect(result.detail).not.toContain('single-couple drain');
+    expect(steps.indexOf('scoreEscalation')).toBeLessThan(steps.indexOf('--add-label ready-to-merge'));
   }, 120_000);
 
   it.each([
