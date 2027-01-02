@@ -178,7 +178,8 @@
         "unsaved/change-detection-and-saved/changed-back", "unsaved/change-detection-and-saved/changed-by-the-page",
         "unsaved/change-detection-and-saved/region", "unsaved/change-detection-and-saved/region-changed-back",
         "unsaved/change-detection-and-saved/changed-after-saved", "unsaved/change-detection-and-saved/back-to-what-was-saved",
-        "unsaved/change-detection-and-saved/box", "unsaved/change-detection-and-saved/box-changed-back", "unsaved/change-detection-and-saved/list", "unsaved/change-detection-and-saved/list-changed-back", "unsaved/change-detection-and-saved/file"] },
+        "unsaved/change-detection-and-saved/box", "unsaved/change-detection-and-saved/box-changed-back", "unsaved/change-detection-and-saved/list", "unsaved/change-detection-and-saved/list-changed-back", "unsaved/change-detection-and-saved/file",
+        "unsaved/change-detection-and-saved/file-close-again", "unsaved/change-detection-and-saved/one-field-restored"] },
       { "text": "The page says that the text is saved with saved().", "cases": [
         "unsaved/change-detection-and-saved/saved", "unsaved/change-detection-and-saved/changed-after-saved",
         "unsaved/change-detection-and-saved/back-to-what-was-saved"] },
@@ -237,7 +238,8 @@
         "api/load-lifecycle/a-throw", "api/load-lifecycle/a-reject", "api/load-lifecycle/none", "api/load-lifecycle/none-later"] },
       { "text": "A late answer never replaces a newer one.", "notGraded": "DP-9", "cases": [
         "loading/late-answer-cannot-replace-current/record", "loading/late-answer-cannot-replace-current/failure",
-        "loading/late-answer-cannot-replace-current/not-there", "loading/late-answer-cannot-replace-current/older-comes-first"] },
+        "loading/late-answer-cannot-replace-current/not-there", "loading/late-answer-cannot-replace-current/older-comes-first",
+        "loading/late-answer-cannot-replace-current/older-failure-of-the-same-record"] },
       { "text": "These words, and the words for loading, are given as status messages.", "cases": [
         "loading/title-and-status/while-loading", "loading/title-and-status/failed", "loading/title-and-status/not-there",
         "api/load-lifecycle/no-load-yet", "shared/plain-parts-and-record-rules/words-heard-refused-link"] },

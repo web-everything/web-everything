@@ -47,6 +47,8 @@ export const samples = [
   'places readings by the clock of the zone', 'measures the silence by the clock of the zone',
   'reads only a time that ends in Z', 'looks at until only where it draws steps', 'takes a silence below zero as none',
   'reads a limit of blanks as zero', 'calls a limit of blanks unreadable', 'calls a reason it does not know unknown',
+  'writes a time as the list writes it when no zone is given', 'looks only at the last of several entries',
+  'leaves out a reading at the end of the period', 'places readings by the clock written in their times',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -99,8 +101,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const dueZone = a.zone ?? step.readerZone ?? 'UTC';
   const zone = is('writes times in UTC whatever the zone') ? 'UTC'
     : is("writes times in the reader's zone over the zone it is given") ? step.readerZone ?? dueZone : dueZone;
-  const writeTime = (ms: number) => (is('writes every time with the clock offset of the start of the period')
-    ? new Date(ms + ahead(readTime(a.from), zone)).toISOString().slice(0, 16) : clock(ms, zone));
+  const writeTime = (ms: number) => {
+    const listed = a.zone === undefined && is('writes a time as the list writes it when no zone is given')
+      ? p.times.find((text) => Date.parse(text) === ms) : undefined;
+    if (listed !== undefined) return listed.slice(0, 16);
+    return is('writes every time with the clock offset of the start of the period')
+      ? new Date(ms + ahead(readTime(a.from), zone)).toISOString().slice(0, 16) : clock(ms, zone);
+  };
   const stepped = has('stepped');
   const fromLowest = has('from-lowest') && !is('ignores from-lowest');
 
@@ -121,7 +128,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   /** The first entry of a place, and whether any entry there says hidden. */
   const entriesAt = (place: number) => {
     const raw = p.absences?.[place];
-    const entries = (Array.isArray(raw) ? raw : [raw]).slice(0, is('looks only at the first of several entries') ? 1 : undefined);
+    const given = Array.isArray(raw) ? raw : [raw];
+    const entries = is('looks only at the first of several entries') ? given.slice(0, 1)
+      : is('looks only at the last of several entries') ? given.slice(-1) : given;
     return { absence: entries[0], says: entries.some((one) => one?.hidden === true || one?.reason === 'hidden') };
   };
   const all = p.values.map((given, place) => {
@@ -143,7 +152,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     };
   });
   // A reading with no time it can read has no place, so also such a part cannot draw it.
-  const inside = all.filter((r) => (r.time >= from && r.time <= to)
+  const inside = all.filter((r) => (r.time >= from && (is('leaves out a reading at the end of the period') ? r.time < to : r.time <= to))
     || (is('draws readings outside the period') && Number.isFinite(r.time)));
   const leftOut = all.length - inside.length + inside.filter((r) => r.unreadable).length;
   const missing = inside.filter((r) => r.value === null && !r.unreadable);
@@ -261,8 +270,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     }
     if (!is('names no time')) nameTimes.push(shown.time);
     if (latest && newestMissing && !is('gives an older value as the latest') && !is('names no time')) {
-      nameParts.push(latest.unreadable && !is('calls an unreadable newest reading missing')
-        ? 'newest reading cannot be read' : 'newest reading has no value');
+      if (!is('names both times without saying that the newest has no value')) {
+        nameParts.push(latest.unreadable && !is('calls an unreadable newest reading missing')
+          ? 'newest reading cannot be read' : 'newest reading has no value');
+      }
       nameTimes.push(latest.time);
     }
   }
@@ -306,7 +317,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     });
   }
   // A part that does not hide a value writes it beside its point too.
-  const pointLabels = image && (is('shows a hidden value') || is('looks only at the first of several entries')) ? drawable.map(words) : [];
+  const pointLabels = image && (is('shows a hidden value') || is('looks only at the first of several entries')
+    || is('looks only at the last of several entries')) ? drawable.map(words) : [];
   const written = [name, text, ...pointLabels].join(' ');
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
@@ -333,9 +345,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     images: !image || is('hides the drawing from assistive technology')
       ? 0
       : is('makes each reading an image of its own') ? drawable.length : 1,
-    otherMarks: is('draws ticks without text') ? 4 : 0,
-    newestSaid: (name.includes('newest reading has no value') || name.includes('newest reading cannot be read')) &&
-      !is('names both times without saying that the newest has no value'),
+    otherMarks: is('draws ticks without text') ? 4 : is('draws axis labels') ? 1 : 0,
+    newestSaid: name.includes('newest reading has no value') || name.includes('newest reading cannot be read'),
     newestSaidUnreadable: name.includes('newest reading cannot be read') &&
       !name.includes('newest reading has no value'),
     nowhere: list('nowhere').filter((part) => !written.includes(part)),
@@ -364,8 +375,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
         : strokes.map((s) => s.places),
     across: strokes.flatMap((s) => s.places).map((place, n, drawn) => {
       const at = (ms: number) => ms + (is('places readings by the clock of the zone') ? ahead(ms, dueZone) : 0);
-      const share = is('spaces the readings evenly')
-        ? n / (drawn.length - 1) : (at((all[place] as (typeof all)[number]).time) - at(from)) / (at(to) - at(from));
+      /** What the clock written in a time shows, whatever its offset. */
+      const written = (text: string | undefined, ms: number) =>
+        (is('places readings by the clock written in their times') && text ? Date.parse(`${text.slice(0, 16)}Z`) : at(ms));
+      const start = written(a.from, from);
+      const share = is('spaces the readings evenly') ? n / (drawn.length - 1)
+        : (written(p.times[place], (all[place] as (typeof all)[number]).time) - start) / (written(a.to, to) - start);
       const read = pixels ? Math.round(4 + share * 292) / 300 : share;
       const due = (expected.across as number[] | undefined)?.[n];
       return due !== undefined && Math.abs(read - due) <= 0.05 ? due : read;

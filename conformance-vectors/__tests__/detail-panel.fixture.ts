@@ -10,7 +10,7 @@ export type Fault =
   | 'neverAsks' | 'keepIgnored' | 'keepReads' | 'keepStep' | 'discardNothing' | 'staysDrawn' | 'discardStep'
   | 'questionStays' | 'rowAdds' | 'linkReplaces' | 'twice' | 'touchedCounts' | 'anyDifference' | 'alwaysAsks'
   | 'savedNotHeard' | 'firstStays' | 'noRegion' | 'reloadReads' | 'reloadAsks' | 'questionOverList' | 'discardToList'
-  | 'failStaysLoading' | 'noRetry' | 'retryNothing' | 'retryCloses' | 'loadingStays' | 'lastWins' | 'lateContent'
+  | 'lateSameId' | 'lastFieldOnly' | 'failStaysLoading' | 'noRetry' | 'retryNothing' | 'retryCloses' | 'loadingStays' | 'lastWins' | 'lateContent'
   | 'olderClears' | 'noRowTitle' | 'rowTitleStays' | 'saysNothing' | 'noStatusRole' | 'headScrolls' | 'chains'
   | 'noContent' | 'titleFirst' | 'linkFirst' | 'stateLast' | 'emptyLeftOut' | 'noPageLink' | 'pageLinkAlways'
   | 'wrongDefault' | 'prefixIgnored' | 'noPrefixWritten' | 'closeNothing' | 'listAlone' | 'recordAlone' | 'recordDropped'
@@ -275,6 +275,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   let choice = 'one';
   let file: string | null = null;
   const touched = new Set<string>();
+  /** The field the reader changed last. */
+  let lastField: string | undefined;
   let mode = 'normal';
   const held: string[] = [];
   let unread = false;
@@ -416,7 +418,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   };
   const values = () => [note, region, box, choice, file] as const;
   const NAMES = ['note', 'region', 'box', 'list', 'file'] as const;
-  const fresh = () => { base = [...values()]; touched.clear(); };
+  const fresh = () => { base = [...values()]; touched.clear(); lastField = undefined; };
   const emptyFields = () => { box = false; choice = 'one'; file = null; };
   const unsaved = () => {
     if (shown === null) return false;
@@ -426,6 +428,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       if ((name === 'box' && f('boxUnwatched')) || (name === 'list' && f('listUnwatched'))
         || (name === 'file' && f('fileUnwatched'))) return false;
       if (f('touchedCounts')) return touched.has(name);
+      if (f('lastFieldOnly') && name !== lastField) return false;
       return (f('anyDifference') || touched.has(name)) && now !== base[i];
     });
   };
@@ -900,6 +903,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         }
         if (note === null) break;
         touched.add(step.into);
+        lastField = step.into;
         if (step.into === 'note') note = step.text;
         else region = step.text;
         focus = step.into === 'note' ? 'note' : 'panel-field';
@@ -909,6 +913,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       case 'set':
         if (note === null) break;
         touched.add(step.field);
+        lastField = step.field;
         if (step.field === 'box') box = step.to === 'ticked';
         else if (step.field === 'list') choice = step.to;
         else file = step.to;
@@ -959,9 +964,20 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         break;
       }
       case 'reading': mode = step.with; break;
-      case 'answer-read':
-        for (const id of held.filter((x) => x === step.row)) answer(id, step.with);
+      case 'answer-read': {
+        if (!step.which) {
+          for (const id of held.filter((x) => x === step.row)) answer(id, step.with);
+          break;
+        }
+        const waiting = reads.filter((one) => one.id === step.row && !one.answered);
+        const target = step.which === 'first' ? waiting[0] : waiting.at(-1);
+        if (!target) break;
+        // A read asked later has had its answer: this one is late.
+        const late = reads.slice(reads.indexOf(target) + 1).some((one) => one.id === step.row && one.answered);
+        if (late && !f('lateSameId')) target.answered = true;
+        else answer(step.row, step.with, [target]);
         break;
+      }
       case 'retry':
         if (says !== 'failed' || f('noRetry') || f('retryNothing')) break;
         if (f('retryCloses')) leave();
@@ -1296,6 +1312,8 @@ export const samples: Record<string, Fault> = {
   'the words for loading stay when the record is there': 'loadingStays',
   'the answer that comes last is drawn and put in the address, with its row\'s words as the title': 'lastWins',
   'a late answer replaces only the content': 'lateContent',
+  'a late answer is drawn when it is for the record shown': 'lateSameId',
+  'only the field changed last says whether there is unsaved text': 'lastFieldOnly',
   'the record\'s own content is left out': 'noContent',
   'an older answer takes away the words for loading': 'olderClears',
   'the title is not the row\'s words while loading': 'noRowTitle',

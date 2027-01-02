@@ -29,7 +29,8 @@ Some ids have no row and are reached by their address:
 in the row. Its title is `Report on job N` (record `1` may have more words after it). Besides what is said above, the
 content of each numbered record holds the line `Words of job N.`, a text field labelled `Note` with the value
 `old note`, and an editable region (`contenteditable`) whose only child is the text `old text`. Reading a record builds
-its content anew each time. A numbered record is read at once, unless a `reading` step says otherwise.
+its content anew each time. A numbered record is read without delay, unless a `reading` step says otherwise. Unless a
+`load` step says otherwise, the page's `load` gives a promise of its answer (`later` under "Steps").
 
 **For the cases of DP-3 to DP-6.** Besides what is said above, the page has a button `Elsewhere`, before the list and
 outside what holds the list and the panel. The list holds two text fields, `Filter` and `List tool`, and the content of
@@ -228,7 +229,10 @@ a line. One that knows no `also`, `fields`, `fragment`, `own`, `set`, `set-size`
   (`held`), or fail at once with an ordinary failure (`failing`). A read already held stays held until an `answer-read`
   step, whatever is set after it.
 - `answer-read`: answer every read of record `row` that is held, also one the part has given up on, and any later read
-  of it, the same way: `with` the record, a `failure`, or `nobody` (there is no such record).
+  of it, the same way: `with` the record, a `failure`, or `nobody` (there is no such record). With `which` (`first` or
+  `last`), answer only one read: of the reads of the record that have no answer yet, the one the part asked for first, or
+  last. Every other read stays held. A driver that cannot answer one read alone reports the case as incomplete, naming
+  `which`.
 - `retry`: press the control that tries again. With no such control, do nothing and go on.
 - `scroll-content`: first check that the end of the record's content is out of sight; if it is in sight, the case has
   not been run. Then scroll over the panel as a reader does (wheel or touch, not by script) to the end of the content,
@@ -571,6 +575,15 @@ against a logic model, which draws nothing and proves no driver.
 | the title is not the row's words while loading | `loading/late-answer-cannot-replace-current/older-comes-first`, `loading/title-and-status/while-loading` | `title` |
 | the row's words stay as the title | `loading/failure-and-retry/retry-shows-the-record`, `loading/late-answer-cannot-replace-current/record`, `loading/late-answer-cannot-replace-current/failure`, `loading/late-answer-cannot-replace-current/not-there`, `loading/title-and-status/read` | `title` |
 | nothing says that it is loading | `loading/late-answer-cannot-replace-current/older-comes-first`, `loading/title-and-status/while-loading` | `stillLoading`, `statusHas` |
+| the words for loading stay when the record is there | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `stillLoading` |
+| a late answer is drawn when it is for the record shown | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `saysFailed` |
+| the record's own content is left out | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `contentOf` |
+| the row's words stay as the title | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `title` |
+| the default prefix is another than `item-` | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `shown`, `title`, `contentOf`, `stillLoading`, `readAnew` |
+| a row chosen shows another record than its own | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `shown`, `title`, `contentOf`, `stillLoading` |
+| a record opened a second time is not read again | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
+| a part that reads the next record ahead stops every read and then shows the one it has just stopped | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
+| `reload()` does nothing | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
 | the words are drawn but are no status message | `loading/title-and-status/while-loading`, `loading/title-and-status/failed`, `loading/title-and-status/not-there` | `statusHas` |
 | the whole panel scrolls, head and all | `content/header-and-list-stay-put/pane`, `content/header-and-list-stay-put/drawer`, `content/header-and-list-stay-put/sheet` | `titleInSight`, `closeInSight` |
 | scrolling past the end moves the list | `content/header-and-list-stay-put/pane`, `content/header-and-list-stay-put/drawer`, `content/header-and-list-stay-put/sheet` | `listStill` |
@@ -1133,6 +1146,21 @@ right in which the case is run; where in one of them it breaks none, it has no l
 | the default prefix is another than `item-` | `unsaved/change-detection-and-saved/file` | `asked`, `shown`, `fileName` |
 | a row chosen shows another record than its own | `unsaved/change-detection-and-saved/file` | `shown` |
 | file fields are not watched | `unsaved/change-detection-and-saved/file` | `asked`, `shown`, `fileName` |
+| the part does not ask, and takes the record away | `unsaved/change-detection-and-saved/file-close-again` | `asked`, `shown`, `fileName` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/change-detection-and-saved/file-close-again` | `asked`, `shown`, `fileName` |
+| keeping reads the record again | `unsaved/change-detection-and-saved/file-close-again` | `asked`, `shown`, `fileName` |
+| the question is put twice | `unsaved/change-detection-and-saved/file-close-again` | `asked` |
+| the default prefix is another than `item-` | `unsaved/change-detection-and-saved/file-close-again` | `asked`, `shown`, `fileName` |
+| keeping forgets that the text is unsaved | `unsaved/change-detection-and-saved/file-close-again` | `asked`, `shown`, `fileName` |
+| a row chosen shows another record than its own | `unsaved/change-detection-and-saved/file-close-again` | `shown` |
+| file fields are not watched | `unsaved/change-detection-and-saved/file-close-again` | `asked`, `shown`, `fileName` |
+| the part does not ask, and takes the record away | `unsaved/change-detection-and-saved/one-field-restored` | `asked`, `shown`, `noteText`, `boxTicked` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/change-detection-and-saved/one-field-restored` | `shown`, `noteText`, `boxTicked` |
+| keeping reads the record again | `unsaved/change-detection-and-saved/one-field-restored` | `noteText` |
+| the question is put twice | `unsaved/change-detection-and-saved/one-field-restored` | `asked` |
+| only the field changed last says whether there is unsaved text | `unsaved/change-detection-and-saved/one-field-restored` | `asked`, `shown`, `noteText`, `boxTicked` |
+| the default prefix is another than `item-` | `unsaved/change-detection-and-saved/one-field-restored` | `asked`, `shown`, `noteText`, `boxTicked` |
+| a row chosen shows another record than its own | `unsaved/change-detection-and-saved/one-field-restored` | `shown` |
 | the default prefix is another than `item-` | `forms/container-and-property-boundaries/just-under-a-pane-width-in-inches` | `form` |
 | the widths of the rule page's example are written into the part | `forms/container-and-property-boundaries/just-under-a-pane-width-in-inches` | `form` |
 | a width in inches is read as that many pixels | `forms/container-and-property-boundaries/just-under-a-pane-width-in-inches` | `form` |
@@ -1220,8 +1248,9 @@ These have no vector here either, so a passing run says nothing about them:
   CSS pixels and inches (one that goes by a text size, for one), whether a changed property takes effect before the room
   next changes (the rule does not say when it is read), how tall the strip of the list must be, a sheet that is up to 96 CSS
   pixels taller than its content (the tolerance of `blankBelow`), and another platform's page of its own;
-- **DP-2:** the drawer as the form before or after a change of size; where the focus goes when a form that covers takes
-  over while it was in the list (only that it does not stay behind);
+- **DP-2:** the drawer as the form before a change of size, and as the form after one where the page has not also set
+  another pane width; where the focus goes when a form that covers takes over while it was in the list (only that it does
+  not stay behind);
 - **DP-3:** how the part writes an id into an address that it writes itself, and how a page may encode an id in its link
   other than by percent-encoding (the rule says neither; only that the address leads back is asked); a fragment with the
   prefix and nothing after it; an address whose fragment changes while the page is open without a step of history;
