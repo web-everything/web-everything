@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { generateWrapper, TARGETS } from '../../gen-wrapper/genWrapper.mjs';
 import { parseIncumbent, normalizeToCem, emitWeBlock, ingest } from '../ingestComponent.mjs';
 
 /**
@@ -115,5 +116,81 @@ describe('ingest — the full round-trip chain', () => {
     expect(surface.name).toBe('Button');
     expect(cem.tagName).toBe('we-button');
     expect(block.id).toBe('button');
+  });
+});
+
+describe('two names that become one', () => {
+  it.each([
+    ["'foo-bar'?: string;\n fooBar?: string[];", 'foo-bar', 'fooBar'],
+    ["'image-url'?: string;\n imageURL?: string;", 'image-url', 'imageURL'],
+    ["foo_bar?: string;\n fooBar?: string;", 'foo_bar', 'fooBar'],
+    ["onValueChange?: () => void;\n 'onValue-change'?: () => void;", 'onValueChange', 'onValue-change'],
+    ["leftIcon?: React.ReactNode;\n 'left-icon'?: React.ReactNode;", 'leftIcon', 'left-icon'],
+  ])('are refused with both named: %s', (members, first, second) => {
+    expect(() => ingest(`interface FieldProps {\n ${members}\n }`)).toThrow(`"${first}" and "${second}"`);
+  });
+
+  it.each([
+    ['primitive props', 'string', ''],
+    ['property-only props', 'object', ''],
+    ['events', '() => void', 'on'],
+    ['slots', 'React.ReactNode', ''],
+  ])('rejects spelling collisions or emits unique names for %s', (_kind, type, prefix) => {
+    const spellings = ['image-url', 'image_url', 'imageUrl', 'imageURL', 'image-URL', 'ImageURL', 'imageSrc'];
+    const names = spellings.map((name) => prefix ? `${prefix}${name[0].toUpperCase()}${name.slice(1)}` : name);
+    const pairs = names.flatMap((first, index) => names.slice(index + 1).map((second) => [first, second]));
+    let accepted = 0;
+    let rejected = 0;
+    for (const pair of pairs) {
+      const members = pair.map((name) => `${/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)}?: ${type};`).join('\n');
+      let result;
+      try {
+        result = ingest(`interface FieldProps {\n${members}\n}`);
+      } catch (error) {
+        expect(error.message).toMatch(/two (property|attribute|event|slot) names become one/);
+        expect(error.message).toContain(`"${pair[0]}" and "${pair[1]}"`);
+        rejected++;
+        continue;
+      }
+      accepted++;
+      const { cem, block } = result;
+      for (const entries of [cem.attributes, cem.members, cem.events, cem.slots,
+        block.attributes, block.properties, block.events, block.slots]) {
+        const emittedNames = (entries ?? []).map((entry) => entry.name);
+        expect(new Set(emittedNames).size, `${pair.join(' / ')} (${type})`).toBe(emittedNames.length);
+      }
+    }
+    expect(accepted).toBeGreaterThan(0);
+    expect(rejected).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['object', 'string'],
+    ['string', 'object'],
+  ])('allows distinct properties with only one attribute (%s / %s)', (firstType, secondType) => {
+    const { cem } = ingest(`interface FieldProps { 'image-url'?: ${firstType}; imageURL?: ${secondType}; }`);
+    expect(cem.members.map((member) => member.name)).toEqual(['imageUrl', 'imageURL']);
+    expect(cem.attributes.map((attribute) => attribute.name)).toEqual(['image-url']);
+  });
+});
+
+describe('a property name in quotes', () => {
+  const source = `interface FieldProps {
+    'aria-label'?: string;
+    "data-kind"?: string;
+    'onValueChange'?: (value: string) => void;
+    'className'?: string;
+  }`;
+  const { surface, cem } = ingest(source);
+
+  it('is the text between the quotes', () => {
+    expect(surface.props.map((p) => p.name)).toEqual(['aria-label', 'data-kind']);
+    expect(cem.attributes.map((a) => [a.name, a.fieldName])).toEqual([['aria-label', 'ariaLabel'], ['data-kind', 'dataKind']]);
+    expect(surface.events.map((e) => e.name)).toEqual(['value-change']);
+    expect(surface.dropped.map((d) => d.name)).toEqual(['className']);
+  });
+
+  it.each(TARGETS)('gives a declaration that the generator writes (%s)', (target) => {
+    expect(generateWrapper(cem, target)).toContain('ariaLabel');
   });
 });

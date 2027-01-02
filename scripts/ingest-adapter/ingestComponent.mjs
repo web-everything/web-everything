@@ -102,7 +102,8 @@ export function parseIncumbent(source, opts = {}) {
 
   for (const m of members) {
     if (!ts.isPropertySignature(m) || !m.name) continue;
-    const propName = m.name.getText(sf);
+    // A quoted name, as `'aria-label'`, is the text between its quotes.
+    const propName = ts.isStringLiteral(m.name) ? m.name.text : m.name.getText(sf);
     const optional = !!m.questionToken;
     const typeText = m.type ? m.type.getText(sf).replace(/\s+/g, ' ').trim() : 'unknown';
     const lname = propName.toLowerCase();
@@ -133,6 +134,15 @@ export function parseIncumbent(source, opts = {}) {
 }
 
 // ── stage 2: normalize the surface → the neutral CEM declaration (the lossy pivot) ─────────
+/** Each entry is `[the name it gets, the name in the source]`. Two that get one name are refused: one would hide the other. */
+const assertDistinct = (kind, entries) => {
+  const seen = new Map();
+  for (const [made, source] of entries) {
+    if (seen.has(made)) throw new Error(`normalizeToCem: two ${kind} names become one: "${seen.get(made)}" and "${source}"`);
+    seen.set(made, source);
+  }
+};
+
 /**
  * @param {{name,props,events,slots}} surface  from parseIncumbent.
  * @param {{ tagPrefix?: string }} [opts]  custom-element tag prefix (default 'we').
@@ -141,6 +151,10 @@ export function parseIncumbent(source, opts = {}) {
 export function normalizeToCem(surface, opts = {}) {
   const prefix = (opts.tagPrefix || 'we').replace(/-+$/, '');
   const tagName = `${prefix}-${kebab(surface.name)}`;
+  assertDistinct('property', surface.props.map((p) => [camel(p.name), p.name]));
+  assertDistinct('attribute', surface.props.filter((p) => p.primitive).map((p) => [kebab(p.name), p.name]));
+  assertDistinct('event', surface.events.map((e) => [e.name, e.source]));
+  assertDistinct('slot', surface.slots.map((s) => [s.name, s.source]));
 
   const attributes = surface.props
     .filter((p) => p.primitive)
