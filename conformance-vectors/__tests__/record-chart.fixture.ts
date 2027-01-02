@@ -33,7 +33,8 @@ export const samples = [
   'hides the count only where the first or the last part is hidden', 'keeps the count of a figure that is hidden later',
   'leaves the stack of a part that is hidden later', 'joins a line across a hidden value',
   'draws a length of as many pixels as the hidden partial count', 'puts the hidden partial count into an identifier of its own',
-  'puts a hidden name into an identifier of its own',
+  'puts a hidden name into an identifier of its own', 'joins the hidden partial count to an end that changes',
+  'does not hear of a caption-hidden set later without a value',
   'keeps back every partial count beside a hidden value', 'reads only the last entry of a list of absences for hidden',
   'writes the count of a hidden figure as a share with three decimals',
   "writes its own number over the host's wording", 'takes the tone of the record',
@@ -65,7 +66,9 @@ export const samples = [
   'takes a reason from a list on a chart that is not split', 'keeps room on the scale for a hidden number',
   'draws no stack beside a hidden record',
   // A chart that is not split.
-  'starts the scale at the lowest value', 'draws a value below zero like one above it',
+  'starts the scale at the lowest value', 'takes a missing value for zero when it looks for the lowest',
+  'gives a part a sign only where a tone is given', 'takes caption-hidden only where it has no value',
+  'draws a value below zero like one above it',
   'does not say which records are not drawn', 'names no record whose value is missing',
   'joins a line across a gap', 'does not mark a value alone between two gaps', 'writes no latest value',
   'takes the last record for the latest', 'leaves the name off the latest value', 'gives the chart no name',
@@ -203,10 +206,10 @@ const saysHiddenHere = (entry: Absence | undefined) => entry?.hidden === true ||
 const nameIsHidden = (entry: Absence | undefined, fault?: Sample) =>
   (fault === 'knows a hidden name by its reason alone' ? entry?.reason === 'hidden' : saysHiddenHere(entry));
 
-/** Whether these words hold a text of `nowhere`: a share only where no other digit or decimal sign stands before it. */
+/** Whether these words hold a text of `nowhere`: a share only where it isn't the end of a longer number. */
 export const holds = (words: string, text: string) => {
   if (!/(?:%|percent)$/.test(text)) return words.includes(text);
-  for (let at = words.indexOf(text); at >= 0; at = words.indexOf(text, at + 1)) if (!/[\d.,\u066B]/.test(words[at - 1] ?? '')) return true;
+  for (let at = words.indexOf(text); at >= 0; at = words.indexOf(text, at + 1)) if (!/\d[.,\u066B]?$/.test(words.slice(0, at))) return true;
   return false;
 };
 
@@ -221,7 +224,8 @@ const asShare = (one?: { used: number; of: number } | null, digits = 0) => one &
 /** What the drawing itself holds of a hidden partial count: a length, or an identifier that the part made up. */
 const inDrawing = (one: { used: number; of: number } | null | undefined, fault?: Sample) => one && (
   fault === 'draws a length of as many pixels as the hidden partial count' ? `width="${one.used}"`
-    : fault === 'puts the hidden partial count into an identifier of its own' ? `id="of-${one.of}"` : null);
+    : fault === 'puts the hidden partial count into an identifier of its own' ? `id="of-${one.of}"`
+      : fault === 'joins the hidden partial count to an end that changes' ? `id="of-${one.of}-k3f9"` : null);
 
 /** The same of a hidden name: a text that is no number counts there too. */
 const nameInDrawing = (p: { labels: (string | null)[]; labelAbsences?: Absence[] }, fault?: Sample) =>
@@ -574,8 +578,10 @@ export function runVector(
 function caption(atFirst: Record<string, string>, now: Record<string, string>, fault?: Sample) {
   const is = (sample: Sample) => fault === sample;
   const seen = (attributes: Record<string, string>) => !is('never shows the caption')
-    && (attributes['caption-hidden'] === undefined || is('shows the name of a chart whose caption is hidden'));
-  const read = is('reads the caption setting only at the first drawing') ? atFirst : now;
+    && (attributes['caption-hidden'] === undefined
+      || (attributes['caption-hidden'] !== '' && is('takes caption-hidden only where it has no value')) || is('shows the name of a chart whose caption is hidden'));
+  const unheard = is('does not hear of a caption-hidden set later without a value') && atFirst['caption-hidden'] === undefined && now['caption-hidden'] === '';
+  const read = is('reads the caption setting only at the first drawing') || unheard ? atFirst : now;
   const lost = is('gives the chart no name')
     || (read['caption-hidden'] !== undefined && is('takes the name from assistive technology with the caption'));
   return { captionSeen: seen(read), captionSeenBefore: seen(atFirst), chartName: lost ? null : now.label ?? null };
@@ -610,7 +616,8 @@ function heightsBefore(
     });
     const there = points.filter((one): one is number => one !== null);
     const top = Math.max(0, ...there);
-    const low = is('starts the scale at the lowest value') ? Math.min(...there) : 0;
+    const low = is('starts the scale at the lowest value')
+      || (is('takes a missing value for zero when it looks for the lowest') && !values.includes(null)) ? Math.min(...there) : 0;
     return points.map((one) => (one === null ? null
       : is('scales each record to the full length') || top === low ? 1 : (one - low) / (top - low)));
   };
@@ -837,6 +844,7 @@ function runUnsplit(
   });
   const tones = (p.tones ?? []).filter(Boolean);
   const partSigns = inParts && !(is('tells the parts apart by colour alone')
+    || (!tones.length && is('gives a part a sign only where a tone is given'))
     || is('puts the sign on the part and not on its list item')
     || (new Set(tones).size < tones.length && is('gives two parts of one tone the same sign'))
     || (count > 6 && is('repeats a sign after the sixth part')));

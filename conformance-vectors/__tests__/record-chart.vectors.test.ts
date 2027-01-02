@@ -100,7 +100,7 @@ const lines = contract
 describe('split bars, columns and records that open of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(212);
+    expect(cases).toHaveLength(215);
   });
 
   it('no list or object of one case is shared with its expected values or with another case', () => {
@@ -171,6 +171,7 @@ describe('split bars, columns and records that open of record chart on the model
     ['57%', '57%', true], ['57% of them', '57%', true], ['(57%)', '57%', true], ['157%', '57%', false], ['3.57%', '57%', false],
     ['3,57%', '57%', false], ['157% and 57%', '57%', true], ['57.2%', '57%', false], ['57 percent', '57 percent', true],
     ['157 percent', '57 percent', false], ['140095', '40095', true],
+    ['25%,57%', '57%', true],
   ])('"%s" holds "%s": %s', (words, text, due) => {
     expect(holds(words, text)).toBe(due);
   });

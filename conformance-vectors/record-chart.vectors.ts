@@ -472,6 +472,8 @@ const unsplitVectors = [
     { chartName: 'Reviews', captionSeen: false, ...hiddenSpace(form) }, { 'caption-hidden': '' })),
   unsplit('a-caption-hidden-later-still-names-the-chart', 'columns', { labels: days, values: [8, null, 6] },
     { captionSeenBefore: true, captionSeen: false, chartName: 'Reviews' }, {}, { attributes: { 'caption-hidden': '' } }),
+  unsplit('a-caption-hidden-later-with-a-value-still-names-the-chart', 'columns', { labels: days, values: [8, null, 6] },
+    { captionSeenBefore: true, captionSeen: false, chartName: 'Reviews' }, {}, { attributes: { 'caption-hidden': 'caption-hidden' } }),
   unsplit('a-caption-shown-again-is-seen', 'line', { labels: days, values: [8, null, 6] },
     { captionSeenBefore: false, captionSeen: true, chartName: 'Reviews' }, { 'caption-hidden': '' },
     { attributes: { 'caption-hidden': null } }),
@@ -501,6 +503,8 @@ const unsplitVectors = [
   // Each part and its list item carry one place and a sign (RC-9).
   unsplit('parts-carry-one-place-and-a-sign', 'parts', { labels: days, values: [8, 4, 6], tones: ['error', 'error', null] },
     { marks: [[0], [1], [2]], itemSeries: [0, 1, 2], partSigns: true }),
+  unsplit('parts-without-a-tone-carry-a-sign', 'parts', { labels: days, values: [8, 4, 6] },
+    { partSigns: true }),
   unsplit('parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own', 'parts', {
     labels: eight, values: [6, 5, 6, 5, 6, 5, 6, 5], tones: [null, 'warning', null, null, null, null, 'success', null],
   }, { marks: all8.map((part) => [part]), itemSeries: [...all8], partSigns: true }),
@@ -514,6 +518,9 @@ const unsplitVectors = [
     heightsBefore: [0.91, null, 1, 0.95], recordMarks: [1, 0, 1, 1],
     rows: [['Mon', 0], ['Tue', null], ['Wed', 110], ['Thu', 105]],
   }, {}, { properties: { values: [0, null, 110, 105] } }),
+  unsplit('a-line-with-every-value-is-drawn-from-zero', 'line', { labels: days, values: [100, 110, 105] }, {
+    heightsBefore: [0.91, 1, 0.95],
+  }, {}, { properties: { values: [0, 110, 105] } }),
   unsplit('parts-show-shares-of-the-whole', 'parts', { labels: fourDays, values: [6, null, 3, 1] },
     { shares: [0.6, 0, 0.3, 0.1], recordMarks: [1, 0, 1, 1] }),
 ];
