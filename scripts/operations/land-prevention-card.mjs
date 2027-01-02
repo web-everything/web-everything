@@ -119,6 +119,9 @@ import { raisedByFile, readRaisedBy, parseRaisedBy, raisedByKey } from '../lib/r
 import { removeFiledCards, salvageLaneCards } from '../lib/lane-card-salvage.mjs';
 import { LEASE_FILENAME } from '../lib/lane-lease.mjs';
 import { canonicalAcquireArgs } from '../lib/lane-acquire-origin.mjs';
+import { cardQueueFinding } from '../lib/card-queue-check.mjs';
+import { renderItem, parseSize } from '../backlog/scaffold.mjs';
+import { slugFor } from './scaffold.mjs';
 
 const HERE = resolve(fileURLToPath(import.meta.url), '..');
 export const REPO_ROOT = resolve(HERE, '..', '..');
@@ -177,16 +180,9 @@ export function boundCardText(text, max, { singleLine = false, escapeWikiLinks =
   return `${s.slice(0, Math.max(0, max - note.length))}${note}`;
 }
 
-/**
- * PURE. {@link boundCardText} applied to every reviewer-derived field. The digest's trailing idempotency-key line
- * (`buildApprovalPreventionFilingInput`) is kept verbatim at the end, so truncation never breaks the on-disk
- * idempotency lookup that matches it byte for byte.
- * @template {{title:string, digest:string, scope:string}} T
- * @param {T} input
- * @returns {T}
- */
-export function boundLandPreventionCardInput(input) {
-  const digest = String(input.digest ?? '');
+/** A digest's text and its trailing idempotency-key line. */
+function splitKeyLine(value) {
+  const digest = String(value ?? '');
   const at = digest.lastIndexOf(APPROVAL_PREVENTION_DIGEST_KEY_SEP);
   // Only a REAL key line (one short token, the builder's own shape) is kept verbatim; anything else is ordinary
   // digest text and is bounded like the rest.
@@ -196,8 +192,19 @@ export function boundLandPreventionCardInput(input) {
     // into a line that is kept verbatim, bypassing `boundCardText`. `[`/`]` are excluded too: the builder's key never
     // has them, and a bracketed tail must be escaped as ordinary text (#4457).
     && /^[\x21-\x5a\x5c\x5e-\x7e]{1,300}$/.test(tail.slice(APPROVAL_PREVENTION_KEY_PREFIX.length));
-  const keyLine = isKey ? digest.slice(at) : '';
-  const body = isKey ? digest.slice(0, at) : digest;
+  return isKey ? { body: digest.slice(0, at), keyLine: digest.slice(at) } : { body: digest, keyLine: '' };
+}
+
+/**
+ * PURE. {@link boundCardText} applied to every reviewer-derived field. The digest's trailing idempotency-key line
+ * (`buildApprovalPreventionFilingInput`) is kept verbatim at the end, so truncation never breaks the on-disk
+ * idempotency lookup that matches it byte for byte.
+ * @template {{title:string, digest:string, scope:string}} T
+ * @param {T} input
+ * @returns {T}
+ */
+export function boundLandPreventionCardInput(input) {
+  const { body, keyLine } = splitKeyLine(input.digest);
   // Scope is capped by dropping WHOLE entries, never by slicing one mid-path (a sliced entry would be a fake path
   // in the frontmatter `scope:` the conveyor uses to keep lanes apart).
   const scopeEntries = boundCardText(input.scope, Number.MAX_SAFE_INTEGER, { singleLine: true, escapeWikiLinks: false }).split(',');
@@ -213,6 +220,19 @@ export function boundLandPreventionCardInput(input) {
     scope,
     digest: `${boundCardText(body, CARD_TEXT_CAPS.digest - keyLine.length)}${keyLine}`,
   };
+}
+
+/**
+ * PURE. Why the card made from this input would stop the merge queue, or null. The text is never changed to get it
+ * through: a mark in place of a value can take a guard's condition or a finding with it. Such a card isn't filed.
+ * @param {{title:string, digest:string, scope:string, kind:string, size:string}} input
+ * @returns {null|string}
+ */
+export function queueStopReason({ title, digest, scope, kind, size }) {
+  const slug = slugFor(title);
+  const text = renderItem({ kind, size: parseSize(size), slug, title, today: '2000-01-01', digest,
+    scope: String(scope || '').split(',').map((s) => s.trim()).filter(Boolean) });
+  return cardQueueFinding({ path: `backlog/x000000-${slug}.md`, text })?.reason ?? null;
 }
 
 const isPrNumber = v => /^[1-9]\d*$/.test(String(v)) && Number.isSafeInteger(Number(v));
@@ -583,6 +603,9 @@ export async function landPreventionCard(input, {
     }
     const generic = /^File the prevention guard\(s\) owed by (\S+)#(\d+)'s/i.exec(input.title ?? '');
     if (generic) input = { ...input, title: preventionCardTitle({ repo: generic[1], pr: generic[2], digest: input.digest }) };
+    // Before anything is written or published: the card, its raised-by lines, and the commit and PR text.
+    const stops = queueStopReason(input);
+    if (stops) return fail('card-text', stops);
     let acquired;
     try {
       write(`land-prevention-card: acquiring a lane (session ${input.session})…\n`);

@@ -72,6 +72,7 @@ import { readSettings, SETTINGS_DIR } from './lib/settings-files.mjs';
 import { PLATFORM_PREFERENCES_PATH } from './lib/policy-cascade.mjs';
 import { writeAllSync, writeLineSync } from './lib/write-all-sync.mjs';
 import { writeBacklogMd as writeBacklogMdCore, writeBacklogMdUnguarded as writeBacklogMdUnguardedCore } from './backlog/guarded-write.mjs';
+import { cardQueueFinding } from './lib/card-queue-check.mjs';
 // #3034 — `claim` runs through this declared operation, not a second hand-rolled implementation. See
 // `claimViaOperation` below (the `v === 'claim'` rewire of the old inline `transition()` guard block).
 import { createRegistry } from './operations/registry.mjs';
@@ -136,6 +137,12 @@ function writeBacklogMd(abs, rel, content) {
   try { writeBacklogMdCore(abs, rel, content, { root: ROOT }); }
   catch (e) { die(String(e?.message ?? e)); }
   recordCliTouch(rel);
+}
+
+/** A card the merge queue would stop on is refused when it is made or published, before anything is written. */
+function refuseQueueStop(rel, content, verb) {
+  const finding = cardQueueFinding({ path: rel, text: content });
+  if (finding) die(`${verb}: this card ${finding.reason}`);
 }
 
 function writeBacklogMdUnguarded(abs, rel, content) {
@@ -732,6 +739,14 @@ function scaffold() {
 
   const existing = files().map((f) => idFromName(f)).filter(Boolean);
   const birthHash = nextHash(existing);
+  // Born-active when a creating session owns it (#670): `scaffold --session=<slug>` stamps the item
+  // `status: active` + `scaffoldedBy`, so it is excluded from every OTHER session's batch pool until the
+  // author `settle`s it (closes the born-public, half-authored-item race). Without `--session` (ad-hoc /
+  // hand / non-batch callers) it stays born-open, the long-standing default.
+  const session = flag('session');
+  let content = renderItem({ kind, size, slug, title, today: today(), blockedBy, parent, scope, digest: flag('digest'), scaffoldedBy: session });
+  // Asked before a number is reserved or a byte is written.
+  refuseQueueStop(`backlog/${birthHash}-${slug}.md`, content, 'scaffold');
   const allocation = allocateCardNumber({ id: birthHash, cwd: ROOT, backlogDir: DIR });
   if (!allocation.ok && allocation.required) die(`scaffold: ${allocation.reason}`);
   if (!allocation.ok) console.warn(`scaffold: using hash naming: ${allocation.reason}`);
@@ -742,12 +757,6 @@ function scaffold() {
   }
   const finalName = `${finalNum}-${slug}.md`;
   const finalAbs = join(DIR, finalName);
-  // Born-active when a creating session owns it (#670): `scaffold --session=<slug>` stamps the item
-  // `status: active` + `scaffoldedBy`, so it is excluded from every OTHER session's batch pool until the
-  // author `settle`s it (closes the born-public, half-authored-item race). Without `--session` (ad-hoc /
-  // hand / non-batch callers) it stays born-open, the long-standing default.
-  const session = flag('session');
-  let content = renderItem({ kind, size, slug, title, today: today(), blockedBy, parent, scope, digest: flag('digest'), scaffoldedBy: session });
   if (allocation.ok) content = stampBornAs(content, birthHash);
   writeBacklogMd(finalAbs, `backlog/${finalName}`, content);
   const id = finalName.replace(/\.md$/, '');
@@ -777,6 +786,7 @@ function settle() {
   // active → open, and drop the ownership stamps (settled = published, no longer session-owned).
   const res = applySettle(src);
   if (res.error) die(`settle: ${res.error} (#${padded})`);
+  refuseQueueStop(`backlog/${file}`, res.content, 'settle');
   writeBacklogMd(abs, `backlog/${file}`, res.content);
   const rel = `backlog/${file}`;
   ok({ verb: 'settle', id: file.replace(/\.md$/, ''), file: rel, status: 'open' },
