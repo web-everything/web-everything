@@ -74,6 +74,7 @@ export const samples = [
   'sets both words under the first picture until it has started',
   'closes with a movement',
   'keeps the other figure as it was in the large view when it is held out of sight',
+  'watches only the figure that opened the large view for a mark',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -220,7 +221,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (open && picture !== shown && is('keeps the other figure as it was in the large view when it is held out of sight')) {
         kept.set(picture, pictures[picture] as Picture);
       }
-      replace(picture, { heldBack: step.heldBack as string });
+      if (!(open && picture !== pressed && is('watches only the figure that opened the large view for a mark'))) {
+        replace(picture, { heldBack: step.heldBack as string });
+      }
     } else if (step.do === 'scroll' && open && enlarged) {
       at = step.to as number[];
     } else if ((step.do === 'key' || step.do === 'close') && open) {

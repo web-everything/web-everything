@@ -4219,7 +4219,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "Gets or sets the current selection; setting updates the form value and re-emits the public `change` event.",
+              "description": "Gets or sets the current selection; setting updates the form value.",
               "attribute": "value",
               "x-webeverything": {
                 "changedByUse": true

@@ -225,7 +225,8 @@ Each sample MUST fail the keys of its line, in every case of its line. The cases
 | empties the content at a change | `later/name-and-count-while-open` | `contentText` |
 | draws itself anew at a change | `later/name-and-count-while-open` | `expanded` `focused` |
 | keeps the old shown number | `later/name-and-count-while-open` | `nameLacks` |
-| puts the two numbers side by side when none is shown | `count/shown-none` | `nameLacks` |
+| puts the two numbers side by side when none is shown | `count/shown-none` | `nameHas` `nameLacks` |
+| puts another word than `of` between the shown number and the count | `count/shown-of` `count/shown-none` | `nameHas` |
 | does not look at a later count | `later/count-turns-unreadable` | `missing` `missingWords` |
 | reads the attribute open only at the start | `later/open-attribute-set` `later/open-attribute-taken-away` | `expanded` `openSaid` |
 | has no property open | `later/open-property-set` `later/opened-again-after-the-reader` | `expanded` `openSaid` |
@@ -605,6 +606,7 @@ element, `click` presses those words. In `children`, an entry with the element `
 | `told` | the `detail` of each `button-change` that reached a listener on the document, in order; `cancelable: true` is added to one that can be cancelled |
 | `stateWhenTold` | for each of those events, `pressedState` or `expandedState` as read inside the listener |
 | `propertyWhenTold` | for each of those events, the `pressed` property of the tag as read inside the listener |
+| `openWhenTold` | for each of those events, the `open` property of the tag as read inside the listener |
 | `clicks` | how many native `click` events reached a listener on the document |
 | `pageUntouched` | whether the element of the `page` step has the same attributes and text as before, and is shown as before |
 | `drawingHidden` | whether the part holds the drawing given by the page and it is hidden from assistive technology |
@@ -672,7 +674,7 @@ pass every case for which it has no line. The names of the cases are those under
 | ends the switch when the page sets false | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
 | makes a switch of a button that gets open | `switch/open-makes-no-switch` | `pressedState` `pressedProperty` `told` |
 | makes a switch of a button that gets open | `switch/open-true-makes-no-switch` | `pressedState` `pressedProperty` `told` |
-| opens but never closes | `controls/second-press-closes` | `expandedState` `told` `stateWhenTold` |
+| opens but never closes | `controls/second-press-closes` | `expandedState` `told` `stateWhenTold` `openWhenTold` |
 | takes pressed before controls | `controls/pressed-is-not-used` | `pressedState` `expandedState` `told` |
 | takes no open that is set as a property | `state/open-as-a-property` | `expandedState` |
 | takes no open that is set as a property | `state/open-false-as-a-property` | `expandedState` |
@@ -750,3 +752,5 @@ pass every case for which it has no line. The names of the cases are those under
 | sets the property pressed only after it has told the page | `switch/press-turns-it-over` | `propertyWhenTold` |
 | sets the property pressed only after it has told the page | `switch/press-turns-it-off` | `propertyWhenTold` |
 | sets the property pressed only after it has told the page | `switch/second-press-turns-it-off` | `propertyWhenTold` |
+| sets the property open only after it has told the page | `controls/press-shows-and-hides` | `openWhenTold` |
+| sets the property open only after it has told the page | `controls/second-press-closes` | `openWhenTold` |

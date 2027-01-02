@@ -138,7 +138,7 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `tree` | per step, `[depth, holder]` as assistive technology gets the lists: how many steps it stands in, and the place, counted from zero among the steps seen, of the step it stands in directly, `null` for none |
 | `buttonNames` | per step, `null` when it has no button that opens it; else what the button's accessible name says which step it is: the step's name as written, or for a step whose name is missing the reason. A button whose name holds neither gives its whole name |
 | `buttonStates` | per step, `null` when it has no button; else `open` or `closed`, the state that assistive technology is told of the button |
-| `openedRead` | the keys that the part's `opened` holds, sorted |
+| `openedRead` | the keys that the part's `opened` holds, sorted, each as the part holds it: a key given as a number is returned as a number and not as a text |
 | `pageList` | the list that the page last handed to `opened`, as it is now |
 | `openedIsPageList` | whether the part's `opened` is that very list, and not another one with the same or other keys |
 | `events` | each `record-plan-toggle` heard at the part since it was built, one by one and in order, as `[key, open]` from its detail |
@@ -162,6 +162,7 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `piecesSeen` | whether every piece is at least 2 CSS pixels wide. The pieces of a step whose track has no room for that, as their number times 2 is more than the width of the track in CSS pixels, are not asked |
 | `pieceCounts` | per step with a bar of actions, `[step, number of its pieces that are drawn with a width above nothing]`, however narrow |
 | `piecesInside` | whether every piece lies wholly inside its track |
+| `tracksInBox` | whether every track of a bar of actions lies, across the page, wholly inside the box that the part was given; a track that is cut off at the edge of that box does not |
 | `actionMarks` | how many marks of days, hours, now, earliest or latest stand on bars of actions |
 | `actionBarHidden` | whether assistive technology gets nothing from the bars of actions |
 | `unknownAlike` | whether every piece of unknown time is as long as every other, within 1 CSS pixel |
@@ -227,6 +228,7 @@ pass every case for which it has no line.
 | puts the steps in order of their start | `inside/estimate-neither-time-nor-hours` | `planState` `times` |
 | puts the steps in order of their start | `open/lists-set-anew-keep-it-open` | `rowPlaces` `rowLabels` `buttonStates` |
 | puts the steps in order of their start | `open/the-focus-inside-stays-with-its-step` | `rowLabels` |
+| puts the steps in order of their start | `open/a-step-keyed-zero` | `doneSaid` `buttonStates` `rowLabels` |
 | leaves the second text out | `text/a-second-text-stands-at-its-step` | `rowTexts` |
 | leaves the second text out | `text/host-text-is-never-markup` | `text` |
 | says nothing when empty | `text/an-empty-plan-says-so-and-keeps-the-counts` | `text` |
@@ -476,6 +478,7 @@ pass every case for which it has no line.
 | scrolls sideways when narrow | `narrow/three-weeks-at-360` | `sideways` |
 | scrolls sideways when narrow | `inside/narrow-three-levels-at-320` | `sideways` |
 | scrolls sideways when narrow | `actions/a-long-wait-beside-minutes-at-360` | `sideways` |
+| scrolls sideways when narrow | `actions/more-pieces-than-the-track-has-room-for` | `sideways` |
 | cuts words short when narrow | `narrow/three-weeks-at-320` | `wordsWhole` |
 | cuts words short when narrow | `narrow/three-weeks-at-360` | `wordsWhole` |
 | cuts words short when narrow | `inside/narrow-three-levels-at-320` | `wordsWhole` |
@@ -606,6 +609,7 @@ pass every case for which it has no line.
 | opens every step at first | `open/the-focus-inside-stays-with-its-step` | `before` `focusOn` `focusIs` `rowLabels` |
 | opens every step at first | `open/the-page-closes-around-the-focus` | `before` `rowPlaces` `focusOn` `focusIs` |
 | opens every step at first | `open/a-step-without-a-key` | `before` `doneSaid` `buttonStates` |
+| opens every step at first | `open/a-step-keyed-zero` | `before` `events` `doneSaid` `buttonStates` |
 | opens every step at first | `open/a-step-without-a-key-closes-at-new-lists` | `before` `doneSaid` `buttonStates` |
 | opens every step at first | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` `buttonStates` |
 | opens every step at first | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` `buttonStates` |
@@ -643,6 +647,7 @@ pass every case for which it has no line.
 | opens nothing on a press | `open/a-key-that-no-step-has-is-kept` | `openedRead` |
 | opens nothing on a press | `open/lists-set-anew-keep-it-open` | `before` `rowPlaces` `rowLabels` `buttonStates` `openedRead` `events` |
 | opens nothing on a press | `open/a-step-without-a-key` | `before` |
+| opens nothing on a press | `open/a-step-keyed-zero` | `before` `openedRead` `events` `doneSaid` `buttonStates` |
 | opens nothing on a press | `open/a-step-without-a-key-closes-at-new-lists` | `before` |
 | opens nothing on a press | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` `buttonStates` |
 | opens nothing on a press | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` `buttonStates` |
@@ -682,6 +687,7 @@ pass every case for which it has no line.
 | sends no event | `open/a-press-opens` | `events` `aroundEvents` |
 | sends no event | `open/a-second-press-closes` | `events` |
 | sends no event | `open/lists-set-anew-keep-it-open` | `events` |
+| sends no event | `open/a-step-keyed-zero` | `before` `events` |
 | sends no event | `open/what-done-means-and-the-risks` | `events` |
 | sends no event | `actions/closed-says-sums-and-open-one-by-one` | `events` |
 | sends an event when the page opens | `open/the-page-opens` | `events` |
@@ -690,11 +696,13 @@ pass every case for which it has no line.
 | sends each press twice | `open/a-press-opens` | `events` `aroundEvents` |
 | sends each press twice | `open/a-second-press-closes` | `events` |
 | sends each press twice | `open/lists-set-anew-keep-it-open` | `events` |
+| sends each press twice | `open/a-step-keyed-zero` | `before` `events` |
 | sends each press twice | `open/what-done-means-and-the-risks` | `events` |
 | sends each press twice | `actions/closed-says-sums-and-open-one-by-one` | `events` |
 | sends the old state with a press | `open/a-press-opens` | `events` `aroundEvents` |
 | sends the old state with a press | `open/a-second-press-closes` | `events` |
 | sends the old state with a press | `open/lists-set-anew-keep-it-open` | `events` |
+| sends the old state with a press | `open/a-step-keyed-zero` | `before` `events` |
 | sends the old state with a press | `open/what-done-means-and-the-risks` | `events` |
 | sends the old state with a press | `actions/closed-says-sums-and-open-one-by-one` | `events` |
 | sends an event that stays at the part | `open/a-press-opens` | `aroundEvents` |
@@ -705,6 +713,7 @@ pass every case for which it has no line.
 | closes every step when lists are set anew | `open/lists-that-bring-the-key` | `rowPlaces` `buttonStates` `openedRead` |
 | closes every step when lists are set anew | `open/lists-set-anew-keep-it-open` | `rowPlaces` `rowLabels` `buttonStates` `openedRead` |
 | closes every step when lists are set anew | `open/the-focus-inside-stays-with-its-step` | `focusOn` `focusIs` `rowLabels` |
+| closes every step when lists are set anew | `open/a-step-keyed-zero` | `openedRead` `doneSaid` `buttonStates` |
 | keeps a step without a key open by its place | `open/a-step-without-a-key-closes-at-new-lists` | `doneSaid` `buttonStates` |
 | closes a step without a key at new actions | `open/a-step-without-a-key-stays-open-at-new-actions` | `doneSaid` `buttonStates` |
 | closes a step without a key at new actions | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `doneSaid` `buttonStates` |
@@ -713,6 +722,7 @@ pass every case for which it has no line.
 | closes a step without a key at new actions alone | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `doneSaid` `buttonStates` |
 | keeps steps open by their place | `open/lists-set-anew-keep-it-open` | `rowPlaces` `rowLabels` `buttonStates` `openedRead` |
 | keeps steps open by their place | `open/the-focus-inside-stays-with-its-step` | `focusOn` `focusIs` `rowLabels` |
+| keeps steps open by their place | `open/a-step-keyed-zero` | `openedRead` `doneSaid` `buttonStates` |
 | loses the focus when the page closes around it | `open/the-page-closes-around-the-focus` | `focusOn` `focusIs` |
 | moves the focus into what it opens | `open/a-press-opens` | `focusOn` `focusIs` |
 | moves the focus into what it opens | `open/a-press-on-a-later-step-moves-nothing-above-it` | `focusOn` `focusIs` |
@@ -721,6 +731,7 @@ pass every case for which it has no line.
 | says closed of every button | `open/the-page-opens` | `buttonStates` |
 | says closed of every button | `open/lists-that-bring-the-key` | `buttonStates` |
 | says closed of every button | `open/lists-set-anew-keep-it-open` | `buttonStates` |
+| says closed of every button | `open/a-step-keyed-zero` | `buttonStates` |
 | says closed of every button | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `buttonStates` |
 | says closed of every button | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `buttonStates` |
 | says closed of every button | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `buttonStates` |
@@ -754,6 +765,7 @@ pass every case for which it has no line.
 | gives a button to every step | `open/lists-that-bring-the-key` | `buttonStates` |
 | gives a button to every step | `open/lists-set-anew-keep-it-open` | `buttonStates` |
 | gives a button to every step | `open/a-step-without-a-key` | `buttonStates` |
+| gives a button to every step | `open/a-step-keyed-zero` | `buttonStates` |
 | gives a button to every step | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | gives a button to every step | `open/what-done-means-and-the-risks` | `before` |
 | gives a button to every step | `open/tab-back-up-with-nothing-covered` | `backStops` |
@@ -761,6 +773,7 @@ pass every case for which it has no line.
 | gives a button to every step | `actions/a-button-from-two-actions` | `buttonStates` `buttonNames` |
 | gives no button for the texts alone | `open/a-change-makes-a-new-list` | `openedRead` `openedIsPageList` |
 | gives no button for the texts alone | `open/a-step-without-a-key` | `before` `buttonStates` |
+| gives no button for the texts alone | `open/a-step-keyed-zero` | `before` `openedRead` `events` `doneSaid` `buttonStates` |
 | gives no button for the texts alone | `open/a-step-without-a-key-closes-at-new-lists` | `before` `buttonStates` |
 | gives no button for the texts alone | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` `buttonStates` |
 | gives no button for the texts alone | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` `buttonStates` |
@@ -772,6 +785,7 @@ pass every case for which it has no line.
 | shows the texts while closed | `open/a-step-without-a-key-closes-at-new-lists` | `doneSaid` |
 | shows the texts while closed | `open/what-done-means-and-the-risks` | `before` |
 | leaves out what done means | `open/a-step-without-a-key` | `before` |
+| leaves out what done means | `open/a-step-keyed-zero` | `before` `doneSaid` |
 | leaves out what done means | `open/a-step-without-a-key-closes-at-new-lists` | `before` |
 | leaves out what done means | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `doneSaid` |
 | leaves out what done means | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `doneSaid` |
@@ -1044,6 +1058,9 @@ pass every case for which it has no line.
 | lists a step without a key as open by its place | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `openedRead` |
 | lists a step without a key as open by its place | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `openedRead` |
 | lists a step without a key as open by its place | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `openedRead` |
+| widens the track to give every piece two pixels | `actions/more-pieces-than-the-track-has-room-for` | `sideways` `tracksInBox` |
+| widens the track and cuts off what leaves the part | `actions/more-pieces-than-the-track-has-room-for` | `tracksInBox` |
+| takes a key of zero for no key | `open/a-step-keyed-zero` | `before` `openedRead` `events` `doneSaid` `buttonStates` |
 
 The case names are short for `record-plan/<name>`.
 
@@ -1078,7 +1095,7 @@ report those cases as not run.
 | PL-6 | `real/*` | a real end before its real start; a real start after now; `dropped` with a value that is not true or false |
 | PL-7 | `latest/*`, `inside/scale-the-last-planned-end-is-an-inner-one`, `inside/the-steps-in-a-dropped-step-are-dropped` | the sign of an `earliest` mark; rounding where the part writes to the minute |
 | PL-8 | `reading/*`, `open/tab-reaches-links-and-buttons-in-order`, `redraw/*`, `signs/a-tone-is-a-sign-at-the-name`, `signs/an-unknown-tone-word` | that nothing is found only by pointing: there is no list of what to point at; of link objects, one of the kind record, a resolved one without an address, a refused one without a reason and one of an unknown kind or state |
-| PL-9 | `narrow/*`, `inside/narrow-three-levels-at-320`, `work/a-narrow-bar-is-whole-and-the-words-tell-both` | a bar at the very end of the window that is under 2 pixels |
+| PL-9 | `narrow/*`, `inside/narrow-three-levels-at-320`, `work/a-narrow-bar-is-whole-and-the-words-tell-both`, `actions/more-pieces-than-the-track-has-room-for` | a bar at the very end of the window that is under 2 pixels |
 | PL-10 | `inside/estimate-alone`, `inside/estimate-neither-time-nor-hours`, `inside/scale-an-outer-step-outside-the-window-stays`, `inside/scale-left-out-inner-steps-are-counted-once`, `real/not-planned`, `real/a-missing-planned-end`, `real/no-time-at-all`, `text/steps-outside-the-window-are-counted`, `text/the-counts-of-the-host-are-added`, `text/an-empty-plan-says-so-and-keeps-the-counts` | the part's own words without `empty` |
 | PL-11 | `inside/one-level`, `inside/three-levels`, `inside/an-inner-step-before-its-outer-one`, `inside/siblings-keep-the-given-order`, `inside/a-parent-that-is-not-in-the-list`, `inside/a-parent-key-that-two-steps-have`, `inside/a-step-that-is-its-own-parent`, `inside/a-circle-of-two-parents`, `inside/parents-without-keys`, `inside/the-steps-in-a-dropped-step-are-dropped` | a circle of more than two parents |
 | PL-12 | `open/*`, `inside/an-outer-step-with-a-hidden-name`, `inside/an-outer-step-with-hidden-true` | a press with a pointer; the name's words around the step's name |
@@ -1097,7 +1114,7 @@ report those cases as not run.
 | RV-10 | `text/host-text-is-never-markup` | the `empty` text as markup |
 | RV-12 | `scale/a-zone-not-given-is-the-readers`, `scale/an-unknown-zone-name` | |
 | RV-13 | `text/names-planned-times-and-zone` | |
-| RV-16 | `redraw/*`, `open/lists-set-anew-keep-it-open`, `open/the-focus-inside-stays-with-its-step` | steps found by link and name without keys; the scroll place; an attribute that changes the window |
+| RV-16 | `redraw/*`, `open/a-step-keyed-zero`, `open/lists-set-anew-keep-it-open`, `open/the-focus-inside-stays-with-its-step` | steps found by link and name without keys; the scroll place; an attribute that changes the window |
 | RV-4, RV-9, RV-11, RV-14, RV-15, RV-17, RV-18 | | the plan takes no partial count, duration word, form word or element of the page; a search has no records piece to work on; the form of numbers and dates in a language is not asked |
 | RS-1 | `reading/names-for-styling` | the names of a part that the case does not draw |
 | RS-2 | `reading/names-for-styling`, `signs/an-unknown-tone-word` | |
