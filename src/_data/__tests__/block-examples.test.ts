@@ -7,7 +7,7 @@ import { join } from 'node:path';
  * elements, plain elements and text. It is data: whoever shows a library draws it with the build that stands there.
  */
 type Tree = string | { part?: string; element?: string; arrange?: string; set?: Record<string, unknown>; in?: Record<string, Tree[]> };
-type Example = { id: string; title: string; shows: string; view: Tree; state?: string };
+type Example = { id: string; title: string; shows: string; view: Tree; state?: string; opener?: string };
 type Named = { name: string; on?: string[]; type?: string };
 type Block = { id: string; tagName?: unknown; attributes?: Named[]; properties?: Named[]; examples?: Example[] };
 
@@ -50,9 +50,17 @@ function unseen(tree: Tree): { part: string; set?: Record<string, unknown> }[] {
   return [...(waits ? [{ part: tree.part!, set: tree.set }] : []), ...Object.values(tree.in ?? {}).flat().flatMap(unseen)];
 }
 
-/** Each standalone preview exposes its surface through documented settings, without renderer-specific opener wiring. */
-function visibilityFaults({ view }: Pick<Example, 'view'>): string[] {
-  return unseen(view).filter((one) => one.set?.open !== true).map((one) => `${one.part} is hidden`);
+/**
+ * Such a part is drawn closed, with a button beside it that opens it: `opener` holds the words of that button. It never
+ * starts open, because a page with several examples would open them all on loading.
+ */
+function openerFaults({ view, opener }: Pick<Example, 'view' | 'opener'>): string[] {
+  const waiting = unseen(view);
+  const found = waiting.filter((one) => one.set && Object.hasOwn(one.set, 'open')).map((one) => `${one.part} starts open`);
+  if (waiting.length > 1) found.push('one opener for several parts');
+  if (waiting.length && (typeof opener !== 'string' || !opener.trim() || opener.length > 40)) found.push('nothing opens it');
+  if (!waiting.length && opener !== undefined) found.push('an opener with nothing to open');
+  return found;
 }
 
 /** What is wrong in a tree, in words. */
@@ -121,16 +129,6 @@ describe('the examples of the parts', () => {
     expect(all.length).toBeGreaterThan(0);
   });
 
-  it('exposes every dialog and drawer using the supplied view settings alone', () => {
-    const overlays = all.flatMap(({ block, example }) => unseen(example.view)
-      .map((node) => ({ id: `${block.id}/${example.id}`, open: node.set?.open })));
-    expect(overlays.map(({ id }) => id)).toEqual([
-      'dialog/cancel-order', 'dialog/read-and-close',
-      'drawer/order-details', 'drawer/section-menu', 'drawer/order-filters',
-    ]);
-    expect(overlays.filter(({ open }) => open !== true)).toEqual([]);
-  });
-
   it('rejects relative brand logo files in structured app-shell configuration', () => {
     for (const logoSrc of ['logo.png', './logo.png', '../logo.png', '?logo=1', true, 1]) {
       expect(faults({ part: 'app-shell', set: { config: { brand: { logoSrc } } } }))
@@ -154,29 +152,22 @@ describe('the examples of the parts', () => {
       .toEqual([]);
   });
 
-  it('can be seen without an undocumented auto-open override', () => {
-    expect(all.flatMap(({ block, example }) => visibilityFaults(example).map((fault) => `${block.id}/${example.id}: ${fault}`)))
+  it('can be seen: a part that is closed at first has a button with words that opens it', () => {
+    expect(all.flatMap(({ block, example }) => openerFaults(example).map((fault) => `${block.id}/${example.id}: ${fault}`)))
       .toEqual([]);
     const opened = all.filter(({ example }) => unseen(example.view).length).map(({ block }) => block.id);
     expect(opened).toEqual(expect.arrayContaining(['dialog', 'drawer']));
   });
 
   it.each([
-    [{ view: { part: 'dialog' } }, 'dialog is hidden'],
-    [{ view: { part: 'we-drawer' } }, 'we-drawer is hidden'],
-    [{ view: { element: 'div', in: { '': [{ part: 'dialog' }] } } }, 'dialog is hidden'],
-    [{ view: { part: 'dialog', set: { open: false } } }, 'dialog is hidden'],
-    [{ view: { part: 'we-dialog', set: { open: 'true' } } }, 'we-dialog is hidden'],
-    [{ view: { element: 'div', in: { '': [{ part: 'dialog', set: { open: true } }, { part: 'drawer' }] } } }, 'drawer is hidden'],
-  ] as [Pick<Example, 'view'>, string][])('an example that can\'t be seen as meant is found: %j', (example, fault) => {
-    expect(visibilityFaults(example)).toContain(fault);
-  });
-
-  it('accepts explicit open surfaces and parts with their own opening controls', () => {
-    for (const part of ['dialog', 'we-dialog', 'drawer', 'we-drawer']) {
-      expect(visibilityFaults({ view: { part, set: { open: true } } })).toEqual([]);
-    }
-    expect(visibilityFaults({ view: { part: 'button' } })).toEqual([]);
+    [{ view: { part: 'dialog' } }, 'nothing opens it'],
+    [{ view: { part: 'we-drawer' }, opener: ' ' }, 'nothing opens it'],
+    [{ view: { element: 'div', in: { '': [{ part: 'dialog' }] } } }, 'nothing opens it'],
+    [{ view: { part: 'dialog', set: { open: true } }, opener: 'Cancel order 1042' }, 'dialog starts open'],
+    [{ view: { element: 'div', in: { '': [{ part: 'dialog' }, { part: 'drawer' }] } }, opener: 'Open' }, 'one opener for several parts'],
+    [{ view: { part: 'button' }, opener: 'Open' }, 'an opener with nothing to open'],
+  ] as [Pick<Example, 'view' | 'opener'>, string][])('an example that can\'t be seen as meant is found: %j', (example, fault) => {
+    expect(openerFaults(example)).toContain(fault);
   });
 
   it('show the part that they belong to', () => {
