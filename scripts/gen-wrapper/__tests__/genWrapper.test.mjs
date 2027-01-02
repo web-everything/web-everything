@@ -864,6 +864,75 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
       expect([element.items, element.chosen]).toEqual(['abc', 1]);
     });
 
+    const choiceKey = Symbol('choice');
+    const choices = [
+      ['a shallow list', [{ id: 1 }], (value) => [...value], (value) => { value[0].id = 0; }],
+      ['a shallow object', { selected: { id: 1 } }, (value) => ({ ...value }), (value) => { value.selected.id = 0; }],
+      ['a nested list', { selected: [{ id: 1 }] }, (value) => ({ ...value }), (value) => { value.selected[0].id = 0; }],
+      ['a nested date', [new Date(1)], (value) => [...value], (value) => { value[0].setTime(0); }],
+      ['a symbol key', { [choiceKey]: { id: 1 } }, (value) => ({ ...value }), (value) => { value[choiceKey].id = 0; }],
+      ['a sparse list', [, { id: 1 }], (value) => value.slice(), (value) => { value[1].id = 0; }],
+      ['a stable object', { selected: { id: 1 } }, (value) => value, (value) => { value.selected.id = 0; }],
+    ];
+    const copyChoice = (value) => {
+      if (value instanceof Date) return new Date(value);
+      if (!value || typeof value !== 'object') return value;
+      const copy = Array.isArray(value) ? new Array(value.length) : Object.create(Object.getPrototypeOf(value));
+      for (const name of Reflect.ownKeys(value)) if (name !== 'length') copy[name] = copyChoice(value[name]);
+      return copy;
+    };
+    it.each(choices.flatMap(([label, chosen, read, reset]) => [['items', 'chosen'], ['chosen', 'items']].flatMap((names) => [false, true].map((draft) => ({ label, chosen, read, reset, names, draft })))))(
+      'a getter cannot hide a nested reset of $label while restoring another property, in the order $names, draft: $draft', async ({ label, chosen, read, reset, names, draft }) => {
+        const element = {};
+        const update = mounted([...names, 'step'], element, { items: 'abc', chosen, step: 1 });
+        let items = '';
+        let keptChosen = copyChoice(chosen);
+        const writes = [];
+        delete element.items;
+        delete element.chosen;
+        Object.setPrototypeOf(element, {
+          get items() { return items; }, set items(to) { writes.push('items'); items = to; reset(keptChosen); },
+          get chosen() { return read(keptChosen); }, set chosen(to) { writes.push('chosen'); keptChosen = copyChoice(to); },
+        });
+        await define();
+        if (draft) {
+          reset(keptChosen); // a person's choice after definition, distinct from the supplied value
+          reset = (value) => { for (const name of Reflect.ownKeys(value)) if (name !== 'length') delete value[name]; };
+        }
+        const expected = copyChoice(keptChosen);
+        // A stable getter's separate object counts as replaced at definition, so it is written on its first turn too.
+        const expectedWrites = label === 'a stable object' && names[0] === 'chosen' && !draft ? ['chosen', 'items', 'chosen'] : ['items', 'chosen'];
+        update({ items: 'abc', chosen, step: 2 });
+        expect([element.items, element.chosen, writes]).toEqual(['abc', expected, expectedWrites]);
+        update({ items: 'abc', chosen, step: 3 });
+        expect([element.chosen, writes]).toEqual([expected, expectedWrites]);
+      });
+
+    it('a restored draft snapshot keeps cycles and non-enumerable fields', async () => {
+      const element = {};
+      const chosen = [{ id: 1 }];
+      const update = mounted(['items', 'chosen', 'step'], element, { items: 'abc', chosen, step: 1 });
+      let items = '';
+      let keptChosen = [{ id: 1 }];
+      delete element.items;
+      delete element.chosen;
+      Object.setPrototypeOf(element, {
+        get items() { return items; }, set items(to) { items = to; keptChosen[0].id = 0; },
+        get chosen() { return [...keptChosen]; }, set chosen(to) { keptChosen = to; },
+      });
+      await define();
+      keptChosen[0].id = 2;
+      keptChosen[0].self = keptChosen[0];
+      Object.defineProperty(keptChosen[0], 'hidden', { value: { id: 3 }, enumerable: false });
+      update({ items: 'abc', chosen, step: 2 });
+      const [restored] = element.chosen;
+      expect(restored.id).toBe(2);
+      expect(restored.self).toBe(restored);
+      expect(Object.getOwnPropertyDescriptor(restored, 'hidden').enumerable).toBe(false);
+      expect(restored.hidden).toEqual({ id: 3 });
+      expect(chosen).toEqual([{ id: 1 }]);
+    });
+
     it('a draft that writing a replaced list moves comes back as the person’s own, not as what was given', async () => {
       const element = {};
       const update = mounted(['chosen', 'items', 'step'], element, { chosen: 1, items: 'abc', step: 1 });

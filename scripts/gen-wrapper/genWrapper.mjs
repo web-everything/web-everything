@@ -703,7 +703,8 @@ ${props.length ? `    let $last: unknown;
     const $lost = new Set<string>(); // given, and replaced by a definition since: written again at the next draw
     const $unread = new Set<string>(); // lost because it could not be read then
     let $kind: unknown; // the element's prototype at that draw: a definition gives it another one
-    const $settled = new Map<string, unknown>(); // what each given one read when the last draw that wrote anything was over
+    type $Held = { value: unknown; copy: unknown };
+    const $settled = new Map<string, $Held>(); // what each given one read when the last draw that wrote anything was over
     let $looked = false;
 ` : ''}    return () => {
 ${props.length ? `      const $given = new Map<string, unknown>([
@@ -735,11 +736,32 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
           }
           return sure || undefined;
         };
+        // Keep the contents that can be compared apart from the element: even a fresh list can share its records with it.
+        // The same depth and kinds as $same are copied; other values retain their identity.
+        const $copy = (value: unknown, deep = 0, seen = new WeakMap<object, unknown>()): unknown => {
+          if (typeof value !== 'object' || !value) return value;
+          if (seen.has(value)) return seen.get(value);
+          const kind = Object.getPrototypeOf(value);
+          if (kind === Date.prototype) return new Date(Number(value));
+          if (deep > 9 || kind !== null && kind !== Object.prototype && kind !== Array.prototype) return value;
+          const copy = kind === Array.prototype ? [] : Object.create(kind);
+          seen.set(value, copy);
+          for (const name of Reflect.ownKeys(value)) {
+            if (Array.isArray(copy) && name === 'length') continue;
+            Object.defineProperty(copy, name, { value: $copy(Reflect.get(value, name), deep + 1, seen), writable: true,
+              enumerable: Object.getOwnPropertyDescriptor(value, name)?.enumerable, configurable: true });
+          }
+          if (Array.isArray(copy)) copy.length = (value as unknown[]).length;
+          return copy;
+        };
+        const $hold = (value: unknown): $Held => {
+          try { return { value, copy: $copy(value) }; } catch { return { value, copy: value }; } // an opaque value keeps its identity
+        };
         // Whether it reads as something else. Where two reads differ, what they hold is compared; where that can't be told, unsure.
-        const $moved = (name: string, from: unknown, unsure = false) => {
+        const $moved = (name: string, from: unknown, unsure = false, copy = from) => {
           const now = $element[name];
-          if (Object.is(now, from)) return false;
-          const same = !Object.is(now, $element[name]) && $same(now, from);
+          if (Object.is(now, from)) return $same(now, copy) === false;
+          const same = !Object.is(now, $element[name]) && $same(now, copy);
           return same === undefined ? unsure : !same;
         };
         if ($node.el !== $last) {
@@ -751,8 +773,8 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             $kind = Object.getPrototypeOf($element);
             for (const name of [...$waiting]) if (!$keeps(name)) $waiting.delete(name);
             for (const [name, value] of [...$settled]) try {
-              if ($moved(name, value, true)) $lost.add(name); // also where it can't be told: then the given value is written again
-              $settled.set(name, $element[name]);
+              if ($moved(name, value.value, true, value.copy)) $lost.add(name); // also where it can't be told: then the given value is written again
+              $settled.set(name, $hold($element[name]));
             } catch { $settled.delete(name); $lost.add(name); $unread.add(name); } // it can't be read: looked at again at the next draw
           };
           if (globalThis.customElements && !globalThis.customElements.get(${quoted(tag)})) $waits.add($told);
@@ -786,7 +808,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         // given is then written again only if something is left out, which writes the given ones again anyway.
         const $missed = $defined();
         if ($missed && $back.length) for (const [name, value] of $given) if (value !== undefined && $previous.has(name)) $lost.add(name);
-        const $theirs = new Map<string, unknown>();
+        const $theirs = new Map<string, $Held>();
         // One that could not be read and now reads as given has nothing to write. Reading as anything else, it is written: its own
         // default can't be told from what somebody else has set since.
         for (const name of $unread) try {
@@ -796,7 +818,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         const $writes = $back.length > 0 || $lost.size > 0 || [...$given].some(([name, value]) => value !== undefined && !($previous.has(name) && Object.is($previous.get(name), value)));
         if ($writes && $missed) $settled.clear();
         if ($writes) for (const [name, value] of $settled) try {
-          if ($moved(name, value)) $theirs.set(name, $element[name]);
+          if ($moved(name, value.value, false, value.copy)) $theirs.set(name, $hold($element[name]));
         } catch { /* it can't be read, and is written again */ }
         const $failed = new Map<string, unknown>();
         const $write = (name: string) => {
@@ -828,21 +850,22 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         // a way back all that is given is written again, and without one what a definition has replaced; what somebody else
         // has changed only if it has been moved since, when its turn comes.
         const $changed = (name: string) => {
-          try { return !$theirs.has(name) || $moved(name, $theirs.get(name)); } catch { return true; } // it can't be read
+          const held = $theirs.get(name);
+          try { return !held || $moved(name, held.value, false, held.copy); } catch { return true; } // it can't be read
         };
         // Without a way back, what a definition has replaced is written, and one that somebody else has changed is not that.
         // Where such a write moves another given one, that one gets back what stood there: a person's choice, or a draft.
         if (!$back.length) for (const name of $theirs.keys()) $lost.delete(name);
         const $mends = !$back.length && $lost.size > 0;
-        const $stands = new Map<string, unknown>(); // what each given one reads: before the first write, then after its own
+        const $stands = new Map<string, $Held>(); // what each given one reads: before the first write, then after its own
         const $note = (name: string) => {
-          try { $stands.set(name, $element[name]); } catch { $stands.delete(name); } // it can't be read
+          try { $stands.set(name, $hold($element[name])); } catch { $stands.delete(name); } // it can't be read
         };
         if ($mends) for (const [name, value] of $given) if (value !== undefined) {
           $note(name);
           if (!$stands.has(name)) $lost.add(name); // nobody can tell later what stood there: what is given is written
         }
-        const $wanted = new Map<string, unknown>(); // what each one that was written is to read
+        const $wanted = new Map<string, $Held>(); // what each one that was written is to read
         const $refused: unknown[] = [];
         // In the manifest's order, and again for as long as a write moves one that has had its turn: at most once more
         // for each property, so that two that move each other come to an end.
@@ -852,14 +875,15 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
             if (value === undefined) continue;
             if (!$turn) $owed.delete(name);
             const $due = !$turn && (($back.length ? $changed(name) : $lost.has(name)) || !$previous.has(name) || !Object.is($previous.get(name), value));
-            const $to = $due ? value : $wanted.has(name) ? $wanted.get(name) : $stands.get(name);
+            const $stand = $stands.get(name);
+            const $to = $due ? value : ($wanted.get(name) ?? $stand)?.copy;
             if (!$due) try {
               // One that could not be read after its own write is compared with what was written.
-              if ($stands.has(name) ? !$moved(name, $stands.get(name)) : !$mends || !$wanted.has(name)) continue;
+              if ($stand ? !$moved(name, $stand.value, false, $stand.copy) : !$mends || !$wanted.has(name)) continue;
               if (!$moved(name, $to)) continue;
             } catch { if (!$stands.has(name)) continue; } // a write has made it unreadable: it is written too
             $wrote = true;
-            $wanted.set(name, $to);
+            $wanted.set(name, $hold($to));
             try {
               $element[name] = $to;
               if (Object.is($to, value)) { $previous.set(name, value); $theirs.delete(name); }
@@ -889,7 +913,7 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         if ($writes) for (const [name, value] of $given) if (value !== undefined && $none.has(name) && $keeps(name)) $waiting.add(name);
         if ($writes) for (const [name, value] of $given) if (!$theirs.has(name)) try {
           if (value === undefined) $settled.delete(name);
-          else $settled.set(name, $element[name]);
+          else $settled.set(name, $hold($element[name]));
         } catch { $settled.delete(name); } // it can't be read
         // Every failure is told when what is given has been written: the first is thrown, so that Vue's own handling of
         // errors gets it, and the others are reported.
