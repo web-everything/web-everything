@@ -46,7 +46,7 @@ const remove = (one: string): ConformanceStep => ({ do: 'remove', child: one });
 const add = (one: Child): ConformanceStep => ({ do: 'add', child: one });
 const open: ConformanceStep = { do: 'open' };
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
-const keep = (of: 'distance' | 'side-width' | 'switch-room'): ConformanceStep => ({ do: 'keep', of });
+const keep = (of: 'distance' | 'side-width' | 'first-lines'): ConformanceStep => ({ do: 'keep', of });
 const sweep: ConformanceStep = { do: 'sweep', from: 60, to: 1600 };
 const pageDistance = (amount: number, of: 'element' | 'every element' = 'element'): ConformanceStep => (
   { do: 'page-style', value: 'distance', of, amount });
@@ -121,6 +121,12 @@ const defaults = (['missing', 'unknown'] as const).flatMap((how) => [
   asDefault('side-width', 'side-width', sidebar(), 'md', 'xl', boxes('a b', 40), how),
 ]);
 
+/** A word that only starts as a number is not known either. */
+const startsAsNumber = arrange('limit-unknown-that-starts-as-a-number', [
+  render(two(room(switcher({ limit: '3' }), many(4)), room(switcher({ limit: '5' }), many(4)))),
+  read('alike'), change({ limit: '4px' }, 'second'),
+], { readings: [{ alike: false }], alike: true });
+
 /** What each role draws in a room that is surely wide enough and in one that surely is not. */
 const wideAndNarrow = [
   arrange('stack-wide-then-narrow', [
@@ -189,6 +195,24 @@ const sidebarHoles = [
   }),
 ];
 
+const sidebarAmongThree = ([
+  ['sidebar-first-of-three-hidden', 'start', [hidden(box('x', 40)), box('a', 40), box('b', 40)], 'a'],
+  ['sidebar-last-of-three-hidden-side-end', 'end', [box('a', 40), box('b', 40), hidden(box('x', 40))], 'b'],
+] as const).map(([name, side, children, fixed]) => arrange(name, [render(room(sidebar({ side }), [...children]))], {
+  lines: line('a b'), sideAsStep: [fixed], where: ['whole'], notSeen: ids('x'),
+}));
+
+/** One role beside a cluster, both in rooms of one width: every named step is the same distance in both. */
+const asInACluster = (['stack', 'grid', 'switcher', 'sidebar'] as const).map((name) => {
+  const children = name === 'sidebar' ? boxes('a b', 40) : kids(name);
+  const steps = words.gap.slice(1);
+  return arrange(`${name}-gap-steps-as-in-a-cluster`, [
+    render(two(room(cluster({ gap: steps[0]! }), children), room(roles[name]({ gap: steps[0]! }), children))),
+    read('distancesAgree'),
+    ...steps.slice(1).flatMap((step) => [change({ gap: step }), change({ gap: step }, 'second'), read('distancesAgree')]),
+  ], { readings: steps.map(() => ({ distancesAgree: true })) });
+});
+
 const gapSteps = [
   arrange('gap-none', [render(room(cluster({ gap: 'lg' }), five, 380)), read('gaps'), change({ gap: 'none' })], {
     readings: [{ gaps: 'even' }], gaps: 'none', lines: threeAndTwo,
@@ -238,12 +262,15 @@ const structure = [
   arrange('a-list-stays-a-list', [
     render(room(cluster({ justify: 'end' }), [item('a'), item('b'), item('c')], 290, { element: 'list' })),
   ], { list: true, marks: ids('a b c'), readOut: ids('a b c'), lines: [ids('a b'), ids('c')] }),
+  arrange('a-list-stays-a-list-in-a-grid', [
+    render(room(grid({ 'min-cell': 'xs' }), [item('a'), item('b'), item('c')], 1600, { element: 'list' })),
+  ], { list: true, marks: ids('a b c'), readOut: ids('a b c'), lines: line('a b c') }),
   arrange('order-and-names-stay', [
     render(room(cluster(), [button('a'), para('b'), picture('c')])), read('readOut'),
     change({ justify: 'space-between' }), resize(110),
   ], {
     readings: [{ readOut: ids('a b c') }], readOut: ids('a b c'), lines: own('a b c'),
-    toldAs: { a: 'button a', b: 'paragraph b', c: 'picture c' },
+    toldAs: { a: 'button a', b: 'paragraph b', c: 'image c' },
   }),
   ...Object.entries(roles).flatMap(([name, settings]) => [
     arrange(`${name}-hidden-host-stays-hidden`, [
@@ -261,6 +288,14 @@ const structure = [
   ...([['dialog', closedDialog], ['popover', closedPopover]] as const).map(([name, make]) => arrange(`a-closed-${name}-among-the-children`, [
     render(room(stack(), [box('a'), make('m'), box('b'), box('c')])), keep('distance'),
   ], { lines: own('a b c'), notSeen: ids('m'), sameAsKept: true, extraBefore: {} })),
+  ...([['dialog', closedDialog], ['popover', closedPopover]] as const).flatMap(([name, make]) => [
+    arrange(`a-closed-${name}-before-the-children`, [
+      render(room(stack(), [make('m'), box('a'), box('b'), box('c')])),
+    ], { lines: own('a b c'), notSeen: ids('m'), outer: { top: 'none', bottom: 'none' }, extraBefore: {} }),
+    arrange(`a-closed-${name}-among-grid-children`, [
+      render(room(grid(), [box('a'), make('m'), box('b'), box('c')])),
+    ], { lines: line('a b c'), notSeen: ids('m'), where: ['whole'], extraBefore: {} }),
+  ]),
   arrange('a-second-role-is-for-an-element-inside', [
     render(room(stack(), [
       { ...box('a', 400), holds: { settings: cluster(), children: boxes('m n', 40) } },
@@ -301,8 +336,8 @@ const theRoom = [
 
 const pageWins = [
   arrange('a-value-of-the-page-goes-first', [
-    render(room(cluster({ gap: 'sm', justify: 'end' }), five, 500)), read('where', 'pageDistance'), pageDistance(40),
-  ], { readings: [{ where: ['end', 'end'], pageDistance: null }], pageDistance: true, where: ['end', 'end'] }),
+    render(room(cluster({ gap: 'sm', justify: 'end' }), five, 290)), read('where', 'pageDistance'), pageDistance(40),
+  ], { readings: [{ where: ['end', 'end', 'end'], pageDistance: null }], pageDistance: true, where: ['end', 'end', 'end'] }),
   arrange('a-rule-for-every-element-goes-first', [
     render(room(stack({ gap: 'xs' }), boxes('a b c'))), pageDistance(40, 'every element'),
   ], { pageDistance: true, fill: ids('a b c') }),
@@ -344,7 +379,7 @@ const gridCases = [
   ], { fitsAsMany: true, neverNarrower: true, oneWidthAlways: true })),
   arrange('grid-larger-min-cell-never-narrower', [
     render(room(grid({ 'min-cell': 'xs' }), boxes('a b c d e f g h', 40))), sweep,
-    ...words.size.slice(1).flatMap((step) => [keep('switch-room'), change({ 'min-cell': step }), sweep, read(...compared)]),
+    ...words.size.slice(1).flatMap((step) => [keep('first-lines'), change({ 'min-cell': step }), sweep, read(...compared)]),
   ], { readings: words.size.slice(1).map(() => larger) }),
   arrange('grid-with-fewer-children-than-fit', [render(room(grid({ 'min-cell': 'xs' }), boxes('a b')))], {
     lines: line('a b'), oneWidth: true, where: ['whole'],
@@ -364,10 +399,10 @@ const gridCases = [
 const switcherCases = [
   ...words.size.map((step) => arrange(`switcher-threshold-${step}`, [
     render(room(switcher({ threshold: step }), many(3))), sweep,
-  ], { forms: ['below', 'beside'], atTheEdge: ['below', 'beside', 'beside'], oneWidthAlways: true })),
+  ], { forms: ['below', 'beside'], atTheEdge: ['below', 'beside', 'beside'], oneWidthAlways: true, besideFromThreshold: true })),
   arrange('switcher-larger-threshold-never-narrower', [
     render(room(switcher({ threshold: 'xs' }), many(2))), sweep,
-    ...words.size.slice(1).flatMap((step) => [keep('switch-room'), change({ threshold: step }), sweep, read(...compared)]),
+    ...words.size.slice(1).flatMap((step) => [keep('first-lines'), change({ threshold: step }), sweep, read(...compared)]),
   ], { readings: words.size.slice(1).map(() => larger) }),
   ...words.limit.map((n) => arrange(`switcher-limit-${n}`, [
     render(room(switcher({ limit: String(n) }), many(n + 1))), read('lines'), hide('abcdefgh'[n]!),
@@ -381,6 +416,9 @@ const switcherCases = [
   arrange('switcher-over-the-limit-and-the-first-is-hidden', [
     render(room(switcher({ limit: '3' }), many(4))), read('lines'), hide('a'),
   ], { readings: [{ lines: own('a b c d') }], lines: line('b c d'), oneWidth: true }),
+  arrange('switcher-over-the-limit-without-a-script', [
+    render(two(room(switcher({ limit: '3' }), many(4)), room(switcher({ limit: '3' }), [...many(3), hidden(box('d'))])), { script: 'off' }),
+  ], { lines: inTwo(own('a b c d'), line('a b c')) }),
   arrange('switcher-one-taken-from-the-middle-and-one-added', [
     render(room(switcher({ limit: '3' }), many(4))), read('lines'), remove('b'), read('lines'), add(box('e')),
   ], { readings: [{ lines: own('a b c d') }, { lines: line('a c d') }], lines: own('a c d e') }),
@@ -395,7 +433,7 @@ const sidebarCases = [
   ], { lines: line('a b'), narrowest: side === 'start' ? 'a' : 'b', where: ['whole'] })),
   ...words.size.map((step) => arrange(`sidebar-width-${step}-the-same-in-two-rooms`, [
     render(two(room(sidebar({ 'side-width': step }), boxes('a b', 40), 1600), room(sidebar({ 'side-width': step }), boxes('a b', 40), 1200))),
-  ], { sameWidthInBoth: ids('a'), lines: inTwo(line('a b'), line('a b')) })),
+  ], { sideAsStep: inTwo(ids('a'), ids('a')), where: inTwo(['whole'], ['whole']), lines: inTwo(line('a b'), line('a b')) })),
   arrange('sidebar-larger-width-never-narrower', [
     render(room(sidebar({ 'side-width': 'xs' }), boxes('a b', 40))),
     ...words.size.slice(1).flatMap((step) => [keep('side-width'), change({ 'side-width': step }), read(...compared)]),
@@ -431,7 +469,7 @@ export const arrangeSuite: ConformanceVectorSuite = {
   standard: 'arrange',
   contract,
   vectors: [
-    ...wideAndNarrow, ...holes, ...sidebarHoles, ...gapSteps, ...defaults, ...unknown, ...margins, ...space,
+    ...wideAndNarrow, ...holes, ...sidebarHoles, ...sidebarAmongThree, ...gapSteps, ...asInACluster, ...defaults, startsAsNumber, ...unknown, ...margins, ...space,
     ...structure, ...small, ...tooWide, ...theRoom, ...pageWins, ...leftToRight, ...rightToLeft,
   ],
 };

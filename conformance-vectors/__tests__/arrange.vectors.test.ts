@@ -38,12 +38,12 @@ describe('the layout roles on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(arrangeSuite)).not.toThrow();
     expect(conformanceSuites).toContain(arrangeSuite);
-    expect(cases).toHaveLength(171);
+    expect(cases).toHaveLength(184);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right implementation passes %s', (_, v) => {
     const got = runVector(v);
-    expect(unread(got)).toEqual([]);
+    expect(unread(got, v.expect as Record<string, unknown>)).toEqual([]);
     expect(broken(v, got)).toEqual([]);
   });
 
@@ -99,6 +99,11 @@ describe('the layout roles on the model', () => {
     expect(unread(runVector({ ...two, observeVia: ['lines', 'colour'] }))).toEqual(['colour']);
     expect(unread({ lines: { first: [], second: undefined } })).toEqual(['lines']);
     expect(unread({ lines: { first: [], second: null } })).toEqual([]);
+    const expected = two.expect as Record<string, unknown>;
+    // A room that a driver leaves out, also where writing the result as text dropped it.
+    const dropped = JSON.parse(JSON.stringify({ lines: { first: [], second: undefined }, fill: {} })) as Record<string, unknown>;
+    expect(unread(dropped, expected)).toEqual(['lines', 'fill']);
+    expect(unread({ readings: [{ lines: { first: [] } }] }, { readings: [expected] })).toEqual(['lines']);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

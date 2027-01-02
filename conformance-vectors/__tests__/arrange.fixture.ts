@@ -55,6 +55,13 @@ export const samples = [
   'lets the other part shrink below half', 'stacks before the other part is at half', 'leaves the rest of the room empty',
   'keeps a lone child at the width of the side', 'stacks the two at their own widths',
   'ignores the direction',
+  // Added later
+  'takes the first and the last child in the page for the two of a sidebar',
+  'gives every step of the gap the size of md in a grid', 'gives every step of the gap the size of md in a switcher',
+  'gives every step of the gap the size of md in a sidebar',
+  'leaves a gap above where a closed dialog or popover comes first',
+  'shows a closed dialog or popover among the children of a grid', 'loses the marks of a list in a grid',
+  'switches only above the threshold', 'keeps the limit only with a script', 'reads a limit by the number it starts with',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -71,7 +78,7 @@ type Room = {
 type PageStyle = { value: string; of?: string; child?: string; amount: number };
 type State = {
   window: number; rtl: boolean; script: boolean; rooms: Room[]; page: PageStyle[]; opened: boolean;
-  kept: { of: string; value: number } | null; swept: { from: number; to: number } | null;
+  kept: { of: string; value: number | number[] } | null; swept: { from: number; to: number } | null;
 };
 type Step = {
   do: string; window?: number; direction?: string; script?: string; rooms?: Room[]; room?: string; width?: number;
@@ -81,10 +88,9 @@ type Step = {
 type Box = { id: string; kind: Kind; x: number; y: number; w: number; h: number; given: Child; cut?: boolean };
 type Drawn = { width: number; height: number; boxes: Box[]; inside: Box[]; flow: boolean; hidden?: boolean };
 
-/** The sizes of a theme's steps. */
-type Theme = Record<'gaps' | 'thresholds' | 'sides', Record<string, number>> & {
-  cells: Record<string, number | ((roomWidth: number) => number)>;
-};
+/** The sizes of a theme's steps. Each may be a number or depend on the width of the room (LA-2). */
+type Size = number | ((roomWidth: number) => number);
+type Theme = Record<'gaps' | 'thresholds' | 'sides' | 'cells', Record<string, Size>>;
 const usual: Theme = {
   gaps: { none: 0, xs: 4, sm: 8, md: 16, lg: 24, xl: 32 },
   cells: { xs: 100, sm: 160, md: 220, lg: 300, xl: 380 },
@@ -103,10 +109,28 @@ export const otherThemes: Record<string, Theme> = {
       step, (width: number) => Math.min(140 + i * 40, 70 + i * 8 + width / 5),
     ])),
   },
+  'sides that are a share of the room with an upper limit': {
+    ...usual,
+    sides: {
+      xs: (width) => Math.min(100, 60 + width * 0.02), sm: (width) => Math.min(160, 60 + width * 0.05),
+      md: (width) => Math.min(240, 60 + width * 0.1), lg: (width) => Math.min(320, 60 + width * 0.15),
+      xl: (width) => Math.min(420, 60 + width * 0.2),
+    },
+  },
+  'gaps that grow by 1 px from 1 px': { ...usual, gaps: { none: 0, xs: 1, sm: 2, md: 3, lg: 4, xl: 5 } },
+  'a large sm gap': { ...usual, gaps: { none: 0, xs: 4, sm: 33, md: 34, lg: 36, xl: 38 } },
+  'an md gap that is smaller in a wider room': {
+    ...usual, gaps: { none: 0, xs: 4, sm: 8, md: (width) => (width < 490 ? 32 : 16), lg: 36, xl: 38 },
+  },
+  'minimum cells that are larger in a narrow room': {
+    ...usual, cells: Object.fromEntries(['xs', 'sm', 'md', 'lg', 'xl'].map((step, i) => [
+      step, (width: number) => (width < 350 ? 200 : 140) + i * 2,
+    ])),
+  },
 };
 let theme = usual;
-const minimumCell = (step: string, width: number) => {
-  const size = theme.cells[step]!;
+const sizeOf = (list: keyof Theme, step: string, width: number) => {
+  const size = theme[list][step]!;
   return typeof size === 'function' ? size(width) : size;
 };
 const allowed: Record<Setting, string[]> = {
@@ -127,6 +151,10 @@ const baseline = (box: Box) => (box.kind === 'button' ? box.h / 2 + 5 : box.kind
 function settingOf(settings: Settings, name: Setting, sample?: Sample): string {
   const raw = settings[name];
   if (raw === undefined || raw === null) return sample === `takes another step where ${name} is missing` ? wrong[name] : fallback[name];
+  if (name === 'limit' && sample === 'reads a limit by the number it starts with') {
+    const number = String(Number.parseInt(raw, 10));
+    if (allowed[name].includes(number)) return number;
+  }
   if (!allowed[name].includes(raw)) return sample === `takes another step where ${name} is not known` ? wrong[name] : fallback[name];
   return raw;
 }
@@ -143,11 +171,12 @@ function plain(children: Child[], width: number): Box[] {
   });
 }
 
-const counts = (c: Child, sample?: Sample) => {
+const counts = (c: Child, sample?: Sample, grid = false) => {
   if (c.gone) return sample === 'keeps the place of a removed child';
   if (c.hidden) return sample === 'leaves a hole for a hidden child' || sample === 'shows a hidden child';
   if (c.kind === 'dialog' || c.kind === 'popover') {
-    return sample === 'shows a closed dialog among the children' || sample === 'leaves a hole for a closed dialog or popover';
+    return sample === 'shows a closed dialog among the children' || sample === 'leaves a hole for a closed dialog or popover'
+      || (grid && sample === 'shows a closed dialog or popover among the children of a grid');
   }
   return true;
 };
@@ -181,17 +210,19 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
 
   let step = dropped ? 'md' : settingOf(settings, 'gap', sample);
   if (sample === 'ignores the gap') step = 'md';
-  let gap = theme.gaps[step]!;
+  const ofMd = step !== 'none' && (sample === `gives every step of the gap the size of md in a ${name}`);
+  if (ofMd) step = 'md';
+  let width = sample === 'takes the window for the room' ? state.window : roomWidth;
+  if (sample === 'stops narrowing at 400 pixels') width = Math.max(width, 400);
+  let gap = sizeOf('gaps', step, width);
   if (sample === 'draws none as a small gap' && step === 'none') gap = 4;
   if (sample === 'keeps a gap at none' && step === 'none') gap = 16;
   if (sample === 'makes one step of the gap smaller than the one before' && step === 'lg') gap = 12;
   if (sample === 'gives the same gap another size in a stack' && name === 'stack' && step !== 'none') gap += 6;
   if (pageDistance && !ignored(pageDistance)) gap = pageDistance.amount;
   const along = sample === 'lays the gap between lines only' && gap ? 0 : gap;
-  let width = sample === 'takes the window for the room' ? state.window : roomWidth;
-  if (sample === 'stops narrowing at 400 pixels') width = Math.max(width, 400);
 
-  const list = children.filter((c) => counts(c, sample));
+  const list = children.filter((c) => counts(c, sample, name === 'grid'));
   const seenCount = list.length;
   const pageOf = (c: Child, value: string) => pageChildren.filter((p) => p.child === c.id && p.value === value).at(-1);
   const pageWidth = (c: Child) => {
@@ -277,7 +308,7 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
   } else if (name === 'grid') {
     let cellStep = sample === 'ignores min-cell' ? 'md' : setting('min-cell');
     if (sample === 'takes a larger min-cell for a smaller one') cellStep = ({ md: 'lg', lg: 'md' } as Record<string, string>)[cellStep] ?? cellStep;
-    const least = minimumCell(cellStep, width);
+    const least = sizeOf('cells', cellStep, width);
     let n = Math.max(1, Math.floor((width + gap) / (least + gap)));
     if (sample === 'fits one cell fewer than fit') n = Math.max(1, n - 1);
     if (sample === 'fits one cell more than fit' && width >= least) n += 1;
@@ -314,9 +345,11 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
     const stillCounted = (c: Child, i: number) => (c.gone ? sample === 'counts a child that was taken away'
       : !!c.hidden && (sample === 'counts hidden children' || (sample === 'counts a hidden child that is not the last' && i < children.length - 1)));
     const hiddenToo = children.filter(stillCounted).length;
-    const beside = width >= theme.thresholds[at]! && seenCount + hiddenToo <= limit;
-    const some = sample === 'puts some of the children below near the threshold' && width >= theme.thresholds[at]! - 20
-      && width < theme.thresholds[at]! && seenCount <= limit && seenCount > 1;
+    if (!state.script && sample === 'keeps the limit only with a script') limit = 99;
+    const from = sizeOf('thresholds', at, width);
+    const beside = (sample === 'switches only above the threshold' ? width > from : width >= from) && seenCount + hiddenToo <= limit;
+    const some = sample === 'puts some of the children below near the threshold' && width >= from - 20
+      && width < from && seenCount <= limit && seenCount > 1;
     if (beside) {
       const h = Math.max(0, ...list.map((c) => c.height));
       const equal = (width - along * (seenCount - 1)) / seenCount;
@@ -341,7 +374,7 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
     let side = sample === 'ignores the side' ? 'start' : setting('side');
     let sideStep = sample === 'ignores side-width' ? 'md' : setting('side-width');
     if (sample === 'takes a larger side width for a smaller one') sideStep = ({ md: 'lg', lg: 'md' } as Record<string, string>)[sideStep] ?? sideStep;
-    let fixed = theme.sides[sideStep]!;
+    let fixed = sizeOf('sides', sideStep, width);
     if (sample === 'gives the fixed part a share of the room') fixed = Math.min(fixed, width * 0.1 + fixed * 0.5);
     const share = sample === 'lets the other part shrink below half' ? 0.4 : sample === 'stacks before the other part is at half' ? 0.6 : 0.5;
     if (seenCount === 1) {
@@ -349,9 +382,14 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
     } else if (seenCount === 2 && width - fixed - gap >= width * share) {
       const h = Math.max(...list.map((c) => c.height));
       let x = 0;
+      const inPage = children.filter((c) => !c.gone);
+      const marked = side === 'start' ? inPage[0] : inPage.at(-1);
+      const byPlace = sample === 'takes the first and the last child in the page for the two of a sidebar';
       list.forEach((c, i) => {
-        const isFixed = (side === 'start') === (i === 0);
+        let isFixed = (side === 'start') === (i === 0);
+        if (byPlace) isFixed = c === marked;
         let w = isFixed ? fixed : width - fixed - along;
+        if (byPlace && !list.includes(marked!)) w = (width - along) / 2;
         if (!isFixed && sample === 'leaves the rest of the room empty') w = width / 2;
         x += margin(c) + (i ? along : 0);
         boxes.push(make(c, x, edge(c), w, h));
@@ -359,6 +397,12 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
       });
       bottom = h + Math.max(...list.map(edge)) * 2;
     } else column((c) => (sample === 'stacks the two at their own widths' ? c.width : filled(c)));
+  }
+
+  const closedFirst = children[0]?.kind === 'dialog' || children[0]?.kind === 'popover';
+  if (closedFirst && sample === 'leaves a gap above where a closed dialog or popover comes first') {
+    boxes.forEach((b) => { b.y += gap; });
+    bottom += gap;
   }
 
   // A hidden, closed or removed child that only holds its place is not seen.
@@ -404,7 +448,8 @@ function distances(boxes: Box[]): number[] {
 const idLines = (boxes: Box[]) => linesOf(boxes).map((line) => line.map((b) => b.id));
 const evenness = (list: number[]) => {
   if (!list.length) return null;
-  if (list.every((d) => near(d, 0))) return 'none';
+  // No distance is less than half a pixel: a theme's smallest step may be 1 px.
+  if (list.every((d) => Math.abs(d) < 0.5)) return 'none';
   return Math.max(...list) - Math.min(...list) <= 1 ? 'even' : 'uneven';
 };
 const form = (boxes: Box[]) => {
@@ -421,9 +466,6 @@ function swept(state: State, room: Room, sample?: Sample) {
   });
 }
 
-/** The narrowest room, of those swept, in which the first room's children stand beside each other. */
-const switchRoom = (state: State, sample?: Sample) => swept(state, state.rooms[0]!, sample).find((at) => form(at.boxes) === 'beside')?.width ?? null;
-
 const fixedId = (state: State) => {
   const room = state.rooms[0]!;
   const list = room.children.filter((c) => !c.gone && !c.hidden);
@@ -439,6 +481,9 @@ function sameShape(a: Box[], b: Box[]) {
 
 /** What is read in one room. */
 function observeRoom(state: State, room: Room, key: string, sample?: Sample): unknown {
+  // The theme's sizes for this room, by the settings as a right implementation reads them.
+  const sideAt = (width: number) => sizeOf('sides', settingOf(room.settings, 'side-width'), width);
+  const gapAt = (width: number) => sizeOf('gaps', settingOf(room.settings, 'gap'), width);
   const drawn = draw(state, room, room.width, sample);
   const boxes = fromStart(state, drawn);
   const lines = linesOf(boxes);
@@ -452,6 +497,9 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
     case 'fill': return where((b) => near(b.w, room.width));
     case 'ownWidth': return where((b) => near(b.w, b.given.width));
     case 'ownHeight': return where((b) => near(b.h, b.given.height));
+    case 'sideAsStep': return where((b) => near(b.w, sideAt(room.width)));
+    case 'besideFromThreshold': return swept(state, room, sample).every((at) => (form(at.boxes) === 'beside')
+      === (at.width >= sizeOf('thresholds', settingOf(room.settings, 'threshold'), at.width)));
     case 'narrowest': return [...boxes].sort((a, b) => a.w - b.w)[0]?.id ?? null;
     case 'sameHeight': return lines.every((line) => line.every((b) => near(b.h, line[0]!.h)));
     case 'aligned': return lines.filter((line) => line.length > 1).map((line) => {
@@ -504,14 +552,15 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
       return sample === 'reads the children out backwards' ? read.reverse() : read;
     }
     case 'toldAs': {
-      const roleOf: Record<Kind, string> = { box: 'group', paragraph: 'paragraph', button: 'button', picture: 'picture', item: 'listitem', dialog: 'dialog', popover: 'group' };
+      const roleOf: Record<Kind, string> = { box: 'group', paragraph: 'paragraph', button: 'button', picture: 'image', item: 'listitem', dialog: 'dialog', popover: 'group' };
       return Object.fromEntries(ordered.map((c) => {
         const as = sample === 'tells every child as a group' ? 'group' : roleOf[c.kind];
         return [c.id, sample === 'takes the names of the children' ? as : `${as} ${c.id}`];
       }));
     }
     case 'list': return room.element === 'list' && sample !== 'loses the list';
-    case 'marks': return sample === 'loses the marks of the list' ? [] : ordered.filter((c) => c.kind === 'item').map((c) => c.id);
+    case 'marks': return sample === 'loses the marks of the list'
+      || (sample === 'loses the marks of a list in a grid' && room.settings.arrange === 'grid') ? [] : ordered.filter((c) => c.kind === 'item').map((c) => c.id);
     case 'forms': return swept(state, room, sample).map((at) => form(at.boxes)).filter((one, i, all) => one !== all[i - 1]);
     case 'atTheEdge': {
       const all = swept(state, room, sample);
@@ -525,7 +574,7 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
       const all = swept(state, room, sample);
       // The grading theme supplies the minimum for this room, independently of the grid's column count.
       // A minimum measured at the first two-column transition need not hold at any other width (LA-2).
-      const leastAt = (width: number) => minimumCell(settingOf(room.settings, 'min-cell'), width);
+      const leastAt = (width: number) => sizeOf('cells', settingOf(room.settings, 'min-cell'), width);
       if (key === 'neverNarrower') {
         return all.every((at) => at.boxes.every((b) => (at.width >= leastAt(at.width)
           ? b.w >= leastAt(at.width) - 1 : near(b.w, at.width))));
@@ -543,20 +592,21 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
       if (key === 'halfAlways') return all.every((at) => other(at) >= at.width / 2 - 1);
       const first = all[0];
       if (!first) return null;
-      return Math.abs(other(first) - first.width / 2) <= 2 ? 'half' : other(first) > first.width / 2 ? 'more' : 'less';
+      const left = (width: number) => width - sideAt(width) - gapAt(width);
+      if (other(first) < first.width / 2 - 1) return 'less';
+      // Too late where, 2 px narrower, the theme's sizes would still have left the other part half.
+      const late = left(first.width - 2) >= (first.width - 2) / 2;
+      return !late && Math.abs(other(first) - left(first.width)) <= 2 ? 'half' : 'more';
     }
     default: return undefined;
   }
 }
 
 /** The amount that `keep` notes, and that `larger` and `sameAsKept` compare with. */
-function amount(state: State, of: string, sample?: Sample): number | null {
+function amount(state: State, of: string, sample?: Sample): number | number[] | null {
   const room = state.rooms[0]!;
-  if (of === 'switch-room') {
-    // A grid: the narrowest swept room with two cells in a line.
-    if (room.settings.arrange !== 'grid') return switchRoom(state, sample);
-    return swept(state, room, sample).find((one) => linesOf(one.boxes)[0]!.length === 2)?.width ?? null;
-  }
+  // How many children stand in the first line at each swept width: a larger step never has more (LA-2).
+  if (of === 'first-lines') return swept(state, room, sample).map((one) => linesOf(one.boxes)[0]?.length ?? 0);
   const boxes = draw(state, room, room.width, sample).boxes;
   if (of === 'side-width') return boxes.find((b) => b.id === fixedId(state))?.w ?? null;
   const list = distances(boxes);
@@ -572,17 +622,18 @@ function observe(state: State, key: string, sample?: Sample): unknown {
     return widths.every((w) => sameShape(draw(state, first, w, sample).boxes, draw(state, second!, state.swept ? w : second!.width, sample).boxes));
   }
   if (key === 'distancesAgree') {
-    const all = [first, second!].flatMap((room) => distances(draw(state, room, room.width, sample).boxes));
-    return all.length > 0 && evenness(all) !== 'uneven';
-  }
-  if (key === 'sameWidthInBoth') {
-    const [a, b] = [first, second!].map((room) => draw(state, room, room.width, sample).boxes);
-    return a!.filter((one) => b!.some((other) => other.id === one.id && near(one.w, other.w))).map((one) => one.id);
+    const each = [first, second!].map((room) => distances(draw(state, room, room.width, sample).boxes));
+    return each.every((one) => one.length > 0) && evenness(each.flat()) !== 'uneven';
   }
   if (key === 'larger' || key === 'sameAsKept') {
     const now = state.kept ? amount(state, state.kept.of, sample) : null;
     if (now === null) return null;
-    return key === 'larger' ? now >= state.kept!.value + 0.5 : near(now, state.kept!.value);
+    const before = state.kept!.value;
+    if (Array.isArray(now) || Array.isArray(before)) {
+      if (key !== 'larger' || !Array.isArray(now) || !Array.isArray(before)) return undefined;
+      return now.every((n, i) => n <= before[i]!) && now.some((n, i) => n < before[i]!);
+    }
+    return key === 'larger' ? now >= before + 0.5 : near(now, before);
   }
   return second
     ? Object.fromEntries(state.rooms.map((room) => [room.name, observeRoom(state, room, key, sample)]))
@@ -624,11 +675,16 @@ export function runVector(vector: ConformanceVector, sample?: Sample, sizes: The
 
 const isTwoRooms = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
   && Object.keys(value).sort().join() === 'first,second';
+/** Whether a room that the expected value has is not there in what was read. */
+const lacksARoom = (got: unknown, expected: unknown) => isTwoRooms(expected)
+  && (typeof got !== 'object' || got === null || !('first' in got) || !('second' in got));
 /**
  * A key that comes out as nothing at all could not be read, also in one of the `readings` or in one of two rooms: the
  * case is incomplete, never passed.
  */
-export const unread = (got: Record<string, unknown>): string[] => [
-  ...Object.keys(got).filter((key) => got[key] === undefined || (isTwoRooms(got[key]) && Object.values(got[key]).includes(undefined))),
-  ...(Array.isArray(got['readings']) ? (got['readings'] as Record<string, unknown>[]).flatMap(unread) : []),
+export const unread = (got: Record<string, unknown>, expected: Record<string, unknown> = {}): string[] => [
+  ...Object.keys(got).filter((key) => got[key] === undefined || (isTwoRooms(got[key]) && Object.values(got[key]).includes(undefined))
+    || (got[key] !== null && lacksARoom(got[key], expected[key]))),
+  ...(Array.isArray(got['readings']) ? (got['readings'] as Record<string, unknown>[])
+    .flatMap((one, i) => unread(one, (expected['readings'] as Record<string, unknown>[] | undefined)?.[i])) : []),
 ];
