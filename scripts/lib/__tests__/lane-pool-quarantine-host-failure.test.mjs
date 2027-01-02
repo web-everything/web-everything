@@ -95,9 +95,9 @@ it('persists the sanitized final probe error separately from the first error', (
   const probe = vi.fn()
     .mockImplementationOnce(() => { throw Error('Xcode license\nfirst'); })
     .mockImplementationOnce(() => { throw Error('missing objects\u0000' + 'x'.repeat(2100)); });
-  const requireHistory = new Function('laneDir', 'probeLaneHistory', 'msgOf', 'tryGit', 'mkdirSync', 'join', 'writeFileSync', 'historyQuarantinePath',
+  const requireHistory = new Function('laneDir', 'probeLaneHistory', 'msgOf', 'tryGit', 'mkdirSync', 'join', 'writeFileSync', 'historyQuarantinePath', 'refuseForeignGitDir',
     retrySection + '; return requireReadableLaneHistory;')(
-    () => dir, probe, e => e.message, () => null, mkdirSync, join, writeFileSync, () => file,
+    () => dir, probe, e => e.message, () => null, mkdirSync, join, writeFileSync, () => file, () => {},
   );
   expect(() => requireHistory(repo, 1, { allowRepair: false })).toThrow(/QUARANTINED/);
   expect(probe).toHaveBeenCalledTimes(2);

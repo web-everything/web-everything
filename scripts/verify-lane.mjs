@@ -96,7 +96,7 @@ import { isAllowlistedLitterPath } from './lib/lane-litter.mjs';
 import { LEASE_FILENAME, isLeaseStale, isConfirmedOwnLease } from './lib/lane-lease.mjs';
 import { defaultPoolRoot } from './lib/lane-pool-paths.mjs';
 import { writeAllSync } from './lib/write-all-sync.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs, workTreeElsewhere, LANE_CONFIG_LIST_ARGS } from './lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, workTreeElsewhere, LANE_CONFIG_LIST_ARGS, nestedRepositoryState } from './lib/lane-git-hardening.mjs';
 import { classifyRedCause, reachesChanged } from './lib/red-cause.mjs';
 import { baseRerunCandidate, measureBaseFailures, classifyPreExisting, runVitestOnBase } from './lib/verify-base-rerun.mjs';
 import { CARD_ONLY_SKIP_GATE, capExplicitRelatedGate, alwaysRunPlan, alwaysRunInventory, gateCommandsEqual, matchRequestedDefaultGate, verifySetting, verifySettingSource, phaseAdmissionKind, verifyPhaseAdmissionEnabled,buildPhaseOutcome, buildVerifyPhases, formatVerifyPhases, resolveDefaultGate, explicitGateRefusal, describeGate, scaledTimeoutFlags, laneRelevantChangeSinceForRecord, computeWorkingTreeHash, stableTreeHash, localChangedSet } from './lib/verify-lane-gate.mjs';
@@ -396,6 +396,8 @@ const GREEN_LEDGER_DIR = greenLedgerDir({ env: process.env, coordinationRoot: re
 const hasGreen = (sha) => hasGreenLedger({ dir: GREEN_LEDGER_DIR, sha });
 // Clean = nothing tracked or untracked differs from HEAD, ignoring allowlisted lane litter (never committed).
 function treeIsClean() {
+  // A status does not go into a nested repository, so with one there the tree cannot be called clean.
+  if (nestedRepositoryState(REPO, process.env) !== null) return false;
   const out = tryGit(['status', '--porcelain', '--untracked-files=all']);
   if (out == null) return false;
   return out.split('\n').filter(Boolean).every((line) => !line.includes(' -> ') && line.startsWith('??') && isAllowlistedLitterPath(line.slice(3)));
@@ -429,6 +431,7 @@ function maybePublishSharedGreen({ status, treeHash, skipped = null, revertRed =
     const revertRedEvidence = !revertRed || revertRed.mode === 'off' ? null : { mode: revertRed.mode, status: revertRed.status };
     const sharedGit = args => execFileSync('git', hardenLaneGitArgs(args), { cwd: REPO, encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024, timeout: 5000, env: laneGitHardeningEnv(process.env) });
+    if (nestedRepositoryState(REPO, process.env) !== null) return skip('the checkout holds a nested repository');
     try {
       if (sharedGit(['config', '--get-regexp', '^filter\\.']).trim()) return skip('git filter configuration');
     } catch (error) { if (error.status !== 1) throw error; }

@@ -7,6 +7,7 @@ const own = 'scripts/lib/__tests__/own.test.mjs';
 const guard = 'scripts/lib/__tests__/guard.test.mjs';
 function fixture({ changed = [hub], files = { [hub]: '', [own]: "import '../hub.mjs'" }, graphThrows = false, max = 4 } = {}) {
   const runGit = args => {
+    if (args.includes('--show-toplevel')) return '';
     if (args[0] === 'merge-base') return 'base';
     if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : changed.join('\n');
     if (args[0] === 'grep') throw new Error('no references');

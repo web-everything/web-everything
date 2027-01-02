@@ -1060,7 +1060,8 @@ export function captureDiff({ dir, startSha, execFn = defaultExecFn }) {
   const state = existsSync(dir) ? nestedRepositoryState(dir, process.env) : null;
   const nested = state === 'broken' ? null : state;
   return { status: status.split('\0').filter(Boolean).join('\n'), diff, diffStat, commits,
-    hasChanges: diff.trim().length > 0 || commits.length > 0 || nested !== null, ...(nested === null ? {} : { nested }) };
+    hasChanges: diff.trim().length > 0 || commits.length > 0 || nested !== null,
+    ...(nested === null ? {} : { nested, note: 'the checkout holds a nested repository: the diff does not show what changed inside it' }) };
 }
 
 /**
@@ -2032,6 +2033,12 @@ function repoRootFromCwd() {
   return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: GIT_STEP_TIMEOUT_MS }).trim();
 }
 
+/** What the human report says about a `captureDiff` result. Pure. */
+export function diffSummary({ hasChanges, diffStat, note }) {
+  if (note) return `\n  (${note})${diffStat ? `\n${diffStat}` : ''}`;
+  return hasChanges ? `\n${diffStat}` : '\n  (no changes)';
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const flags = parseFlags(args);
@@ -2183,7 +2190,7 @@ async function main() {
       console.log(`  ⚠ codex made ${report.diff.commits.length} commit(s) despite being told not to — review before using this diff:`);
       for (const c of report.diff.commits) console.log(`    ${c}`);
     }
-    console.log(report.diff.hasChanges ? `\n${report.diff.diffStat}` : '\n  (no changes)');
+    console.log(diffSummary(report.diff));
     if (report.selfReview.repairGateRed) console.log('  self-review repair gate is red');
     if (report.gate.ran || report.gate.unavailable) {
       console.log(`\n  gate (${report.gate.mode}): ${report.gate.unavailable ?? (report.gate.pass ? 'PASS' : 'FAIL')}`);

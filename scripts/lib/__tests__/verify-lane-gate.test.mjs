@@ -124,6 +124,7 @@ const resolveDefaultGate = options => resolveGate({ saturation: () => ({ saturat
 function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {}, origin = 'https://github.com/web-everything/web-everything.git' } = {}) {
   return (args) => {
     if (args[0] === 'remote') { if (origin === null) throw new Error('no origin'); return origin; }
+    if (args.includes('--show-toplevel')) return '';
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff' && args.includes('--diff-filter=D')) return deleted.join('\n');
     if (args[0] === 'diff') {
@@ -432,6 +433,7 @@ it('reads real Git output for Unicode changed files as paths that exist on disk'
 
 it('classifies a Git-quoted Unicode backlog card by its real path', () => {
   const runGit = (args) => {
+    if (args.includes('--show-toplevel')) return '';
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff') return '"backlog/100-caf\\303\\251.md"\n';
     if (args[0] === 'ls-files') return '';
@@ -972,6 +974,7 @@ describe('laneRelevantChangeSince (#4296) — keys marker validity to what chang
  *  `ls-files` answers NUL-separated, as the real `-z` form does. */
 function fakeTreeGit({ mergeBase = 'deadbeef', trackedDiff = '', untracked = [], untrackedHashes = {} } = {}) {
   return (args) => {
+    if (args.includes('--show-toplevel')) return '';
     if (args[0] === 'merge-base') return mergeBase;
     if (args[0] === 'diff') return trackedDiff;
     if (args[0] === 'ls-files') return untracked.join('\0');
@@ -1705,6 +1708,7 @@ describe('skipLocalForCardOnly — card-only diffs skip the local gate (CI keeps
   const on = { skipLocalForCardOnly: true };
   /** git fake that, unlike fakeGit, also accepts CI's `--no-renames` listing. */
   const gitFor = (files, { untracked = [] } = {}) => (args) => {
+    if (args.includes('--show-toplevel')) return '';
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff' && args.includes('--diff-filter=D')) return '';
     if (args[0] === 'diff') return files.join('\n');
@@ -1810,6 +1814,7 @@ describe('explicit-list sharding', () => {
 import { resolveDefaultGate } from ${JSON.stringify(pathToFileURL(copy).href)};
 const files = ${JSON.stringify(files)};
 const runGit = args => {
+  if (args.includes('--show-toplevel')) return '';
   if (args[0] === 'merge-base') return 'deadbeef';
   if (args[1] === '--show-toplevel') return '';
   if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : 'scripts/hub.mjs';

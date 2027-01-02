@@ -12,6 +12,7 @@ import { resolveDefaultGate, selectionRequiredResult } from '../verify-lane-gate
 function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {} } = {}) {
   return args => {
     if (args[0] === 'remote') return 'https://github.com/web-everything/web-everything.git';
+    if (args.includes('--show-toplevel')) return '';
     if (args[0] === 'branch') return 'lane/verify-count-no-run';
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'rev-list') return 'a'.repeat(40);

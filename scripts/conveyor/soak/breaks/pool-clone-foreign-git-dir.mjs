@@ -12,6 +12,9 @@ const guardSource = (root) => {
   return guard && `(() => { ${helper}\nreturn ${guard}; })()`;
 };
 
+// What the walk of a git folder reads besides the stand-ins of each case.
+const walkGlobals = () => ({ sep: '/', flags: {}, WALKED_GIT_DIRS: new Set() });
+
 export default {
   id: 'pool-clone-foreign-git-dir',
   title: 'pool clones refuse foreign Git directories by position rather than name',
@@ -27,7 +30,7 @@ export default {
       for (const shape of ['own', 'absent', 'commondir', 'symlink', 'gitfile', 'unreadable', 'linked folder']) {
         const dir = join(poolRoot, 'web-everything', name);
         const guard = runInNewContext(`(${source})`, {
-          dirname, basename, join, POOL_ROOT: poolRoot,
+          ...walkGlobals(), dirname, basename, join, POOL_ROOT: poolRoot,
           SIBLING_REPO_NAMES: ['frontierui', 'plateau-app'],
           lstatSync(path) {
             if (path === dir && shape === 'linked folder') return { isDirectory: () => false, isSymbolicLink: () => true };
@@ -61,7 +64,7 @@ export default {
         const canonical = join(own, folder);
         const leaf = join(canonical, 'nested', 'deep', 'leaf');
         const guard = runInNewContext(`(${source})`, {
-          dirname, basename, join, POOL_ROOT: poolRoot, fsConstants: { X_OK: 1 }, accessSync() {},
+          ...walkGlobals(), dirname, basename, join, POOL_ROOT: poolRoot, fsConstants: { X_OK: 1 }, accessSync() {},
           lstatSync(path) { if (path === own) return { isDirectory: () => true }; throw Object.assign(Error('absent'), { code: 'ENOENT' }); },
           readdirSync(path) {
             const normalized = path === join(own, spelling) || path.startsWith(`${join(own, spelling)}/`)
@@ -79,10 +82,10 @@ export default {
         if (!visited.has(leaf)) violations.push(`${spelling}: canonical ${folder} path not fully inspected`);
       }
     }
-    for (const [at, expected] of [['', true], ['refs', true], ['refs/remotes/origin', true], ['logs/refs/heads', true], ['objects', true], ['modules/a', false], ['unlisted', true], ['shut', false]]) {
+    for (const [at, expected] of [['', true], ['refs', true], ['refs/remotes/origin', true], ['logs/refs/heads', true], ['objects', true], ['modules/a', true], ['unlisted', true], ['shut', false]]) {
       const dir = join(poolRoot, 'web-everything', 'lane-1');
       const guard = runInNewContext(`(${source})`, {
-        dirname, basename, join, POOL_ROOT: poolRoot, fsConstants: { X_OK: 1 },
+        ...walkGlobals(), dirname, basename, join, POOL_ROOT: poolRoot, fsConstants: { X_OK: 1 },
         accessSync() { if (at === 'shut') throw Object.assign(Error('denied'), { code: 'EACCES' }); },
         lstatSync(path) { if (path.endsWith('/.git')) return { isDirectory: () => true }; throw Object.assign(Error('absent'), { code: 'ENOENT' }); },
         readdirSync(path) {
@@ -93,10 +96,29 @@ export default {
       });
       if (guard(dir) !== expected) violations.push(`link in .git/${at}: classified incorrectly`);
     }
+    // A later call of the same command still sees a link that was put in since, as far as two levels and the whole of
+    // the refs and their logs.
+    for (const at of ['', 'refs/remotes/origin', 'logs/refs/heads', 'objects']) {
+      const dir = join(poolRoot, 'web-everything', 'lane-1');
+      let planted = false;
+      const guard = runInNewContext(`(${source})`, {
+        ...walkGlobals(), dirname, basename, join, POOL_ROOT: poolRoot, fsConstants: { X_OK: 1 }, accessSync() {},
+        lstatSync(path) { if (path.endsWith('/.git')) return { isDirectory: () => true }; throw Object.assign(Error('absent'), { code: 'ENOENT' }); },
+        readdirSync(path) {
+          const here = path.slice(join(dir, '.git').length + 1);
+          if (!planted) return [];
+          if (here === at) return [entry('linked', 'link')];
+          return at.startsWith(here) ? [entry(at.slice(here && here.length + 1).split('/')[0], 'folder')] : [];
+        },
+      });
+      if (guard(dir) !== false) violations.push(`.git/${at}: refused before anything was put in`);
+      planted = true;
+      if (guard(dir) !== true) violations.push(`link in .git/${at}: not seen by a later call`);
+    }
     // A daemon's rebuild candidate beside the lanes is a linked worktree by design; only that exact name form is.
     for (const [name, expected] of [['.candidate-abc123', false], ['.candidate-', true], ['candidate-abc123', true], ['lane-1.candidate-x', true]]) {
       const guard = runInNewContext(`(${source})`, {
-        dirname, basename, join, POOL_ROOT: poolRoot, lstatSync: () => ({ isDirectory: () => false }), readdirSync: () => [],
+        ...walkGlobals(), dirname, basename, join, POOL_ROOT: poolRoot, lstatSync: () => ({ isDirectory: () => false }), readdirSync: () => [],
       });
       if (guard(join(poolRoot, 'web-everything', name)) !== expected) violations.push(`${name}: linked worktree classified incorrectly`);
     }

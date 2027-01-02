@@ -26,7 +26,7 @@ it.each(['absent .git', 'missing HEAD'])('refresh heals %s before configuring gc
     laneDir, ensureAlternatesFor,
     fetchOriginPruneWithRetry: (dir) => { if (broken && dir.endsWith('lane-1')) throw Error('not a git repository'); },
     healSharedStoreFor: () => false, diagnoseLane: () => ({ ok: !broken, problems: [damage] }),
-    looksLikeCorruption: () => false, msgOf: (e) => e.message, log: () => {}, healLaneRefs: () => {},
+    looksLikeCorruption: () => false, msgOf: (e) => e.message, log: () => {}, healLaneRefs: () => {}, refuseForeignGitDir: () => {},
     recloneLane: () => { broken = false; },
   });
   const scrub = vi.fn(); const fetch = vi.fn(heal);
@@ -98,7 +98,7 @@ function siblingRun({ existsSync = () => true, refuseAt = 0 } = {}) {
       reads += 1;
       if (reads === refuseAt) throw Object.assign(Error('refused'), { laneLocalRefusal: true });
     },
-    broughtByFetch: () => true, notBrought: () => '', buildSibling,
+    broughtByFetch: () => true, notBrought: () => '', buildSibling, followOrigin: () => {},
   })({ poolDir: '/pool' }, 'fui');
   const wanted = ['before sibling fetch', 'fetch', 'before sibling reset', 'checkout', 'reset', 'clean'];
   return { events, steps: events.filter((e) => wanted.includes(e)), buildSibling };

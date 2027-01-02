@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { sweepPoolLeftovers } from '../lib/pool-leftovers.mjs';
 import { laneStateSnapshot } from '../lib/lane-history.mjs';
 import { notInStore } from '../lib/lane-salvage.mjs';
+import { namesLanePrograms, hidingLaneSettings } from '../lib/lane-git-hardening.mjs';
 
 const POOL_SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
 
@@ -460,6 +461,45 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     expect(existsSync(dir)).toBe(false);
   });
 
+  describe('a clean lane that is only behind main', () => {
+    const ahead = () => {
+      const other = join(base, 'elsewhere');
+      git(['clone', '--quiet', '--branch', 'main', originDir, other], base);
+      git([...own, 'commit', '--quiet', '--allow-empty', '-m', 'forward'], other);
+      git(['push', '--quiet', 'origin', 'main'], other);
+      return git(['rev-parse', 'HEAD'], other);
+    };
+
+    it.each([['trim', ['trim', '--max=2']], ['remove', ['remove', '--lane=3']]])('goes with %s', (_name, args) => {
+      ahead();
+      const r = runPool([...args, ...poolArgs()]);
+      expect(r.code, r.err).toBe(0);
+      expect(existsSync(lanePath(3)), r.err).toBe(false);
+    });
+
+    it('is only looked at by a dry run: no ref, no object and no FETCH_HEAD comes into it', () => {
+      const tip = ahead();
+      const dir = lanePath(3);
+      const head = join(dir, '.git', 'FETCH_HEAD');
+      const look = () => [git(['for-each-ref'], dir), existsSync(head) && readFileSync(head, 'utf8')];
+      const before = look();
+      const r = runPool(['trim', '--max=2', '--dry-run', ...poolArgs()]);
+      expect(r.err).toContain('lane-3: would-remove');
+      expect(look()).toEqual(before);
+      expect(() => git(['cat-file', '-e', tip], dir)).toThrow();
+    });
+
+    it('stays with a commit of its own beside it', () => {
+      ahead();
+      const dir = lanePath(3);
+      git([...own, 'commit', '--quiet', '--allow-empty', '-m', 'only here'], dir);
+      git(['update-ref', 'refs/remotes/origin/gone', 'HEAD'], dir);
+      git(['reset', '--quiet', '--hard', 'origin/main'], dir);
+      expect(runPool(['trim', '--max=2', ...poolArgs()]).code).toBe(0);
+      expect(existsSync(dir)).toBe(true);
+    });
+  });
+
   it('trim keeps a forward tracking ref until the new remote tip can be compared', () => {
     const dir = lanePath(3);
     onlyHere(dir, () => git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], dir));
@@ -570,6 +610,28 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     expect(r.err).toContain('can hide work');
   });
 
+  it('the clean-up refuses the lane when its first read of the settings fails', () => {
+    // The function is cut out of the script, so that only its own judgement is asked.
+    const source = readFileSync(POOL_SCRIPT, 'utf8');
+    const from = source.indexOf('function scrubClaimedLaneConfig');
+    const body = source.slice(from, source.indexOf('\n}\n', from) + 2);
+    const list = join(base, 'left-out'); writeFileSync(list, 'orphan.txt\n');
+    git(['config', 'core.excludesFile', list], lanePath(2));
+    const scrub = new Function(
+      'scrubRiskyLaneConfig', 'laneConfigListing', 'namesLanePrograms', 'hidingLaneSettings', 'PROGRAM_SETTING',
+      'HIDING_SETTING', 'log', 'journalLaneEvent', 'redactUrlCredentials', 'foreignGitDir',
+      'SETTINGS_NOT_LISTED', 'failedForTheHost', 'HOST_FAILED', 'WALKED_GIT_DIRS', `return (${body});`,
+    )(
+      () => ({ removed: [], kept: ['config list failed'] }),
+      (dir) => execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'], { cwd: dir, encoding: 'utf8' }),
+      namesLanePrograms, hidingLaneSettings, 'programs', 'hiding', () => {}, () => {}, (text) => text, () => false,
+      'not listed', () => false, {}, new Set(),
+    );
+    const told = [];
+    scrub(lanePath(2), 'test', { refuse: (_dir, why) => told.push(why), hidden: true });
+    expect(told[0]).toBe('not listed');
+  });
+
   it.each([
     ['acquire', ['acquire', '--lane=2', '--session=s']],
     ['reclaim', ['reclaim', '--lane=2']],
@@ -588,6 +650,30 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     appendFileSync(join(dir, '.git', 'config'), named('[filter "', `"]\n\tsmudge = ${program}\n`));
     writeFileSync(join(dir, '.git', 'info', 'attributes'), named('file.txt filter=', '\n'));
     runPool([...args, ...poolArgs()]);
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(dir, 'file.txt'), 'utf8')).toBe('v1\n');
+  });
+
+  it.each([
+    ['acquire', ['acquire', '--lane=2', '--session=s']],
+    ['reclaim', ['reclaim', '--lane=2']],
+    ['refresh', ['refresh']],
+  ])('%s says why it leaves a lane whose filter setting cleaning cannot remove', (_name, args) => {
+    const dir = lanePath(2);
+    // The lane is one commit behind origin, so a reset would write `file.txt`.
+    writeFileSync(join(dir, 'file.txt'), 'v2\n');
+    git([...own, 'commit', '--quiet', '-am', 'v2'], dir);
+    git(['push', '--quiet', 'origin', 'HEAD:main'], dir);
+    git(['reset', '--quiet', '--hard', 'HEAD~1'], dir);
+    const marker = join(base, 'ran');
+    const program = join(base, 'program.sh');
+    writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\ncat\n`); chmodSync(program, 0o755);
+    git(['config', 'filter.made.smudge', program], dir);
+    writeFileSync(join(dir, '.git', 'info', 'attributes'), 'file.txt filter=made\n');
+    // Git writes no setting while this file is there, so the cleaning cannot take the filter out.
+    writeFileSync(join(dir, '.git', 'config.lock'), '');
+    const r = runPool([...args, ...poolArgs()]);
+    expect(r.out + r.err).toContain('a filter or hook setting could not be removed');
     expect(existsSync(marker)).toBe(false);
     expect(readFileSync(join(dir, 'file.txt'), 'utf8')).toBe('v1\n');
   });
