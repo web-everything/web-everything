@@ -61,7 +61,8 @@ export const samples = [
   'gives every step of the gap the size of md in a sidebar',
   'leaves a gap above where a closed dialog or popover comes first',
   'shows a closed dialog or popover among the children of a grid', 'loses the marks of a list in a grid',
-  'switches only above the threshold', 'keeps the limit only with a script', 'reads a limit by the number it starts with',
+  'switches only above the threshold', 'keeps the limit only with a script', 'keeps a limit of three without a script',
+  'reads a limit by the number it starts with',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -119,6 +120,12 @@ export const otherThemes: Record<string, Theme> = {
   },
   'gaps that grow by 1 px from 1 px': { ...usual, gaps: { none: 0, xs: 1, sm: 2, md: 3, lg: 4, xl: 5 } },
   'a large sm gap': { ...usual, gaps: { none: 0, xs: 4, sm: 33, md: 34, lg: 36, xl: 38 } },
+  // A size may depend on the room (LA-2): the switcher then stands beside, below and beside again as the room grows.
+  'thresholds that are higher in a wider room': {
+    ...usual, thresholds: Object.fromEntries(['xs', 'sm', 'md', 'lg', 'xl'].map((step, i) => [
+      step, (width: number) => (width < 400 ? 300 : 500) + i * 20,
+    ])),
+  },
   'an md gap that is smaller in a wider room': {
     ...usual, gaps: { none: 0, xs: 4, sm: 8, md: (width) => (width < 490 ? 32 : 16), lg: 36, xl: 38 },
   },
@@ -346,6 +353,7 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
       : !!c.hidden && (sample === 'counts hidden children' || (sample === 'counts a hidden child that is not the last' && i < children.length - 1)));
     const hiddenToo = children.filter(stillCounted).length;
     if (!state.script && sample === 'keeps the limit only with a script') limit = 99;
+    if (!state.script && sample === 'keeps a limit of three without a script') limit = 3;
     const from = sizeOf('thresholds', at, width);
     const beside = (sample === 'switches only above the threshold' ? width > from : width >= from) && seenCount + hiddenToo <= limit;
     const some = sample === 'puts some of the children below near the threshold' && width >= from - 20
@@ -479,6 +487,18 @@ function sameShape(a: Box[], b: Box[]) {
   });
 }
 
+/**
+ * The swept widths in the order in which `forms` reads them. A switcher's widths under the theme's
+ * threshold for that width come first, then the others; where that size is the same at every width, this is the order
+ * of the widths. Any other role: narrow to wide.
+ */
+function byThreshold(state: State, room: Room, sample?: Sample) {
+  const all = swept(state, room, sample);
+  if (room.settings.arrange !== 'switcher') return all;
+  const under = (width: number) => width < sizeOf('thresholds', settingOf(room.settings, 'threshold'), width);
+  return [...all.filter((at) => under(at.width)), ...all.filter((at) => !under(at.width))];
+}
+
 /** What is read in one room. */
 function observeRoom(state: State, room: Room, key: string, sample?: Sample): unknown {
   // The theme's sizes for this room, by the settings as a right implementation reads them.
@@ -561,7 +581,7 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
     case 'list': return room.element === 'list' && sample !== 'loses the list';
     case 'marks': return sample === 'loses the marks of the list'
       || (sample === 'loses the marks of a list in a grid' && room.settings.arrange === 'grid') ? [] : ordered.filter((c) => c.kind === 'item').map((c) => c.id);
-    case 'forms': return swept(state, room, sample).map((at) => form(at.boxes)).filter((one, i, all) => one !== all[i - 1]);
+    case 'forms': return byThreshold(state, room, sample).map((at) => form(at.boxes)).filter((one, i, all) => one !== all[i - 1]);
     case 'atTheEdge': {
       const all = swept(state, room, sample);
       const at = all.findIndex((one) => form(one.boxes) === 'beside');

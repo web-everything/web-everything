@@ -188,6 +188,11 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       times: hours('08:00', '09:00', '10:00'), values: [40, 777, 60],
       absences: [null, [{ reason: 'hidden' }, { reason: 'unknown' }], null],
     }, { strokes: [[0], [2]], missingCount: 1, reasonsSaid: ['hidden'], nowhere: ['777'] }),
+    // Hidden wins over a value that could not be read: it is missing for that reason, not left out.
+    small('gap/hidden-over-an-unreadable-value', {}, {
+      times: hours('08:00', '09:00', '10:00'), values: [40, 'full 777', 60],
+      absences: [null, { reason: 'hidden' }, null],
+    }, { strokes: [[0], [2]], missingCount: 1, reasonsSaid: ['hidden'], leftOutCount: 0, nowhere: ['full 777'] }),
     small('gap/unknown-value-says-why', {}, {
       times: hours('08:00', '09:00', '10:00'), values: [40, '', 60], absences: [null, { reason: 'unknown' }, null],
     }, {

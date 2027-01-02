@@ -1515,6 +1515,7 @@ records that open for which it has no line here.
 | never shows the caption | `a-caption-hidden-later-with-a-value-still-names-the-chart` | `captionSeenBefore` |
 | puts the sign on the part and not on its list item | `parts-without-a-tone-carry-a-sign` | `partSigns` |
 | keeps its first drawing when a value is set later | `a-line-with-every-value-is-drawn-from-zero` | `heightsBefore` |
+| gives a place only where a tone is given | `parts-without-a-tone-carry-a-sign` | `marks` `itemSeries` |
 
 A case name that starts with `link/` is short for `record-chart/<name>`; every other one is short for
 `record-chart/split/<name>`. The sample "says nothing of opening, whatever words it adds for records with links" may,

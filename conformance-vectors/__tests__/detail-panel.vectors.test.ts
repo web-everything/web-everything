@@ -29,7 +29,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(342);
+    expect(cases).toHaveLength(343);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 

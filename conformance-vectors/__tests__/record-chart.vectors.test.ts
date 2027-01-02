@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordChartSuite } from '../record-chart.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { holds, limits, onlyNumber, rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
+import { holds, identifiers, limits, onlyNumber, rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
 
 const short = (id: string) => id.replace('record-chart/split/', '').replace('record-chart/', '');
 const cases = recordChartSuite.vectors;
@@ -290,6 +290,15 @@ describe('split bars, columns and records that open of record chart on the model
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
     expect(cases.flatMap((v) => broken(v, runVector(v, undefined, kind)).map((key) => `${short(v.id)} ${key}`))).toEqual([]);
+  });
+
+  it('an identifier that differs between two builds counts where it holds the count in both, not in one by chance', () => {
+    const count = { used: 40095, of: 70154 };
+    const [first, second] = identifiers(count, 'joins the hidden partial count to an end that changes')!;
+    expect(first).not.toBe(second);
+    expect([holds(first, '70154'), holds(second, '70154')]).toEqual([true, true]);
+    const [by, then] = identifiers(count, undefined, 'an identifier drawn at random that holds a count by chance in one build')!;
+    expect([holds(by, '70154'), holds(then, '70154'), holds(by, '40095'), holds(then, '40095')]).toEqual([true, false, true, false]);
   });
 
   const lengthCases = cases.filter((v) => v.observeVia.includes('partLengths'));

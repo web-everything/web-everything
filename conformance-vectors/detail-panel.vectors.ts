@@ -23,7 +23,7 @@ const pageSets = { do: 'page-sets', text: 'from the page' };
 // DP-9: reading
 const reading = (using: 'normal' | 'held' | 'failing') => ({ do: 'reading', with: using });
 /** `which`: only the first or the last asked of the reads of the record that still wait for an answer. */
-const answerRead = (row: string, using: 'record' | 'failure' | 'nobody' = 'record', which?: 'first' | 'last') =>
+const answerRead = (row: string, using: 'record' | 'changed' | 'failure' | 'nobody' = 'record', which?: 'first' | 'last') =>
   ({ do: 'answer-read', row, with: using, ...(which ? { which } : {}) });
 const retry = { do: 'retry' };
 const scrollContent = { do: 'scroll-content' };
@@ -286,6 +286,10 @@ const loading = [
   graded('loading/late-answer-cannot-replace-current/older-failure-of-the-same-record', 'DP-9',
     [page(390), reading('held'), choose('5'), reload, answerRead('5', 'record', 'last'), answerRead('5', 'failure', 'first')],
     { shown: '5', title: 'Report on job 5', contentOf: '5', stillLoading: false, saysFailed: false, readAnew: ['5'] }),
+  // Two reads of one record: the later one brings the record as changed since, and then the earlier one brings it as it was.
+  graded('loading/late-answer-cannot-replace-current/older-record-of-the-same-record', 'DP-9',
+    [page(390), reading('held'), choose('5'), reload, answerRead('5', 'changed', 'last'), answerRead('5', 'record', 'first')],
+    { shown: '5', title: 'Report on job 5, changed', contentOf: '5', noteText: 'changed note', stillLoading: false, readAnew: ['5'] }),
 
   graded('loading/title-and-status/while-loading', 'DP-9', [page(390), reading('held'), choose('5')],
     { title: 'Job 5', stillLoading: true, statusHas: ['loading'] }),

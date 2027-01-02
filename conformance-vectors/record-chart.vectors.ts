@@ -504,7 +504,7 @@ const unsplitVectors = [
   unsplit('parts-carry-one-place-and-a-sign', 'parts', { labels: days, values: [8, 4, 6], tones: ['error', 'error', null] },
     { marks: [[0], [1], [2]], itemSeries: [0, 1, 2], partSigns: true }),
   unsplit('parts-without-a-tone-carry-a-sign', 'parts', { labels: days, values: [8, 4, 6] },
-    { partSigns: true }),
+    { marks: [[0], [1], [2]], itemSeries: [0, 1, 2], partSigns: true }),
   unsplit('parts-past-the-sixth-keep-a-place-and-a-sign-of-their-own', 'parts', {
     labels: eight, values: [6, 5, 6, 5, 6, 5, 6, 5], tones: [null, 'warning', null, null, null, null, 'success', null],
   }, { marks: all8.map((part) => [part]), itemSeries: [...all8], partSigns: true }),

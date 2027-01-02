@@ -31,7 +31,8 @@ export const samples = [
   'lets an edge cut the area', 'lets the area give something to scroll', 'moves the words away from an edge',
   'reaches out of a box that cuts off', 'keeps its full size where there is no room',
   // PA-6: the whole row
-  'covers no row where the words are on two lines', 'covers the row with a mouse too', 'never covers the row', 'covers no table row', 'covers no marked row',
+  'covers no row where the words are on two lines',
+  'covers no row for words on two lines where the pointer is a mouse', 'covers the row with a mouse too', 'never covers the row', 'covers no table row', 'covers no marked row',
   'takes the outermost row', 'lays the row over what else can be pressed', 'lays the row over another press area',
   'gives each of two rows the whole row', 'says nothing of a second row', 'says nothing when there is no row',
   'takes an unknown value of row as always', 'does not warn about an unknown value of row',
@@ -271,7 +272,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       // Words on two lines get no larger area of their own (PA-2), but the row is covered (PA-6).
       const rowAlone = t.broken === true && !is('lays one box round all the lines of a broken link');
       if (rowAlone && (t.row === undefined || is('covers no row where the words are on two lines'))) continue;
-      if (firstBroken.has(t.name) && is('gives no area back to a link that is on one line again')) continue;
+      if (rowAlone && seen.pointer === 'mouse' && is('covers no row for words on two lines where the pointer is a mouse')) continue;
+      if (firstBroken.has(t.name) && !t.broken && is('gives no area back to a link that is on one line again')) continue;
       const words = t.rect;
       const links = believed(t);
       const widenNone = links === 0 && is('widens what has no link');

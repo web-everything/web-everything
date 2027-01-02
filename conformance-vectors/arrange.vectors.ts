@@ -419,6 +419,9 @@ const switcherCases = [
   arrange('switcher-over-the-limit-without-a-script', [
     render(two(room(switcher({ limit: '3' }), many(4)), room(switcher({ limit: '3' }), [...many(3), hidden(box('d'))])), { script: 'off' }),
   ], { lines: inTwo(own('a b c d'), line('a b c')) }),
+  arrange('switcher-other-limits-without-a-script', [
+    render(two(room(switcher({ limit: '2' }), many(3)), room(switcher({ limit: '4' }), many(4))), { script: 'off' }),
+  ], { lines: inTwo(own('a b c'), line('a b c d')) }),
   arrange('switcher-one-taken-from-the-middle-and-one-added', [
     render(room(switcher({ limit: '3' }), many(4))), read('lines'), remove('b'), read('lines'), add(box('e')),
   ], { readings: [{ lines: own('a b c d') }, { lines: line('a c d') }], lines: own('a c d e') }),

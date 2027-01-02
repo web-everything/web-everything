@@ -43,7 +43,7 @@ describe('the press area on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(pressAreaSuite)).not.toThrow();
     expect(conformanceSuites).toContain(pressAreaSuite);
-    expect(cases).toHaveLength(145);
+    expect(cases).toHaveLength(146);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
