@@ -190,14 +190,14 @@ describe('infra-cancelled evidence + planning', () => {
 
   // The aggregate gate, red only because another job of the run was cancelled.
   const GATE = 'Gate on shard results';
-  const gatedExec = ({ minutes, gate = [step(GATE, 'failure')], other = 'cancelled', steps = [step('Set up job', 'success'), step('Run the job', other)] }) => (_c, args) => {
+  const gatedExec = ({ minutes, name = 'build', gate = [step(GATE, 'failure')], other = 'cancelled', steps = [step('Set up job', 'success'), step('Run the job', other)] }) => (_c, args) => {
     const path = args[0] === 'api' && args[1] === '--allow-escape-sequences' ? args[2] : args[1];
     const job = (id, extra) => JSON.stringify({ id, run_id: 100, head_sha: head, run_attempt: 1, status: 'completed', runner_name: 'GitHub Actions 1', ...extra });
     if (/check-runs/.test(path)) return JSON.stringify({ total_count: 2, check_runs: [
       { name: 'test', status: 'completed', conclusion: 'failure', details_url: url(100, 1) },
-      { name: 'build', status: 'completed', conclusion: other, details_url: url(100, 2) }] });
+      { name, status: 'completed', conclusion: other, details_url: url(100, 2) }] });
     if (/actions\/jobs\/1$/.test(path)) return job(1, { name: 'test', conclusion: 'failure', steps: [step('Set up job', 'success'), ...gate] });
-    if (/actions\/jobs\/2$/.test(path)) return job(2, { name: 'build', conclusion: other, steps,
+    if (/actions\/jobs\/2$/.test(path)) return job(2, { name, conclusion: other, steps,
       started_at: '2026-01-01T00:00:00Z', completed_at: new Date(Date.parse('2026-01-01T00:00:00Z') + minutes * 60_000).toISOString() });
     if (/actions\/jobs\/\d\/logs$/.test(path)) return '##[error]The operation was canceled.\n';
     return mkExec()(_c, args);
@@ -208,7 +208,9 @@ describe('infra-cancelled evidence + planning', () => {
     expect(e).toMatchObject({ eligible: true, infraCancelled: true, cancelledShard: false, jobs: [{ run: 100, job: 2 }] });
   });
 
-  it('a gate red only through a job cancelled after a long run is repeated once for the head, then ci-heal', () => {
+  // Repair proof: the original classifier refused this long-cancelled build job.
+  // The planner tests cover the subsequent handoff to ci-heal; this test proves enrichment's cap.
+  it('a gate red only through a job cancelled after a long run carries a one-rerun cap', () => {
     const e = readTimeoutEvidence(pr, { repo, exec: gatedExec({ minutes: 25 }) });
     expect(e).toMatchObject({ eligible: true, infraCancelled: true, cancelledShard: true, jobs: [{ run: 100, job: 2 }] });
     const rollup = [{ name: 'test', conclusion: 'FAILURE', detailsUrl: url(100, 1) }];
@@ -232,10 +234,14 @@ describe('infra-cancelled evidence + planning', () => {
     expect(read.some((r) => r.includes('actions/jobs/2/logs'))).toBe(true);
   });
 
-  it('a job that really failed is never repeated this way, with or without the gate', () => {
-    const e = readTimeoutEvidence(pr, { repo, exec: gatedExec({ minutes: 25, other: 'failure' }) });
+  // Unchanged-behavior guards, not base-fail repair proofs. Both shard branches must read failed-job logs.
+  it.each(['build', 'test-shard (1)', 'soak-shard (1)'])('a failed %s is never infra-cancelled and its log is read', name => {
+    const exec = gatedExec({ minutes: 25, name, other: 'failure' });
+    const read = [];
+    const e = readTimeoutEvidence(pr, { repo, exec: (c, args) => { read.push(args.join(' ')); return exec(c, args); } });
     expect(e.eligible).toBe(false);
     expect(e.infraCancelled).toBeUndefined();
+    expect(read.some(r => r.includes('actions/jobs/2/logs'))).toBe(true);
   });
 
   it('a gate that failed another step besides the gate beside a cancelled job stays a real failure', () => {
