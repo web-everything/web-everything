@@ -76,7 +76,7 @@ A harness that cannot do a step reports the case as incomplete and names the ste
 | `typed` | For each field on the page, what stands in it. |
 | `calls` | For each name that a `subscribe` or a `subscribe-one` step records under, the values that the callbacks got, in order, each call listed. Only calls made during an `assign`, a `set` or a `change-inside` step are listed: whether a subscriber is also called when it subscribes, or when the page moves, is left open. |
 | `asked` | For each asking, in order: `by`, the box of the provider, found by comparing what came back with the contexts that the harness made; or `failed`, the name asked for, when the asking failed and its failure names it (`null` when it fails without naming it). Anything else is reported as it is. |
-| `loads` | How often the loader of a `loadedWhenAsked` context was called. |
+| `loads` | How often the loaders of the `loadedWhenAsked` contexts were called, all counted together. |
 | `writes` | Web only. For each marked box, how often its text or its named attribute was written since the first drawing: each change that puts words in or changes them counts, and each setting of the attribute, also to what it was. A change that only takes away is not counted. Seen from outside (web: a mutation observer), not asked of the build. A box that has left the page is still watched. |
 | `told` | How many messages to the developer name the missing member (web: warnings and errors in the console), from before the first drawing to the end of the case. A build that tells in another way says which, and the harness counts there. |
 | `dataTold` | Whether any message that the developer gets in that time, also one that doesn't name the member, holds a string from any value of any context of the case. |
@@ -602,6 +602,13 @@ which it has no line.
 | leaves an empty address where it refuses one | `cx-8/what-set-gives-is-text-too` | `attributes` |
 | calls the subscribers of one context from a copy of the list | `cx-9/a-subscriber-of-one-context-stops-another-while-told` | `calls` |
 | gives a script the first provider it found for a name | `cx-10/two-places-each-get-their-own` | `asked` |
+| starts at the box above the reader | `cx-10/two-places-ask-at-once-for-two-that-load` | `asked` `loads` |
+| tells with the data in it | `cx-7/a-missing-member-shows-nothing` | `dataTold` |
+| tells the data in a second message | `cx-7/a-missing-member-shows-nothing` | `dataTold` |
+| tells the old value when a member goes | `cx-7/a-missing-member-shows-nothing` | `dataTold` |
+| tells the old value when the first member of a path goes | `cx-7/a-missing-member-shows-nothing` | `dataTold` |
+| gives a script the first provider it found for a name | `cx-10/two-places-ask-at-once-for-two-that-load` | `asked` `loads` |
+| gives a second that asks the one now loading under that name | `cx-10/two-places-ask-at-once-for-two-that-load` | `asked` `loads` |
 
 ## Running them
 
@@ -632,4 +639,4 @@ in the logic model; it does not execute markup or addresses.
 | CX-7 | `cx-7/a-member-called-value` `cx-7/a-member-further-down` `cx-7/a-missing-member-shows-nothing` `cx-7/a-missing-member-is-told-once` `cx-7/a-missing-deeper-member-is-not-told` | |
 | CX-8 | `cx-8/markup-is-text` `cx-8/markup-is-text-on-first-drawing` `cx-8/markup-stays-text-in-a-keyed-row` `cx-8/markup-stays-text-in-a-positional-row` `cx-8/markup-stays-text-in-a-condition` `cx-8/a-script-address-is-refused-on-first-drawing` `cx-8/a-script-address-in-a-row-is-refused` `cx-8/a-script-address-is-refused` `cx-8/a-script-address-written-another-way-is-refused` `cx-8/a-script-address-with-tab-is-refused` `cx-8/a-script-address-with-newline-is-refused` `cx-8/a-script-address-with-carriage-return-is-refused` `cx-8/a-script-address-with-leading-control-character-is-refused` `cx-8/a-script-address-with-mixed-control-characters-is-refused` `cx-8/a-script-address-with-repeated-characters-is-refused` `cx-8/a-script-address-in-a-condition-is-refused` `cx-8/an-address-with-the-scheme-data-is-refused` `cx-8/an-address-with-the-scheme-vbscript-is-refused` `cx-8/an-address-with-the-scheme-unlisted-is-refused` `cx-8/what-set-gives-is-text-too` `cx-8/a-good-address-passes` | the other address rules, which stand with the addresses |
 | CX-9 | `cx-9/a-row-that-went-hears-no-more` `cx-9/a-condition-that-went-hears-no-more` `cx-9/a-box-taken-out-hears-no-more` `cx-9/stop-ends-the-calls-of-that-one-only` `cx-9/a-subscriber-of-one-context-stops` `cx-9/one-that-stops-itself-while-told` `cx-9/one-that-stops-another-while-told` `cx-9/a-subscriber-of-one-context-stops-another-while-told` | |
-| CX-10 | `cx-10/a-script-gets-the-nearest` `cx-10/two-places-each-get-their-own` `cx-10/asked-from-inside-a-closed-shadow-root` `cx-10/loaded-once-for-two-that-ask` `cx-10/asked-again-once-it-is-loaded` `cx-10/nobody-has-it` | |
+| CX-10 | `cx-10/a-script-gets-the-nearest` `cx-10/two-places-each-get-their-own` `cx-10/two-places-ask-at-once-for-two-that-load` `cx-10/asked-from-inside-a-closed-shadow-root` `cx-10/loaded-once-for-two-that-ask` `cx-10/asked-again-once-it-is-loaded` `cx-10/nobody-has-it` | |

@@ -93,6 +93,7 @@ record numbers written as text.
 | `unitWritten` | whether every amount written in the rows has the text of the unit with it |
 | `shares` | by record, the share of the level written in its row, in whole per cent; a row without one is not in the answer |
 | `notes` | by record, the note written in its row; a row without one is not in the answer |
+| `linkTargetsBefore` | by record, the full address that the link of its row led to before the last step, read without a press (on the web, the link's `href` resolved); a row without a link is not in the answer |
 | `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key, with its run of several presses on one page: `not as pressed` and `refused, but followed` count here too, so a row with a refused link that is followed is in the answer |
 | `rowOrigins` | by record, the origin (scheme, host and port) written beside the link of its row; a row with none written is not in the answer |
 | `rowWarnings` | the records whose row says that the text of its link names another address, smallest number first |
@@ -169,7 +170,7 @@ record numbers written as text.
 | `sumUnit` | whether the sum that is seen above the map has the text of the unit after it; the amount in a box may stand with the unit or without it |
 | `boxColours` | by record (and `other`), which of the colours `--series-1` to `--series-6` the box is drawn in, as the number 1 to 6, or `neutral` where it is drawn in none of them; read in a second build in which the driver sets the six to six colours that differ from each other and from every other colour of the page |
 | `boxColoursBefore` | what `boxColours` was before the last step |
-| `boxSeries` | by record, for each box that carries `data-series`, the number that it says; without `other`, and without the box of what belongs to nothing where it is drawn in none of the six colours and says the number that its own record has under RM-12, counted from zero, which the rules neither ask nor forbid |
+| `boxSeries` | by record, for each box that carries `data-series`, the number that it says; without `other`; the box of what belongs to nothing says its number too, although its colour is none of the six |
 | `rowSeries` | by record, for each row that carries `data-series`, the number that it says |
 | `looksAsWithoutSeries` | whether every box has the same colour, and on the web also the same `data-series` or none, as in a second build, taken through the same steps, that is given no `series` |
 | `warnings` | how many warnings the developer gets while the case runs |
@@ -895,7 +896,6 @@ pass every case for which it has no line.
 | keeps the order given | `sum/of-opened-other-with-what-the-open-record-has-itself` | `boxes` `sumSeen` `sumTold` |
 | ignores max-boxes | `colour/other-and-the-unassigned-stay-neutral` | `boxes` `boxColours` `boxSeries` |
 | ignores max-boxes | `sum/counts-what-is-in-other` | `boxes` |
-| spreads the unassigned over the others | `colour/other-and-the-unassigned-stay-neutral` | `boxes` `boxColours` `boxSeries` |
 | puts the unassigned by its size | `colour/other-and-the-unassigned-stay-neutral` | `boxes` |
 | drops a box whose parent is not there | `short/what-is-left-out-is-full` | `leftOutAmounts` |
 | does not warn the developer | `short/an-unknown-word-writes-in-full` | `warned` `warnings` |
@@ -1117,7 +1117,6 @@ pass every case for which it has no line.
 | ignores series | `colour/a-fraction-is-no-number` | `boxColours` `boxSeries` `warnings` |
 | ignores series | `colour/a-text-is-no-number` | `boxColours` `boxSeries` `warnings` |
 | ignores series | `colour/below-zero-is-no-number` | `boxColours` `boxSeries` `warnings` |
-| ignores series | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` `boxSeries` |
 | ignores series | `colour/set-later` | `boxColours` `boxSeries` |
 | ignores series | `colour/taken-away-later` | `boxColoursBefore` |
 | gives what is below a numbered record no number | `colour/from-the-record-above-two-levels` | `boxColours` `boxSeries` `rowSeries` |
@@ -1142,7 +1141,6 @@ pass every case for which it has no line.
 | counts data-series from one | `colour/below-zero-is-no-number` | `boxSeries` |
 | counts data-series from one | `colour/set-later` | `boxSeries` |
 | counts data-series from one | `colour/its-own-number-before-the-one-above` | `boxSeries` `rowSeries` |
-| counts data-series from one | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` |
 | begins data-series again above six | `colour/above-six-begins-again` | `boxSeries` `rowSeries` |
 | has no colour above six | `colour/above-six-begins-again` | `boxColours` |
 | takes zero for the first colour | `colour/zero-is-no-number` | `boxColours` `boxSeries` `warnings` |
@@ -1177,7 +1175,6 @@ pass every case for which it has no line.
 | colours by place though a record has a number | `colour/set-later` | `boxColours` |
 | colours by place though a record has a number | `colour/taken-away-later` | `boxColoursBefore` |
 | colours the box for others by a number in it | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` |
-| colours the unassigned by its number | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/stays-when-the-order-changes` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/set-later` | `boxColours` `boxSeries` |
 | keeps a colour with its place when the order changes | `colour/taken-away-later` | `looksAsWithoutSeries` |
@@ -1495,6 +1492,20 @@ pass every case for which it has no line.
 | hides an incomplete sum on an opened level | `sum/of-opened-other-with-something-missing-stays-in-sight` | `sumSeenSaysBefore` `sumSeen` `sumSeenSays` |
 | hides the sum in opened other where it is out of sight | `sum/of-opened-other-with-something-missing-stays-in-sight` | `sumSeen` `sumSeenSays` |
 | says nothing hidden to assistive technology beside short numbers | `sum/short-over-a-tree-with-something-hidden` | `sumToldSays` |
+| counts the hidden amount in the sums | `hidden/a-link-goes-with-an-amount-hidden-later` | `sameWhateverHidden` |
+| shares the level as if the hidden amount counted | `hidden/a-link-goes-with-an-amount-hidden-later` | `sameWhateverHidden` |
+| keeps a hidden number in a tooltip | `hidden/a-link-goes-with-an-amount-hidden-later` | `nowhere` `sameWhateverHidden` |
+| spreads the unassigned over the others | `colour/other-and-the-unassigned-stay-neutral` | `boxes` `boxColours` `boxSeries` `rowSeries` |
+| makes no link in the row | `hidden/a-link-goes-with-an-amount-hidden-later` | `linkTargetsBefore` `linkTargets` |
+| sends the press on a link elsewhere | `hidden/a-link-goes-with-an-amount-hidden-later` | `linkTargets` |
+| stops the press on a link | `hidden/a-link-goes-with-an-amount-hidden-later` | `linkTargets` |
+| gives away the link of a hidden record | `hidden/a-link-goes-with-an-amount-hidden-later` | `linkTargets` `nowhere` |
+| ignores series | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` `boxSeries` `rowSeries` |
+| counts data-series from one | `colour/other-and-the-unassigned-stay-neutral` | `boxSeries` `rowSeries` |
+| colours the unassigned by its number | `colour/other-and-the-unassigned-stay-neutral` | `boxColours` |
+| leaves data-series off the rows | `colour/other-and-the-unassigned-stay-neutral` | `rowSeries` |
+| keeps hidden only what was hidden when first drawn | `hidden/a-link-goes-with-an-amount-hidden-later` | `linkTargets` `aside` `nowhere` `sameWhateverHidden` |
+| keeps the link of an amount that is hidden later | `hidden/a-link-goes-with-an-amount-hidden-later` | `linkTargets` `nowhere` |
 
 The case names are short for `record-treemap/<name>`.
 
@@ -1504,9 +1515,8 @@ Whether the part's own words (for itself, for what belongs to nothing, for nothi
 is hidden) mean the right thing: a person reads them. Each rule below says what has no case.
 
 Where the rules leave a choice, no case asks: which `data-series` a box without a number has among
-boxes that have one; whether the amount in the box for several records is drawn; whether a part also puts the sum in
-its table where the sum above the map is not drawn short, or is out of sight;
-whether the box or the row of something unassigned that has a number says it in `data-series`.
+boxes that have one; whether the amount in the box for several records is drawn; and whether a part also puts the sum in
+its table where the sum above the map is not drawn short, or is out of sight.
 
 ## Running them against an implementation
 

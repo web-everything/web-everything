@@ -149,6 +149,7 @@ it has no line.
 | reads out the description of a held picture | `held/without-script` | `unseen` |
 | reads out the description of a held picture | `held/marked-while-open` | `unseen` `unseenAfterHold` |
 | reads out the description of a held picture | `held/marked-while-out-of-view` | `unseen` `unseenAfterHold` |
+| reads out the description of a held picture | `held/marked-before-it-was-shown` | `unseen` `unseenAfterHold` |
 | reads out the description of a held picture | `held/close-goes-to-the-other` | `unseen` `unseenAfterHold` |
 | reads out the description of a held picture | `held/close-goes-to-the-part` | `unseen` `unseenAfterHold` |
 | keeps the address of a held picture in what it adds | `held/marked-but-sent` | `unseen` |
@@ -156,6 +157,7 @@ it has no line.
 | keeps the address of a held picture in what it adds | `held/without-script` | `unseen` |
 | keeps the address of a held picture in what it adds | `held/marked-while-open` | `unseen` `unseenAfterHold` |
 | keeps the address of a held picture in what it adds | `held/marked-while-out-of-view` | `unseen` `unseenAfterHold` |
+| keeps the address of a held picture in what it adds | `held/marked-before-it-was-shown` | `unseen` `unseenAfterHold` |
 | keeps the address of a held picture in what it adds | `held/close-goes-to-the-other` | `unseen` `unseenAfterHold` |
 | keeps the address of a held picture in what it adds | `held/close-goes-to-the-part` | `unseen` `unseenAfterHold` |
 | gives a picture two controls | `look/two-side-by-side` | `controls` |
@@ -174,6 +176,7 @@ it has no line.
 | gives a picture two controls | `loading/change-waits-while-open` | `controls` |
 | gives a picture two controls | `press/names` | `names` |
 | gives a picture two controls | `held/marked-while-out-of-view` | `controls` |
+| gives a picture two controls | `held/marked-before-it-was-shown` | `controls` |
 | names each control with both pictures | `press/names` | `names` |
 | draws a third picture | `look/two-side-by-side` | `places` |
 | draws a third picture | `look/one-picture` | `places` |
@@ -191,6 +194,7 @@ it has no line.
 | marks the choices without words | `press/opens-the-one-pressed` | `choices` |
 | marks the choices without words | `held/in-the-large-view` | `choices` |
 | marks the choices without words | `held/marked-while-out-of-view` | `choices` |
+| marks the choices without words | `held/marked-before-it-was-shown` | `choices` |
 | drops a picture whose size it cannot read | `zoom/size-not-readable` | `drawn` `controls` `enlarged` |
 | drops a picture whose size it cannot read | `zoom/size-missing-or-below-zero` | `drawn` `controls` `enlarged` |
 | stretches a picture whose size it cannot read | `zoom/size-not-readable` | `shapes` |
@@ -198,9 +202,11 @@ it has no line.
 | offers to enlarge a held picture | `held/in-the-large-view` | `enlargeControl` |
 | offers to enlarge a held picture | `held/marked-while-open` | `enlargeControl` |
 | offers to enlarge a held picture | `held/marked-while-out-of-view` | `enlargeControl` |
+| offers to enlarge a held picture | `held/marked-before-it-was-shown` | `enlargeControl` |
 | offers a one-way enlarge control on a held picture | `held/in-the-large-view` | `enlargeControl` |
 | offers a one-way enlarge control on a held picture | `held/marked-while-open` | `enlargeControl` |
 | offers a one-way enlarge control on a held picture | `held/marked-while-out-of-view` | `enlargeControl` |
+| offers a one-way enlarge control on a held picture | `held/marked-before-it-was-shown` | `enlargeControl` |
 | gives one picture the wider column | `look/two-side-by-side` | `arranged` |
 | gives one picture the wider column | `look/narrow-screen` | `arranged` |
 | gives one picture the wider column | `look/different-sizes` | `arranged` |
@@ -223,6 +229,7 @@ it has no line.
 | swaps the pictures under their words | `held/without-script` | `unseen` |
 | swaps the pictures under their words | `held/marked-while-open` | `unseen` `unseenAfterHold` |
 | swaps the pictures under their words | `held/marked-while-out-of-view` | `unseen` `unseenAfterHold` |
+| swaps the pictures under their words | `held/marked-before-it-was-shown` | `unseen` `unseenAfterHold` |
 | swaps the pictures under their words | `held/close-goes-to-the-other` | `unseen` `unseenAfterHold` |
 | shows no sign that a picture opens | `look/two-side-by-side` | `signs` |
 | shows no sign that a picture opens | `loading/change-shows-on-close` | `signs` |
@@ -247,6 +254,7 @@ it has no line.
 | puts Before first by its word | `look/words-and-order-as-written` | `words` `files` |
 | puts Before first by its word | `held/marked-while-open` | `unseen` `unseenAfterHold` |
 | puts Before first by its word | `held/marked-while-out-of-view` | `chosen` `choices` `unseen` `unseenAfterHold` |
+| puts Before first by its word | `held/marked-before-it-was-shown` | `chosen` `choices` `unseen` `unseenAfterHold` |
 | puts Before first by its word | `held/close-goes-to-the-other` | `unseen` `unseenAfterHold` |
 | leaves a picture out | `look/two-side-by-side` | `files` `drawn` |
 | leaves a picture out | `look/words-and-order-as-written` | `files` |
@@ -290,6 +298,7 @@ it has no line.
 | offers no press | `held/marked-but-sent` | `controls` |
 | offers no press | `held/in-the-large-view` | `largeText` `choices` |
 | offers no press | `held/marked-while-open` | `controls` `largeText` |
+| offers no press | `held/marked-before-it-was-shown` | `open` `chosen` `choices` `controls` `largeText` |
 | offers no press | `held/close-goes-to-the-other` | `focus` |
 | offers no press | `held/close-goes-to-the-part` | `focus` `focusRole` `focusName` |
 | offers no press | `theme/dark-file` | `file` |
@@ -335,6 +344,7 @@ it has no line.
 | does not open | `fail/switch-to-the-failed-one` | `open` `largeFailed` `largeText` |
 | does not open | `held/in-the-large-view` | `largeText` `choices` |
 | does not open | `held/marked-while-open` | `largeText` |
+| does not open | `held/marked-before-it-was-shown` | `open` `chosen` `choices` `largeText` |
 | does not open | `held/close-goes-to-the-other` | `focus` |
 | does not open | `held/close-goes-to-the-part` | `focus` `focusRole` `focusName` |
 | does not open | `theme/dark-file` | `file` |
@@ -362,6 +372,7 @@ it has no line.
 | leaves the words out of the large view | `held/in-the-large-view` | `largeText` |
 | leaves the words out of the large view | `held/marked-while-open` | `largeText` |
 | leaves the words out of the large view | `held/marked-while-out-of-view` | `largeText` |
+| leaves the words out of the large view | `held/marked-before-it-was-shown` | `largeText` |
 | has no switch | `loading/second-picture-comes-later` | `choices` |
 | has no switch | `loading/press-before-it-arrives` | `chosen` |
 | has no switch | `press/opens-the-one-pressed` | `choices` `chosen` |
@@ -370,6 +381,7 @@ it has no line.
 | has no switch | `zoom/switch-keeps-size-and-place` | `shown` |
 | has no switch | `fail/switch-to-the-failed-one` | `largeFailed` `largeText` `enlargeControl` |
 | has no switch | `held/marked-while-out-of-view` | `chosen` `choices` |
+| has no switch | `held/marked-before-it-was-shown` | `chosen` `choices` `file` `enlargeControl` `largeText` |
 | crops the picture in the large view | `press/opens-the-one-pressed` | `whole` |
 | crops the picture in the large view | `zoom/back-to-whole` | `whole` |
 | crops the picture in the large view | `zoom/opens-whole-again` | `whole` |
@@ -378,6 +390,7 @@ it has no line.
 | closes on a switch | `zoom/switch-keeps-size-and-place` | `shown` |
 | closes on a switch | `fail/switch-to-the-failed-one` | `open` `largeFailed` `largeText` |
 | closes on a switch | `held/in-the-large-view` | `largeText` `choices` |
+| closes on a switch | `held/marked-before-it-was-shown` | `open` `chosen` `choices` `largeText` |
 | closes on a switch | `motion/reduced` | `open` |
 | closes on a switch | `close/control-after-a-switch` | `focus` |
 | closes on a switch | `held/marked-while-out-of-view` | `open` `chosen` `choices` `largeText` |
@@ -385,10 +398,13 @@ it has no line.
 | moves the mark but keeps the picture | `zoom/switch-keeps-size-and-place` | `shown` |
 | moves the mark but keeps the picture | `fail/switch-to-the-failed-one` | `largeFailed` `enlargeControl` |
 | moves the mark but keeps the picture | `held/in-the-large-view` | `file` |
+| moves the mark but keeps the picture | `held/marked-before-it-was-shown` | `file` |
 | keeps the old mark | `press/switch` | `chosen` |
+| keeps the old mark | `held/marked-before-it-was-shown` | `chosen` |
 | keeps the old words | `press/switch` | `largeText` `largeLacks` `largeHeard` `descriptionFollows` |
 | keeps the old words | `fail/switch-to-the-failed-one` | `largeText` |
 | keeps the old words | `held/in-the-large-view` | `largeText` `enlargeControl` |
+| keeps the old words | `held/marked-before-it-was-shown` | `enlargeControl` `largeText` |
 | offers a switch with one picture | `loading/change-waits-while-open` | `choices` |
 | offers a switch with one picture | `press/one-picture-has-no-switch` | `choices` |
 | ignores Escape | `close/escape-back-to-the-pressed` | `open` `focus` |
@@ -439,26 +455,32 @@ it has no line.
 | draws a small picture larger than it is | `press/small-picture-stays-small` | `drawnLarger` |
 | keeps a picture that is marked as held back while open | `held/marked-while-open` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
 | keeps a picture that is marked as held back while open | `held/marked-while-out-of-view` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
+| keeps a picture that is marked as held back while open | `held/marked-before-it-was-shown` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
 | keeps a picture that is marked as held back while open | `held/close-goes-to-the-other` | `focus` `unseen` `unseenAfterHold` |
 | keeps a picture that is marked as held back while open | `held/close-goes-to-the-part` | `focus` `focusRole` `focusName` `controls` `unseen` `unseenAfterHold` |
 | keeps a held picture for at least two frames after the mark | `held/marked-while-open` | `unseenAfterHold` |
 | keeps a held picture for at least two frames after the mark | `held/marked-while-out-of-view` | `unseenAfterHold` |
+| keeps a held picture for at least two frames after the mark | `held/marked-before-it-was-shown` | `unseenAfterHold` |
 | keeps a held picture for at least two frames after the mark | `held/close-goes-to-the-other` | `unseenAfterHold` |
 | keeps a held picture for at least two frames after the mark | `held/close-goes-to-the-part` | `unseenAfterHold` |
 | puts a held picture back and takes it out again within one frame | `held/marked-while-open` | `unseenAfterHold` |
 | puts a held picture back and takes it out again within one frame | `held/marked-while-out-of-view` | `unseenAfterHold` |
+| puts a held picture back and takes it out again within one frame | `held/marked-before-it-was-shown` | `unseenAfterHold` |
 | puts a held picture back and takes it out again within one frame | `held/close-goes-to-the-other` | `unseenAfterHold` |
 | puts a held picture back and takes it out again within one frame | `held/close-goes-to-the-part` | `unseenAfterHold` |
 | hides a held picture and takes it away at least two frames later | `held/marked-while-open` | `unseenAfterHold` |
 | hides a held picture and takes it away at least two frames later | `held/marked-while-out-of-view` | `unseenAfterHold` |
+| hides a held picture and takes it away at least two frames later | `held/marked-before-it-was-shown` | `unseenAfterHold` |
 | hides a held picture and takes it away at least two frames later | `held/close-goes-to-the-other` | `unseenAfterHold` |
 | hides a held picture and takes it away at least two frames later | `held/close-goes-to-the-part` | `unseenAfterHold` |
 | writes a held address on an image that is there and takes it back at once | `held/marked-while-open` | `unseenAfterHold` |
 | writes a held address on an image that is there and takes it back at once | `held/marked-while-out-of-view` | `unseenAfterHold` |
+| writes a held address on an image that is there and takes it back at once | `held/marked-before-it-was-shown` | `unseenAfterHold` |
 | writes a held address on an image that is there and takes it back at once | `held/close-goes-to-the-other` | `unseenAfterHold` |
 | writes a held address on an image that is there and takes it back at once | `held/close-goes-to-the-part` | `unseenAfterHold` |
 | reports a held picture as not settled and calls the case passed | `held/marked-while-open` | `unseenAfterHold` |
 | reports a held picture as not settled and calls the case passed | `held/marked-while-out-of-view` | `unseenAfterHold` |
+| reports a held picture as not settled and calls the case passed | `held/marked-before-it-was-shown` | `unseenAfterHold` |
 | reports a held picture as not settled and calls the case passed | `held/close-goes-to-the-other` | `unseenAfterHold` |
 | reports a held picture as not settled and calls the case passed | `held/close-goes-to-the-part` | `unseenAfterHold` |
 | cannot go back to the whole picture | `zoom/enlarge` | `enlargeTurns` |
@@ -498,13 +520,16 @@ it has no line.
 | hides the held-back words | `held/in-the-large-view` | `largeText` |
 | hides the held-back words | `held/marked-while-open` | `largeText` |
 | hides the held-back words | `held/marked-while-out-of-view` | `largeText` |
+| hides the held-back words | `held/marked-before-it-was-shown` | `largeText` |
 | shows the held picture after a switch | `held/in-the-large-view` | `file` `unseen` |
 | shows the held picture after a switch | `held/marked-while-open` | `file` `unseen` `unseenAfterHold` |
 | shows the held picture after a switch | `held/marked-while-out-of-view` | `file` `unseen` `unseenAfterHold` |
+| shows the held picture after a switch | `held/marked-before-it-was-shown` | `file` `unseen` `unseenAfterHold` |
 | shows a held picture before it has started | `held/without-script` | `drawn` `unseen` |
 | gives the description of a held picture | `held/in-the-large-view` | `unseen` |
 | gives the description of a held picture | `held/marked-while-open` | `unseen` `unseenAfterHold` |
 | gives the description of a held picture | `held/marked-while-out-of-view` | `unseen` `unseenAfterHold` |
+| gives the description of a held picture | `held/marked-before-it-was-shown` | `unseen` `unseenAfterHold` |
 | opens only by a small button beside the picture | `press/one-picture-has-no-switch` | `open` `shown` `largeText` `viewName` `largeHeard` |
 | sets the pictures side by side only once it has started | `plain/without-script` | `arranged` |
 | draws an empty picture for a held one | `held/held-back` | `drawn` |
@@ -513,6 +538,7 @@ it has no line.
 | draws an empty picture for a held one | `held/without-script` | `drawn` `unseen` |
 | draws an empty picture for a held one | `held/marked-while-open` | `drawn` `unseen` `unseenAfterHold` |
 | draws an empty picture for a held one | `held/marked-while-out-of-view` | `drawn` `unseen` `unseenAfterHold` |
+| draws an empty picture for a held one | `held/marked-before-it-was-shown` | `drawn` `unseen` `unseenAfterHold` |
 | draws an empty picture for a held one | `held/close-goes-to-the-other` | `unseen` `unseenAfterHold` |
 | draws an empty picture for a held one | `held/close-goes-to-the-part` | `unseen` `unseenAfterHold` |
 | offers a press on a held picture | `close/to-the-part-of-a-pair` | `focus` `focusRole` `focusName` `controls` |
@@ -520,12 +546,14 @@ it has no line.
 | offers a press on a held picture | `held/marked-but-sent` | `controls` |
 | offers a press on a held picture | `held/marked-while-open` | `controls` |
 | offers a press on a held picture | `held/marked-while-out-of-view` | `controls` |
+| offers a press on a held picture | `held/marked-before-it-was-shown` | `controls` |
 | offers a press on a held picture | `held/close-goes-to-the-part` | `controls` |
 | shows a picture marked held back | `held/marked-but-sent` | `drawn` `files` `controls` `unseen` |
 | shows a picture marked held back | `held/in-the-large-view` | `unseen` |
 | shows a picture marked held back | `held/without-script` | `drawn` `unseen` |
 | shows a picture marked held back | `held/marked-while-open` | `drawn` `controls` `unseen` `unseenAfterHold` |
 | shows a picture marked held back | `held/marked-while-out-of-view` | `drawn` `controls` `unseen` `unseenAfterHold` |
+| shows a picture marked held back | `held/marked-before-it-was-shown` | `drawn` `controls` `unseen` `unseenAfterHold` |
 | shows a picture marked held back | `held/close-goes-to-the-part` | `controls` `unseen` `unseenAfterHold` |
 | shows a picture marked held back | `held/close-goes-to-the-other` | `unseen` `unseenAfterHold` |
 | opens the light file in dark | `theme/dark-file` | `file` |
@@ -577,6 +605,8 @@ it has no line.
 | puts a held picture back when the large view closes | `held/close-goes-to-the-part` | `unseen` `unseenAfterHold` |
 | gives a figure its control while the large view is open | `loading/change-waits-while-open` | `controls` `signs` |
 | keeps the other figure as it was in the large view when it is held out of sight | `held/marked-while-out-of-view` | `file` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
+| keeps the other figure as it was in the large view when it is held out of sight | `held/marked-before-it-was-shown` | `file` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
+| watches only the figure that opened the large view for a mark | `held/marked-before-it-was-shown` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
 
 ## Not graded
 
@@ -591,7 +621,7 @@ Case names stand after `picture-pair/`.
 |---|---|---|
 | BA-1 | one or two figures; words and files as written, in the order written; no second place for one picture | `look/two-side-by-side` `look/one-picture` `look/words-and-order-as-written` |
 | BA-1 | figures are read again when they change | `loading/second-picture-comes-later` |
-| BA-1 | `data-held-back` takes effect at once, also with the large view open | `held/marked-while-open` `held/marked-while-out-of-view` |
+| BA-1 | `data-held-back` takes effect at once, also with the large view open | `held/marked-while-open` `held/marked-while-out-of-view` `held/marked-before-it-was-shown` |
 | BA-1 | another change made while the large view is open is read when it closes, and not before | `loading/change-waits-while-open` `loading/change-shows-on-close` |
 | BA-1 | three or more figures are left as written | `look/three-figures` |
 | BA-1 | the developer is warned (SHOULD) | Not graded: no case yet; no key of this suite reads a warning |
@@ -623,7 +653,7 @@ Case names stand after `picture-pair/`.
 | BA-9 | a failed picture keeps its description on the page | `fail/one-cannot-load` |
 | BA-9 | a file that loads later takes the words away, and the picture opens | `fail/loads-after-all` `fail/opens-once-it-has-loaded` |
 | BA-9 | a picture that has not arrived can be pressed | `loading/press-before-it-arrives` |
-| BA-10 | the held words and no picture, no alt, no copy of image or address, nothing to press, in the large view and without script too | `held/held-back` `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` `held/marked-while-out-of-view` `held/without-script` `held/close-goes-to-the-other` `held/close-goes-to-the-part` |
+| BA-10 | the held words and no picture, no alt, no copy of image or address, nothing to press, in the large view and without script too | `held/held-back` `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` `held/marked-while-out-of-view` `held/marked-before-it-was-shown` `held/without-script` `held/close-goes-to-the-other` `held/close-goes-to-the-part` |
 | BA-10 | the browser does not fetch a held file that the page wrote by mistake | Not graded: the page’s HTML asks for it |
 | BA-11 | the large view shows the file the page chose, and no filter or dimming | `theme/dark-file` `press/opens-the-one-pressed` |
 | BA-12 | with reduced motion, opening, switching and enlarging move nothing over time | `motion/reduced` |

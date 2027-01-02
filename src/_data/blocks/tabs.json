@@ -63,6 +63,7 @@
   "name": "Tabs",
   "status": "active",
   "type": "Component",
+  "tagName": [{ "tag": "we-tabs", "class": "TabsElement" }],
   "implementedBy": "@frontierui/blocks/tabs/index.ts",
   "summary": "Accessible tab interface component built on View (ViewBehavior for panel switching), providing tab triggers, panels, and ARIA semantics.",
   "exports": [

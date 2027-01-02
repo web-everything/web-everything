@@ -53,7 +53,7 @@
       "type": "string",
       "changedByUse": true,
       "attribute": "value",
-      "description": "Gets or sets the current selection; setting updates the form value and re-emits the public `change` event."
+      "description": "Gets or sets the current selection; setting updates the form value."
     },
     {
       "name": "options",

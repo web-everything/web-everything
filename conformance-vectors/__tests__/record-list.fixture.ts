@@ -237,12 +237,14 @@ export const samples = [
   'takes the added words of a hidden value away only with the redraw',
   'says a warning beside a partial count', 'says the tone word twice beside the value',
   'writes a new heading into a hidden group', 'drops a heading set while the group is hidden',
+  'writes a heading set while hidden until the redraw',
   'writes a hidden group heading at level two', 'leaves out the last row of a group where nothing was cut',
   // A forecast, an age, and a row's settings (RL-18).
   'calls an unreadable likely day missing', 'calls a likely day that is not given unreadable',
   'leaves the year out of an old day of another year', 'takes a forecast on a row only beside an end',
   'lets a forecast stand in place of a text at the end', 'reads the settings of a row only when it connects',
   'rounds an age to the nearest unit', 'takes a moment only for the likely day',
+  'takes the days of a range and of the making as they are in UTC',
   'does nothing on a press when the count cannot be read',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -510,6 +512,8 @@ function runList(vector: ConformanceVector, fault?: Sample, kind?: RightKind): R
   const later = (is('keeps its first drawing when something is set later') ? [] : steps.filter((one) => one.do === 'set-list'));
   let hiddenThen = hides((steps[0] as { properties?: { absence?: Absence } }).properties?.absence);
   let headingSetWhileHidden: string | undefined;
+  /** Each of them: a driver reads after every one, before the part has drawn again. */
+  const headingsSetWhileHidden: string[] = [];
   let attributes: Record<string, string> = givenAttributes;
   for (const one of later) {
     const { properties = {} } = one as { properties?: { absence?: Absence } };
@@ -517,6 +521,7 @@ function runList(vector: ConformanceVector, fault?: Sample, kind?: RightKind): R
     const next: Record<string, string> = { ...one.attributes };
     if (hiddenThen && next.heading !== undefined) {
       headingSetWhileHidden = next.heading;
+      headingsSetWhileHidden.push(next.heading);
       if (is('drops a heading set while the group is hidden')) delete next.heading;
     }
     attributes = { ...attributes, ...next };
@@ -610,7 +615,9 @@ function runList(vector: ConformanceVector, fault?: Sample, kind?: RightKind): R
     : is('writes every group heading at level three') ? 3
     : level === undefined ? (is('writes a heading at level two where no level is given') ? 2 : 3) : Number(level);
 
-  const written = hidden && is('writes a new heading into a hidden group') ? headingSetWhileHidden ?? '' : '';
+  const written = !hidden ? ''
+    : is('writes a new heading into a hidden group') ? headingSetWhileHidden ?? ''
+      : is('writes a heading set while hidden until the redraw') ? headingsSetWhileHidden.join(' ') : '';
   const seen = [heading, written, countShown, ...shownNames.map((name) => name ?? 'Not readable'), after].join(' ');
   /** The old heading, where a faulty part leaves it as the name of the hidden group. */
   const oldName = hidden && is('keeps the old heading of a hidden group as its name') ? givenAttributes.heading ?? '' : '';
@@ -1797,7 +1804,9 @@ function drawFigure(
       /** A day stays that day; a moment is written as its day for the reader. */
       const asDay = (text: string) => {
         const moment = momentOf(text);
-        return moment === null ? text : dayIn(moment, zoneOfWriting);
+        if (moment === null) return text;
+        return is('takes the days of a range and of the making as they are in UTC') ? text.slice(0, 10)
+          : dayIn(moment, zoneOfWriting);
       };
       const daysAlone = is('takes a moment only for the likely day');
       const momentGiven = [entry!.from, entry!.to].some((text) => text !== undefined && momentOf(text) !== null);

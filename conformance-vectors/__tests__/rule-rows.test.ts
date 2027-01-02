@@ -46,6 +46,15 @@ const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatM
   // The heads of this table. What a rule asks is no answer to it: a case or a reason stands in another column.
   let top = at;
   while (all[top - 1]?.startsWith('|')) top -= 1;
+  const cutOff = (line: number) => /\b[A-Z]{2}-\d/.test(all[line]!.split('|')[1]!);
+  // A blank line can cut a table off its heads: they stand above it, with nothing but blank lines between.
+  while (cutOff(top)) {
+    let above = top - 1;
+    while (above >= 0 && all[above]!.trim() === '') above -= 1;
+    if (!all[above]?.startsWith('|')) break;
+    while (all[above - 1]?.startsWith('|')) above -= 1;
+    top = above;
+  }
   const heads = all[top]!.split('|').slice(2, -1).map((cell) => cell.trim());
   const answered = cells.some((cell, i) => heads[i] !== 'What it asks' && /[a-z]/i.test(cell));
   const rules = [...first.matchAll(/\b([A-Z]{2})-(\d+)(?: to \1-(\d+))?/g)]
@@ -55,8 +64,8 @@ const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatM
       if (!(length >= 1 && length <= 100)) throw new Error(`${contract}: ${range} is no run of rules`);
       return Array.from({ length }, (_, i) => `${code}-${Number(from) + i}`);
     });
-  // A blank line can cut a table off its heads, so that a rule's row stands first: its first cell then lists cases.
-  const names = /\b[A-Z]{2}-\d/.test(all[top]!.split('|')[1]!) ? ['Cases', ...cells.slice(1).map(() => 'Not graded')] : heads;
+  // Where no heads are found, so that a rule's row stands first: its first cell then lists cases.
+  const names = cutOff(top) ? ['Cases', ...cells.slice(1).map(() => 'Not graded')] : heads;
   const asides = cells.flatMap((_, i) => (ASIDE_HEADS.includes(names[i] ?? '') ? [i] : []));
   return rules.length ? [{ rules, contract, cells, answered, ...(asides.length ? { asides } : {}) }] : [];
 });
@@ -231,6 +240,10 @@ describe('the tables from rule to case', () => {
     expect(unknownIn('| Rule | Cases | Not graded |\n|---|---|---|\n| ZZ-1 | `a` `b_c` | `Enter` |')).toEqual(['b_c']);
     // Cut off from its heads: the first row of the rest still lists cases in its first cell only.
     expect(unknownIn('| ZZ-1 | `a` `b_c` | `Enter` |\n| ZZ-2 | `a` | `End` |')).toEqual(['b_c']);
+    // Cut off by a blank line, with the cases in the third column: the heads above still hold.
+    const cut = '| Rule | What it asks | Cases |\n|---|---|---|\n| ZZ-1 | one | `a` |\n\n| ZZ-2 | `Enter` it | `b_c` |\n| ZZ-3 | words | |';
+    expect(unknownIn(cut)).toEqual(['b_c']);
+    expect(rowsOf('x', cut).map((row) => row.answered)).toEqual([true, true, false]);
   });
 
   it('refuse a data- case name that no longer exists', async () => {

@@ -55,6 +55,7 @@ export const samples = [
   'starts a loaded behaviour a frame late', 'stops the neighbours at a failed load', 'lets a late loader take the place of a class',
   'gives the name to a late answer and keeps the objects', 'asks only for what is in the page when the loader is given',
   'gives what was loaded only to the elements that were there when it asked',
+  'gives up a name when a late load fails though a class has taken its place',
 ] as const;
 export type Sample = (typeof samples)[number];
 export type Build = 'batched' | 'eager' | 'late';
@@ -387,6 +388,10 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     const entry = registry.get(name);
     const late = is('lets a late loader take the place of a class');
     const stale = is('gives the name to a late answer and keeps the objects');
+    if (entry && !entry.loader && step.with === 'failure' && is('gives up a name when a late load fails though a class has taken its place')) {
+      registry.delete(name);
+      return;
+    }
     if (!entry || (!entry.loader && !late && !stale)) return;
     // A loader that was never asked has nothing to answer.
     if (is('asks only for what is in the page when the loader is given') && entry.asked.size === 0) return;

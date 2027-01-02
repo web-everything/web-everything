@@ -210,13 +210,13 @@ export const samples = [
   'says nothing hidden to assistive technology beside short numbers',
   'warns once for each value that is no number',
   'begins data-series again above six in the rows only',
+  'keeps the link of an amount that is hidden later',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 /** Choices that the rules leave to a part. A right part may take any of them, and passes every case with it. */
 export const choices = [
   'puts the full sum in its table only where the sum drawn is short',
-  'says the number of something unassigned',
   'draws no amount in the box for others',
 ] as const;
 export type Choice = (typeof choices)[number];
@@ -550,7 +550,10 @@ export function runVector(
     if (tree.own(r).why === 'unknown' && is('drops the link with an amount that is not known')) return null;
     if (!p.labels?.[r] && !is('links a box without a name')) return null;
     const otherWay = () => [p.absences?.[r]].flat().every((e) => e?.reason !== 'hidden');
-    if (tree.own(r).why === 'hidden' && !is('gives away the link of a hidden record')
+    // A part that looks at what is hidden only where it first draws: the link stays on the row of an amount hidden later.
+    const heldFromFirst = is('keeps the link of an amount that is hidden later')
+      && !/"hidden"/.test(JSON.stringify((first.properties as { absences?: unknown[] } | undefined)?.absences?.[r] ?? null));
+    if (tree.own(r).why === 'hidden' && !is('gives away the link of a hidden record') && !heldFromFirst
       && !(is('gives away the link of a record hidden in the other way') && otherWay())) return null;
     const link = resolve(p.links?.[r]);
     return link && (!link.refused || is('links a refused address')) ? link : null;
@@ -673,8 +676,7 @@ export function runVector(
     if (is('takes the number of the top record rather than the nearest')) return numbered[numbered.length - 1] ?? null;
     return numbered[0] ?? null;
   };
-  /** `either`: a box of what belongs to nothing that is neutral and says its record's number from zero, or not. */
-  type Paint = { colour: number | 'neutral'; series: number | null; either?: boolean };
+  type Paint = { colour: number | 'neutral'; series: number | null };
   /** The colour and the `data-series` of each box, by its record or `other`. */
   const paint = (series: unknown[] | undefined): Map<number | string, Paint> => {
     const now = view();
@@ -682,10 +684,11 @@ export function runVector(
     now.alone.forEach((item, place) => {
       const own = seriesOf(now.tree, item.r, series);
       if (item.unassigned && !is('colours the unassigned by its number')) {
-        const number = own === null ? null : is('counts the number of something unassigned from one') ? own
-          : is('numbers something unassigned by its place') ? place
-          : takes('says the number of something unassigned') ? own - 1 : null;
-        painted.set(item.r, { colour: 'neutral', series: number, either: number !== null && number === own! - 1 });
+        // Neutral in colour, and it says its number all the same (RM-12).
+        const number = own === null || is('leaves the number off beside something unassigned') ? null
+          : is('counts the number of something unassigned from one') ? own
+            : is('numbers something unassigned by its place') ? place : own - 1;
+        painted.set(item.r, { colour: 'neutral', series: number });
         return;
       }
       const firstColour = (is('gives a record without a number the first colour') && series !== undefined)
@@ -885,7 +888,13 @@ export function runVector(
   };
   let boxesBefore: (number | string)[] = [];
   let boxWordsBefore: Record<string, string[]> = {};
+  let linkTargetsBefore: Record<string, string> = {};
   for (const step of steps.slice(1)) {
+    const drawnNow = draw();
+    linkTargetsBefore = Object.fromEntries(drawnNow.shown.flatMap((item) => {
+      const href = linkOf(drawnNow.tree, item.r)?.href;
+      return href === undefined || is('makes no link in the row') ? [] : [[item.r, href]];
+    }));
     tipBefore = tipNow();
     boxesBefore = boxesNow();
     boxWordsBefore = wordsNow();
@@ -1105,7 +1114,7 @@ export function runVector(
   }));
   const saysNow = Object.fromEntries(alone.map((item) => [item.r, boxSays(item)]));
   const rowSeries = Object.fromEntries(shown.flatMap((item) => {
-    if (item.unassigned || is('leaves data-series off the rows')) return [];
+    if (is('leaves data-series off the rows')) return [];
     const own = seriesOf(tree, item.r, p.series);
     if (own === null) return [];
     const said = is('counts data-series from one') ? own : is('begins data-series again above six')
@@ -1160,7 +1169,7 @@ export function runVector(
     sumUnit: unit !== '' && !(compactOn && is('leaves the unit off a short number')),
     boxColours: Object.fromEntries([...painted].map(([box, one]) => [box, one.colour])),
     boxColoursBefore,
-    boxSeries: Object.fromEntries([...painted].flatMap(([box, one]) => (box === 'other' || one.series === null || one.either
+    boxSeries: Object.fromEntries([...painted].flatMap(([box, one]) => (box === 'other' || one.series === null
       ? [] : [[box, one.series]]))),
     rowSeries,
     looksAsWithoutSeries: JSON.stringify([...painted]) === JSON.stringify([...without]),
@@ -1203,6 +1212,7 @@ export function runVector(
     shares: byRecord((item) => (item.n === null || !total || !fitsInRow(item, 'share')
       ? undefined : Math.round((item.n / shareBase) * 100))),
     notes: byRecord(noted),
+    linkTargetsBefore,
     linkTargets: byRecord((item) => {
       const href = linked(item);
       if (href !== undefined) return pressed(href);
