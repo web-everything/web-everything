@@ -416,10 +416,81 @@ export const DEFERRED_SCAN_TESTS = Object.freeze({
   'scripts/lib/__tests__/merge-owner-check.test.mjs': 'one test walks scripts/ and skills-src/ for a place that merges or enqueues without asking the merge owner command; a small walk, selected by `vitest related` when merge-owner-check.mjs changes, and a new sender elsewhere is caught by CI',
   'scripts/operations/__tests__/audit-verdict.test.mjs': 'two cases read tracked modules: the review authorization family and its direct imports, and the settings files every audit-floor module names; bounded walks that `vitest related` selects whenever the audit rubric modules change, and a new unprotected import or settings file in another module is caught by CI',
   'scripts/operations/__tests__/run.test.mjs':'lists a throwaway run directory, not the repo',
+  'scripts/lib/__tests__/verify-retry-context.test.mjs': 'false positive: its git ls-files call is inside a probe script written into a mkdtemp repository, never run on the live repo',
+  'scripts/conveyor/__tests__/review-referral-hold.test.mjs': 'false positive: lists backlog/ only to name one existing card for a fixture; not a rule over the cards',
   'scripts/operations/__tests__/review-loop-cli.test.mjs': 'lists a throwaway temp root, not the repo',
   'scripts/__tests__/review-set-label.approval-prevention-filing.test.mjs': 'lists a throwaway temp root, not the repo',
   'scripts/readiness/__tests__/forge-exec-run.test.mjs': 'false positive: its fake npm walks the mkdtemp work directory it executes in (readdirSync of a throwaway fixture tree), never the live repo; a hermetic runner test, not a repo rule scanner',
+  'scripts/__tests__/check-standards-rules-registry-validators.test.mjs': 'repo scan: runs the registry rules over the real src/_data, reports/, src/*.njk and backlog/ files; the same rules run in check:standards',
+  'scripts/__tests__/lane-verify-deferred.test.mjs': 'one case asks git grep which files under scripts/ name the deferred module; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/__tests__/test-tmp-root.test.mjs': 'one case lists the vitest configs at the top of the repo and reads each; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/__tests__/undeclared-deps.test.mjs': 'repo scan: reads the imports of every tracked source under scripts/ and src/; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/conveyor/flows/__tests__/real-flows.test.mjs': 'checks the real flow files: that each place they cite exists, and the names of the backlog cards; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/lib/__tests__/audit-path.test.mjs': 'two cases ask every tracked path for its plain form; they read names, no contents; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/lib/__tests__/dispatch-bg-isolation.test.mjs': 'one case lists the top of scripts/ to link every file of it into a throwaway checkout; not a rule over those files; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/lib/__tests__/dispatch-routing-policy.test.mjs': 'one case copies every module of scripts/lib into a throwaway folder and runs the routing there; not a rule over those files; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/lib/__tests__/operation-io-fidelity.test.mjs': 'repo scan: one rule over the -io.mjs modules of scripts/operations and their tests; the same rule runs in check:standards',
+  'scripts/lib/__tests__/output-mix.test.mjs': 'two cases class every path of the last commit; they read names, no contents; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
+  'scripts/lib/__tests__/static-selection-edges.test.mjs': 'one case builds the import graph of every tracked source; it is slow; verify leaves it to CI\'s unit shards, and the measured choice always holds it',
 });
+
+/**
+ * Tests whose result depends on files that neither their imports nor a file name lead to: they walk the tree or a
+ * folder of it, ask git for the tracked files, run a compiler or the standards check over them, or read records by a
+ * name built at run time. Each belongs in every choice of affected tests, whatever changed, the slow ones too. The
+ * measured choice holds them; verify's local gate does not run them all, because of what they cost.
+ * @type {readonly string[]}
+ */
+export const WHOLE_REPO_TESTS = Object.freeze([
+  ...['incomplete-results', 'page-address', 'rule-rows', 'schema', 'types']
+    .map((name) => `conformance-vectors/__tests__/${name}.test.ts`),
+  ...['backlog-normalize-scope', 'block-examples', 'block-summary-text']
+    .map((name) => `src/_data/__tests__/${name}.test.ts`),
+  'webcases/__tests__/requirementValidator.test.ts',
+  ...['check-backlog-item', 'check-standards', 'check-standards-rules-backlog-integrity',
+    'check-standards-rules-conformance-gates', 'check-standards-rules-lock-point-and-exports',
+    'check-standards-rules-registry-validators', 'daemon-heavy-spawn-lint', 'gen-cem', 'held-cards-io',
+    'intents-plugs-fold-acceptance', 'intents-plugs-fold-contracts', 'lane-verify-deferred', 'priority-order',
+    'repo-scan-tests', 'stdout-flush', 'test-tmp-root', 'undeclared-deps']
+    .map((name) => `scripts/__tests__/${name}.test.mjs`),
+  'scripts/backlog/__tests__/backlog-guard-handnumber.test.mjs',
+  ...['ci-secrets', 'coverage-reach', 'shard-assign', 'test-selection-measure-workflow']
+    .map((name) => `scripts/ci/__tests__/${name}.test.mjs`),
+  'scripts/conveyor/__tests__/fix-procedure.test.mjs',
+  'scripts/conveyor/__tests__/stand-down-auto-proceed.test.mjs',
+  'scripts/conveyor/flows/__tests__/real-flows.test.mjs',
+  'scripts/design-refs/__tests__/taxonomy.test.mjs',
+  ...['audit-path', 'codex-model-routing', 'constellation-boundary', 'decision-docket-real-cards',
+    'delivery-flow-readers', 'deps-job-no-packages', 'dispatch-bg-isolation', 'dispatch-routing-policy',
+    'file-class-policy', 'gh-ci-log', 'merge-gate-inventory', 'merge-owner-check', 'merge-queue-enqueue',
+    'operation-io-fidelity', 'output-mix', 'review-log-claims', 'settings-files', 'standards-sections',
+    'static-selection-edges', 'technical-configurator-url']
+    .map((name) => `scripts/lib/__tests__/${name}.test.mjs`),
+  ...['audit-verdict', 'direct-exec-tripwire', 'unsized-kind-callers']
+    .map((name) => `scripts/operations/__tests__/${name}.test.mjs`),
+]);
+
+/** A soak test starts programs by their path, which no import shows. */
+const SOAK_TEST = /^scripts\/conveyor\/soak\/.*\.soak\.test\.mjs$/;
+
+/**
+ * What a choice of affected tests holds besides what it reaches from the changed files: the whole-repo tests, the
+ * scanners whose reach holds a changed file, and every soak test once anything under `scripts/` changed. It only adds.
+ * Pure: `files` is the checkout's file list, and nothing outside it is named.
+ * @param {{changedFiles: string[], files: string[]}} args
+ * @returns {string[]}
+ */
+export function wholeRepoChoice({ changedFiles, files }) {
+  if (!changedFiles.length) return [];
+  const present = new Set(files);
+  const { scoped, full, widened } = selectScanTests({ changedFiles, fileExists: (f) => present.has(f) });
+  const soak = changedFiles.some((f) => f.startsWith('scripts/')) ? files.filter((f) => SOAK_TEST.test(f)) : [];
+  return [...new Set([
+    ...WHOLE_REPO_TESTS.filter((f) => present.has(f)),
+    ...[...scoped, ...full, ...widened].map((e) => e.test),
+    ...soak,
+  ])].sort();
+}
 
 /** The marker every manifest test must carry in its own header so a reader of the test sees it is a verify scanner. */
 export const SCAN_TEST_TAG = '@repo-scanning-test';

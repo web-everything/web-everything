@@ -60,6 +60,7 @@ import { isBlastRadiusPath, isStatutePath, isGateSelfPath } from '../lib/review-
 import { writeAllSync } from '../lib/write-all-sync.mjs';
 import { admittedArgv } from './heavy-admission.mjs';
 import { shadowSelection, readShadowFile } from '../lib/static-selection-edges.mjs';
+import { wholeRepoChoice } from '../lib/repo-scan-tests.mjs';
 
 // ── the flag (NOT defaulted — DoD) ───────────────────────────────────────────────────────────────────────────
 
@@ -720,15 +721,25 @@ function vitestRelatedSelectedFiles(changedFiles) {
   return report && validateVitestReport(report, { allowEmpty: true }).ok ? allFilesFromVitestJson(report) : null;
 }
 
+/** The measured choice: what the static edges reach, plus the tests no edge leads to (`wholeRepoChoice`). */
+export function measureShadow({ changedFiles, files, readFile }) {
+  return shadowSelection({
+    changedFiles,
+    files,
+    readFile,
+    extraTests: wholeRepoChoice({ changedFiles, files }),
+    isFullSuiteTrigger: (file) => isLocalFullSuiteTrigger(file) || isSensitivePath(file),
+  });
+}
+
 function runCli(argv) {
   const flags = parseFlags(argv);
   const base = typeof flags.base === 'string' ? flags.base : 'origin/main';
   const shadow = flags.measure && (process.env.WE_STATIC_EDGES_SHADOW || selectionFlagEnabled(process.env))
-    ? ({ changedFiles }) => shadowSelection({
+    ? ({ changedFiles }) => measureShadow({
       changedFiles,
       files: realGit(['ls-files', '-z']).split('\0').filter(Boolean),
       readFile: (file) => readShadowFile(ROOT, file),
-      isFullSuiteTrigger: (file) => isLocalFullSuiteTrigger(file) || isSensitivePath(file),
     }) : undefined;
   const decision = selectTests({ base, runGit: realGit, env: process.env, shadow });
 
