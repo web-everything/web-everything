@@ -2,7 +2,7 @@
 kind: task
 status: open
 relatedTo: ["877", "907", "2138", "2152", "2154"]
-humanGate: { kind: deploy, what: "release-please wiring is complete + verified end-to-end (Release PR #2 honored the 0.x lock). All remaining residuals are owner-gated, not agent-executable: pin/merge the first Release PR for a clean 0.1.0, the 1.0 graduation owner-go (flip the pre-major flags), and the credentialed npm publish of 0.1.0 (tracked in #2157)." }
+humanGate: { kind: deploy, what: "release-please only makes the release request (PR #8288). All remaining residuals are owner-gated, not agent-executable: publishing a first version, which is a new one and never 0.1.0, by the four steps at the top of we:.github/workflows/release-please.yml (tracked in #2157), and the 1.0 graduation owner-go (flip the pre-major flags)." }
 dateOpened: "2026-07-02"
 tags: [npm, publishing, ci, release-please, versioning, pr-flow]
 scope:
@@ -17,20 +17,29 @@ scope:
 
 The merge-PR flow owns versioning, not a human running `npm version` + pushing a tag. Wired **release-please**
 (manifest-driven, `googleapis/release-please-action@v4`) so every push to `main` maintains a Release PR that
-accumulates the pending bump + CHANGELOG from Conventional Commits; merging it tags `contracts-v*`, cuts a
-GitHub Release, and publishes.
+accumulates the pending bump + CHANGELOG from Conventional Commits. Merging it only sets the version: it makes
+no tag and no GitHub release, and publishes nothing.
 
-## Wired (2026-07-02)
+## The publish flow (PR #8288)
+
+1. The release request is merged.
+2. An admin makes the GitHub release `contracts-v<version>`, with its tag, on that merge commit.
+3. The label on the merged request is changed from `autorelease: pending` to `autorelease: tagged`. Until then
+   release-please makes no further release request.
+4. A person starts `we:.github/workflows/publish-contracts.yml` on the tag `contracts-v<version>`, with dry-run
+   off. That workflow alone packs and publishes.
+
+The full text is at the top of `we:.github/workflows/release-please.yml`.
+
+## Wired (2026-07-02, publish parts changed by PR #8288)
 
 - `we:release-please-config.json` — `bump-minor-pre-major: true` + `bump-patch-for-minor-pre-major: true`
   (the **0.x lock** — breaking → minor, feature → patch, nothing auto-crosses to 1.0.0, per owner). Package
   `contracts`, `release-type: node`, `include-component-in-tag` → `contracts-v<version>` tags.
-- `we:.release-please-manifest.json` — baseline `contracts: 0.0.0` (nothing released yet).
-- `we:.github/workflows/release-please.yml` — the action + an inline `publish` job gated on
-  `releases_created` (public + provenance, `NPM_TOKEN`). Inline because release-please tags with the default
-  `GITHUB_TOKEN`, which does not trigger the tag-triggered `we:.github/workflows/publish-contracts.yml`
-  (GitHub suppresses that to avoid recursion); `we:.github/workflows/publish-contracts.yml` stays as the
-  manual fallback.
+- `we:.release-please-manifest.json` — `contracts: 0.1.0` (began at `0.0.0`). Nothing is on npm, and `0.1.0`
+  must not be published (see #907); release-please sets the next version.
+- `we:.github/workflows/release-please.yml` — the action, with `skip-github-release: true`; it has no publish job.
+- `we:.github/workflows/publish-contracts.yml` — the only workflow that publishes (public + provenance).
 - Fixed `we:contracts/package.json` `repository.url` → `chalbert/web-everything` (provenance rejects a
   repo-URL mismatch against the building repo).
 - **Repo setting (one-time, per repo):** enabled *Allow GitHub Actions to create and approve pull requests*
@@ -39,20 +48,17 @@ GitHub Release, and publishes.
   even though the workflow grants `pull-requests: write` — the repo-level toggle overrides. **FUI and Plateau
   will need the same toggle** when they adopt release-please.
 - Verified end-to-end (2026-07-02): push → release-please opened Release PR #2 "release contracts 0.1.0"
-  (0.x lock honored). Merging that PR tags `contracts-v0.1.0` and fires the publish job.
+  (0.x lock honored). That was the flow before PR #8288; the tag `contracts-v0.1.0` it left isn't used.
 
 ## Residuals
 
-- **First release:** pin to `0.1.0` via a `Release-As: 0.1.0` footer on the bootstrapping commit for a clean
-  first version (else pre-major rules make it `0.0.1`). Then merge the first Release PR.
+- **First release:** a new version, never `0.1.0`, by the four steps above.
 - **1.0 graduation is manual** — never without explicit owner go, and not until go-public. Flip the
   pre-major flags off at that point.
-- **Multi-package:** when a second package (`@webeverything/*` sibling) lands, switch the publish gate from
-  `releases_created` to the per-path `contracts--release_created` output so only the changed package
-  publishes.
-- **PR-flow coupling:** the end-to-end "merge Release PR → release" rides on the branch-protection / PR-merge
-  landing flow (#2138/#2152); release-please's tag/Release creation via `GITHUB_TOKEN` needs
-  `contents: write` (set) and does not push to protected `main`, so it composes.
+- **Multi-package:** a second package (`@webeverything/*` sibling) needs its own way through the publish flow;
+  the current workflow handles `contracts` alone.
+- **PR-flow coupling:** the release request lands by the branch-protection / PR-merge flow (#2138/#2152).
+  release-please does not push to protected `main`, so it composes.
 - **OIDC:** dropping `NPM_TOKEN` for trusted publishing is optional later hardening (#2154).
 
 ## First release lagging — tracked in #2157

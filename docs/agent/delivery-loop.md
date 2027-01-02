@@ -285,6 +285,7 @@ Run `node scripts/operations/run.mjs pr-reconcile --repo=web-everything/web-ever
 before dispatching a review or asking for a human-approval pass. Read `verdict.prs`: one row per PR,
 sorted by number, across open, merged and closed states. The scope is every PR in the named repo
 (a superset of conveyor work, so missing labels cannot hide a hold); `--pr=N` narrows it.
+A listing can be truncated: a PR whose comment accounts cannot be read is left out and `verdict.truncated` is `true` (with `--pr=N` the read fails instead).
 `requiredCheck` reports the head-keyed `test` check used by the conveyor; `--requiredCheck=<name>`
 selects another named check. This is not discovery of GitHub branch-protection rules.
 

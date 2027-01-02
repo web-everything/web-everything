@@ -23,6 +23,7 @@ Use the target repository's owner/name; add `--pr=<number>` to inspect one PR.
 Read `verdict.prs` for state, mergeability, required-check status, every `review:*` label,
 `heldBy`, `heldByEvidence`, all `holds`, and what would unblock each one. Diff `verdict` across runs.
 Unrecognized comment prose stays visible for your judgment; `none` is not merge authorization.
+`verdict.truncated: true` means PRs are missing from the listing (comment accounts unreadable): check a missing one with `--pr=<number>`.
 
 ## What this is not
 

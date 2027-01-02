@@ -23,6 +23,12 @@ release. This item only removes the long-lived credential. **Sequenced after #90
 requires the package to already exist before a trusted publisher can be configured, so the first release
 goes out on the automation token first.
 
+**How publishing runs now (PR #8288):** only `we:.github/workflows/publish-contracts.yml` publishes. A person
+starts it on the tag `contracts-v<version>` of a published release, by the four steps at the top of
+`we:.github/workflows/release-please.yml`; a dry run is the default, and a pushed tag starts nothing. It uses the
+stored token unless the repository variable `NPM_TRUSTED_PUBLISHING` is `true`; then it uses trusted publishing
+and gives the publish step no stored token. If npm refuses, the publish fails and nothing else is tried.
+
 ## Human-gate (kind: setup) — npm package Settings
 
 The cutover's key step is a dashboard action only the npm org owner can do:
@@ -32,13 +38,14 @@ The cutover's key step is a dashboard action only the npm org owner can do:
 
 ## Agent-doable follow-up (once the trusted publisher is registered)
 
-- Confirm `permissions: id-token: write` is set on the publish job (already required by `--provenance`;
-  verify it's present, not just implied).
+- Set the repository variable `NPM_TRUSTED_PUBLISHING` to `true`, only after npm has been told to trust the
+  workflow file. Then a dry run on a release tag: the log line `oidc Successfully retrieved and set token`
+  says npm trusts the file. (`id-token: write` is already on the publish job.)
 - Remove the `NODE_AUTH_TOKEN` / `secrets.NPM_TOKEN` wiring from `we:.github/workflows/publish-contracts.yml`.
 - Delete the `NPM_TOKEN` GitHub Actions secret (`gh secret delete NPM_TOKEN --repo web-everything/web-everything`)
   and revoke the automation token on npm.
-- Verify the next `contracts-v*` tag publishes cleanly with no token in scope.
+- Verify that the next release, started by a person on its tag, publishes cleanly with no token in scope.
 
-Gate clears when a `contracts-v*` tag publishes via OIDC with `NPM_TOKEN` fully removed from the repo and revoked on npm.
+Gate clears when a release is published via OIDC with `NPM_TOKEN` fully removed from the repo and revoked on npm.
 
 Update 2026-12-25: npm's date for tokens is now 2027-02-28.
