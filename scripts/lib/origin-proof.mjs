@@ -75,6 +75,7 @@ export function standaloneObjects(common) {
       while ((entry = dir.readSync()) !== null) {
         if (++entries > 1_000_000 || entry.isSymbolicLink()) return false;
         if (path === join(objects, 'info') && entry.name === 'alternates') return false;
+        if (path === join(objects, 'pack') && entry.name.endsWith('.promisor')) return false;
         if (entry.isDirectory()) {
           if (depth >= 1 || pending.length >= 1024) return false;
           pending.push({ path: join(path, entry.name), depth: depth + 1 });
@@ -85,9 +86,48 @@ export function standaloneObjects(common) {
   return true;
 }
 
+/** Missing is acceptable only when the filesystem positively reports absence. */
+function absent(path) {
+  try { lstatSync(path); return false; }
+  catch (error) { if (error.code === 'ENOENT') return true; throw error; }
+}
+
+/** A local origin must hold the remembered history itself, without shallow boundaries, promises or linked refs.
+ *  Unknown layouts, failed reads and bounds keep the clone. No objects from the clone enter this check. */
+function completeLocalOrigin(common, tracked, env) {
+  if (!absent(join(common, 'shallow')) || !absent(join(common, 'info', 'grafts'))) return false;
+  const packed = join(common, 'packed-refs');
+  if (!absent(packed) && !lstatSync(packed).isFile()) return false;
+  const refs = join(common, 'refs');
+  if (!lstatSync(refs).isDirectory()) return false;
+  const pending = [{ path: refs, depth: 0 }];
+  let entries = 0;
+  while (pending.length) {
+    const { path, depth } = pending.pop();
+    const dir = opendirSync(path);
+    try {
+      let entry;
+      while ((entry = dir.readSync()) !== null) {
+        if (++entries > 1_000_000 || entry.isSymbolicLink()) return false;
+        if (entry.isDirectory()) {
+          if (depth >= 64 || pending.length >= 1024) return false;
+          pending.push({ path: join(path, entry.name), depth: depth + 1 });
+        } else if (!entry.isFile()) return false;
+      }
+    } finally { dir.closeSync(); }
+  }
+  const options = { env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ALLOW_PROTOCOL: '' }, maxBuffer: 16 * 1024 * 1024 };
+  const config = ask(['--git-dir', common, 'config', '--null', '--list', '--includes'], common, options);
+  if (!config || config.split('\0').some((entry) =>
+    /^(?:extensions\.partialclone|remote\..*\.(?:promisor|partialclonefilter))(?:\n|$)/is.test(entry))) return false;
+  const reachable = ask(['--git-dir', common, '-c', 'core.commitGraph=false', 'rev-list', '--objects', '--no-object-names', '--missing=error', tracked, '--'], common, options);
+  return reachable !== null && reachable.split('\n').includes(tracked);
+}
+
 /** Returns the exact Git directory to fetch from for a local origin, or its remote address. Unknown identity or
  *  object independence keeps the clone. Never approve a parent repository discovered above the supplied address. */
-function independentLocalOrigin(dir, address, env) {
+function independentLocalOrigin(dir, address, tracked, env) {
   if (!isAbsolute(address) && /^[^/]*:/.test(address) && !address.startsWith('file:')) return address;
   try {
     const clone = realpathSync(dir);
@@ -109,7 +149,7 @@ function independentLocalOrigin(dir, address, env) {
     const originCommon = realpathSync(common);
     if (insideClone(originCommon) || originCommon === realpathSync(ownCommon)) return false;
     if (originCommon !== origin && originCommon !== realpathSync(join(origin, '.git'))) return false;
-    return standaloneObjects(originCommon) ? originCommon : false;
+    return standaloneObjects(originCommon) && completeLocalOrigin(originCommon, tracked, env) ? originCommon : false;
   } catch { return false; }
 }
 
@@ -125,7 +165,7 @@ export function trackedBranchOnOrigin(dir, branch) {
   try {
     const originUrl = /^[^/]*:/.test(address) || isAbsolute(address) ? address : resolve(dir, address);
     const at = isolatedOrigin(originUrl, folder);
-    const remote = at && independentLocalOrigin(dir, at.effectiveOrigin, at.env);
+    const remote = at && independentLocalOrigin(dir, at.effectiveOrigin, tracked, at.env);
     if (!remote) {
       throw new Error(`origin could not be asked for ${branch} independently of this clone; the clone stays`);
     }

@@ -918,6 +918,89 @@ describe('the sweep asks origin itself before a clone goes', () => {
     expect(rows()).toEqual([]);
   });
 
+  it.each(['shallow', 'partial', 'promisor setting', 'partial-clone setting', 'promisor pack', 'missing blob', 'linked refs', 'linked heads', 'grafted history'])(
+    'keeps a stray clone when its local origin is an incomplete %s copy', (kind) => {
+      const dir = join(pool, 'stray');
+      clone(dir);
+      const oldBlob = git(dir, 'rev-parse', 'HEAD:a.txt');
+      writeFileSync(join(dir, 'a.txt'), 'new contents\n');
+      git(dir, 'commit', '-qam', 'second version');
+      const tracked = git(dir, 'rev-parse', 'HEAD');
+      git(dir, 'update-ref', 'refs/remotes/origin/main', tracked);
+      const copy = join(root, 'incomplete.git');
+      if (kind === 'partial') git(dir, 'config', 'uploadpack.allowFilter', 'true');
+      const flags = kind === 'shallow' ? ['--depth=1'] : kind === 'partial' ? ['--filter=blob:none'] : [];
+      git(root, 'clone', '-q', '--bare', '--no-hardlinks', ...flags,
+        ...(flags.length ? [pathToFileURL(dir).href] : [dir]), copy);
+      if (kind === 'shallow') expect(existsSync(join(copy, 'shallow'))).toBe(true);
+      if (kind === 'partial') expect(git(copy, 'config', 'remote.origin.promisor')).toBe('true');
+      if (kind === 'promisor setting') git(copy, 'config', 'remote.origin.promisor', 'true');
+      if (kind === 'partial-clone setting') git(copy, 'config', 'extensions.partialClone', 'origin');
+      if (kind === 'promisor pack') writeFileSync(join(copy, 'objects', 'pack', 'orphan.promisor'), '');
+      if (kind === 'grafted history') writeFileSync(join(copy, 'info', 'grafts'), `${tracked}\n`);
+      if (kind === 'missing blob') {
+        renameSync(join(copy, 'objects', oldBlob.slice(0, 2), oldBlob.slice(2)), join(root, 'missing-blob'));
+      }
+      if (kind.startsWith('linked')) {
+        const refs = kind === 'linked refs' ? 'refs' : 'refs/heads';
+        renameSync(join(copy, refs), join(root, 'unused-refs'));
+        symlinkSync(join(dir, '.git', refs), join(copy, refs));
+      }
+      git(dir, 'config', 'remote.origin.url', copy);
+
+      const [row] = sweep().actions;
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/origin could not be asked.*independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      expect(git(dir, 'cat-file', '-p', oldBlob)).toBe('base');
+      expect(rows()).toEqual([]);
+    });
+
+  it.each(['config failure', 'config empty', 'walk failure', 'walk empty', 'walk timeout', 'walk oversized'])(
+    'keeps the clone when independent origin completeness has a %s', (mode) => {
+      const { dir } = strayClone();
+      let checked = false;
+      fault.exec = (real, file, args, opts) => {
+        if (file === 'lsof') return '';
+        if (file === 'git' && args.includes('--git-dir') &&
+          (mode.startsWith('config') ? args.includes('--list') : args.includes('--missing=error'))) {
+          checked = true;
+          if (mode.endsWith('empty')) return '';
+          if (mode.endsWith('timeout')) return timedOut();
+          if (mode.endsWith('oversized')) throw Object.assign(new Error('output too large'), { code: 'ENOBUFS' });
+          return failed();
+        }
+        return real(file, args, opts);
+      };
+      const [row] = sweep().actions;
+      expect(checked).toBe(true);
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      expect(rows()).toEqual([]);
+    });
+
+  it.each(['unreadable', 'too many entries', 'too many folders'])(
+    'keeps the clone when local origin refs inspection is %s', (mode) => {
+      const { dir } = strayClone();
+      let closed = false;
+      fault.openDir = (real, path) => {
+        if (path !== join(origin, 'refs')) return real(path);
+        if (mode === 'unreadable') throw new Error('refs unreadable');
+        let count = 0;
+        return {
+          readSync: () => ({ name: String(count++), isSymbolicLink: () => false,
+            isDirectory: () => mode === 'too many folders', isFile: () => true }),
+          closeSync: () => { closed = true; },
+        };
+      };
+      const [row] = sweep().actions;
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      if (mode !== 'unreadable') expect(closed).toBe(true);
+    });
+
   it.each(['empty', 'failed'])('keeps a clone when the local origin Git common directory read is %s', (answer) => {
     const { dir } = strayClone();
     fault.exec = (real, file, args, opts) => {
@@ -975,13 +1058,21 @@ describe('the sweep asks origin itself before a clone goes', () => {
     git(root, 'clone', '-q', ...(kind === 'bare' ? ['--bare'] : []), '--no-local', dir, copy);
     git(dir, 'config', 'remote.origin.url', copy);
     const fetched = [];
+    const walked = [];
     fault.exec = (real, file, args, opts) => {
       if (file === 'lsof') return '';
       if (args.includes('fetch')) fetched.push(args[args.indexOf('--', args.indexOf('fetch')) + 1]);
+      if (args.includes('--missing=error')) {
+        walked.push(args[args.indexOf('--git-dir') + 1]);
+        expect(opts.env).toMatchObject({ GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ALLOW_PROTOCOL: '' });
+        expect(opts.env.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBeUndefined();
+        expect(opts.env.GIT_OBJECT_DIRECTORY).toBeUndefined();
+      }
       return real(file, args, opts);
     };
     expect(sweep().actions[0]).toMatchObject({ done: true });
     expect(fetched).toEqual([kind === 'bare' ? copy : join(copy, '.git')]);
+    expect(walked).toEqual(fetched);
     expect(existsSync(dir)).toBe(false);
     expect(git(copy, 'cat-file', '-t', sha)).toBe('commit');
   });
