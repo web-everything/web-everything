@@ -2949,7 +2949,7 @@ function broughtByFetch(dir, branch) {
   return listed ? tip : null;
 }
 /** A branch made or moved to a commit id keeps following origin, as one moved to `origin/<branch>` does. */
-const followOrigin = (dir, branch) => tryGit(['branch', '--quiet', `--set-upstream-to=origin/${branch}`, branch], dir);
+export const followOrigin = (dir, branch) => tryGit(['branch', '--quiet', `--set-upstream-to=origin/${branch}`, branch], dir);
 const notBrought = (branch) => `origin/${branch} is not what this fetch brought from the pool's origin`;
 
 /** For a reset to what the lane already remembers, after no fetch of its own. This fetch moves no ref of the lane,
@@ -3139,7 +3139,7 @@ function provisionClaimedLane(repo, chosen, targetWasReserved, { beforeDestructi
     // A pinned acquisition never authorizes discarding ignored local configuration,
     // including when the preparatory integration-branch checkout tracks that path.
     git(['checkout', '-B', repo.branch, fetched || baseRef, '--quiet', flags.at !== undefined ? '--no-overwrite-ignore' : '--force'], dir);
-    if (fetched) followOrigin(dir, repo.branch);
+    if (fetched && followOrigin(dir, repo.branch) === null) refuseLane(dir, 'origin tracking could not be restored');
     beforeDestructiveStep();
     git(['clean', '-fd', '--quiet'], dir);
       return { before, baseRef };

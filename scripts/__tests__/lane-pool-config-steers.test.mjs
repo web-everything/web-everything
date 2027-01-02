@@ -357,6 +357,52 @@ exec "${real}" "$@"
     expect(git(['rev-parse', '--abbrev-ref', 'main@{upstream}'], two)).toBe('origin/main');
   });
 
+  const trackingSetup = (exitCode) => {
+    git(['branch', '--unset-upstream', 'main'], two);
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const attempted = join(base, 'tracking-attempted');
+    const cleaned = join(base, 'cleaned-after-tracking');
+    mkdirSync(join(base, 'late-bin'));
+    writeFileSync(join(base, 'late-bin', 'git'), `#!/bin/sh
+case " $* " in
+  *" branch --quiet --set-upstream-to=origin/main main "*)
+    : > '${attempted}'
+    [ '${exitCode}' = '0' ] || exit '${exitCode}'
+    '${real}' "$@" >/dev/null
+    exit $? ;;
+  *" clean -fd --quiet "*) [ ! -e '${attempted}' ] || : > '${cleaned}' ;;
+esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+    env.PATH = `${join(base, 'late-bin')}:${env.PATH}`;
+    return { attempted, cleaned };
+  };
+
+  it.each([
+    ['default base', []],
+    ['forced reset', ['--force']],
+  ])('acquire refuses hand-out when origin tracking cannot be restored (%s)', (_name, more) => {
+    const { attempted, cleaned } = trackingSetup(1);
+    const r = run(['acquire', '--lane=2', '--session=second', ...more]);
+    expect(existsSync(attempted), r.text).toBe(true);
+    expect(r.code, r.text).not.toBe(0);
+    expect(r.text).toContain('origin tracking');
+    expect(r.text.split('\n')).not.toContain(two);
+    expect(existsSync(cleaned), r.text).toBe(false);
+    expect(existsSync(join(two, '.git', '.lane-lease')), r.text).toBe(false);
+  });
+
+  it('acquire accepts empty stdout when origin tracking is restored', () => {
+    const { attempted, cleaned } = trackingSetup(0);
+    const r = run(['acquire', '--lane=2', '--session=second']);
+    expect(existsSync(attempted), r.text).toBe(true);
+    expect(r.code, r.text).toBe(0);
+    expect(r.text.split('\n')).toContain(two);
+    expect(existsSync(cleaned), r.text).toBe(true);
+    expect(git(['rev-parse', '--abbrev-ref', 'main@{upstream}'], two)).toBe('origin/main');
+    expect(existsSync(join(two, '.git', '.lane-lease')), r.text).toBe(true);
+  });
+
   it('reclaim does not reset when origin cannot be reached', () => {
     env.WE_LANE_SALVAGE_QUIET_MIN = '0';
     const head = at(two);
