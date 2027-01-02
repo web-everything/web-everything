@@ -11,17 +11,18 @@
  *
  * Usage (a pull request's merge commit): node scripts/lib/card-queue-check.mjs
  */
+import { isUtf8 } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { classifyManifestPath, credentialContentFinding, secretText } from '../readiness/forge-exec-manifest.mjs';
+import { bytePath, classifyManifestPath, credentialContentFinding } from '../readiness/forge-exec-manifest.mjs';
 import { buildDecisionRecord } from './decision-docket-data.mjs';
 import { renderDocketHtml } from './decision-docket-render.mjs';
 import { findRawMarkers } from './docket-raw-markers.mjs';
 
 // Several times the largest card there is.
-const MAX_CARD_BYTES = 1024 * 1024;
+export const MAX_CARD_BYTES = 1024 * 1024;
 const TEMPLATE_PATH =join(dirname(fileURLToPath(import.meta.url)), '../../skills-src/decision-docket/template.html');
 
 const RULE_WORDS = {
@@ -53,9 +54,26 @@ function findingLine(path, bytes, rule) {
   return at + 1;
 }
 
-/** A path as it may be printed: whatever in it has a form that the text rules refuse is left out. */
-export const shownPath = (path) => secretText.reduce(
-  (shown, [pattern]) => shown.replace(new RegExp(pattern.source, `${pattern.flags}g`), '[not shown]'), path);
+/**
+ * A file name as it may be printed: whole, or not at all. It is not shown when its bytes cannot be read as UTF-8
+ * text, or when the checks of a card's text object to it; a fixed text with its number in the list stands there.
+ *
+ * @param {string|Buffer} path
+ * @param {number} [number] - the file's place in the list that is being read, counted from 1
+ */
+export function shownPath(path, number) {
+  const unshown = number === undefined ? '[name not shown]' : `[name of file ${number} not shown]`;
+  try {
+    const bytes = Buffer.from(path);
+    const name = bytes.toString('utf8');
+    // A string that already holds the replacement character was not read whole either.
+    if (!isUtf8(bytes) || name.includes('\uFFFD')) return unshown;
+    // The name is asked as a card's text is. The path given here only tells the check what kind of file that is.
+    return credentialContentFinding(Buffer.from('name.md'), bytes) ? unshown : name;
+  } catch {
+    return unshown;
+  }
+}
 
 /** The frontmatter of a decision card that the decision page lists, or null. */
 export function liveDecisionCard(file, text) {
@@ -83,6 +101,9 @@ export function renderDocketCard({ num, title, text }, now) {
  * @returns {null|{rule: string, line: (number|null), reason: string}} null when the card would not stop the queue
  */
 export function cardQueueFinding({ path, text: content }) {
+  if (Buffer.byteLength(content) > MAX_CARD_BYTES) {
+    return { rule: 'too-large', line: null, reason: `would stop the merge queue: it is over ${MAX_CARD_BYTES} bytes, so it is not read.` };
+  }
   const bytes = Buffer.from(path);
   const text = String(content);
   if (classifyManifestPath(bytes).credentialSource) {
@@ -109,25 +130,44 @@ export function cardQueueFinding({ path, text: content }) {
   return null;
 }
 
-/** The cards a pull request adds or changes. HEAD is its merge commit, HEAD^1 the base. */
-const changedPaths = (root) => execFileSync('git',
-  ['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', 'HEAD^1', 'HEAD', '--', 'backlog/'],
-  { cwd: root, encoding: 'utf8', timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
+/** The cards a pull request adds or changes, as the bytes of their names. HEAD is its merge commit, HEAD^1 the base. */
+function changedPaths(root) {
+  const listed = execFileSync('git',
+    ['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', 'HEAD^1', 'HEAD', '--', 'backlog/'],
+    { cwd: root, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
+  const paths = [];
+  for (let start = 0, end = listed.indexOf(0); end !== -1; start = end + 1, end = listed.indexOf(0, start)) {
+    paths.push(listed.subarray(start, end));
+  }
+  return paths;
+}
+
+/** What is wrong with one changed card, or null. A card that cannot be read or asked is refused. */
+function changedCardFinding(root, path) {
+  if (!isUtf8(path)) return { reason: 'has a name that is not plain UTF-8 text, so it is not read.' };
+  try {
+    // A link is not followed and a very large file is not read: neither is a card.
+    const file = bytePath(root, path);
+    const stat = lstatSync(file);
+    return stat.isFile() && stat.size <= MAX_CARD_BYTES
+      ? cardQueueFinding({ path: path.toString('utf8'), text: readFileSync(file) })
+      : { reason: `is not a plain file of at most ${MAX_CARD_BYTES} bytes, so it is not read.` };
+  } catch {
+    // The error is not repeated: its message holds the name.
+    return { reason: 'could not be read, so it is not checked.' };
+  }
+}
 
 /** The check over those cards. */
 export function main({ root = process.cwd(), write = (line) => process.stderr.write(`${line}\n`) } = {}) {
-  const paths = changedPaths(root).split('\0').filter((path) => path.endsWith('.md'));
+  const paths = changedPaths(root).filter((path) => path.toString('latin1').endsWith('.md'));
   let refused = 0;
-  for (const path of paths) {
-    // A link is not followed and a very large file is not read: neither is a card.
-    const stat = lstatSync(join(root, path));
-    const finding = stat.isFile() && stat.size <= MAX_CARD_BYTES
-      ? cardQueueFinding({ path, text: readFileSync(join(root, path)) })
-      : { reason: `is not a plain file of at most ${MAX_CARD_BYTES} bytes, so it is not read.` };
+  for (const [index, path] of paths.entries()) {
+    const finding = changedCardFinding(root, path);
     if (!finding) continue;
     refused += 1;
     // `%` starts an escape in an annotation; line breaks are already escaped by the quoting.
-    write(`::error::${JSON.stringify(shownPath(path)).replaceAll('%', '%25')} ${finding.reason}`);
+    write(`::error::${JSON.stringify(shownPath(path, index + 1)).replaceAll('%', '%25')} ${finding.reason}`);
   }
   write(`card-queue-check: ${paths.length} card(s) asked, ${refused} would stop the merge queue`);
   return refused ? 1 : 0;

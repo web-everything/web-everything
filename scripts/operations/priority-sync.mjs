@@ -277,6 +277,11 @@ export function planPrioritySync(read) {
   const flagged = [];
   const flag = (kind, id, message, extra = {}) => flagged.push({ kind, id, message, ...extra });
 
+  // A card that cannot be read takes its children out of the tree, so the moves below may be wrong.
+  for (const file of r.unreadable ?? []) {
+    flag('unreadable-card', null, `${file} cannot be read: the plan is made without it, and --apply is refused until it can be read`, { file });
+  }
+
   /** Lines to place: new cards, and existing lines re-filed. `keepText` is set for a re-filed line. */
   const inserts = [];
   const lines = sec.lines.map((l) => ({ ...l, drop: false }));
@@ -529,6 +534,7 @@ export function shapePriorityRead(raw) {
     cards: Array.isArray(r.cards) ? r.cards : [],
     live: Array.isArray(r.live) ? r.live.map(String) : [],
     landed: r.landed && typeof r.landed === 'object' ? r.landed : {},
+    unreadable: Array.isArray(r.unreadable) ? r.unreadable.map(String) : [],
   };
 }
 
@@ -565,8 +571,14 @@ export function prioritySyncOperation({ readFacts } = {}) {
     }),
 
     plan: compute({
-      reads: ['findings.read'],
-      fn: (view) => planPrioritySync(view.findings.read),
+      reads: ['findings.read', 'input.apply'],
+      fn: (view) => {
+        const { unreadable } = view.findings.read;
+        if (view.input.apply && unreadable.length) {
+          throw new Error(`priority-sync: --apply refused, nothing written: cannot read ${unreadable.join(', ')}. Repair each file, or run without --apply to look.`);
+        }
+        return planPrioritySync(view.findings.read);
+      },
     }),
 
     apply: effectStep({

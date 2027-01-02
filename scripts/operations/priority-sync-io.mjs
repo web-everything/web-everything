@@ -56,18 +56,18 @@ export function hasDesignSignal(text) {
   return /DESIGN TO SETTLE/.test(t) || /^#{2,4}\s+Open fork/im.test(t);
 }
 
-/** Read every `backlog/*.md` of a directory as `{id -> {name, text}}`. */
-export function readRawFromDir(dir, { readdir = readdirSync, read = (p) => readFileSync(p, 'utf8') } = {}) {
+/** Read every `backlog/*.md` of a directory as `{id -> {name, text}}`. A file that cannot be read is reported and left out. */
+export function readRawFromDir(dir, { readdir = readdirSync, read = (p) => readFileSync(p, 'utf8'), onUnreadable = () => {} } = {}) {
   const out = new Map();
   for (const name of readdir(dir)) {
     if (!name.endsWith('.md')) continue;
-    try { out.set(idFromName(name), { name, text: read(join(dir, name)) }); } catch { /* unreadable card: skipped, as the check does */ }
+    try { out.set(idFromName(name), { name, text: read(join(dir, name)) }); } catch { onUnreadable(name); }
   }
   return out;
 }
 
 /** Read every `backlog/*.md` blob at a git ref as `{id -> {name, text}}`, in ONE `cat-file --batch` call. */
-export function readRawFromRef(ref, { git = defaultGit, cwd } = {}) {
+export function readRawFromRef(ref, { git = defaultGit, cwd, onUnreadable = () => {} } = {}) {
   const tree = git(['ls-tree', '-r', '--full-tree', ref, '--', 'backlog/'], { cwd }).toString('utf8');
   const blobs = [];
   for (const line of tree.split('\n')) {
@@ -77,7 +77,10 @@ export function readRawFromRef(ref, { git = defaultGit, cwd } = {}) {
   const raw = git(['cat-file', '--batch'], { input: `${blobs.map((b) => b.sha).join('\n')}\n`, cwd });
   const textBySha = new Map(parseCatFileBatch(raw).map((r) => [r.sha, r.text]));
   const out = new Map();
-  for (const b of blobs) out.set(idFromName(b.name), { name: b.name, text: textBySha.get(b.sha) ?? '' });
+  for (const b of blobs) {
+    if (textBySha.has(b.sha)) out.set(idFromName(b.name), { name: b.name, text: textBySha.get(b.sha) });
+    else onUnreadable(b.name);
+  }
   return out;
 }
 
@@ -199,11 +202,19 @@ export function createPrioritySyncReader({
     if (!/^\d{4}-\d{2}-\d{2}$/.test(stamp)) throw new Error(`priority-sync: --date=${JSON.stringify(stamp)} is not YYYY-MM-DD`);
 
     // Cards: the checkout's own backlog/ and the ref, resolved-wins.
-    const localRaw = readRawFromDir(backlogDir, { readdir, read });
-    const refRaw = readRawFromRef(ref, { git, cwd: root });
-    const parsed = (m) => new Map([...m].map(([id, f]) => [id, parseCard(id, f.text)]).filter(([, c]) => c));
-    const localCards = parsed(localRaw);
-    const merged = mergeCards(localCards, parsed(refRaw));
+    // A card that cannot be read is left out of the plan and named, so that the plan is not applied without it.
+    const unreadable = [];
+    const inCheckout = (name) => unreadable.push(`backlog/${name}`);
+    const onRef = (name) => unreadable.push(`${ref}:backlog/${name}`);
+    const localRaw = readRawFromDir(backlogDir, { readdir, read, onUnreadable: inCheckout });
+    const refRaw = readRawFromRef(ref, { git, cwd: root, onUnreadable: onRef });
+    const parsed = (m, onUnreadable) => new Map([...m].flatMap(([id, f]) => {
+      const c = parseCard(id, f.text);
+      if (!c) onUnreadable(f.name);
+      return c ? [[id, c]] : [];
+    }));
+    const localCards = parsed(localRaw, inCheckout);
+    const merged = mergeCards(localCards, parsed(refRaw, onRef));
     const live = liveTree(merged);
     const raw = mergeRaw(localRaw, refRaw, localCards, merged);
 
@@ -221,7 +232,8 @@ export function createPrioritySyncReader({
     // Only the cards the plan can need.
     const bornAs = new Map();
     for (const [id, f] of raw) {
-      const b = matter(f.text).data?.bornAs;
+      let b;
+      try { b = matter(f.text).data?.bornAs; } catch { continue; } // already named in `unreadable`
       if (b) bornAs.set(String(b), id);
     }
     const listed = sectionEntryIds(sectionText);
@@ -233,7 +245,7 @@ export function createPrioritySyncReader({
       const f = raw.get(id);
       if (!base || !f) continue;
       let data = {};
-      try { data = matter(f.text).data ?? {}; } catch { /* the base card parsed, so this cannot differ */ }
+      try { data = matter(f.text).data ?? {}; } catch { /* the checkout's file, already named in `unreadable` */ }
       const rank = ranked?.get(id);
       cards.push({
         id, parent: base.parent, status: base.status, blockedBy: base.blockedBy,
@@ -250,7 +262,7 @@ export function createPrioritySyncReader({
 
     return {
       trackerPath, sectionText, ref, today: stamp, ranker: ranked ? 'loader' : 'fields',
-      cards, live: [...live], landed,
+      cards, live: [...live], landed, unreadable,
     };
   };
 }

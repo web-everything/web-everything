@@ -74,6 +74,16 @@ describe('the two forms, and no other', () => {
     expect(crashForm({ exit: 1, log: WORKER.replace(/^( Test Files)/m, '\u001b[2m$1\u001b[22m') })).toBe('vitest-lost-worker');
   });
 
+  it.each([
+    ['with more text after its total', ' Test Files  219 passed (219) (retried)'],
+    ['without its total', ' Test Files  219 passed'],
+    ['that counts nothing', ' Test Files  no tests'],
+  ])('a second file summary %s keeps it red', (_name, line) => {
+    for (const log of [`${WORKER}\n${line}`, `${line}\n${WORKER}`]) {
+      expect(crashForm({ exit: 1, log, report: report() })).toBeNull();
+    }
+  });
+
   it.each([0, 2, 124, 134, 137, 139, 143])('exit %i is never repeated', (exit) => {
     expect(crashForm({ exit, log: FULFILLED })).toBeNull();
     expect(crashForm({ exit, log: WORKER })).toBeNull();

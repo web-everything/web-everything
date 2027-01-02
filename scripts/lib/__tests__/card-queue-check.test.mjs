@@ -11,7 +11,7 @@ import { cardQueueFinding, main } from '../card-queue-check.mjs';
 import { planScaffold } from '../../operations/scaffold.mjs';
 import { fileItemOperation } from '../../operations/file-item.mjs';
 import {
-  drainPendingPrevention, foldOpenSingles, landPreventionCard, queueStopReason, runLandPreventionCardCli,
+  defaultExec, drainPendingPrevention, foldOpenSingles, landPreventionCard, queueStopReason, runLandPreventionCardCli,
 } from '../../operations/land-prevention-card.mjs';
 import { advanceWhileRunning, startRun } from '../../operations/engine.mjs';
 import { createRegistry } from '../../operations/registry.mjs';
@@ -67,7 +67,7 @@ describe('the line that is named', () => {
 });
 
 describe('the check of a merge commit', () => {
-  const check = (add) => {
+  const check = (add, { addAll = true } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'card-queue-main-'));
     const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir, stdio: 'pipe' });
     try {
@@ -75,7 +75,7 @@ describe('the check of a merge commit', () => {
       git('init', '-q');
       git('commit', '-q', '--allow-empty', '-m', 'base');
       add(dir);
-      git('add', '-A');
+      if (addAll) git('add', '-A');
       git('commit', '-q', '-m', 'change');
       let said = '';
       const status = main({ root: dir, write: (line) => { said += `${line}\n`; } });
@@ -83,12 +83,44 @@ describe('the check of a merge commit', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
 
-  it('does not repeat a value that stands in the file name, and escapes the annotation', () => {
-    const { status, said } = check((dir) => writeFileSync(join(dir, `backlog/x1abcde-credential-100%-${token}.md`), card(token)));
+  it('escapes the file name in the annotation', () => {
+    const { status, said } = check((dir) => writeFileSync(join(dir, 'backlog/x1abcde-credential-100%.md'), card(token)));
     expect(status).toBe(1);
-    expect(said).not.toContain(token);
+    expect(said).toContain('::error::"backlog/x1abcde-credential-100%25.md" ');
+  });
+
+  it.each([
+    ['as it is', token],
+    ['with an escaped character', token.replace('g', '\\x67')],
+    ['with a backslash inside', token.replace('_', '\\_')],
+  ])('shows no part of a file name that holds a value %s', (_, value) => {
+    const { status, said } = check((dir) => writeFileSync(join(dir, `backlog/x1abcde-credential-${value}.md`), card(token)));
+    expect(status).toBe(1);
+    expect(said).toContain('::error::"[name of file 1 not shown]" ');
+    expect(said).not.toContain('x1abcde');
     expect(said).not.toContain(token.slice(4));
-    expect(said).toContain('100%25-');
+  });
+
+  // Put into the index only: no file system has to accept the name.
+  const indexOnly = (dir, name) => {
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: dir, input: card('Text.'), encoding: 'utf8' }).trim();
+    execFileSync('git', ['update-index', '-z', '--index-info'],
+      { cwd: dir, input: Buffer.concat([Buffer.from(`100644 ${blob}\t`), name, Buffer.from([0])]) });
+  };
+
+  it.each([
+    ['whose bytes are no UTF-8', Buffer.concat([Buffer.from(`backlog/x1abcde-${token}-`), Buffer.from([0xff]), Buffer.from('.md')]),
+      'not plain UTF-8', '[name of file 1 not shown]'],
+    ['that holds a value and is not there to read', Buffer.from(`backlog/x1abcde-${token}.md`),
+      'could not be read', '[name of file 1 not shown]'],
+    ['that is not there to read', Buffer.from('backlog/x1abcde-a-card.md'), 'could not be read', 'backlog/x1abcde-a-card.md'],
+  ])('is red, and says which file, for a card %s', (_, name, reason, shown) => {
+    const { status, said } = check((dir) => indexOnly(dir, name), { addAll: false });
+    expect(status).toBe(1);
+    expect(said).toContain(`::error::"${shown}" `);
+    expect(said).toContain(reason);
+    expect(said).not.toContain(token.slice(4));
+    expect(said).not.toContain('ENOENT');
   });
 
   it('does not follow a link', () => {
@@ -145,6 +177,66 @@ describe('a stored card that is taken up again', () => {
       expect(said + JSON.stringify(result)).not.toContain(token);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+describe('a stored card is read as the pull request check reads it', () => {
+  const rel = 'backlog/x1abcde-the-credential-check.md';
+  const head = 'a'.repeat(40);
+  const noText = Buffer.concat([Buffer.from(card('The token check.')), Buffer.from([0xff, 0xfe, 0x41])]);
+  const large = card('x'.repeat(2 * 1024 * 1024));
+  const batched = () => vi.fn(async () => ({ batched: true, batchRef: 'lane/b' }));
+  const inDir = async (run) => {
+    const dir = mkdtempSync(join(tmpdir(), 'card-queue-stored-'));
+    try { await run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const drain = async (dir, entry, exec = () => '') => {
+    writeFileSync(join(dir, 'x1abcde.json'), entry);
+    const batch = batched();
+    let said = '';
+    await drainPendingPrevention({ lane: join(dir, 'lane') }, { pendingDir: dir, batch, exec, write: (line) => { said += line; } });
+    return { batch, said };
+  };
+
+  it('refuses a card over the size limit', () => {
+    expect(cardQueueFinding({ path: 'backlog/x1abcde-a-card.md', text: large })).toMatchObject({ rule: 'too-large' });
+  });
+
+  it('does not admit a spooled card over the size limit', () => inDir(async (dir) => {
+    const { batch, said } = await drain(dir, JSON.stringify({ cardId: 'x1abcde', rel: 'backlog/x1abcde-a-card.md', content: large }));
+    expect(batch).not.toHaveBeenCalled();
+    expect(said).toContain('over 1048576 bytes');
+  }));
+
+  it('does not admit a spool entry whose bytes are no text', () => inDir(async (dir) => {
+    const [before, after] = JSON.stringify({ cardId: 'x1abcde', rel, content: 'HERE' }).split('HERE');
+    const { batch } = await drain(dir, Buffer.concat([Buffer.from(before), Buffer.from([0xff]), Buffer.from(after)]));
+    expect(batch).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, 'x1abcde.json'))).toBe(true);
+  }));
+
+  it('asks about the bytes of an open single, as they are', () => inDir(async (dir) => {
+    const git = (...args) => execFileSync('git', ['-C', dir, ...args], { input: noText, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    const blob = git('hash-object', '-w', '--stdin');
+    const exec = (cmd, args, opts) => {
+      if (cmd === 'gh') return JSON.stringify([{ number: 1, headRefName: 'lane/x-prevention-card', headRefOid: head, files: [{ path: rel }] }]);
+      if (args.includes('diff')) return `A\t${rel}\n`;
+      // The real runner, so that its own reading of the output is what is asked about.
+      return args.includes('show') ? defaultExec('git', ['-C', dir, 'cat-file', 'blob', blob], opts) : '';
+    };
+    const batch = batched();
+    const result = await foldOpenSingles({ lane: join(dir, 'lane') }, { exec, batch, write: () => {} });
+    expect(batch).not.toHaveBeenCalled();
+    expect(result.notFolded[0].reason).toContain('bytes that are not plain UTF-8 text');
+  }));
+
+  it('shows no part of a stored name that holds a value', () => inDir(async (dir) => {
+    const entry = JSON.stringify({ cardId: 'x1abcde', rel: `backlog/x1abcde-${token}.md`, content: card('Text.') });
+    const { said } = await drain(dir, entry, () => 'on main');
+    expect(said).toContain('already on main');
+    expect(said).toContain('[name of file 1 not shown]');
+    expect(said).not.toContain(token.slice(4));
+  }));
 });
 
 describe('the job a review starts', () => {
