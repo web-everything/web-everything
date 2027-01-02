@@ -181,6 +181,9 @@ const TEST_REMOVAL = String.raw`(?:tests-removed: [\s\S]+? \(net \d+ test case\(
 function onlyTestRemovals(reason) {
   const prefix = 'test-gaming suspected: ';
   if (typeof reason !== 'string' || !reason.startsWith(prefix)) return false;
+  // Every finding starts with its kind. Anything that reads like the start of another kind refuses, wherever it
+  // stands: a file name may look like a finding, but it cannot hide one.
+  if (/(?:^|; )(?!(?:tests|test-file)-removed: )[^\s;:]+: /.test(reason.slice(prefix.length))) return false;
   const removal = new RegExp(TEST_REMOVAL, 'y');
   removal.lastIndex = prefix.length;
   // A path can contain semicolons. Commit each match at its first complete detail suffix, so backtracking

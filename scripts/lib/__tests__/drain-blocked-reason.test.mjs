@@ -585,6 +585,7 @@ describe('restored HEAD coverage', () => {
     ['a removal beside an added skip', { diffText: `${removedCase}\n${addedSkip}` }],
     ['a removal beside a binary test file', { diffText: `${removedCase}\n${file('__tests__/s.png', [], ['Binary files a/__tests__/s.png and b/__tests__/s.png differ'])}` }],
     ['an ambiguous finding boundary in a filename', { diffText: file('a (net 1 test case(s) removed); test-skipped: b.test.mjs', ["-it('a', () => {});"]) }],
+    ['an added skip between names that look like removals', { diffText: [file('x (net 1 test case(s) removed); test-file-removed: y.test.mjs', ["-it('a', () => {});"]), addedSkip, deletedFile].join('\n') }],
   ])('read from the job log, sends back %s', (_name, diff) => fixture(f => {
     fresh(f);
     expect(throughLog(f, diff).sent).toBe(true);
