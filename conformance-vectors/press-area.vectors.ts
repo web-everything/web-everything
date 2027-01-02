@@ -379,6 +379,12 @@ export const pressAreaSuite: ConformanceVectorSuite = {
     part('the-closest-row', [inRow('', [], { rows: 'marked inside a list item' }), probe('row end', 'outer row end')], {
       opens: { 'row end': 'a', 'outer row end': null },
     }),
+    part('words-on-two-lines-cover-the-row', [inRow('', [], { rows: 'table row' }, broken), probe(...ends, lineOne, lineTwo)], {
+      opens: { ...covered, [lineOne]: 'a', [lineTwo]: 'a' }, warned: false,
+    }),
+    part('words-on-two-lines-with-a-mouse', [inRow('', [], { pointer: 'mouse' }, broken), probe(...ends, lineOne)], {
+      opens: { ...notCovered, [lineOne]: 'a' },
+    }),
     part('press-in-the-row-follows-once', [inRow(''), press('row end')], { followed: ['a'], clicks: ['a'], openedByScript: [] }),
     part('the-row-is-the-link-itself', [
       inRow('always', [], { pointer: 'mouse' }), probe('row end'), press('row end', 'middle'),

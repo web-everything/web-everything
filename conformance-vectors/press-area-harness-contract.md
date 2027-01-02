@@ -397,6 +397,7 @@ line.
 | lays one box round all the lines of a broken link | `broken-over-two-lines` | `opens` |
 | lays one box round all the lines of a broken link | `broken-then-on-one-line` | `readings` |
 | gives no area back to a link that is on one line again | `broken-then-on-one-line` | `opens` `area` |
+| gives no area back to a link that is on one line again | `words-on-two-lines-cover-the-row` | `opens` |
 | lets a later area lie over an earlier one | `two-side-by-side` | `opens` |
 | lets a later area lie over an earlier one | `long-words-beside-short-ones` | `opens` |
 | lets a later area lie over an earlier one | `two-lines-of-text` | `opens` |
@@ -558,6 +559,7 @@ line.
 | never covers the row | `something-in-the-row-over-the-words` | `followed` `linkClicks` |
 | never covers the row | `something-from-outside-over-the-row` | `followed` `linkClicks` |
 | covers no table row | `touch-covers-a-table-row` | `opens` |
+| covers no table row | `words-on-two-lines-cover-the-row` | `opens` |
 | covers no marked row | `touch-covers-a-marked-row` | `opens` |
 | takes the outermost row | `the-closest-row` | `opens` |
 | lays the row over what else can be pressed | `another-link-in-the-row-stays-free` | `opens` `free` |
@@ -837,13 +839,16 @@ line.
 | counts what a transform moved inside the row too | `something-in-the-row-moved-by-a-transform` | `followed` `linkClicks` |
 | clicks the link a second time | `a-touch-device-with-a-mouse-keeps-the-row` | `clicks` |
 | covers the row with a mouse too | `a-mouse-device-with-touch-keeps-the-mouse-area` | `readings` `opens` `followed` `clicks` |
+| covers the row with a mouse too | `words-on-two-lines-with-a-mouse` | `opens` |
 | never covers the row | `a-touch-device-with-a-mouse-keeps-the-row` | `readings` `opens` `followed` `clicks` |
+| never covers the row | `words-on-two-lines-cover-the-row` | `opens` |
 | follows the pointer in use | `a-mouse-device-with-touch-keeps-the-mouse-area` | `opens` `followed` `clicks` |
 | follows the pointer in use | `a-touch-device-with-a-mouse-keeps-the-row` | `opens` `followed` `clicks` |
 | grows as soon as any touch pointer is there | `a-mouse-device-with-touch-keeps-the-mouse-area` | `readings` `opens` `followed` `clicks` |
 | makes the area 24 by default | `a-mouse-device-with-touch-keeps-the-mouse-area` | `area` `followed` `clicks` |
 | makes the area no higher than the words | `a-mouse-device-with-touch-keeps-the-mouse-area` | `area` `followed` `clicks` |
 | gives no larger area for an empty row where a mouse is the main one of two pointers | `a-mouse-device-with-touch-keeps-the-mouse-area` | `area` `followed` `clicks` |
+| covers no row where the words are on two lines | `words-on-two-lines-cover-the-row` | `opens` |
 
 ## Running them against an implementation
 
@@ -861,7 +866,7 @@ run.
 | PA-3 | `two-side-by-side` `long-words-beside-short-ones` `two-lines-of-text` `three-close-together` `other-sides-are-kept` `diagonal-neighbour-off-to-the-side` `diagonal-neighbour-mostly-below` `beside-an-ordinary-link` `beside-a-field` `beside-the-label-of-a-field` `under-an-ordinary-link` `ordinary-link-that-touches-the-words` `neighbour-disabled` `neighbour-disabled-from-the-start` `neighbour-hidden` `neighbour-inert` `own-tree-that-takes-the-focus` `own-tree-that-holds-a-button` `own-tree-with-neither` `a-broken-link-is-an-ordinary-neighbour` `a-label-round-the-link` `a-summary-round-the-link` `something-draggable-beside` `a-draggable-card-holds-the-link` `after-an-ordinary-link` `below-an-ordinary-link` `neighbour-enabled` | a neighbour that lies over the words; a button whose words are broken over lines: the rule speaks of a link; no drag is made from beside the words: `probe` asks what lies there |
 | PA-4 | `less-than-twenty-four-wide` `less-than-twenty-four-high` `numbers-in-a-line-are-a-note` `a-button-in-a-line-is-a-warning` `the-middle-of-three-numbers-is-a-note` `told-once-after-changes` `exactly-twenty-four-is-enough` `told-when-a-neighbour-comes` | the words of the message |
 | PA-5 | `left-edge-of-the-window` `right-edge-of-the-window` `top-edge-of-the-window` `bottom-edge-of-the-window` `left-edge-of-a-box-that-scrolls` `right-edge-of-a-box-that-scrolls` `top-edge-of-a-box-that-scrolls` `bottom-edge-of-a-box-that-scrolls` `left-edge-of-a-box-that-cuts-off` `right-edge-of-a-box-that-cuts-off` `top-edge-of-a-box-that-cuts-off` `bottom-edge-of-a-box-that-cuts-off` `start-edge-from-right-to-left` `end-edge-from-right-to-left` `box-lower-than-the-size` `box-narrower-than-the-size` | a box inside a box |
-| PA-6 | `touch-covers-a-list-item` `touch-covers-a-table-row` `touch-covers-a-marked-row` `the-closest-row` `press-in-the-row-follows-once` `the-row-is-the-link-itself` `mouse-keeps-the-ordinary-area` `mouse-selects-the-text-of-the-row` `always-covers-with-a-mouse` `dragging-with-always-follows-nothing` `another-link-in-the-row-stays-free` `another-link-stays-free-with-always` `another-press-area-in-the-row-stays-free` `two-rows-in-one-row` `no-row-to-cover` `a-value-of-row-that-is-not-known` `under-a-head-that-stays` `row-taken-off` `always-covers-with-touch` `a-button-and-a-field-in-the-row-stay-free` `each-row-has-its-area` `row-set-by-script` `row-always-set-by-script` `row-taken-off-by-script` `an-unknown-value-of-row-on-touch` `a-mouse-device-with-touch-keeps-the-mouse-area` `a-touch-device-with-a-mouse-keeps-the-row` | a sticky column; selecting by a long press on a touch screen; a pointer that changes while the page is open |
+| PA-6 | `touch-covers-a-list-item` `touch-covers-a-table-row` `touch-covers-a-marked-row` `the-closest-row` `words-on-two-lines-cover-the-row` `words-on-two-lines-with-a-mouse` `press-in-the-row-follows-once` `the-row-is-the-link-itself` `mouse-keeps-the-ordinary-area` `mouse-selects-the-text-of-the-row` `always-covers-with-a-mouse` `dragging-with-always-follows-nothing` `another-link-in-the-row-stays-free` `another-link-stays-free-with-always` `another-press-area-in-the-row-stays-free` `two-rows-in-one-row` `no-row-to-cover` `a-value-of-row-that-is-not-known` `under-a-head-that-stays` `row-taken-off` `always-covers-with-touch` `a-button-and-a-field-in-the-row-stay-free` `each-row-has-its-area` `row-set-by-script` `row-always-set-by-script` `row-taken-off-by-script` `an-unknown-value-of-row-on-touch` `a-mouse-device-with-touch-keeps-the-mouse-area` `a-touch-device-with-a-mouse-keeps-the-row` | a sticky column; selecting by a long press on a touch screen; a pointer that changes while the page is open |
 | PA-7 | `words-change` `window-made-narrower` `typeface-made-larger` `neighbour-added` `neighbour-taken-away` `neighbour-disabled-and-followed` `neighbour-shown` `box-scrolled` `after-a-movement` `many-after-one-change` `broken-then-on-one-line` | what the areas are while a movement is going on: the rule asks nothing then |
 | PA-8 | `works-without-script` `no-link-inside` `two-links-inside` `a-second-link-comes` `link-given-later` `a-link-and-a-button-inside` | |
 | PA-9 | `shown-on-hover-takes-the-press` `shown-on-focus-takes-the-press` `still-moving-under-the-finger` `something-laid-over-the-area` `under-a-scaled-box` `row-with-a-thing-shown-on-hover` `row-with-a-thing-still-moving` `a-turned-off-button-in-the-row` `a-turned-off-button-within-a-small-area` `where-a-hidden-button-would-stand` `on-an-inert-button` `a-badge-that-only-stands-in-the-row` `a-badge-in-a-corner-of-the-row` `a-badge-out-of-the-flow-beside-a-small-link` `a-panel-in-the-row-beside-the-words` `something-in-the-row-over-the-words` `something-from-outside-over-the-row` `a-hidden-button-in-the-row` `an-inert-button-in-the-row` `a-link-in-a-laid-over-box` `something-from-outside-in-the-same-grid-place` `something-in-the-row-in-the-same-grid-place` `something-from-outside-moved-from-its-place` `something-in-the-row-moved-from-its-place` `something-from-outside-moved-by-a-transform` `something-in-the-row-moved-by-a-transform` `something-in-the-row-out-of-the-flow-at-the-row-end` | a thing that the press itself brings up, between down and up, and a long press: a driver cannot place the moment alike everywhere; whether the thing got the press or nothing happened: both are right; a press with the middle button or a key held; `fixed` and `sticky` apart from the head of PA-6: the same words cover them |
