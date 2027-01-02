@@ -410,13 +410,44 @@ describe('Plateau files that are off the list', () => {
   const data = name => `src/plateau/data/${name}`;
   const types = name => `src/plateau/types/${name}`;
 
+  it.each(['data', 'types'].flatMap(folder => ['js', 'cjs', 'mjs', 'jsx', 'mts', 'cts', 'tsx']
+    .flatMap(extension => [extension, extension.toUpperCase()])
+    .map(extension => `src/plateau/${folder}/x/brand-new.${extension}`)))(
+    'retains executable JavaScript and TypeScript in both page folders: %s', path => {
+      expect(ask(PL, path).answer).toBe(true);
+      expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+    },
+  );
+
+  it.each([
+    data('figures.ts'), data('format.ts'), data('stored-requests.test.ts'), data('site-stream.test.ts'), data('unsent.test.ts'),
+    'src/return-to.test.ts', 'src/diagnostics/transport.test.ts', 'src/mock-server/server.test.ts',
+  ])('retains sign-out cleanup and tests guarding kept modules: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+    expect(redTeamPathsNoWayIn({ repo: PL, read: {
+      repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: [path], netRenameSources: [],
+    } })).toBe(false);
+  });
+
+  // Synthetic co-named tests also stay if they are added alongside any of these modules.
+  it.each([
+    ...['live', 'site-stream', 'unsent', 'dom', 'closed-links', 'figures', 'format'].map(name => data(`${name}.test.ts`)),
+    types('brief/report-page.test.ts'), types('brief/report-pictures.test.ts'),
+    'src/diagnostics/nested/plain.test.ts', 'src/mock-server/nested/plain.test.ts',
+  ])('retains co-named guard tests and nested guard suites: %s', path => {
+    expect(ask(PL, path).answer).toBe(true);
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+  });
+
   it.each([
     // the two page folders, whatever word a folder there holds
-    data('format.ts'), types('changes/views.ts'), types('sessions/views.ts'), types('backlog/documents/ready.view.json'), types('brief/shape.d.mts'),
+    data('page.ts'), types('changes/views.ts'), types('sessions/views.ts'), types('backlog/documents/ready.view.json'), types('brief/shape.d.mts'),
     // style sheets under src/
     'src/styles/main.css', 'src/admin/page.css', 'src/backlog-view/board.css', 'src/plateau/view-docs/page.css',
     // tests under src/
-    'src/mock-server/server.test.ts', 'src/plateau/delivery-dated.test.ts', 'src/admin/page.test.ts',
+    'src/plateau/delivery-dated.test.ts', 'src/admin/page.test.ts',
     // in scripts/
     'scripts/live-figures-accepted.json',
     ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-policy', 'live-usage-page']
@@ -430,7 +461,7 @@ describe('Plateau files that are off the list', () => {
   });
 
   it.each([
-    ...['live.ts', 'site-stream.ts', 'stored-keys.ts', 'stored-keys.test.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
+    ...['live.ts', 'site-stream.ts', 'stored-keys.ts', 'stored-requests.test.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
       'text-only.test.ts', 'dom-links.test.ts'].map(data),
     ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts'].map(types),
     // code that can send data, also a new file
@@ -449,8 +480,8 @@ describe('Plateau files that are off the list', () => {
   });
 
   it.each([
-    'SRC/plateau/data/format.ts', 'src/Plateau/data/format.ts', 'src\\plateau\\data\\format.ts', './src/plateau/data/format.ts',
-    'src/plateau/types/../../main.ts', data('./live.ts'), data('/live.ts'), data('live.ts:42'), data('format.ts '), `"${data('format.ts')}"`,
+    'SRC/plateau/data/page.ts', 'src/Plateau/data/page.ts', 'src\\plateau\\data\\page.ts', './src/plateau/data/page.ts',
+    'src/plateau/types/../../main.ts', data('./live.ts'), data('/live.ts'), data('live.ts:42'), data('page.ts '), `"${data('page.ts')}"`,
     data('Live.ts'), data('Stored-Keys.ts'), data('new.MJS'), 'src/plateau/View-Docs/a.test.ts', 'scripts/Live-Policy.test.mjs',
   ])('another spelling of a path is not off: %s', path => {
     expect(ask(PL, path)).toMatchObject({ answer: true });
@@ -461,14 +492,14 @@ describe('Plateau files that are off the list', () => {
   });
 
   it('a mixed change is asked about every file that is not off', () => {
-    const paths = [data('format.ts'), 'src/plateau/shell.ts', 'src/admin/page.css'];
+    const paths = [data('page.ts'), 'src/plateau/shell.ts', 'src/admin/page.css'];
     expect(ask(PL, ...paths)).toEqual({ answer: true, reason: 'sign-in and access: src/plateau/shell.ts' });
     expect(waysIn({ repo: PL, paths, complete: true }).ways[WAY_IDS['sign-in and access']]).toEqual(['src/plateau/shell.ts']);
   });
 
   it('a list that is incomplete or holds an unreadable path answers as before', () => {
-    expect(couldLetSomebodyIn({ repo: PL, paths: [data('format.ts')], complete: false })).toEqual({ answer: true, reason: 'file list missing or cut off' });
-    expect(ask(PL, data('format.ts'), data('../x.ts'))).toEqual({ answer: true, reason: 'unreadable path' });
+    expect(couldLetSomebodyIn({ repo: PL, paths: [data('page.ts')], complete: false })).toEqual({ answer: true, reason: 'file list missing or cut off' });
+    expect(ask(PL, data('page.ts'), data('../x.ts'))).toEqual({ answer: true, reason: 'unreadable path' });
   });
 
   it('no other repository has a shorter list', () => {
@@ -481,8 +512,8 @@ describe('Plateau files that are off the list', () => {
       repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
       netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: paths, netRenameSources: [],
     } });
-    expect(noWayIn([data('format.ts'), 'src/styles/main.css'])).toBe(true);
-    expect(noWayIn([data('format.ts'), 'package.json'])).toBe(false);
+    expect(noWayIn([data('page.ts'), 'src/styles/main.css'])).toBe(true);
+    expect(noWayIn([data('page.ts'), 'package.json'])).toBe(false);
   });
 });
 

@@ -141,14 +141,17 @@ export const OFF_THE_LIST = Object.freeze({
     files: ['scripts/live-figures-accepted.json',
       ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-policy', 'live-usage-page']
         .map(name => `scripts/${name}.test.mjs`)],
-    // Lower case: a path is held against these whatever its letter case. The tests here guard the pages.
-    stays: [...['live.ts', 'site-stream.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts', 'text-only.test.ts', 'dom-links.test.ts']
+    // Lower case: a path and its co-named test are held against these whatever their letter case.
+    // figures and format clear live data at sign-out; stored-requests tests stored-keys under a different name.
+    stays: [...['live.ts', 'site-stream.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
+      'figures.ts', 'format.ts', 'stored-requests.test.ts', 'text-only.test.ts', 'dom-links.test.ts']
       .map(name => `src/plateau/data/${name}`),
     // the first two load pictures from outside
     ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts']
-      .map(name => `src/plateau/types/${name}`)],
+      .map(name => `src/plateau/types/${name}`), 'src/return-to.test.ts'],
     staysStartingWith: 'src/plateau/data/stored-keys',
-    testsStayUnder: ['src/plateau/view-docs/', 'src/plateau/standards/', 'src/backlog-view/', 'src/wip/', 'src/signed-out/'],
+    testsStayUnder: ['src/plateau/view-docs/', 'src/plateau/standards/', 'src/backlog-view/', 'src/wip/', 'src/signed-out/',
+      'src/diagnostics/', 'src/mock-server/'],
     namedButOff: ['src/plateau/data/role-words.ts', 'src/plateau/data/whole-session.ts',
       ...['capacity/roles.ts', 'context/session.test.ts', 'reviews/unknown-role.test.ts', 'sessions/sessions.test.ts']
         .map(name => `src/plateau/types/${name}`)],
@@ -195,10 +198,10 @@ const PLAIN_PATH = /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*$/;
 function isOff(repo, path) {
   if (!Object.hasOwn(OFF_THE_LIST, repo) || !PLAIN_PATH.test(path)) return false;
   const off = OFF_THE_LIST[repo], lower = path.toLowerCase();
-  if (off.stays.includes(lower) || lower.startsWith(off.staysStartingWith)) return false;
+  if (off.stays.includes(lower) || off.stays.includes(lower.replace(/\.test\.ts$/, '.ts')) || lower.startsWith(off.staysStartingWith)) return false;
   const inFolder = off.folders.some(folder => path.startsWith(folder));
   // `.d.mts` holds types only.
-  if (inFolder && /\.([cm]?js|mts)$/i.test(path) && !path.endsWith('.d.mts')) return false;
+  if (inFolder && /\.([cm]?js|[cm]ts|[jt]sx)$/i.test(path) && !path.endsWith('.d.mts')) return false;
   const underSrc = path.startsWith('src/');
   const covered = inFolder || off.files.includes(path) || (underSrc && path.endsWith('.css'))
     || (underSrc && path.endsWith('.test.ts') && !off.testsStayUnder.some(folder => lower.startsWith(folder)));
