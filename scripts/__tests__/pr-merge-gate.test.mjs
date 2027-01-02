@@ -332,6 +332,46 @@ describe('pr-merge-gate — scanTestTampering (#2440 the deterministic gate)', (
   });
 });
 
+describe('pr-merge-gate — table openers in the case count', () => {
+  const diffOf = (lines) => ['diff --git a/x.test.mjs b/x.test.mjs', '@@', ...lines].join('\n');
+  const removed = (lines) => scanTestTampering({ diffText: diffOf(lines) }).findings.filter((f) => f.kind === 'tests-removed');
+
+  it.each([
+    ['a filled table with its title call', ["+  it.each([[1], [2]])('adds %s', () => {});"]],
+    ['a table named by a variable', ["+  it.each(CASES)('adds %s', () => {});"]],
+    ['a table text', ['+  test.each`', '+    a', '+    ${1}', "+  `('adds $a', () => {});"]],
+    ['an empty table over two lines', ['+  it.each([', "+  ])('none', () => {});"]],
+    ['an empty named table', ['+  const NONE = [];', "+  it.each(NONE)('none', () => {});"]],
+    ['a table never called with a title', ['+  it.each([[1], [2]]);']],
+    ['a table in a block comment', ['+  /*', "+  it.each([[1]])('a', () => {});", '+  */']],
+    ['a table in a template text', ['+  const s = `', "+  it.each([[1]])('a', () => {});", '+  `;']],
+    ['a table below a comment opened outside the diff', [' ', "+  it.each([[1]])('a', () => {});"]],
+    ['a table whose argument opens a text', ['+  it.each(`', "+  `)('a', () => {});"]],
+  ])('no added table offsets a removed case: %s', (_name, table) => {
+    expect(removed(["-  it('adds one', () => {});", ...table]))
+      .toEqual([expect.objectContaining({ detail: 'net 1 test case(s) removed' })]);
+  });
+
+  it('a removed table is a removed case', () => {
+    for (const lines of [
+      ['-  it.each([', "-    ['a'],", "-  ])('adds %s', () => {});"],
+      ["-  test.each(CASES)('adds %s', () => {});"],
+      ['-  it.each`'],
+      ["-  it.each([[1]])('adds %s', () => {});", "+  it.each([])('adds %s', () => {});"],
+    ]) expect(removed(lines), lines[0]).toHaveLength(1);
+  });
+
+  it('a test added beside a removed table still offsets it', () => {
+    expect(removed(["-  it.each([[1]])('adds %s', () => {});", "+  it('adds one', () => {});"])).toEqual([]);
+  });
+
+  it('a commented out or quoted table that goes is no case', () => {
+    for (const line of ['-  // it.each([', '-   * it.each([', "-  const s = 'it.each([';"]) {
+      expect(removed([line]), line).toEqual([]);
+    }
+  });
+});
+
 describe('pr-merge-gate — scanTestTampering ignores skip/only markers in strings and comments (#5945, live #4717)', () => {
   const diffOf = (lines, path = 'scripts/lib/__tests__/merge-gate-ci.test.mjs') =>
     [`diff --git a/${path} b/${path}`, '@@', ...lines.map((l) => `+${l}`)].join('\n');

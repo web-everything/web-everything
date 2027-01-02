@@ -15,6 +15,8 @@ import { enqueuePr, requestOperatorQueueEntry } from '../merge-queue-enqueue.mjs
 import { mergePr, MERGE_OWNER_CALL_LIMIT_MS } from '../pr-merge-gate.mjs';
 import { enqueuePrestage } from '../drain-prestage.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
+import { matchesSome } from '../audit-path.mjs';
+import { GUARD_FLOOR } from '../protected-path-floor.mjs';
 
 const HEAD = 'a'.repeat(40);
 let dir;
@@ -557,6 +559,25 @@ describe('every merge call asks first', () => {
     expect(limits(owner(['drain']).env)).toEqual([30_000, 'SIGKILL']);
     expect(limits({})).toEqual([undefined, undefined]);
     expect(limits(owner(['other'], { WE_MERGE_BREAK_GLASS: '1' }).env, 'by-hand')).toEqual([undefined, undefined]);
+  });
+
+  it('a queue call the command was asked about has its 60 s limit when no other is given', () => {
+    const f = forge(), seen = [];
+    const exec = (cmd, args, options) => {
+      if (args.some(a => a.includes('enqueuePullRequest'))) seen.push([options.timeout, options.killSignal]);
+      return f.exec(cmd, args);
+    };
+    expect(f.enqueue({ exec, env: owner(['drain']).env })).toMatchObject({ ok: true });
+    expect(seen).toEqual([[60_000, 'SIGKILL']]);
+  });
+
+  it('every script the merge gate starts itself is on the guard list', () => {
+    const started = ['../pr-merge-gate.mjs', '../merge-owner-check.mjs'].flatMap((file) => [
+      ...readFileSync(new URL(file, import.meta.url), 'utf8')
+        .matchAll(/join\(dirname\(fileURLToPath\(import\.meta\.url\)\), '([\w./-]+\.mjs)'\)/g),
+    ].map(([, name]) => `scripts/lib/${name}`));
+    expect(started).toContain('scripts/lib/run-in-group.mjs');
+    expect(started.filter(path => !matchesSome(path, GUARD_FLOOR))).toEqual([]);
   });
 
   it('a call with a limit that ends in time gives its output and its error text as before', () => {

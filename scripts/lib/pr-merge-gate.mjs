@@ -103,6 +103,10 @@ const SKIP_FOCUS_MARKER_RE = /\b(?:it|test|describe)\s*\.\s*(?:skip|only)\s*(?:\
 // `expect(RE.test('sample')).toBe(true)` assertion in a `*.test.mjs` file — from counting as a case opener, so
 // consolidating such assertions can't net a phantom removal that mis-parks the couple (#2669).
 const TEST_CASE_OPENER_RE = /(?<![.\w])(?:it|test)\s*(?:\.\s*\w+\s*)?\(\s*['"`]/;
+// A table opener (`it.each(…)` / `it.each\`…`) counts on the removed side only. A diff does not show that an added
+// table has rows, gets its title call, or sits outside a comment or a text, so an added one offsets nothing.
+const TABLE_CASE_OPENER_RE = /^\s*(?:it|test)\s*\.\s*each\s*[(`]/;
+const takesTestCase = (line) => TEST_CASE_OPENER_RE.test(line) || TABLE_CASE_OPENER_RE.test(line);
 
 /**
  * A plain JS/TS source file — the only kind whose lines `stripStringsAndComments` may reason about. `.jsx`/`.tsx`
@@ -295,9 +299,9 @@ export function scanTestTampering({ diffText = '', netDiffText, pinnedHeadSha = 
       return SKIP_FOCUS_MARKER_RE.test(jsFile && !continued ? stripStringsAndComments(l) : l);
     }).length;
     if (skipAdds) findings.push({ path: f.path, kind: 'test-skipped', detail: `${skipAdds} skip/only marker(s) added` });
-    const removedCases = f.removed.filter((l) => TEST_CASE_OPENER_RE.test(l)).length;
-    // Disabled/unwritten replacements provide no live case to offset a removal.
-    const addedCases = f.added.filter((l) => TEST_CASE_OPENER_RE.test(l) && !/(?<![.\w])(?:it|test)\s*\.\s*(?:todo|skip)\b/.test(l)).length;
+    const removedCases = f.removed.filter(takesTestCase).length;
+    // A disabled, unwritten or table replacement provides no shown live case to offset a removal.
+    const addedCases = f.added.filter((l) => TEST_CASE_OPENER_RE.test(l) && !/(?<![.\w])(?:it|test)\s*\.\s*(?:todo|skip|each)\b/.test(l)).length;
     if (removedCases > addedCases) findings.push({ path: f.path, kind: 'tests-removed', detail: `net ${removedCases - addedCases} test case(s) removed` });
   }
   const reasons = findings.map((x) => `${x.kind}: ${x.path} (${x.detail})`);
