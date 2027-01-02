@@ -413,7 +413,8 @@ function ciWorkflowProblems(workflows = ciWorkflows(), scripts = ciScripts()) {
     const step = job?.steps?.find((step) => (step.id ?? step.name) === suite.step);
     const run = step?.run?.trim() ?? '';
     // Apart from its one assignment the array may only be expanded, never changed on the way to its invocation.
-    const code = run.split('\n').map((line) => line.trim()).filter((line) => !line.startsWith('#'));
+    // Keep comment-looking lines: a preceding backslash can make them executable shell text.
+    const code = run.split('\n').map((line) => line.trim());
     const prefix = `test_args=(npm run ${suite.script} -- `;
     const assigned = code.findIndex((line) => line.startsWith(prefix));
     const otherUses = code.map((line, index) => index === assigned ? line.slice(prefix.length) : line)
@@ -750,7 +751,15 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
         step.run = step.run.replace(/^\s*timeout --kill-after=30s [24]0m "\$\{test_args\[@\]\}".*$/m, 'true');
       }]);
       if (suite.array) {
-        for (const line of ['test_args=(true)', 'test_args+=(--passWithNoTests x)', 'unset test_args', 'read -r -a test_args <<< true']) {
+        for (const line of [
+          'test_args=(true)',
+          'test_args+=(--passWithNoTests x)',
+          'unset test_args',
+          'read -r -a test_args <<< true',
+          'echo a\\\n#b; test_args=(true)',
+          'echo a\\\n#b; test_args+=(--passWithNoTests x)',
+          'echo a\\\n#b; unset test_args',
+        ]) {
           mutations.push([`argument array changed by: ${line}`, (_workflows, _job, step) => {
             step.run = step.run.replace(/^(\s*test_args=\(.*)$/m, (assignment) => `${assignment}\n${line}`);
           }]);
