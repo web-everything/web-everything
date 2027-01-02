@@ -13,7 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFERRED_SCAN_TESTS, REPO_SCAN_TESTS, SCAN_FILES_ENV, SCAN_ROOT_ENV, SCAN_TEST_TAG,
-  scanCommands, scanRoot, scanScope, scopedScanFiles, selectScanTests,
+  scanCommands, scanRoot, scanScope, scopedScanFiles, selectScanTests, WHOLE_REPO_TESTS,
 } from '../lib/repo-scan-tests.mjs';
 import { listUnitTestFiles } from '../ci/shard-assign.mjs';
 import { resolveDefaultGate } from '../lib/verify-lane-gate.mjs';
@@ -180,11 +180,19 @@ describe('the verify gate wires the scanners in', () => {
 // A "scanner" = a test that walks the real repo tree (or `git ls-files` of it) to enforce a rule. Heuristic, so
 // it errs toward detecting; the answer to a detection is to mark the test (REPO_SCAN_TESTS) or defer it with a
 // reason (DEFERRED_SCAN_TESTS) — either way a human decides, which is the point.
+const FROM_CHECKOUT = String.raw`(?:path\.)?(?:join|resolve)\(\s*(?:__dirname|here|import\.meta\.dirname|dirname\(fileURLToPath\(import\.meta\.url\)\)|ROOT|REPO_ROOT|repoRoot|REPO)\s*,\s*['"](?:\.\.|src|scripts|blocks|docs|skills-src|backlog)\b`;
 const SCANNER_SHAPES = [
   /ls-files[^;]{0,200}cwd:\s*(ROOT|root|REPO_ROOT|repoRoot|REPO)\b/s,
   /readdirSync\([^)]*\b(ROOT|root|REPO_ROOT)\b[^)]*recursive/s,
   /(?:const walk = |function walk\()/,
   /readdirSync\(\s*(?:resolve|join)\((?:ROOT|root)/,
+  // git asked for the tracked files, or searched, in this checkout (not in a throwaway one named by `cwd`)
+  /(?:execFileSync|spawnSync)\(\s*'git',\s*\[\s*(?:'-C',\s*(?:ROOT|REPO_ROOT|repoRoot),\s*)?'(?:ls-files|ls-tree|grep)'[^\]]*\]\s*,\s*\{(?![^}]*\bcwd(?!:\s*(?:ROOT|REPO_ROOT|repoRoot|REPO)\b))/,
+  // a folder of the checkout, found from the test's own place or the root, then listed (at once or by name)
+  new RegExp(String.raw`\b(?:const|let) (\w+) = ${FROM_CHECKOUT}[^;\n]*;[\s\S]*readdirSync\(\s*\1\b`),
+  new RegExp(String.raw`readdirSync\(\s*${FROM_CHECKOUT}`),
+  /readdirSync\(\s*(?:repoRoot|REPO_ROOT)\s*[,)]/,
+  /readdirSync\(\s*['"](?:src|scripts|blocks|docs|skills-src|backlog)\b/,
 ];
 // REPO-SCAN-LIST-1: exclude a descendant of an index-mode 120000 link only when the indexed target
 // supplies the same relative test through an independently listed path with identical bytes. Unique or
@@ -658,13 +666,23 @@ describe('trackedTests pathspec environment (REPO-SCAN-LIST-2)', () => {
 });
 
 describe('guard: every repo-scanning test is marked or deferred with a reason', () => {
+  // WHOLE_REPO_TESTS doesn't count here: it carries no reason, and verify runs nothing by it.
+  const accountedFor = (f, deferred = DEFERRED_SCAN_TESTS) => REPO_SCAN_TESTS.some((e) => e.test === f) || f in deferred;
+
+  it('a scanner that only the measured choice names is unaccounted for', () => {
+    const test = 'scripts/conveyor/__tests__/fix-procedure.test.mjs';
+    expect(WHOLE_REPO_TESTS).toContain(test);
+    const { [test]: reason, ...others } = DEFERRED_SCAN_TESTS;
+    expect(reason).toBeTruthy();
+    expect(accountedFor(test, others)).toBe(false);
+  });
+
   it('no detected scanner is unaccounted for', () => {
-    const marked = new Set(REPO_SCAN_TESTS.map((e) => e.test));
     const unaccounted = guardListing().filter((f) => existsSync(join(root, f))
       && f !== 'scripts/__tests__/repo-scan-tests.test.mjs'
       && SCANNER_SHAPES.some((re) => re.test(readFileSync(join(root, f), 'utf8')))
-      && !marked.has(f) && !(f in DEFERRED_SCAN_TESTS));
-    expect(unaccounted, `repo-scanning test(s) not in scripts/lib/repo-scan-tests.mjs — add to REPO_SCAN_TESTS (scoped via scopedScanFiles/scanScope when possible) or DEFERRED_SCAN_TESTS with a reason, else \`verify\` never runs them (#3887)`).toEqual([]);
+      && !accountedFor(f));
+    expect(unaccounted,`repo-scanning test(s) not in scripts/lib/repo-scan-tests.mjs — add to REPO_SCAN_TESTS (scoped via scopedScanFiles/scanScope when possible) or DEFERRED_SCAN_TESTS with a reason, else \`verify\` never runs them (#3887)`).toEqual([]);
   });
 
   it('the heuristic is not vacuous: it detects the known scanners', () => {
@@ -691,7 +709,39 @@ describe('guard: every repo-scanning test is marked or deferred with a reason', 
     expect(tagged.sort()).toEqual(REPO_SCAN_TESTS.map((e) => e.test).sort());
   });
 
-  it('the unit suite finds the inventory check that is deferred to its shards', async () => {
+  it('the whole-repo tests exist, and hold the ones whose reads no import or file name leads to', () => {
+    for (const f of WHOLE_REPO_TESTS) expect(existsSync(join(root, f)), f).toBe(true);
+    expect(new Set(WHOLE_REPO_TESTS).size).toBe(WHOLE_REPO_TESTS.length);
+    expect(WHOLE_REPO_TESTS).toEqual(expect.arrayContaining([
+      'scripts/operations/__tests__/audit-verdict.test.mjs', 'scripts/ci/__tests__/shard-assign.test.mjs',
+      'conformance-vectors/__tests__/types.test.ts', 'scripts/__tests__/intents-plugs-fold-contracts.test.mjs',
+    ]));
+  });
+
+  it('a deferred scanner is a whole-repo test unless it reads no more of the repo than its imports name', () => {
+    // Temporary folders only, named sources only, or a copy vitest never runs.
+    const narrow = [
+      'scripts/lib/__tests__/lane-salvage-config', 'scripts/lib/__tests__/disk-floor',
+      'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean', 'scripts/readiness/__tests__/heavy-admission-sandbox-preflight',
+      'scripts/readiness/__tests__/heavy-admission', 'scripts/__tests__/lane-pool-acquire-branch-missing',
+      'scripts/conveyor/__tests__/stand-down', 'scripts/lib/__tests__/settings-registry',
+      'scripts/lib/__tests__/daemon-host-guard', 'scripts/operations/__tests__/daemon-preflight',
+      'scripts/conveyor/__tests__/reconcile-pass-read-only', 'scripts/readiness/__tests__/forge-cache-prune-running-record',
+      'scripts/readiness/__tests__/forge-r352-sample-secret-files', 'scripts/readiness/__tests__/forge-exec-run',
+      'scripts/backlog/__tests__/number-at-birth-cli', 'scripts/lib/__tests__/verify-retry-context',
+      'scripts/conveyor/__tests__/review-referral-hold',
+      'bun-trial/scripts/lib/__tests__/standards-sections', 'scripts/review-corpus/__tests__/gates',
+      'scripts/lib/__tests__/daemon-rebuild', 'scripts/lib/__tests__/raised-by', 'scripts/lib/__tests__/collect-run-closure',
+      'scripts/operations/__tests__/run', 'scripts/operations/__tests__/review-loop-cli',
+      'scripts/__tests__/review-set-label.approval-prevention-filing',
+    ].map((name) => `${name}.test.mjs`);
+    // A soak file is in the choice by the rule for soak tests.
+    const soak = Object.keys(DEFERRED_SCAN_TESTS).filter((f) => f.endsWith('.soak.test.mjs'));
+    expect(Object.keys(DEFERRED_SCAN_TESTS).filter((f) => !WHOLE_REPO_TESTS.includes(f)).sort())
+      .toEqual([...narrow, ...soak].sort());
+  });
+
+  it('the unit suite finds the inventory check that is deferred to its shards',async () => {
     const test = 'scripts/ci/__tests__/shard-assign.test.mjs';
     expect(DEFERRED_SCAN_TESTS[test]).toContain('the CI unit shards run it');
     expect(await listUnitTestFiles(root)).toContain(test);

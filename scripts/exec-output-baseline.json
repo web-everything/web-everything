@@ -59,7 +59,6 @@
   "scripts/progress-board.mjs": 1,
   "scripts/push-if-green.mjs": 1,
   "scripts/readiness/already-done-refresh.mjs": 1,
-  "scripts/readiness/test-selection.mjs": 1,
   "scripts/session-replay.mjs": 2,
   "scripts/soak-replay-gate-cli.mjs": 1,
   "scripts/sync-skills-deploy.mjs": 1,

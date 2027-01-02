@@ -186,7 +186,7 @@ export function readShadowFile(root, file) {
 }
 
 /** Reverse reachability for diagnostics only. Unknown evidence can only widen selection. */
-export function shadowSelection({ changedFiles, files, readFile, maxTests, aliases = {}, isFullSuiteTrigger = () => false }) {
+export function shadowSelection({ changedFiles, files, readFile, maxTests, aliases = {}, isFullSuiteTrigger = () => false, extraTests = [] }) {
   const tracked = files.filter((f) => !f.startsWith('node_modules/') && !f.includes('/node_modules/'));
   // Missing changed modules remain resolvable targets for their surviving importers.
   const fileSet = new Set([...tracked, ...changedFiles]);
@@ -217,6 +217,7 @@ export function shadowSelection({ changedFiles, files, readFile, maxTests, alias
     ...changedFiles.filter(isVitestTestFile),
     ...testDepths([...changedFiles, ...unknownFiles], reverse).keys(),
     ...unknownFiles.filter(isVitestTestFile),
+    ...extraTests,
   ]);
   for (const file of changedFiles) {
     const trigger = isFullSuiteTrigger(file);
