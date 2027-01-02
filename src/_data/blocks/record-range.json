@@ -18,7 +18,7 @@
     { "name": "unit", "type": "string", "description": "The unit written after numbers." },
     { "name": "duration", "type": "'largest' | 'two' | 'clock'", "description": "Values are seconds, written as largest, two or clock." },
     { "name": "zone", "type": "string", "description": "The IANA time zone of dates and times. Without it the reader's zone." },
-    { "name": "scale", "type": "string", "description": "log for numbers and durations above zero. Without it the scale is even." },
+    { "name": "scale", "type": "'log'", "description": "log for numbers and durations above zero. Without it the scale is even." },
     { "name": "min", "type": "string", "description": "Where the scale starts. With dates and times also now." },
     { "name": "max", "type": "string", "description": "Where the scale ends. With dates and times also now." },
     { "name": "mark", "type": "string", "description": "One line through all rows. With dates and times also now." },

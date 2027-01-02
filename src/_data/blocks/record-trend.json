@@ -17,9 +17,9 @@
     { "name": "unit", "type": "string", "description": "The unit written after numbers." },
     { "name": "format", "type": "'number' | 'largest' | 'two' | 'clock'", "default": "number", "description": "number (the default), or largest, two or clock for readings that are seconds." },
     { "name": "summary", "type": "string", "description": "Words that stand in the name in place of the lowest and the highest; the label, the last reading and what the part itself knows stay." },
-    { "name": "max", "type": "string", "description": "Fixes the upper end of the range." },
-    { "name": "min", "type": "string", "description": "Fixes the lower end of the range." },
-    { "name": "max-readings", "type": "string", "description": "How many of the last readings are drawn." },
+    { "name": "max", "type": "number", "description": "Fixes the upper end of the range." },
+    { "name": "min", "type": "number", "description": "Fixes the lower end of the range." },
+    { "name": "max-readings", "type": "number", "description": "How many of the last readings are drawn." },
     { "name": "text-hidden", "type": "boolean", "description": "Hides the text beside the line from sight only, never a missing, hidden or unreadable last reading." },
     { "name": "empty", "type": "string", "description": "What to say when there is no reading. Without it the part uses its own words." }
   ],

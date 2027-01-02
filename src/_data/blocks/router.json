@@ -4,7 +4,7 @@
     {
       "name": "scroll",
       "on": ["we-route-view"],
-      "type": "string",
+      "type": "'auto' | 'manual' | 'none'",
       "default": "auto",
       "fieldName": "scrollMode",
       "description": "On <we-route-view>: scroll restoration mode ('auto' | 'manual' | 'none')."
@@ -97,7 +97,7 @@
     {
       "name": "route:prefetch",
       "on": ["a"],
-      "type": "string",
+      "type": "'none' | 'hover' | 'visible' | 'eager'",
       "description": "On <a> (RoutePrefetchBehavior): prefetch eagerness ('none' | 'hover' | 'visible' | 'eager'); paired with route:link."
     }
   ],
@@ -105,7 +105,7 @@
     {
       "name": "scrollMode",
       "on": ["we-route-view"],
-      "type": "string | null",
+      "type": "'auto' | 'manual' | 'none' | null",
       "attribute": "scroll",
       "readonly": true,
       "description": "Gets the value of the scroll attribute on <we-route-view> ('auto' | 'manual' | 'none'), or null when it has none, which counts as auto. Read-only."
