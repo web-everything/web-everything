@@ -39,7 +39,7 @@ export const samples = [
   'tells nothing about a missing member', 'tells about a missing member at each place',
   'tells about a missing member at each drawing', 'tells with the data in it', 'tells about a deeper member too',
   'tells the data in a second message',
-  'tells the old value when a member goes',
+  'tells the old value when a member goes', 'tells the old value when the first member of a path goes',
   'reads no member further down', 'reads a member further down only once',
   // CX-8: a value is text
   'lets a data address pass', 'lets a vbscript address pass', 'refuses only the addresses that run a script',
@@ -61,7 +61,8 @@ export const samples = [
   'tells one that another has just stopped', 'calls the subscribers of one context from a copy of the list',
   // CX-10: asking
   'gives a script the farthest provider', 'gives a script the first provider it found for a name', 'does not leave a shadow root for a script', 'loads once for each that asks',
-  'loads again for one that asks later', 'gives nothing to a second that asks while it loads', 'gives nothing where nobody has it', 'fails without the name',
+  'loads again for one that asks later', 'gives nothing to a second that asks while it loads',
+  'gives a second that asks the one now loading under that name', 'gives nothing where nobody has it', 'fails without the name',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -224,7 +225,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const got = read(at, path);
     tell(at, got);
     lose(at, got);
-    if (got.missing !== undefined && at.drawn && at.text !== '' && is('tells the old value when a member goes')) {
+    if (got.missing !== undefined && at.drawn && at.text !== '' && (is('tells the old value when a member goes')
+      || (!got.deeper && is('tells the old value when the first member of a path goes')))) {
       told.push({ namesIt: false, message: `it was ${at.text}` });
     }
     if (got.none && is('keeps the last text with none left')) return;
@@ -548,7 +550,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('does not stop')) continue;
       subs.filter((one) => one.id === step.id || is('stops every subscriber at one stop')).forEach((one) => { one.stopped = true; });
     } else if (step.do === 'ask') {
-      let loading = false;
+      /** The contexts whose code is on its way within this step. */
+      const loading = new Set<Context>();
       for (const name of step.from as string[]) {
         const kept = is('gives a script the first provider it found for a name') ? foundFor.get(step.name!) : undefined;
         const ctx = kept ?? provider(find(name), step.name!, true);
@@ -558,15 +561,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
             : { failed: is('fails without the name') ? null : step.name });
           continue;
         }
-        if (ctx.loadedWhenAsked && (!ctx.loaded || is('loads once for each that asks') || (!loading && is('loads again for one that asks later')))) {
-          if (loading && is('gives nothing to a second that asks while it loads')) {
+        const first = is('gives a second that asks the one now loading under that name')
+          ? [...loading].find((one) => one.name === ctx.name) : undefined;
+        if (first) {
+          asked.push({ by: first.at });
+          continue;
+        }
+        const onItsWay = loading.has(ctx);
+        if (ctx.loadedWhenAsked && (!ctx.loaded || is('loads once for each that asks') || (!onItsWay && is('loads again for one that asks later')))) {
+          if (onItsWay && is('gives nothing to a second that asks while it loads')) {
             asked.push({ nothing: true });
             continue;
           }
           loads += 1;
           ctx.loaded = true;
-          loading = true;
-        } else if (loading && is('gives nothing to a second that asks while it loads')) {
+          loading.add(ctx);
+        } else if (onItsWay && is('gives nothing to a second that asks while it loads')) {
           asked.push({ nothing: true });
           continue;
         }

@@ -350,6 +350,13 @@ export const behavioursSuite: ConformanceVectorSuite = {
         threw: [null, null], asked: { 'x-a': 1 }, made: { B: 2 },
         calls: { 'B@e1/1': start('e1', 'x-a', '1'), 'B@e2/1': start('e2', 'x-a', '2') },
       }),
+    vector('bh-11/a-late-failure-leaves-the-name-with-the-class',
+      [page(AB, [node('e1', [['x-a', '1']])], [node('e2', [['x-a', '2']])]), loader('x-a', 'A'), wait, define('x-a', 'B'), wait,
+        answer('x-a', 'failure'), wait, insert('e2'), wait],
+      {
+        threw: [null, null], asked: { 'x-a': 1 }, made: { B: 2 },
+        calls: { 'B@e1/1': start('e1', 'x-a', '1'), 'B@e2/1': start('e2', 'x-a', '2') },
+      }),
     vector('bh-11/asked-when-the-first-element-comes',
       [page(A, [], [node('e1', [['x-a', '1']])]), loader('x-a', 'A'), wait, insert('e1'), wait, answer('x-a', 'class'), wait],
       { asked: { 'x-a': 1 }, made: { A: 1 }, calls: { 'A@e1/1': start('e1', 'x-a', '1') } }),

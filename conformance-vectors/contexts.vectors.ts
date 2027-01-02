@@ -397,10 +397,12 @@ export const contextsSuite: ConformanceVectorSuite = {
       told: 0, dataTold: false,
     }),
     one('cx-7', 'a-missing-member-shows-nothing', [
-      render(page(words('words', 'note.title'), tag('tag', 'note.title'), words('here', 'note.other')), [note({ title: 'Old', other: 'x' })]), read('seen', 'attributes'),
-      assign(give('n', { other: 'y' })),
+      render(page(words('words', 'note.title'), tag('tag', 'note.title'), words('here', 'note.other')),
+        [note({ title: 'Harbour-9', other: 'Harbour-7' })]), read('seen', 'attributes'),
+      assign(give('n', { other: 'Harbour-8' })),
     ], {
-      readings: [{ seen: { words: 'Old', here: 'x' }, attributes: { tag: 'Old' } }], seen: { words: '', here: 'y' }, attributes: { tag: null } }),
+      readings: [{ seen: { words: 'Harbour-9', here: 'Harbour-7' }, attributes: { tag: 'Harbour-9' } }],
+      seen: { words: '', here: 'Harbour-8' }, attributes: { tag: null }, dataTold: false }),
     one('cx-7', 'a-missing-member-is-told-once', [
       render(page(words('words', 'note.title'), tag('tag', 'note.title'), words('again', 'note.title'), words('here', 'note.other')), [
         note({ other: 'Harbour-7' }),
@@ -564,6 +566,12 @@ export const contextsSuite: ConformanceVectorSuite = {
     one('cx-10', 'two-places-each-get-their-own', [sides(), ask('note', 'card'), ask('note', 'right')], {
       asked: [{ by: 'left' }, { by: 'right' }],
     }),
+    one('cx-10', 'two-places-ask-at-once-for-two-that-load', [
+      render(page(box('left'), box('right')), [
+        { ...note({ text: 'Left' }, 'left', 'l'), loadedWhenAsked: true },
+        { ...note({ text: 'Right' }, 'right', 'r'), loadedWhenAsked: true },
+      ]), ask('note', 'left', 'right'),
+    ], { asked: [{ by: 'left' }, { by: 'right' }], loads: 2 }),
     one('cx-10', 'asked-from-inside-a-closed-shadow-root', [
       render(page(box('host', { shadow: 'closed', boxes: [box('here')] })), [note()]), ask('note', 'here'),
     ], { asked: [{ by: 'page' }] }),
