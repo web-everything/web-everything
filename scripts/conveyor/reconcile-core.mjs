@@ -529,6 +529,11 @@ export function reviewHoldGatesOnlyRed(rollup, requiredChecks) {
     || (name === 'merge-gate' && Boolean(mergeGate?.mergeGateReviewHold)));
 }
 
+/** An admitted advisory retains its fixer while review-owned gates are held. */
+export function reviewHoldAdvisoryFixOwed(phase, labels) {
+  return phase === 'needs-human' && labels.includes(ADVISORY_LABELS.CHANGES);
+}
+
 /**
  * PURE: required reds are exclusively review-owned holds, with all other required evidence green.
  * @param {object[]} rollup Check rows to assess.
@@ -3306,8 +3311,11 @@ export function planReconcile({
             + ` (no newer run in flight) — mechanical re-run ${spent + 1}/${cap}, no heal budget` });
         continue;
       }
-      // Long cancellations (including shards) get one rerun, then the ordinary guarded heal path.
-      blockedCancelledHealOwed = pr.timeoutRetry.cancelledShard === true && spent >= cap;
+      // Long cancellations get one rerun, then the ordinary guarded heal path when a verified required
+      // job can authorize it. Evidence is deduplicated per run: a shard can hide its required aggregate.
+      // In that case keep the operator handoff below, rather than stranding the head at no-failing-check.
+      blockedCancelledHealOwed = pr.timeoutRetry.cancelledShard === true && spent >= cap
+        && splitFailingChecks(blockedCancelledHealRollup(pr), requiredChecks).required.length > 0;
       if (spent !== undefined && !blockedCancelledHealOwed) {
         const text = `PR #${prNumber}: GitHub still holds it BLOCKED on a cancelled required check after ${spent}/${cap} re-runs on this head — a person must look`;
         refuse('cap-exhausted', { ...withPhase, attempts: spent, cap, why: text });
@@ -3360,7 +3368,7 @@ export function planReconcile({
       refuse('review-hold-red', { ...withPhase, why: `review daemon owns held gates: ${heldGates.join(', ')}` });
       // An admitted advisory owns a repair next. Keep the existing finding/cap/ruling
       // guards below reachable, without healing held gates or dispatching a second review.
-      if (!(phase === 'needs-human' && withPhase.labels.includes(ADVISORY_LABELS.CHANGES))) {
+      if (!reviewHoldAdvisoryFixOwed(phase, withPhase.labels)) {
         humanHandoffAdvisory('review-hold');
         continue;
       }

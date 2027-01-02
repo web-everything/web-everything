@@ -4626,6 +4626,27 @@ describe('queued PR blocked by a cancelled newest-suite check (#4651)', () => {
     expect(result.refusals).toContainEqual(expect.objectContaining({ kind: refusal }));
   });
 
+  it.each([
+    ['test', 'test-shard (1)', 'FAILURE', { confirmed: 1 }],
+    ['test', 'test-shard (1)', 'CANCELLED', { confirmed: 0, rejected: 1 }],
+    ['daemon-soak', 'soak-shard (1)', 'FAILURE', { confirmed: 0, rejected: 1 }],
+    ['daemon-soak', 'soak-shard (1)', 'CANCELLED', { confirmed: 1 }],
+    ['build', 'worker', 'FAILURE', { confirmed: 1 }],
+  ])('surfaces exhausted reruns for %s behind %s (%s)', (gate, shard, conclusion, budget) => {
+    const result = planReconcile({ prs: [pr({
+      timeoutRetry: { ...retry, cancelledShard: true, cap: 1 }, timeoutRetryBudget: budget,
+      statusCheckRollup: [
+        { name: shard, status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: url(200, 11), completedAt: '2026-10-09T18:25:00Z' },
+        { name: gate, status: 'COMPLETED', conclusion, detailsUrl: url(200, 13), completedAt: '2026-10-09T18:25:01Z' },
+        { name: gate, status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: url(100, 12), completedAt: '2026-10-09T18:26:00Z' },
+      ],
+    })], agents: [], now, requiredChecks: [gate] });
+    // With no required job in the verified evidence, retain the operator handoff instead of a bare refusal.
+    expect(result.dispatch).toEqual([]);
+    expect(result.notes).toContainEqual(expect.objectContaining({ kind: 'blocked-cancelled-rerun-exhausted',
+      prNumber: 4651, attempts: 1, cap: 1, text: expect.stringContaining('a person must look') }));
+  });
+
   it('retains the ci-heal cap and head-scoped escalation after the single rerun', () => {
     const extra = { timeoutRetry: { ...retry, cancelledShard: true, cap: 1 }, timeoutRetryBudget: { confirmed: 1 } };
     const capped = plan({ ...extra, comments: Array.from({ length: CI_HEAL_ROUND_CAP }, () => ({ body: CI_HEAL_COMMENT_MARKER, author: AUTOMATION })) });
@@ -4641,7 +4662,8 @@ describe('queued PR blocked by a cancelled newest-suite check (#4651)', () => {
     const result = plan({ timeoutRetry: { ...retry, cancelledShard: true, cap: 1, jobs: [{ repo, run: 999, job: 99 }] },
       timeoutRetryBudget: { confirmed: 1 } });
     expect(result.dispatch).toEqual([]);
-    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'no-failing-check' }));
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'cap-exhausted' }));
+    expect(result.notes).toContainEqual(expect.objectContaining({ kind: 'blocked-cancelled-rerun-exhausted' }));
   });
 
   it('counts confirmed and rejected attempts toward the cap and surfaces exhaustion', () => {

@@ -10,10 +10,7 @@ export default {
   title: 'a changes advisory on a red review hold retains its advisory fixer across reconcile ticks',
   card: 'PR #5235 red-team finding on PR #5157 replay, 2026-10-13',
   fixedBy: { sha: 'HEAD', where: 'lane/pr-ownership', paths: ['scripts/conveyor/reconcile-core.mjs'] },
-  fixPresent(root) {
-    return readFileSync(join(root, 'scripts/conveyor/reconcile-core.mjs'), 'utf8')
-      .includes('if (ciRepairOwed && !reviewHoldRed)');
-  },
+  fixPresent: { marker: 'reviewHoldAdvisoryFixOwed' },
   async run({ sourceRoot = ROOT, log } = {}) {
     const { planReconcile } = await import(pathToFileURL(join(sourceRoot, 'scripts/conveyor/reconcile-core.mjs')).href);
     const { ADVISORY_NOTE_MARKER } = await import(pathToFileURL(join(sourceRoot, 'scripts/conveyor/advisory-round-count.mjs')).href);
