@@ -14,7 +14,8 @@
  */
 import { changeKind, GITHUB_FILE_LIMIT, readRequestFacts } from './change-kind.mjs';
 import { readDrainQueueSafety, redTeamEnqueueHold, sendBackReason, redTeamLabelHoldReason } from './drain-queue-safety.mjs';
-import { readDrainRedTeamEvidence, settleUnknownEvidenceByComment } from './drain-red-team-evidence.mjs';
+import { readDrainRedTeamEvidence, readRedTeamPublicationHold, settleUnknownEvidenceByComment } from './drain-red-team-evidence.mjs';
+import { readRedTeamGateSource, readRedTeamCheckFact, resolveWeAppId } from './red-team-check-run.mjs';
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { readGh } from './proc-read.mjs';
@@ -23,7 +24,7 @@ import { readGh } from './proc-read.mjs';
 export const DIRECT_MERGE_HOLD = 'red-team-pending';
 const AWAITING_REVIEW = 'review:pending';
 
-const runGh = (args) => readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
+const runGh = (args, options = {}) => readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 256 * 1024 * 1024, ...options });
 // An error's text can quote a command, its output or a file: only its code is ever said.
 const errorCode = (e) => (typeof e?.code === 'string' && /^E[A-Z0-9_]{1,40}$/.test(e.code) ? e.code : 'read failed');
 
@@ -43,12 +44,13 @@ function readKind({ slug, num, headSha, gh }) {
 
 /**
  * Why may this request not be merged directly on `headSha` yet? `null` = it may. Never throws.
- * @param {{slug:string, num:number, headSha:string, env?:object, gh?:(args:string[]) => string,
- *   readEvidence?:Function, readStanding?:Function, readSafety?:Function, log?:(line:string) => void}} o
+ * @param {{slug:string, num:number, headSha:string, usesMergeQueue?:boolean, env?:object, gh?:Function,
+ *   readEvidence?:Function, readStanding?:Function, readSafety?:Function, readPublication?:Function, log?:(line:string) => void}} o
  * @returns {string|null}
  */
-export function directMergeRedTeamHold({ slug, num, headSha, env = process.env, gh = runGh,
+export function directMergeRedTeamHold({ slug, num, headSha, usesMergeQueue = false, env = process.env, gh = runGh,
   readEvidence = readDrainRedTeamEvidence, readStanding = standingRulingScope, readSafety = readDrainQueueSafety,
+  readPublication = readRedTeamPublicationHold,
   log = (line) => process.stderr.write(`${line}\n`) } = {}) {
   try {
     // Waiting switched off, as for the queue: nothing is read.
@@ -60,20 +62,40 @@ export function directMergeRedTeamHold({ slug, num, headSha, env = process.env, 
     if (live?.headRefOid !== headSha) return 'the head changed or could not be read right before the merge';
     if (!Array.isArray(live.labels) || live.labels.some((label) => typeof (label?.name ?? label) !== 'string'))
       return 'live labels could not be read right before the merge';
-    const labelHold = sendBackReason(live.labels) ?? redTeamLabelHoldReason(live.labels);
+    const checkRunOnly = readRedTeamGateSource({ env, log }).value.source === 'check-run';
+    const labelHold = sendBackReason(live.labels)
+      ?? (checkRunOnly && usesMergeQueue ? null : redTeamLabelHoldReason(live.labels));
     // A passing result cannot cancel an explicit hold. Direct merges do not sync labels:
     // reconcile a stale pending label on this head, then the next pass asks again.
     if (labelHold) return `${labelHold}; reconcile the labels for this head before retrying`;
-    if (kind.kind === 'A') return null;
+    // The queue requires its check even for kind A; otherwise a direct peer could land alone.
+    if (kind.kind === 'A' && !(checkRunOnly && usesMergeQueue)) return null;
+    let checkHold = null;
+    if (checkRunOnly) {
+      const unpublished = readPublication({ repo: slug, pr: num, head: headSha, env });
+      if (unpublished) return unpublished;
+      const fact = readRedTeamCheckFact({ repo: slug, pr: num, headSha,
+        appId: resolveWeAppId({ env, log }).appId, gh: (args, options) => {
+          // The shared reader returns errors as reasons; JSON parse errors can quote response text too.
+          try { const raw = gh(args, options); JSON.parse(raw); return raw; }
+          catch (e) { throw new Error(errorCode(e)); }
+        } });
+      if (fact.ok !== true) checkHold = fact.reason;
+    }
     const comments = readCompletePrComments(num, { repo: slug, exec: (_file, args) => gh(args) });
     let standingRuling = null;
     try { standingRuling = readStanding({ repo: slug, pr: { number: num, headRefOid: headSha, comments } }) ?? null; } catch { /* no automatic credit */ }
     const read = readEvidence({ repo: slug, pr: num, head: headSha, env });
+    if (!read || typeof read !== 'object' || Array.isArray(read)) throw new Error('unreadable evidence');
     const evidence = settleUnknownEvidenceByComment(read, comments, num, headSha, live.reviews);
-    const reason = redTeamEnqueueHold({ ...evidence, comments, pr: num, head: headSha, repo: slug, env, standingRuling });
+    let reason = redTeamEnqueueHold({ ...evidence, comments, pr: num, head: headSha, repo: slug, env, standingRuling });
+    // As in queue admission, the check owns pending states, but its snapshot cannot cancel a live break
+    // or unknown evidence. Both/drain-scan keep the existing result wait and review hand-off.
+    if (checkRunOnly && !reason?.includes('requiring send-back') && evidence.ok !== false) reason = checkHold;
     if (!reason) return null;
+    // A missing check still needs the review hand-off when no review or run exists to produce it.
     const handed = handToReview({ slug, num, live, evidence, gh, log });
-    return `${reason} (kind B: ${kind.reason})${handed}`;
+    return `${reason} (kind ${kind.kind}: ${kind.reason})${handed}`;
   } catch (e) { return `red-team evidence unreadable (${errorCode(e)}); inspect run evidence and comments`; }
 }
 
@@ -101,7 +123,8 @@ export function directMergeRedTeamGate({ c, halves = [], headSha, localSlug, enq
   if (enqueues(c.repo) && halves.every((x) => enqueues(x.repo))) return null;
   for (const x of [c, ...halves]) {
     const slug = x.repo || localSlug;
-    const reason = hold({ slug, num: x.num, headSha: x === c ? headSha : x.listedHeadSha || x.headSha, env });
+    const reason = hold({ slug, num: x.num, headSha: x === c ? headSha : x.listedHeadSha || x.headSha,
+      usesMergeQueue: enqueues(x.repo), env });
     if (reason) return { skipped: DIRECT_MERGE_HOLD, reason: `${x.repo ? `${x.repo}#` : '#'}${x.num}: ${reason}` };
   }
   return null;

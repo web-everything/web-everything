@@ -44,6 +44,9 @@ const WE = 'web-everything/web-everything';
 const FUI = 'frontier-ui/frontierui';
 const sha = 'a'.repeat(40), implSha = 'd'.repeat(40);
 const NONE = { loopPayload: null, inFlight: false, scheduled: false, recorded: false };
+const TRUSTED_APP = 4242; // Synthetic identity shared only by this fixture and its configured reader.
+const check = (repo, pr, head) => ({ id: 1, name: 'red-team', head_sha: head,
+  external_id: `${repo}#${pr}`, app: { id: TRUSTED_APP }, status: 'completed', conclusion: 'success' });
 const SENSITIVE = 'could-let-somebody-in: yes';
 const AT = '2026-10-21T17:07:55Z';
 const bot = (body, createdAt = AT) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt, body });
@@ -64,14 +67,24 @@ const notOwed = (pr) => [bot(`${redTeamMarker(pr, sha)}\nRed team not required o
 
 /** One drain pass with direct merges. `comments(num)` is each request's thread; `couple` adds an impl half (#42) ahead of its carrier (#43). */
 async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple = false, liveLabels,
-  mixed = false, wait = 'on', classificationFailure, files, changedFiles = 1, liveHead } = {}) {
-  const merged = [], labelled = [];
+  mixed = false, wait = 'on', classificationFailure, files, changedFiles = 1, liveHead,
+  gateSource = 'both', checks } = {}) {
+  const merged = [], labelled = [], checkReads = [];
   stored.mixed = mixed;
   const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }),
     git: (args, env, input) => prestagePorts.git(args, mixed && args.some((arg) => arg.endsWith('/frontierui'))
       ? { ...env, PRESTAGE_REPO: FUI, PRESTAGE_PR: join(dirname(env.PRESTAGE_PR), 'impl.json') } : env, input),
     gh: (args, env, input) => {
     const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
+    const checkPath = /^repos\/(.+)\/commits\/([a-f0-9]+)\/check-runs\?/.exec(args[1] ?? '');
+    if (checks && checkPath) {
+      const [, repo, head] = checkPath;
+      const num = couple && head === sha ? 43 : 42;
+      checkReads.push({ repo, num, head });
+      const rows = checks(repo, num, head);
+      const page = { total_count: rows.length, check_runs: rows };
+      return ok(args.includes('--slurp') ? [page] : page);
+    }
     if (mixed && args.some((arg) => arg.includes('/contents/.lane-manifest.json')))
       return { status: 0, stdout: '', stderr: '' }; // The impl has no legacy tree manifest.
     const fileRead = args.includes('--slurp') && args.some((arg) => /\/pulls\/\d+\/files/.test(arg));
@@ -82,7 +95,8 @@ async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple 
     if (args[0] === 'api' && request) {
       const head = recordHead ?? (couple && Number(request[1]) !== 43 ? implSha : sha);
       return ok({ user: { type: OUR_ACCOUNTS[0].type, id: OUR_ACCOUNTS[0].id }, head: { sha: head, repo: { full_name: WE } },
-        base: { repo: { full_name: WE } }, body, changed_files: changedFiles, labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }] });
+        base: { repo: { full_name: WE } }, body: typeof body === 'function' ? body(Number(request[1])) : body,
+        changed_files: changedFiles, labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }] });
     }
     if (args[0] === 'pr' && args[1] === 'edit' && args.includes('--add-label')) { labelled.push(args.at(-1)); return ok(''); }
     if (args[0] === 'pr' && args[1] === 'merge') { merged.push(Number(args[2])); return ok(''); }
@@ -123,9 +137,10 @@ async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple 
         Object.assign(pr, carrier, { peers: [] });
       }
     }
-    const next = await run(false, { mainOnlyEnv: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: wait === 'default' ? undefined : wait },
+    const next = await run(false, { mainOnlyEnv: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: wait === 'default' ? undefined : wait,
+      WE_RED_TEAM_GATE_SOURCE: gateSource, WE_APP_ID: String(TRUSTED_APP) },
       ...(mixed ? { thisRepo: false, args: [`--repos=${WE},${FUI}`] } : {}) });
-    out = { ...next, merged, labelled };
+    out = { ...next, merged, labelled, checkReads };
   }, { slug: WE, overlapYield: couple });
   return out;
 }
@@ -258,6 +273,36 @@ describe('a direct merge of a plain change', () => {
 });
 
 describe('two requests held together', () => {
+  it('honors an exact-head trusted check for a queued carrier with no result comment', async () => {
+    const out = await pass({ couple: true, mixed: true, gateSource: 'check-run',
+      checks: (...args) => [check(...args)], comments: (pr) => pr === 42 ? [result(pr, implSha)] : [] });
+    expect(out.merged, out.stderr).toEqual([42]);
+    expect(out.report.enqueueOutcomes, out.stderr).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 43, outcome: 'enqueued' }),
+    ]));
+    expect(out.checkReads).toEqual(expect.arrayContaining([{ repo: WE, num: 43, head: sha }]));
+  });
+
+  it.each(['both', 'drain-scan'])('still requires result evidence for a mixed couple in %s mode', async (gateSource) => {
+    const out = await pass({ couple: true, mixed: true, gateSource,
+      checks: (...args) => [check(...args)], comments: (pr) => pr === 42 ? [result(pr, implSha)] : [] });
+    expect(out.merged, out.stderr).toEqual([]);
+    expect(out.report.enqueueOutcomes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 42, kind: 'red-team-pending', reason: expect.stringContaining('#43:') }),
+    ]));
+  });
+
+  it('holds both halves when a kind-A queued carrier has no check', async () => {
+    const out = await pass({ couple: true, mixed: true, gateSource: 'check-run',
+      body: (pr) => pr === 43 ? 'Update the readme.' : SENSITIVE,
+      checks: (repo, pr, head) => pr === 43 ? [] : [check(repo, pr, head)],
+      comments: (pr) => pr === 42 ? [result(pr, implSha)] : [] });
+    expect(out.merged, out.stderr).toEqual([]);
+    expect(out.report.enqueueOutcomes, out.stderr).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 42, kind: 'red-team-pending', reason: expect.stringMatching(/#43: no red-team check.*kind A/) }),
+    ]));
+  });
+
   it('holds a direct half when its queued carrier lacks clearance', async () => {
     const out = await pass({ couple: true, mixed: true, comments: (pr) => pr === 42 ? [result(pr, implSha)] : [] });
     expect(out.merged, out.stderr).toEqual([]);
@@ -306,6 +351,125 @@ describe('the wait switch', () => {
     expect(readEvidence).not.toHaveBeenCalled();
     expect(readStanding).not.toHaveBeenCalled();
   });
+});
+
+describe('check-run authority before a direct or mixed merge', () => {
+  const ask = ({ runs = [check(WE, 7, sha)], evidence = NONE, comments = [],
+    labels = ['ready-to-merge', 'review:accepted'], unpublished = null, checkError = false,
+    incomplete = false, commentError = false, plain = false, malformedCheck = false, ...options } = {}) => {
+    const checkReads = [], edits = [], logs = [];
+    const gh = (args, io) => {
+      if (args[1]?.includes('/check-runs?')) {
+        checkReads.push({ args, io });
+        if (checkError) throw new Error('token=private-check-read-value');
+        if (malformedCheck) return 'token=private-check-read-value';
+        return JSON.stringify({ check_runs: runs, total_count: runs.length + (incomplete ? 1 : 0) });
+      }
+      if (args[1] === 'edit') { edits.push(args); return ''; }
+      if (args[1] === 'view') return JSON.stringify({ headRefOid: sha, labels, reviews: [] });
+      if (args.includes('--slurp')) return JSON.stringify([[{ filename: plain ? 'README.md' : 'package.json' }]]);
+      if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
+      if (/\/comments/.test(args.join(' '))) {
+        if (commentError) throw new Error('unreadable comments');
+        const escape = (value) => String(value ?? '').replace(/\\/g, '\\\\').replace(/\t/g, '\\t').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+        return comments.map((c, i) => [c.body, c.createdAt, c.author.login, `IC_check_${i}`, '', c.author.__typename, c.author.databaseId].map(escape).join('\t')).join('\n');
+      }
+      return JSON.stringify({ user: { type: OUR_ACCOUNTS[0].type, id: OUR_ACCOUNTS[0].id },
+        head: { sha, repo: { full_name: WE } }, base: { repo: { full_name: WE } },
+        body: '', changed_files: 1, labels: [] });
+    };
+    const reason = directMergeRedTeamHold({ slug: WE, num: 7, headSha: sha,
+      env: { WE_RED_TEAM_GATE_SOURCE: 'check-run', WE_APP_ID: String(TRUSTED_APP) }, gh,
+      readSafety: () => ({ value: { waitForRedTeamBeforeEnqueue: true } }),
+      readEvidence: () => { if (evidence instanceof Error) throw evidence; return evidence; },
+      readStanding: () => null, readPublication: () => unpublished, log: (line) => logs.push(line), ...options });
+    return { reason, checkReads, edits, logs };
+  };
+
+  it('accepts an exact-head trusted check without a local result or result comment', () => {
+    const out = ask({ labels: ['ready-to-merge'] });
+    expect(out.reason).toBeNull();
+    expect(out.edits).toEqual([]);
+    expect(out.checkReads).toMatchObject([{ args: ['api', `repos/${WE}/commits/${sha}/check-runs?check_name=red-team&filter=all&per_page=100`],
+      io: { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 } }]);
+    expect(out.logs.join('\n')).toContain('source="check-run" (env)');
+  });
+
+  it('hands missing checks to review when no review or run exists, then releases a successful retry', () => {
+    const out = ask({ runs: [], labels: ['ready-to-merge'] });
+    expect(out.reason).toContain('no red-team check run on head');
+    expect(out.reason).toContain('review:pending was added');
+    expect(out.edits).toEqual([['pr', 'edit', '7', '--repo', WE, '--add-label', 'review:pending']]);
+    expect(ask().reason).toBeNull();
+  });
+
+  it('does not hand a missing check to review while a run exists', () => {
+    const out = ask({ runs: [], labels: ['ready-to-merge'], evidence: { ...NONE, inFlight: true } });
+    expect(out.reason).toContain('no red-team check run on head');
+    expect(out.edits).toEqual([]);
+  });
+
+  it.each([{ runs: [] }, { runs: [check(WE, 7, sha)] }])('requires queue check authority for kind A, keeping the direct exemption (%j)', ({ runs }) => {
+    const queued = ask({ plain: true, runs, usesMergeQueue: true, labels: ['ready-to-merge', 'red-team:pending'] });
+    if (runs.length) expect(queued.reason).toBeNull();
+    else expect(queued.reason).toContain('no red-team check run on head');
+    const direct = ask({ plain: true, runs });
+    expect(direct.reason).toBeNull();
+    expect(direct.checkReads).toEqual([]);
+  });
+
+  it.each([
+    ['missing', []],
+    ['old head', [{ ...check(WE, 7, sha), head_sha: implSha }]],
+    ['untrusted App', [{ ...check(WE, 7, sha), app: { id: TRUSTED_APP + 1 } }]],
+    ['another request', [check(WE, 8, sha)]],
+    ['failed', [{ ...check(WE, 7, sha), conclusion: 'failure' }]],
+    ['newer pending round', [check(WE, 7, sha), { ...check(WE, 7, sha), id: 2, status: 'in_progress', conclusion: null }]],
+  ])('holds a %s check despite a clear result comment', (_, runs) => {
+    const out = ask({ runs, comments: [result(7)] });
+    expect(out.reason).toMatch(/red-team check/);
+    expect(out.edits).toEqual([]);
+  });
+
+  it('holds incomplete check history', () => {
+    expect(ask({ incomplete: true }).reason).toContain('incomplete at 100-run bound');
+  });
+
+  it.each(['checkError', 'malformedCheck'])('keeps check read error text out of reasons and logs (%s)', (failure) => {
+    const out = ask({ [failure]: true });
+    expect(out.reason).toContain('unreadable');
+    expect([out.reason, ...out.logs].join('\n')).not.toContain('private-check-read-value');
+  });
+
+  it('retains the local publication hold despite a successful check', () => {
+    expect(ask({ unpublished: 'red-team round not confirmed published' }).reason).toContain('not confirmed published');
+  });
+
+  it('rechecks live confirmed breaks despite a successful check', () => {
+    expect(ask({ comments: [result(7, sha, BREAK)] }).reason).toContain('requiring send-back');
+  });
+
+  it.each([
+    ['unknown', { ok: false, reason: 'scan-capped' }], ['absent', null], ['array', []],
+    ['throws', new Error('evidence unavailable')],
+  ])('holds %s live evidence despite a successful check', (_, evidence) => {
+    expect(ask({ evidence }).reason).toMatch(/unknown|unreadable/);
+  });
+
+  it('holds unreadable live comments despite a successful check', () => {
+    expect(ask({ commentError: true }).reason).toContain('unreadable');
+  });
+
+  it('uses check authority for a queued peer pending label but preserves direct label holds', () => {
+    const labels = ['ready-to-merge', 'review:accepted', 'red-team:pending'];
+    expect(ask({ labels, usesMergeQueue: true }).reason).toBeNull();
+    expect(ask({ labels }).reason).toContain('state is red-team:pending');
+  });
+
+  it.each(['red-team:blocked', 'review:changes', 'review:human', 'review:pending'])(
+    'retains the queued peer send-back label %s', (label) => {
+      expect(ask({ labels: ['ready-to-merge', label], usesMergeQueue: true }).reason).toContain(`state is ${label}`);
+    });
 });
 
 describe('a head nobody reviews', () => {
@@ -366,7 +530,7 @@ describe('a failed read is said without the error text', () => {
       ask({ gh: (args) => (args[1] === 'edit' ? fail(text)() : facts(args)) }),
     ];
     expect(said.every(Boolean)).toBe(true);
-    expect(lines).toHaveLength(1);
+    expect(lines).toHaveLength(3); // Two gate-source resolutions and the failed review hand-off.
     expect([...said, ...lines].join('\n')).not.toContain(secret);
   });
 });
@@ -379,6 +543,7 @@ describe('a repository behind the merge queue', () => {
     expect(directMergeRedTeamGate({ c, halves: [carrier], headSha: implSha, localSlug: FUI,
       enqueues: (repo) => repo === FUI, env: {}, hold })).toMatchObject({ skipped: 'red-team-pending', reason: `${WE}#43: no current-head clearance` });
     expect(hold.mock.calls.map(([request]) => [request.slug, request.headSha])).toEqual([[FUI, implSha], [WE, sha]]);
+    expect(hold.mock.calls.map(([request]) => request.usesMergeQueue)).toEqual([true, false]);
   });
 
   it('leaves a couple with only queued members to queue admission', () => {
