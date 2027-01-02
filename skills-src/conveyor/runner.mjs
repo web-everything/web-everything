@@ -51,6 +51,7 @@ import { readUnsupported, recordUnsupported } from '../../scripts/conveyor/unsup
 import { selectStatusCandidates } from '../../scripts/conveyor/reconcile-core.mjs';
 import { localDateString } from '../../scripts/lib/local-date.mjs';
 import { withSelfSync } from '../../scripts/lib/daemon-self-sync.mjs';
+import { applyNoAutoMaintenance } from '../../scripts/lib/lane-git-hardening.mjs';
 import { withGithubAppAuth, FLEET_APP_AUTH_OPTS } from '../../scripts/lib/github-app-auth-env.mjs';
 
 /** The runner's tick interval — matches the SKILL's chained-sleep heartbeat (§2.5): ~120 s, just under the
@@ -740,6 +741,7 @@ export async function driveConveyor({
 }
 
 async function main(argv) {
+  applyNoAutoMaintenance(); // no git this service or its children run starts a clean-up by itself
   const flags = parseFlags(argv);
 
   const HERE = dirname(fileURLToPath(import.meta.url));

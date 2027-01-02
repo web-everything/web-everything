@@ -37,6 +37,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { LEASE_FILENAME, isLeaseStale, DEFAULT_LEASE_TTL_MINUTES } from './lib/lane-lease.mjs';
+import { applyNoAutoMaintenance } from './lib/lane-git-hardening.mjs';
 
 /** The exact command that provisions the daemon's dedicated pool. `--name=` (NOT `--pool=`) is the provisioning
  *  selector — `lane-pool.mjs` documents `--pool` as a read/release selector for an EXISTING pool and its
@@ -225,6 +226,7 @@ const IS_CLI = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(i
 if (IS_CLI) process.exitCode = main(process.argv.slice(2));
 
 function main(argv) {
+  applyNoAutoMaintenance(); // no git this service or its children run starts a clean-up by itself
   const cfg = resolvePassConfig();
   const noRefresh = argv.includes('--no-refresh');
 

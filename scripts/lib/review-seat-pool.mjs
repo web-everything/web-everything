@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync, renameSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { applyNoAutoMaintenance } from './lane-git-hardening.mjs';
 
 export const SEAT_POOL_KEEP = 4;
 export const SEAT_POOL_MAX_SLOTS = 16; // includes quarantined slots; exhaustion uses the caller's full-copy fallback
@@ -22,7 +23,7 @@ export const defaultPoolDir = (env = process.env) => env.WE_REVIEW_SEAT_POOL_DIR
 // store can then never cause code to run, or a pinned commit to mean something else, during slot setup.
 /** The process environment without any GIT_* variable: no inherited repo, config or object redirection. */
 export const cleanGitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-const gitEnv = () => ({ ...cleanGitEnv(),
+const gitEnv = () => applyNoAutoMaintenance({ ...cleanGitEnv(),
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 const STORE_CONFIG = '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n';
 

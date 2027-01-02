@@ -75,6 +75,7 @@ import { createVerifyGateJobs, resolveGateAsJob } from '../../scripts/conveyor/v
 import { createFixHandoffSleep, verifyHandoffDir } from '../../scripts/lib/fix-handoff.mjs';
 import { diskFloorAdmission } from '../../scripts/lib/disk-floor.mjs';
 import { reattachTick } from '../../scripts/lib/daemon-jobs-runtime.mjs';
+import { applyNoAutoMaintenance } from '../../scripts/lib/lane-git-hardening.mjs';
 
 /** This daemon's own lease key — distinct from the Dispatcher's default sentinel and from the Fix-dispatch
  *  and Review daemons' own keys (#3870, #3876), so none of them ever contend on the same lock dir (#3877).
@@ -651,6 +652,7 @@ export async function runDaemon({ effects, codeChanged, cleanup }) {
 }
 
 async function main() {
+  applyNoAutoMaintenance(); // no git this service or its children run starts a clean-up by itself
   installDaemonLog(); // item 68a: ISO-stamp every log line (WE_DAEMON_LOG_TIMESTAMPS=0 turns it off)
   const owner = makeOwner('verify-daemon');
   const acquired = acquireRunnerLease(RUNNER_LOCK_ROOT, owner, { key: VERIFY_DAEMON_LEASE_KEY });

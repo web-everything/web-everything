@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { NO_AUTO_MAINTENANCE_PINS } from '../lib/lane-git-hardening.mjs';
 import { recoveryPreflight, recoveryPushCredential } from './recovery-preflight.mjs';
 export { recoveryPushCredential } from './recovery-preflight.mjs';
 import { pushRefusal } from './fix-procedure.mjs';
@@ -112,7 +113,8 @@ export function pushMissingRunCommit(d, options = {}) {
     const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
     const gitOpts = { ...opts, cwd: scratch, env: { ...gitEnv, WE_CI_PUSH_TOKEN: token,
       GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } };
-    const git = (...args) => String(exec('git', ['-c', 'http.extraHeader=', '-c', 'credential.helper=',
+    const git = (...args) => String(exec('git', [...NO_AUTO_MAINTENANCE_PINS.flatMap(([k, v]) => ['-c', `${k}=${v}`]),
+      '-c', 'http.extraHeader=', '-c', 'credential.helper=',
       '-c', 'credential.helper=!f() { echo username=x-access-token; printf "password=%s\\n" "$WE_CI_PUSH_TOKEN"; }; f', ...args], gitOpts)).trim();
     stage = 'fetch';
     git('init', '--bare', '.');

@@ -141,6 +141,7 @@ import { CONSTELLATION_REPOS, repoKeyForSlug } from '../../scripts/lib/constella
 import { forEachRepo } from '../../scripts/lib/for-each-repo.mjs';
 import { withGithubAppAuth, FLEET_APP_AUTH_OPTS } from '../../scripts/lib/github-app-auth-env.mjs';
 import { withSelfSync } from '../../scripts/lib/daemon-self-sync.mjs';
+import { applyNoAutoMaintenance } from '../../scripts/lib/lane-git-hardening.mjs';
 import { withPrEvents, makeDrainNudgeForward } from '../../scripts/lib/pr-events.mjs';
 import { makePoolExhaustionLogger } from '../../scripts/conveyor/pool-exhaustion.mjs';
 import { isStaleMainRefusalMessage } from '../../scripts/lib/main-staleness.mjs';
@@ -2334,6 +2335,7 @@ export function buildCliDaemonEffects({
 }
 
 async function main() {
+  applyNoAutoMaintenance(); // no git this service or its children run starts a clean-up by itself
   installDaemonLog(); // item 68a: ISO-stamp every log line (WE_DAEMON_LOG_TIMESTAMPS=0 turns it off)
   if (process.argv.includes('--fast-pass')) return runFastPassCli({
     repos: REVIEW_DAEMON_REPOS, cliReviewTickOpts, sharedHostBudget, runDaemonLoop,

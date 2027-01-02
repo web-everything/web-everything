@@ -33,6 +33,17 @@ const accountHome = () => { try { return userInfo().homedir || ''; } catch { ret
  * either way, so {@link laneFilterDrivers} lets the caller refuse such a lane up front. Pure.
  */
 
+/**
+ * git starts no clean-up of its own after a fetch, merge or commit: a pack run in a large clone takes gigabytes, and
+ * several at once exhaust the host. `gc.auto` stops the older clean-up, `maintenance.auto` the newer one (whose default
+ * tasks `gc.auto` does not stop), and `maintenance.autoDetach` keeps one that is asked for from outliving its caller.
+ */
+export const NO_AUTO_MAINTENANCE_PINS = Object.freeze([
+  ['gc.auto', '0'],
+  ['maintenance.auto', 'false'],
+  ['maintenance.autoDetach', 'false'],
+]);
+
 /** The lane-config keys that execute code, each pinned to an inert value. `core.hooksPath=/dev/null`, not a lane path:
  *  a hook runs lane-relative scripts, so ANY hooks path inside the lane would still execute lane code. */
 export const LANE_GIT_CONFIG_PINS = Object.freeze([
@@ -73,7 +84,36 @@ export const LANE_GIT_CONFIG_PINS = Object.freeze([
   ['diff.ignoreSubmodules', 'dirty'],
   // A moved nested entry is shown as its two commit ids; no second diff is run inside the nested repository.
   ['diff.submodule', 'short'],
+  // Not a code-running key: a call made here starts no clean-up in the clone.
+  ...NO_AUTO_MAINTENANCE_PINS,
 ]);
+
+/** The number of counted settings as git reads it; -1 where git would stop. */
+const countOf = (text) => (/^(?:[ \t\n\v\f\r]*[+-]?\d+)?$/.test(text) ? Number(text) : -1);
+
+/**
+ * Appends {@link NO_AUTO_MAINTENANCE_PINS} to `env` IN PLACE, after whatever settings it already counts. A service calls
+ * it on `process.env` when it starts, so every git it runs, and every git its children run, inherits them. A second
+ * call adds nothing. A count git itself would stop on is left as it is, for git to report.
+ * @param {Record<string,string|undefined>} env
+ * @returns {Record<string,string|undefined>} the same `env`
+ */
+export function applyNoAutoMaintenance(env = process.env) {
+  const count = countOf(env.GIT_CONFIG_COUNT ?? '');
+  if (!(count >= 0)) return env;
+  const has = ([key, value]) => {
+    let last;
+    for (let i = 0; i < count; i += 1) if (env[`GIT_CONFIG_KEY_${i}`] === key) last = env[`GIT_CONFIG_VALUE_${i}`];
+    return last === value;
+  };
+  const missing = NO_AUTO_MAINTENANCE_PINS.filter((pin) => !has(pin));
+  missing.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${count + i}`] = key;
+    env[`GIT_CONFIG_VALUE_${count + i}`] = value;
+  });
+  if (missing.length) env.GIT_CONFIG_COUNT = String(count + missing.length);
+  return env;
+}
 
 // Remote proofs use a restricted transport policy. Ordinary hardened callers also fetch/clone
 // from local and HTTP origins, so changing their transport policy here would break those callers.
@@ -287,6 +327,8 @@ const STRICT_SETTINGS = Object.freeze({
   'gpg.ssh.revocationFile': AS_GIVEN,
   'core.commitGraph': 'false',
   'gc.auto': '0',
+  'maintenance.auto': 'false',
+  'maintenance.autoDetach': 'false',
   'user.name': AS_GIVEN,
   'user.email': AS_GIVEN,
 });
@@ -452,8 +494,7 @@ function parameterPairs(text = '') {
 
 /** The numbered `[key, value]` entries of an environment. Throws where git would stop. PURE. */
 function countedPairs(env) {
-  const text = env.GIT_CONFIG_COUNT ?? '';
-  const count = /^(?:[ \t\n\v\f\r]*[+-]?\d+)?$/.test(text) ? Number(text) : -1;
+  const count = countOf(env.GIT_CONFIG_COUNT ?? '');
   if (!(count >= 0)) throw unreadable();
   const pairs = [];
   for (let i = 0; i < count; i += 1) {

@@ -117,6 +117,7 @@ import { withGithubAppAuth, FLEET_APP_AUTH_OPTS } from '../../scripts/lib/github
  *  web-everything token pinned). */
 export const FIX_DISPATCH_APP_AUTH_OPTS = FLEET_APP_AUTH_OPTS;
 import { withSelfSync } from '../../scripts/lib/daemon-self-sync.mjs';
+import { applyNoAutoMaintenance } from '../../scripts/lib/lane-git-hardening.mjs';
 import { withPrEvents } from '../../scripts/lib/pr-events.mjs';
 import { isStaleMainRefusalMessage } from '../../scripts/lib/main-staleness.mjs';
 import { installDaemonLog } from './daemon-log.mjs';
@@ -2041,6 +2042,7 @@ export function withFixDispatchClaimRefresh(effects, { log = console, refresh = 
 }
 
 async function main() {
+  applyNoAutoMaintenance(); // no git this service or its children run starts a clean-up by itself
   installDaemonLog(); // item 68a: ISO-stamp every log line (WE_DAEMON_LOG_TIMESTAMPS=0 turns it off)
   const owner = makeOwner('reconcile-fix-dispatch-daemon');
   const acquired = acquireRunnerLease(RUNNER_LOCK_ROOT, owner, { key: RECONCILE_FIX_DISPATCH_LEASE_KEY });

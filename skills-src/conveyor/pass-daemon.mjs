@@ -65,6 +65,7 @@ import {
 import { ensureFreshGithubAppEnv, FLEET_APP_AUTH_OPTS, isGithubAppAuthGuardError } from '../../scripts/lib/github-app-auth-env.mjs';
 import { withPrEvents, ROLE_RELEVANCE } from '../../scripts/lib/pr-events.mjs';
 import { withSelfSync, resolvePocSyncBranch, DAEMON_SELF_SYNC_BRANCH_ENV } from '../../scripts/lib/daemon-self-sync.mjs';
+import { applyNoAutoMaintenance } from '../../scripts/lib/lane-git-hardening.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { notifyDesktopChecked } from '../../scripts/conveyor/branch-sync.mjs';
 import { installDaemonLog, stripLogTimestamp } from './daemon-log.mjs';
@@ -622,6 +623,7 @@ export function makePassRunner({
 }
 
 async function main(argv) {
+  applyNoAutoMaintenance(); // no git this service or its children run starts a clean-up by itself
   installDaemonLog(); // item 68a: ISO-stamp every log line (WE_DAEMON_LOG_TIMESTAMPS=0 turns it off)
   const flags = {};
   for (const a of argv) {

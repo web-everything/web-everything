@@ -57,6 +57,7 @@ import { join } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { canonicalizeSlug } from '../lib/constellation-repos.mjs';
+import { applyNoAutoMaintenance } from '../lib/lane-git-hardening.mjs';
 import {
   reserve, readLockEntry, releaseLockDir, heartbeat, isLeaseExpired, DEFAULT_LEASE_MINUTES,
 } from './file-locks.mjs';
@@ -330,6 +331,8 @@ export function withPocLandLock(fn, { branch, repoKey = null, ...opts } = {}) {
  * the caller must NO-OP (a second drain launch). Thin over file-locks `reserve`.
  */
 export function acquireDrainLease(lockRoot = DRAIN_LOCK_ROOT, owner = drainOwner(), { pid = process.pid, leaseMinutes = DRAIN_LEASE_MINUTES, nowMs = Date.now(), scope = null, repoKey = null } = {}) {
+  // Whoever takes this lease is the merge service: from here its git, and its passes', starts no clean-up by itself.
+  applyNoAutoMaintenance();
   ensureRoot(lockRoot);
   const path = drainLeasePathFor(repoKey); // #3440 — per-repo lock dir; null repoKey ⇒ the legacy global path
   // #2458 — record THIS drain's repo scope in the lease so a differently-scoped launch can tell whether the

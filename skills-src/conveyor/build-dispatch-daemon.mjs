@@ -108,6 +108,7 @@ import { redactSpawnText } from '../../scripts/lib/describe-spawn-failure.mjs';
 
 import { resolveScorecardStorePath } from '../../scripts/conveyor/run-scorecard-store.mjs';
 import { fetchFresh } from '../../scripts/lib/git-fetch-fresh.mjs';
+import { applyNoAutoMaintenance } from '../../scripts/lib/lane-git-hardening.mjs';
 
 /** Prepare outcomes the runner already handled (a verified already-done resolve PR; a needs-you hold): never failures. */
 const PREPARE_HANDLED_OUTCOMES = ['prepare-already-done', 'prepare-needs-you'];
@@ -3354,6 +3355,7 @@ function rearm(flags) {
 }
 
 async function main(argv) {
+  applyNoAutoMaintenance(); // no git this service or its children run starts a clean-up by itself
   // This child owns policy imports; infra-blocked stays in the watchdog's small closure.
   if (argv[0] === '--infra-retry') {
     process.exitCode = await runInfraBlocked(argv.slice(1), { admission: { assertRuntimeAdmitted, withRuntimeAdmission }, readContext: producerBuildContext });
