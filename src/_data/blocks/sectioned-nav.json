@@ -38,5 +38,9 @@
       "adoption": "At most one link carries aria-current='page' (SN-5)",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
     }
-  }
+  },
+  "examples": [
+    {"id": "shop-office", "title": "The bakery's back office", "shows": "Links under heads that open and close, with the present page marked.", "view": {"part": "we-sectioned-nav", "set": {"label": "Back office", "sections": [{"id": "orders", "label": "Orders", "open": true, "links": [{"label": "Today's deliveries", "href": "#deliveries", "current": true}, {"label": "Standing orders", "href": "#standing"}, {"label": "Cakes to order", "href": "#cakes"}]}, {"id": "kitchen", "label": "Kitchen", "open": true, "links": [{"label": "Bake plan", "href": "#bake-plan"}, {"label": "Recipes", "href": "#recipes"}]}, {"id": "money", "label": "Money", "links": [{"label": "Invoices", "href": "#invoices"}, {"label": "Suppliers", "href": "#suppliers"}]}]}}},
+    {"id": "with-notes", "title": "What needs a look", "shows": "A short note beside a link, such as a count.", "view": {"part": "we-sectioned-nav", "set": {"label": "Waiting for you", "sections": [{"id": "today", "label": "Today", "open": true, "links": [{"label": "Late orders", "href": "#late", "note": "2"}, {"label": "Unpaid invoices", "href": "#unpaid", "note": "1"}, {"label": "Messages", "href": "#messages", "note": "5 new"}]}, {"id": "later", "label": "This week", "links": [{"label": "Health inspection", "href": "#inspection", "note": "Thursday"}]}]}}}
+  ]
 }

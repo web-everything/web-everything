@@ -207,5 +207,11 @@
       "usage": "Native-first over `<input type=\"checkbox\">`: a single boolean, a multi-select group, and the `indeterminate` (mixed) tri-state, with native required-validity.",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/input/checkbox"
     }
-  }
+  },
+  "examples": [
+    {"id": "delivery-days", "title": "Which days to deliver", "shows": "A group with one box above that says all, some or none.", "view": {"part": "we-checkbox-group", "set": {"label": "Delivery days", "select-all": "Every day"}, "in": {"": [{"part": "we-checkbox", "set": {"label": "Tuesday", "name": "days", "value": "tue", "checked": "true"}}, {"part": "we-checkbox", "set": {"label": "Wednesday", "name": "days", "value": "wed", "checked": "true"}}, {"part": "we-checkbox", "set": {"label": "Thursday", "name": "days", "value": "thu"}}, {"part": "we-checkbox", "set": {"label": "Friday", "name": "days", "value": "fri", "checked": "true"}}, {"part": "we-checkbox", "set": {"label": "Saturday", "name": "days", "value": "sat", "disabled": true, "help": "No van on Saturdays."}}]}}},
+    {"id": "weekly-summary", "title": "Send the weekly summary", "shows": "One yes or no, with a line that says what it does.", "view": {"part": "we-checkbox", "set": {"label": "Email me a weekly summary", "help": "Sent on Monday at 07:00.", "checked": true, "name": "summary"}}},
+    {"id": "terms-not-taken", "title": "An allergen note not yet confirmed", "shows": "A required box that was left empty, with the page's words for it.", "state": "error", "view": {"part": "we-checkbox", "set": {"label": "I have read the allergen note", "required": true, "error": "Confirm the note before you send the order."}}},
+    {"id": "locked-choice", "title": "A setting the manager holds", "shows": "A box that can be read but not changed.", "state": "disabled", "view": {"part": "we-checkbox", "set": {"label": "Ask for payment before baking", "checked": true, "disabled": true, "help": "Only Mira Okafor can change this."}}}
+  ]
 }

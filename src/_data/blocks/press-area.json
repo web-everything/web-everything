@@ -36,5 +36,9 @@
       "usage": "Under 24 by 24 CSS pixels the developer is told; the default size is 44.",
       "reference": "https://www.w3.org/TR/WCAG22/#target-size-minimum"
     }
-  }
+  },
+  "examples": [
+    {"id": "numbers-in-a-sentence", "title": "Order numbers in a sentence", "shows": "Each short number can be pressed in a larger place round it, and looks the same.", "view": {"element": "p", "in": {"": ["Orders ", {"part": "press-area", "in": {"": [{"element": "a", "set": {"href": "#order-1042"}, "in": {"": ["1042"]}}]}}, " and ", {"part": "press-area", "in": {"": [{"element": "a", "set": {"href": "#order-1044"}, "in": {"": ["1044"]}}]}}, " go out with the first van."]}}},
+    {"id": "whole-row", "title": "Press anywhere on a row", "shows": "The whole row follows its link, with a mouse too.", "view": {"element": "ul", "in": {"": [{"element": "li", "in": {"": [{"part": "press-area", "set": {"row": "always"}, "in": {"": [{"element": "a", "set": {"href": "#order-1042"}, "in": {"": ["1042"]}}]}}, " North Pier Hotel, 06:30"]}}, {"element": "li", "in": {"": [{"part": "press-area", "set": {"row": "always"}, "in": {"": [{"element": "a", "set": {"href": "#order-1043"}, "in": {"": ["1043"]}}]}}, " Tidewater Café, 07:00"]}}, {"element": "li", "in": {"": [{"part": "press-area", "set": {"row": "always"}, "in": {"": [{"element": "a", "set": {"href": "#order-1044"}, "in": {"": ["1044"]}}]}}, " Gull Street School, 07:45"]}}]}}}
+  ]
 }

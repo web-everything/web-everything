@@ -205,5 +205,10 @@
       "class": "CustomEvent",
       "description": "A reader asked for a page by pressing a button; `detail.page` is the page asked for. It bubbles. Links send no event."
     }
+  ],
+  "examples": [
+    {"id": "orders-numbered", "title": "Pages of February's orders", "shows": "Previous, next, the range shown and page numbers, shortened.", "view": {"part": "pagination", "set": {"label": "Orders pages", "page": 6, "page-size": 20, "total": 486, "numbered": true}}},
+    {"id": "supplier-invoices", "title": "The first page of invoices", "shows": "Without numbers: the range and the two steps.", "view": {"part": "pagination", "set": {"label": "Invoice pages", "page": 1, "page-size": 10, "total": 34}}},
+    {"id": "unknown-total", "title": "The end of the till log", "shows": "Where the total is not known, the last page says so by itself.", "view": {"part": "pagination", "set": {"label": "Till log pages", "page": 9, "page-size": 50, "last": true}}}
   ]
 }

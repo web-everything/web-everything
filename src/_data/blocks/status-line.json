@@ -50,5 +50,10 @@
       "usage": "A status that is not given the focus is told to assistive technology, politely.",
       "reference": "https://www.w3.org/TR/WCAG22/#status-messages"
     }
-  }
+  },
+  "examples": [
+    {"id": "order-saved", "title": "The order is saved", "shows": "A few words with the sign of their tone.", "view": {"part": "we-status-line", "set": {"text": "Order 1043 saved at 09:00", "tone": "success"}}},
+    {"id": "tones", "title": "Each tone", "shows": "Neutral, info, warning and error each have their own sign beside the words.", "view": {"arrange": "stack", "set": {"gap": "sm"}, "in": {"": [{"part": "we-status-line", "set": {"text": "Draft, not sent yet", "tone": "neutral"}}, {"part": "we-status-line", "set": {"text": "The van has left the bakery", "tone": "info"}}, {"part": "we-status-line", "set": {"text": "The cold room is at 7 °C", "tone": "warning"}}, {"part": "we-status-line", "set": {"text": "The card payment did not go through", "tone": "error"}}]}}},
+    {"id": "sending", "title": "While the order is sent", "shows": "The line says that work goes on.", "state": "loading", "view": {"part": "we-status-line", "set": {"text": "Sending the order to the kitchen…", "tone": "info"}}}
+  ]
 }

@@ -49,5 +49,12 @@
       "usage": "Columns and line give a table of label and value behind a native show and hide control",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
     }
-  }
+  },
+  "examples": [
+    {"id": "loaves-a-day", "title": "Loaves sold in the last ten days", "shows": "Columns with a target line; the values also open as a table.", "view": {"part": "record-chart", "set": {"label": "Loaves sold a day", "form": "columns", "unit": "loaves", "mark": 180, "mark-label": "Baked a day", "labels": ["20 Jan", "21 Jan", "22 Jan", "23 Jan", "26 Jan", "27 Jan", "28 Jan", "29 Jan", "30 Jan", "31 Jan"], "values": [142, 158, 171, 205, 133, 149, 162, 168, 214, 188]}}},
+    {"id": "sales-by-product", "title": "Best sellers in January", "shows": "Bars compare named things and write each figure beside its name; each name opens the product.", "view": {"part": "record-chart", "set": {"label": "Sold in January", "unit": "pieces", "labels": ["Sourdough loaf", "Cardamom bun", "Seeded rye", "Butter croissant", "Soft roll", "Rhubarb tart", "Focaccia"], "values": [1240, 1985, 610, 1422, 2310, 184, 377], "links": ["#sourdough", "#cardamom-bun", "#rye", "#croissant", "#soft-roll", "#rhubarb-tart", "#focaccia"]}}},
+    {"id": "takings-line", "title": "Takings over twelve weeks", "shows": "A line through time; a week that isn't known stays a gap.", "view": {"part": "record-chart", "set": {"label": "Takings a week", "form": "line", "unit": "EUR", "labels": ["Week 45", "Week 46", "Week 47", "Week 48", "Week 49", "Week 50", "Week 51", "Week 52", "Week 53", "Week 1", "Week 2", "Week 3"], "values": [8200, 8450, 8310, 9020, 9780, 10640, 12310, 11200, null, 7420, 7960, 8340], "absences": [null, null, null, null, null, null, null, null, {"reason": "unknown"}, null, null, null]}}},
+    {"id": "share-of-sales", "title": "Where the money comes from", "shows": "Parts of a whole, each with its share.", "view": {"part": "record-chart", "set": {"label": "Takings in January by channel", "form": "parts", "unit": "EUR", "labels": ["Shop counter", "Hotels", "Cafés", "Schools", "Weekly box", "Market stall", "Cakes to order"], "values": [16400, 7300, 5100, 2900, 2200, 1500, 900]}}},
+    {"id": "no-sales-yet", "title": "A stall that hasn't opened", "shows": "A chart with no record says so in the page's words.", "state": "empty", "view": {"part": "record-chart", "set": {"label": "Sold at the summer stall", "form": "columns", "labels": [], "values": [], "empty": "The stall opens in June"}}}
+  ]
 }

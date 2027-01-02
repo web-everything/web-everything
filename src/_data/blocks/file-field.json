@@ -46,5 +46,11 @@
       "usage": "The control is the platform's own file input: dialog, form sending and dropping onto it are the platform's",
       "reference": "https://html.spec.whatwg.org/multipage/input.html#file-upload-state-(type=file)"
     }
-  }
+  },
+  "examples": [
+    {"id": "supplier-invoice", "title": "Attach a supplier's invoice", "shows": "A field with its label, a line of help and a limit on kind and size.", "view": {"part": "file-field", "set": {"label": "Invoice from Millstone & Daughter", "name": "invoice", "accept": ".pdf,image/*", "max-size": 5000000, "help": "A PDF or a photo, up to 5 MB."}}},
+    {"id": "cake-photos", "title": "Photos of a cake order", "shows": "Several files can be chosen, and their names are listed.", "view": {"part": "file-field", "set": {"label": "Photos of the cake you have in mind", "name": "photos", "accept": "image/*", "multiple": true}}},
+    {"id": "one-button", "title": "Import the price list", "shows": "One button, for a page that takes the file at once.", "view": {"part": "file-field", "set": {"label": "Import price list", "as": "button", "accept": ".csv"}}},
+    {"id": "certificate-missing", "title": "The hygiene certificate is missing", "shows": "A required file, with the page's words for what is wrong.", "state": "error", "view": {"part": "file-field", "set": {"label": "Hygiene certificate", "name": "certificate", "required": true, "error": "Add the certificate before you send the form."}}}
+  ]
 }

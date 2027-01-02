@@ -40,5 +40,11 @@
       "usage": "Enter and Space open and close; the control says its state",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/"
     }
-  }
+  },
+  "examples": [
+    {"id": "allergens", "title": "Allergens in the rye loaf", "shows": "Detail that stays closed until somebody wants it, with a count beside its name.", "view": {"part": "disclosure", "set": {"summary": "Allergens", "count": 3}, "in": {"": [{"element": "ul", "in": {"": [{"element": "li", "in": {"": ["Rye flour (gluten)"]}}, {"element": "li", "in": {"": ["Wheat starter (gluten)"]}}, {"element": "li", "in": {"": ["Sesame on the crust"]}}]}}]}}},
+    {"id": "one-at-a-time", "title": "Questions about an order", "shows": "Sections with the same name open one at a time.", "view": {"arrange": "stack", "set": {"gap": "sm"}, "in": {"": [{"part": "disclosure", "set": {"summary": "When is the last time to change it?", "name": "order-questions", "open": true}, "in": {"": [{"element": "p", "in": {"": ["Until 15:00 on the day before delivery."]}}]}}, {"part": "disclosure", "set": {"summary": "Where do you deliver?", "name": "order-questions"}, "in": {"": [{"element": "p", "in": {"": ["Anywhere within 5 km of Harbour Lane."]}}]}}, {"part": "disclosure", "set": {"summary": "How do we pay?", "name": "order-questions"}, "in": {"": [{"element": "p", "in": {"": ["By monthly invoice, due 14 days after it is sent."]}}]}}]}}},
+    {"id": "some-of-many", "title": "Latest notes from the night shift", "shows": "The count says how many of all the notes are shown.", "view": {"part": "disclosure", "set": {"summary": "Shift notes", "count": 14, "shown": 2, "open": true}, "in": {"": [{"element": "p", "in": {"": ["Jon Bell: the left deck of oven 2 runs cool."]}}, {"element": "p", "in": {"": ["Ada Lindqvist: rye starter fed at 02:10."]}}]}}},
+    {"id": "nothing-inside", "title": "No complaints this week", "shows": "An open section with nothing in it says so.", "state": "empty", "view": {"part": "disclosure", "set": {"summary": "Complaints", "count": 0, "open": true}}}
+  ]
 }

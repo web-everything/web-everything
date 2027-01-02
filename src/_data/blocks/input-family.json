@@ -67,5 +67,12 @@
       "usage": "Native-first over the text-ish `<input>` family: preserves native constraint validation, `inputmode`, and the validity UI the bare element already provides.",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/HTML/Constraint_validation"
     }
-  }
+  },
+  "examples": [
+    {"id": "delivery-contact", "title": "Who takes the delivery", "shows": "A text field with its label above and a line of help below.", "view": {"part": "we-text-field", "set": {"label": "Contact at the door", "name": "contact", "value": "Sam Reyes", "help": "The person our driver asks for.", "required": true}}},
+    {"id": "number-of-loaves", "title": "How many rye loaves", "shows": "A number with its unit and the buttons for less and more.", "view": {"part": "we-number-input", "set": {"label": "Rye loaves", "name": "rye", "value": "12", "min": 0, "max": 60, "step": 6, "unit": "loaves", "help": "Sold in sixes, at most 60 a day."}}},
+    {"id": "pickup-time", "title": "Choose a pickup time", "shows": "One choice from the platform's own list, with nothing chosen at the start.", "view": {"part": "we-select-field", "set": {"label": "Pickup time", "name": "pickup", "placeholder": "Pick a time", "options": [{"value": "07", "label": "07:00", "group": "Morning"}, {"value": "09", "label": "09:00", "group": "Morning"}, {"value": "13", "label": "13:00", "group": "Afternoon"}, {"value": "16", "label": "16:00 (full)", "group": "Afternoon", "disabled": true}]}}},
+    {"id": "note-for-driver", "title": "A note for the driver", "shows": "Several lines of text; the box grows with what is written.", "view": {"part": "we-text-area", "set": {"label": "Note for the driver", "name": "note", "rows": 3, "max-rows": 8, "value": "Side door on Quay Street.\nRing twice, the kitchen is loud.\nLeave the crates inside the porch."}}},
+    {"id": "wrong-and-locked", "title": "An order form with a mistake", "shows": "An error in the page's words, beside a field that can't be changed.", "state": "error", "view": {"arrange": "stack", "set": {"gap": "md"}, "in": {"": [{"part": "we-text-field", "set": {"label": "Email for the invoice", "name": "email", "type": "email", "value": "accounts@northpier", "error": "The address needs an ending such as .example."}}, {"part": "we-text-field", "set": {"label": "Customer number", "name": "customer", "value": "NP-0217", "disabled": true, "help": "Set by the bakery."}}]}}}
+  ]
 }

@@ -39,5 +39,10 @@
       "usage": "An unnamed section card is not a region",
       "reference": "https://www.w3.org/TR/html-aam-1.0/"
     }
-  }
+  },
+  "examples": [
+    {"id": "one-order", "title": "One order at a glance", "shows": "A self-contained item with its name as a heading and what belongs to it below.", "view": {"part": "we-card", "set": {"title": "Order 1042 for North Pier Hotel"}, "in": {"": [{"element": "p", "in": {"": ["48 sourdough rolls and 12 rye loaves, to the side door at 06:30 on 3 February."]}}, {"element": "p", "in": {"": [{"part": "badge", "set": {"tone": "info"}, "in": {"": ["Baking"]}}, " Taken by Mira Okafor"]}}, {"part": "button", "set": {"label": "Open order", "href": "#order-1042"}}]}}},
+    {"id": "three-suppliers", "title": "Three suppliers", "shows": "Cards of the same kind set in a grid.", "view": {"arrange": "grid", "set": {"gap": "md", "min-cell": "14rem"}, "in": {"": [{"part": "we-card", "set": {"title": "Millstone & Daughter"}, "in": {"": [{"element": "p", "in": {"": ["Flour. Delivers Monday and Thursday."]}}, {"element": "p", "in": {"": [{"element": "a", "set": {"href": "#millstone"}, "in": {"": ["Price list"]}}]}}]}}, {"part": "we-card", "set": {"title": "Quay Dairy"}, "in": {"": [{"element": "p", "in": {"": ["Butter, milk and cream. Delivers daily."]}}, {"element": "p", "in": {"": [{"element": "a", "set": {"href": "#quay-dairy"}, "in": {"": ["Price list"]}}]}}]}}, {"part": "we-card", "set": {"title": "Orchard Row Farm"}, "in": {"": [{"element": "p", "in": {"": ["Eggs and fruit. Delivers Friday."]}}, {"element": "p", "in": {"": [{"element": "a", "set": {"href": "#orchard-row"}, "in": {"": ["Price list"]}}]}}]}}]}}},
+    {"id": "section-of-a-page", "title": "Pickup hours", "shows": "A section card holds one part of a page, with a heading of the page's own.", "view": {"part": "we-section-card", "in": {"": [{"element": "h2", "in": {"": ["Pickup hours"]}}, {"element": "dl", "in": {"": [{"element": "dt", "in": {"": ["Tuesday to Friday"]}}, {"element": "dd", "in": {"": ["07:00 to 17:00"]}}, {"element": "dt", "in": {"": ["Saturday"]}}, {"element": "dd", "in": {"": ["07:00 to 13:00"]}}]}}]}}}
+  ]
 }

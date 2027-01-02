@@ -58,5 +58,11 @@
       "usage": "The title is a heading at the level that the page gives.",
       "reference": "https://www.w3.org/TR/wai-aria-1.2/#heading"
     }
-  }
+  },
+  "examples": [
+    {"id": "no-orders", "title": "No orders yet", "shows": "What stands in the place of an empty list, with the page's own action.", "view": {"part": "empty-state", "set": {"reason": "none", "label": "Orders for 10 February", "text": "Orders for that day open one week ahead."}, "in": {"": [{"part": "button", "set": {"label": "Add an order"}}]}}},
+    {"id": "no-match", "title": "Nothing fits the search", "shows": "It says that the filter, not the list, is the reason.", "state": "empty", "view": {"part": "empty-state", "set": {"reason": "no-match", "label": "Suppliers", "text": "No supplier has \"yeast\" in its name."}, "in": {"": [{"part": "button", "set": {"label": "Clear the search"}}]}}},
+    {"id": "orders-reading", "title": "Orders on their way", "shows": "The same place while the data is being read.", "state": "loading", "view": {"part": "empty-state", "set": {"reason": "reading", "label": "Orders"}}},
+    {"id": "till-not-read", "title": "Sales could not be read", "shows": "A failure, with a way to try again.", "state": "error", "view": {"part": "empty-state", "set": {"reason": "unread", "label": "Sales", "text": "The till did not answer at 09:15."}, "in": {"": [{"part": "button", "set": {"label": "Try again"}}]}}}
+  ]
 }
