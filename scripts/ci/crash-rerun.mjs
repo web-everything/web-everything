@@ -6,8 +6,9 @@
  *   - node-v8-module: exit 133 after V8's `# Fatal error`, the frame under `V8_Fatal` being
  *     `SourceTextModule::AsyncModuleExecutionFulfilled` or `SourceTextModule::ExecuteAsyncModule`. Vitest dies
  *     with it: no summary, no report.
- *   - vitest-lost-worker: exit 1, every unhandled error is `[vitest-worker]: Timeout calling "onTaskUpdate"`, and
- *     the summary names no failed file or test (the lost file is simply missing from the passed count).
+ *   - vitest-lost-worker: exit 1, every unhandled error is `[vitest-worker]: Timeout calling "onTaskUpdate"`, no
+ *     teardown or close error, the summary names no failed file or test, and it counts at least one file fewer
+ *     than its total (the lost one). With every file accounted for, nothing is missing and the first result stands.
  * In doubt it stays red. The shell around it has no loop, so a part runs twice at most.
  *
  * Usage: node scripts/ci/crash-rerun.mjs --part=<name> --exit=<code> --log=<file> [--report=<json>] [--clean=<file>]...
@@ -38,6 +39,10 @@ const FAILED_LINES = [
   /^\s*(?:Test Files|Tests)\s.*\bfailed\b/,
 ];
 
+const SUMMARY_LINE = /^\s*(?:Test Files|Tests)\s+(?:\d|no tests\b)/;
+// What Vitest prints when a global teardown or its own close fails: an error beside the ones it counted.
+const TEARDOWN_ERROR = /^\s*error during (?:global teardown|close)\b/i;
+
 // What Vitest's JSON reporter writes for a test that did not fail (`pending`: not finished, as in a lost file).
 const NOT_FAILED = new Set(['passed', 'skipped', 'todo', 'pending']);
 
@@ -64,19 +69,32 @@ function nodeCrashed(lines) {
   }) && !lines.some((line) => /Vitest caught \d+ unhandled error/.test(line) || ERROR_HEADER.test(line.trim()));
 }
 
+/** True when the file summary counts fewer passed and skipped files than its total: a file's result is missing. */
+function fileMissing(summary) {
+  const [, passed, others, total] = summary;
+  const accounted = [...others.matchAll(/\d+/g)].reduce((sum, [n]) => sum + Number(n), Number(passed));
+  return accounted < Number(total);
+}
+
 function workerLost(lines) {
-  if (lines.some((line) => line.startsWith('# Fatal error'))) return false;
+  if (lines.some((line) => line.startsWith('# Fatal error') || TEARDOWN_ERROR.test(line))) return false;
   const only = (pattern) => {
-    const hits = lines.flatMap((line) => pattern.exec(line) ?? []);
-    return hits.length === 2 ? hits[1] : null; // one matching line: the match and its one group
+    const hits = lines.flatMap((line) => { const hit = pattern.exec(line); return hit ? [hit] : []; });
+    return hits.length === 1 ? hits[0] : null;
   };
-  const caught = only(/^Vitest caught (\d+) unhandled errors? during the test run\./);
-  const counted = only(/^\s*Errors\s+(\d+) errors?\s*$/);
-  const files = only(/^\s*Test Files\s+(\d+) passed\b/);
+  const caught = only(/^Vitest caught (\d+) unhandled errors? during the test run\./)?.[1];
+  const counted = only(/^\s*Errors\s+(\d+) errors?\s*$/)?.[1];
+  const files = only(/^\s*Test Files\s+(\d+) passed((?: \| \d+ (?:skipped|todo))*) \((\d+)\)\s*$/);
   const tests = only(/^\s*Tests\s+(\d+) passed\b/);
   const headers = lines.flatMap((line, i) => (ERROR_HEADER.test(line.trim()) ? [i] : []));
-  return Boolean(caught && files && tests) && Number(caught) > 0 && counted === caught && headers.length === Number(caught)
-    && headers.every((i) => lines.slice(i + 1).find((line) => line.trim())?.trim() === LOST_WORKER);
+  // Blank lines are stepped over in place: a copy of the rest of the log for each error would grow with its square.
+  const firstLineAfter = (i) => {
+    let next = i + 1;
+    while (next < lines.length && !lines[next].trim()) next += 1;
+    return lines[next]?.trim();
+  };
+  return Boolean(caught && files && tests) && fileMissing(files) && Number(caught) > 0 && counted === caught
+    && headers.length === Number(caught) && headers.every((i) => firstLineAfter(i) === LOST_WORKER);
 }
 
 /**
@@ -89,7 +107,8 @@ export function crashForm({ exit, log, report } = {}) {
   const lines = stripVTControlCharacters(log).split(/\r?\n/);
   if (lines.some((line) => FAILED_LINES.some((pattern) => pattern.test(line)))) return null;
   if (typeof report === 'string' && !reportIsClean(report)) return null;
-  if (exit === 133) return nodeCrashed(lines) ? 'node-v8-module' : null;
+  // Node dies with Vitest in it: a report or a summary means the run had got to its end.
+  if (exit === 133) return typeof report !== 'string' && !lines.some((line) => SUMMARY_LINE.test(line)) && nodeCrashed(lines) ? 'node-v8-module' : null;
   // A lost worker leaves Vitest alive, so its report must be there when the part writes one.
   return report !== null && workerLost(lines) ? 'vitest-lost-worker' : null;
 }
