@@ -32,7 +32,7 @@ import {
 } from './review-escalation.mjs';
 import { emptyBaselineState, recordBaseline, getBaseline, diffBaseline } from './review-baseline-state.mjs';
 import { extractManifestFromBody } from '../readiness/lane-manifest.mjs';
-import { classifyPr, buildDrainVerdicts, drainGateInputs, isCodeQLFailed } from '../merge-ai-prs.mjs';
+import { classifyPr, buildDrainVerdicts, drainGateInputs, holdUnreviewableDiff, isCodeQLFailed } from '../merge-ai-prs.mjs';
 import { formatPrResult, RED_TEAM_UNREAD, RED_TEAM_RULE_VERSION } from './merge-gate-verdict.mjs';
 export { formatPrResult } from './merge-gate-verdict.mjs';
 import { DRAIN_GATES } from './merge-gate-inventory.mjs';
@@ -225,6 +225,8 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
       cumulativeDiffLines: sig.cumulativeDiffLines, dismissedFindings: v.dismissedFindings, crossRepo: v.crossRepo,
       diffHunks: sig.diffHunks ?? null, basisNarrowed: sig.basisNarrowed, deviation: v.deviation,
     });
+    // The drain's size hold, applied here too.
+    holdUnreviewableDiff(scored, sig.netDiffText);
     const judged = judgeChange({
       // The CLI resolves the setting and passes it in; a caller that passes none gets the decision without it.
       mode: reviewAfterMerge?.value ?? 'off', score: scored, num,

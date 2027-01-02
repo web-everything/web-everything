@@ -6,6 +6,7 @@ import { sweepMainCancelledRetrigger, rerunMainCancelledRun, formatMainCancelled
   mainRetriggerRecordPath, withMainRetriggerLock } from '../ci-red-recovery-watch.mjs';
 import { DEFAULT_MAIN_WORKFLOW_NAME } from '../main-red-recovery.mjs';
 import { budgetBlockedMessage, runGhSync, writeBudgetBlock } from '../../lib/gh-throttle.mjs';
+import * as ghThrottle from '../../lib/gh-throttle.mjs';
 
 const sha = 'a'.repeat(40);
 const now = Date.parse('2026-10-26T12:00:00Z');
@@ -16,12 +17,50 @@ function fixture(runs = [run()], initial = {}) {
   let record = structuredClone(initial);
   const options = { apply: true, now, repo: 'web-everything/web-everything', recordPath: 'fixture/main-ci-retrigger.json',
     readMainRuns: vi.fn(() => runs), rerun: vi.fn(() => ({ ok: true })),
-    readRecord: vi.fn(() => structuredClone(record)),
+    readRecord: vi.fn(() => structuredClone(record)), readMainTip: vi.fn(() => ({ sha })),
     writeRecord: vi.fn((path, value) => { record = structuredClone(value); }), emitEvent: vi.fn(), lock: (_path, fn) => ({ locked: true, value: fn() }) };
   return { options, record: () => record, tick: () => sweepMainCancelledRetrigger(options) };
 }
 
 describe('main cancelled CI retrigger', () => {
+  // A newer commit cancels the run of the one before it, and may not be listed with a run yet. A repeat of the
+  // older run would push the newer commit's run out of the shared group and leave the newest commit with none.
+  it.each([true, false])('does not repeat the run of a commit that main has moved past (apply=%s)', apply => {
+    const f = fixture();
+    const newer = 'b'.repeat(40);
+    f.options.apply = apply;
+    f.options.readMainTip.mockReturnValue({ sha: newer });
+    const result = f.tick();
+    expect(f.options.readMainTip).toHaveBeenCalledWith({ repo: f.options.repo, defaultBranch: 'main' });
+    expect(result.refusals).toEqual([{ reason: 'superseded', sha, runId: 123 }]);
+    expect(result.dispatch).toEqual([]);
+    expect(f.options.rerun).not.toHaveBeenCalled();
+    expect(f.record()).toEqual({});
+  });
+
+  it.each([
+    ['a failed read', () => { throw Error('unreadable'); }],
+    ['an answer without a commit', () => ({ sha: undefined })],
+  ])('does not repeat a run when main\'s tip is unknown: %s', (_name, read) => {
+    const f = fixture();
+    f.options.readMainTip.mockImplementation(read);
+    expect(f.tick().refusals[0]).toMatchObject({ reason: 'main-tip-unreadable', sha, runId: 123 });
+    expect(f.options.rerun).not.toHaveBeenCalled();
+    expect(f.record()).toEqual({});
+  });
+
+  // Regression coverage: the base already limited repeats to one per commit.
+  it('repeats the tip\'s run once and never again, over many sweeps and cancellations (regression coverage)', () => {
+    const runs = [run()];
+    const f = fixture(runs);
+    for (let i = 1; i <= 10; i++) {
+      runs[0] = run({ updatedAt: new Date(now + i * 60_000).toISOString() });
+      f.tick();
+    }
+    expect(f.options.rerun).toHaveBeenCalledOnce();
+  });
+
+
   it('reruns a cancelled newest run once, persists the attempt, and emits main-ci-retriggered', () => {
     const f = fixture();
     f.options.rerun.mockImplementation(() => {
@@ -269,6 +308,39 @@ describe('main cancelled CI retrigger', () => {
 });
 
 describe('main cancelled CI rerun IO', () => {
+  it.each([
+    ['the current main tip', 'main', () => JSON.stringify({ sha }), null],
+    ['a superseded commit', 'main', () => JSON.stringify({ sha: 'b'.repeat(40) }), 'superseded'],
+    ['an unreadable tip', 'main', () => { throw Error('unreadable'); }, 'main-tip-unreadable'],
+    ['a missing commit', 'main', () => '{}', 'main-tip-unreadable'],
+    ['a custom default branch', 'trunk', () => JSON.stringify({ sha }), null],
+  ])('uses the default tip reader through the throttle for %s', (_name, defaultBranch, response, refusal) => {
+    const f = fixture();
+    delete f.options.readMainTip;
+    f.options.defaultBranch = defaultBranch;
+    const exec = vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation((bin, args) => {
+      expect(bin).toBe('gh');
+      expect(args).toEqual(['api', `repos/${f.options.repo}/commits/${defaultBranch}`]);
+      return response();
+    });
+    try {
+      const result = f.tick();
+      expect(exec).toHaveBeenCalledOnce();
+      expect(exec).toHaveBeenCalledWith('gh', ['api', `repos/${f.options.repo}/commits/${defaultBranch}`],
+        expect.objectContaining({ encoding: 'utf8', timeout: expect.any(Number) }));
+      if (refusal) {
+        expect(result.refusals).toEqual([expect.objectContaining({ reason: refusal, sha, runId: 123 })]);
+        expect(f.options.rerun).not.toHaveBeenCalled();
+        expect(f.record()).toEqual({});
+      } else {
+        expect(result.refusals).toEqual([]);
+        expect(result.applied).toEqual([{ action: 'main-ci-retriggered', sha, runId: 123, ok: true }]);
+        expect(f.options.rerun).toHaveBeenCalledOnce();
+        expect(f.options.rerun).toHaveBeenCalledWith(123, { repo: f.options.repo });
+      }
+    } finally { exec.mockRestore(); }
+  });
+
   it('posts a bounded whole-run rerun through the injected throttle executor', () => {
     const exec = vi.fn();
     expect(rerunMainCancelledRun(123, { repo: 'owner/repo', exec })).toEqual({ ok: true });
@@ -495,7 +567,7 @@ describe('main cancelled CI retrigger: concurrent watchers', () => {
     const withLock = fn => ({ locked: true, value: fn() });
     const sweepOptionsLock = (_path, fn) => withLock(fn);
     // Watcher A starts; before its critical section runs, watcher B records head B.
-    const a = { ...common, repo: 'web-everything/web-everything', readMainRuns: () => [run()],
+    const a = { ...common, repo: 'web-everything/web-everything', readMainRuns: () => [run()], readMainTip: () => ({ sha }),
       lock: (path, fn) => { record = { [shaB]: { runId: 456, retriggeredAt: new Date(now).toISOString() } }; return sweepOptionsLock(path, fn); } };
     sweepMainCancelledRetrigger(a);
     expect(Object.keys(record).sort()).toEqual([sha, shaB].sort());
@@ -574,7 +646,7 @@ describe('main cancelled CI retrigger: lock hardening', () => {
       } }));
       const repoPath = mainRetriggerRecordPath(repo, dirname(path));
       const rerun = vi.fn(() => ({ ok: true }));
-      const result = sweepMainCancelledRetrigger({ apply: true, now, repo, recordPath: repoPath, rerun,
+      const result = sweepMainCancelledRetrigger({ apply: true, now, repo, recordPath: repoPath, rerun, readMainTip: () => ({ sha }),
         readMainRuns: () => [run({ updatedAt: '2026-10-26T12:30:00Z' })], emitEvent: vi.fn() });
       expect(result.applied).toEqual([{ action: inherited ? 'main-ci-stuck' : 'main-ci-retriggered', sha, runId: 123, ok: true }]);
       expect(rerun).toHaveBeenCalledTimes(inherited ? 0 : 1);
@@ -587,7 +659,7 @@ describe('main cancelled CI retrigger: lock hardening', () => {
       const repos = [['web-everything/web-everything', 123], ['example/mirror', 456]];
       for (let tick = 0; tick < 3; tick++) {
         for (const [repo, runId] of repos) {
-          const result = sweepMainCancelledRetrigger({ apply: true, now, repo, rerun,
+          const result = sweepMainCancelledRetrigger({ apply: true, now, repo, rerun, readMainTip: () => ({ sha }),
             recordPath: mainRetriggerRecordPath(repo, dirname(path)), emitEvent: vi.fn(),
             readMainRuns: () => [run({ databaseId: runId,
               ...(tick > 0 ? { updatedAt: '2026-10-26T12:30:00Z' } : {}),

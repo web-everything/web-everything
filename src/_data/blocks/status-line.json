@@ -19,7 +19,7 @@
     { "name": "key", "type": "string", "description": "The attribute key." },
     { "name": "wait", "type": "'' | 'idle'", "description": "The attribute wait." },
     { "name": "keepRoom", "type": "boolean", "description": "The attribute keep-room." },
-    { "name": "tone", "type": "string", "description": "The attribute tone." }
+    { "name": "tone", "type": "'neutral' | 'info' | 'success' | 'warning' | 'error'", "description": "The attribute tone." }
   ],
   "slots": [
     { "name": "", "description": "Words that are seen without script, and that are the text when the attribute text is absent." }

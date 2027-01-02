@@ -6,7 +6,11 @@
  * on every main push; only the newest one per (ref, language) is useful. TRAP
  * caches (`codeql-trap-...`) follow the same policy, independently of overlays.
  * This deletes older caches plus non-npm caches that belong to closed PR refs.
- * npm `node-cache-*` caches are always kept. Malformed cache records are skipped;
+ * A cache of any kind that nothing has read for 7 days goes too, on every ref: that is
+ * the repository's own cache retention, which GitHub applies late (caches unread for 18
+ * days were still listed on 2027-01-02). Those are the caches closed PRs, finished
+ * merge-queue refs and deleted lanes leave behind. Other npm `node-cache-*` caches are
+ * kept, and a cache whose last read is unknown is not "unread". Malformed cache records are skipped;
  * bad enumeration responses, invalid timestamps on any remaining record, or
  * missing open-PR evidence block the entire batch before any DELETE.
  *
@@ -14,7 +18,7 @@
  *   --require-candidates: fail if no pruning candidate is found (live dry-run gate).
  *   --verify-acceptance: after --apply, require every remaining size_in_bytes to
  *     be a safe non-negative integer, their sum strictly below 4000000000 bytes,
- *     and every pre-run npm id still present. A failed check needs operator
+ *     and every pre-run npm id read within 7 days (or with an unknown last read) still present. A failed check needs operator
  *     inspection; retention alone cannot guarantee a byte budget, and concurrent
  *     expiry/eviction can remove npm IDs.
  * Default is a dry run. Uses the `gh` CLI (GH_BIN overrides the binary, for tests).
@@ -49,14 +53,17 @@ const prNumber = (ref) => {
 const validCache = (c) =>
   c && Number.isInteger(c.id) && typeof c.key === 'string' && typeof c.ref === 'string';
 const time = (c) => Date.parse(c.created_at);
+export const UNREAD_DAYS = 7;
+const unread = (c, now) => now - Date.parse(c.last_accessed_at) > UNREAD_DAYS * 86_400_000;
 
 /**
- * @param {Array<{id:number,key:string,ref:string,created_at:string}>} caches
+ * @param {Array<{id:number,key:string,ref:string,created_at:string,last_accessed_at?:string}>} caches
  * @param {Set<number>|null} openPrs open PR numbers; null/absent means unknown,
  *   so no cache is deleted (fail closed).
+ * @param {number} now
  * @returns {Array<{id:number,key:string,reason:string}>}
  */
-export function selectCachesToDelete(caches, openPrs = null) {
+export function selectCachesToDelete(caches, openPrs = null, now = Date.now()) {
   const out = [];
   const list = caches.filter(validCache);
   if (!(openPrs instanceof Set) || list.some((c) => !Number.isFinite(time(c)))) return [];
@@ -69,6 +76,10 @@ export function selectCachesToDelete(caches, openPrs = null) {
     if (!cur || time(c) > time(cur)) newest.set(k, c);
   }
   for (const c of list) {
+    if (unread(c, now)) {
+      out.push({ id: c.id, key: c.key, reason: `not read since ${c.last_accessed_at} on ${c.ref}` });
+      continue;
+    }
     if (c.key.startsWith('node-cache-')) continue;
     const pr = prNumber(c.ref);
     if (pr !== null) {
@@ -120,7 +131,8 @@ function main() {
   const caches = parseCaches(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/caches?per_page=100`]));
   const open = parseOpenPrs(gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls?state=open&per_page=100`]));
   if (caches.filter(validCache).some((c) => !Number.isFinite(time(c)))) throw new Error('Invalid cache timestamp; no caches deleted');
-  const doomed = selectCachesToDelete(caches, open);
+  const now = Date.now();
+  const doomed = selectCachesToDelete(caches, open, now);
   if (argv.includes('--require-candidates') && !doomed.length) throw new Error('No pruning candidates; inspect the live cache inventory');
   for (const d of doomed) {
     console.log(`${apply ? 'delete' : 'would delete'} ${d.id} ${d.key} (${d.reason})`);
@@ -140,10 +152,11 @@ function main() {
     if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes >= 4_000_000_000) {
       throw new Error('Acceptance failed: cache usage must be known and below 4000000000 bytes; inspect retained caches');
     }
-    const npmIds = caches.filter(validCache).filter((c) => c.key.startsWith('node-cache-')).map((c) => c.id);
+    // By each record itself, never by what was selected: a wrong pick has to fail here.
+    const npmIds = caches.filter(validCache).filter((c) => c.key.startsWith('node-cache-') && !unread(c, now)).map((c) => c.id);
     const remaining = new Set(after.filter(validCache).map((c) => c.id));
     if (npmIds.some((id) => !remaining.has(id))) throw new Error('Acceptance failed: pre-run npm cache IDs missing; inspect eviction/expiry');
-    console.log(`Acceptance passed: ${bytes} bytes < 4000000000; all ${npmIds.length} npm cache IDs remain`);
+    console.log(`Acceptance passed: ${bytes} bytes < 4000000000; all ${npmIds.length} kept npm cache IDs remain`);
   }
 }
 

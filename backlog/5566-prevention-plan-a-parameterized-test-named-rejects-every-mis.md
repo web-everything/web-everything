@@ -3,7 +3,9 @@ bornAs: xnaq1fb
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2027-01-02"
 scope: ["we:backlog/4492-file-the-prevention-guard-s-owed-by-chalbert-web-everything.md"]
 dateOpened: "2026-10-09"
 tags: []

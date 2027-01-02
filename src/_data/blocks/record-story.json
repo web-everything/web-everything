@@ -15,7 +15,7 @@
   "composesWith": ["record-list", "record-table"],
   "attributes": [
     { "name": "label", "type": "string", "description": "The name of the story. Required." },
-    { "name": "order", "type": "string", "description": "oldest-first (also when not given) or newest-first: the order in which the page gives the entries." },
+    { "name": "order", "type": "'oldest-first' | 'newest-first'", "default": "oldest-first", "description": "oldest-first (also when not given) or newest-first: the order in which the page gives the entries." },
     { "name": "days", "type": "'off'", "description": "off: no day headings." },
     { "name": "heading-level", "type": "number", "default": 3, "description": "Level of the day headings, 2 to 6, default 3." },
     { "name": "gap-over", "type": "number", "description": "Seconds. A longer stretch without an entry is said." },

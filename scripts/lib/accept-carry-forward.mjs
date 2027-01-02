@@ -41,7 +41,7 @@ import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { isManualPassNote, isProducerRefreshNote } from '../operations/operator-action-shape.mjs';
 import { buildVerdictCarriedMarker, parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 import { MARKER_RE, JOB_RE, RETRACTED_RE } from './approval-prevention-notice.mjs';
-import { breakClass, CONFIRMED_BREAK_ACTIONS, GATE_OUTCOMES, planRedTeamActions, readConfirmedBreaks, parseRedTeamComment, parseRedTeamGateMarker, redTeamMarker, redTeamGateMarker, RED_TEAM_COMMENT_MARKER, RED_TEAM_GATE_MARKER, isRedTeamSubLine, isWriterRedTeamComment } from './red-team-gate.mjs';
+import { breakClass, CONFIRMED_BREAK_ACTIONS, GATE_OUTCOMES, planRedTeamActions, readConfirmedBreaks, parseRedTeamComment, parseRedTeamGateMarker, redTeamMarker, redTeamGateMarker, RED_TEAM_COMMENT_MARKER, RED_TEAM_GATE_MARKER, isRedTeamSubLine, isSoundRedTeamComment } from './red-team-gate.mjs';
 
 export const ACCEPT_CARRY_FORWARD_SETTINGS_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'accept-carry-forward.json');
 
@@ -384,7 +384,7 @@ function liveRedTeamAdvisoryPlan(parsed) {
 /** Validate the rendered envelope and every finding line: the shared evidence parser skips malformed lines. */
 function isNonBlockingRedTeamAdvisory(text, shownHead = null) {
   const parsed = parseRedTeamComment(text);
-  if (!parsed || parsed.repeatedSecurity || !isWriterRedTeamComment(text)) return false;
+  if (!parsed || parsed.repeatedSecurity || !isSoundRedTeamComment(text)) return false;
   const lines = text.split('\n');
   const { findings } = parsed;
   const heading = findings.length

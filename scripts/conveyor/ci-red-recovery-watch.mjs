@@ -1867,6 +1867,8 @@ export function withMainRetriggerLock(recordPath, fn, { waitMs = 5000, staleMs =
 }
 
 /** One whole-run retry per main head, then a durable, once-only stuck signal.
+ * The retry is made only while that head is still main's tip: main's runs share one group, so a repeat of an
+ * older commit's run can push the newest commit's waiting run out and leave that commit without one.
  * Record IO is synchronous; event delivery is best-effort and cannot fail the sweep.
  * Unreadable evidence refuses action: restore the record or inspect main CI before retrying. */
 export function sweepMainCancelledRetrigger(options = {}) {
@@ -1889,7 +1891,7 @@ export function sweepMainCancelledRetrigger(options = {}) {
 }
 
 function sweepMainCancelledLocked({ repo = null, defaultBranch = 'main', apply = false,
-  readMainRuns = defaultReadMainRuns, rerun = rerunMainCancelledRun,
+  readMainRuns = defaultReadMainRuns, rerun = rerunMainCancelledRun, readMainTip = defaultReadMainTip,
   recordPath,
   readRecord = path => readMainRetriggerRecord(path, repo), writeRecord: persistRecord = writeMainRetriggerRecord,
   emitEvent = event => appendDaemonEvent({ ...event, daemon: 'ci-red-recovery-watch' }),
@@ -1940,6 +1942,15 @@ function sweepMainCancelledLocked({ repo = null, defaultBranch = 'main', apply =
     if (previous.reserved) return refuse('rerun-outcome-unknown', { sha, runId,
       error: 'inspect main CI; clear the reservation only after confirming that no rerun was accepted' });
     return result;
+  }
+  if (!previous) {
+    // Read the tip right before the repeat: a newer commit may not have its run listed yet.
+    let tip;
+    try {
+      tip = readMainTip({ repo, defaultBranch })?.sha;
+      if (typeof tip !== 'string' || !tip) throw Error('main tip without a commit');
+    } catch (e) { return refuse('main-tip-unreadable', { sha, runId, error: describeExecError(e) }); }
+    if (tip !== sha) return refuse('superseded', { sha, runId });
   }
   const action = previous ? 'main-ci-stuck' : 'main-ci-retriggered';
   const dispatch = { action, sha, runId };

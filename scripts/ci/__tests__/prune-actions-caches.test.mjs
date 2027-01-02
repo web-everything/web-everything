@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,6 +133,32 @@ describe('prune-actions-caches', () => {
     expect(ids(selectCachesToDelete(caches, new Set()))).toEqual([1]);
   });
 
+  describe('caches nothing has read for 7 days', () => {
+    const now = Date.parse('2027-01-02T12:00:00Z');
+    const read = (id, key, last_accessed_at, ref) => ({ ...c(id, key, '2026-12-01T00:00:00Z', ref), last_accessed_at });
+    const npm = 'node-cache-Linux-x64-npm-aaa';
+
+    it('go on every ref, npm ones too, and those read since stay', () => {
+      const refs = ['refs/heads/main', 'refs/heads/lane/gone', 'refs/heads/gh-readonly-queue/main/pr-5-abc', 'refs/pull/5/merge', 'refs/pull/9/merge'];
+      const caches = refs.flatMap((ref, i) => [read(i * 2 + 1, npm, '2026-12-25T12:20:00Z', ref), read(i * 2 + 2, npm, '2026-12-27T12:20:00Z', ref)]);
+      expect(ids(selectCachesToDelete(caches, new Set([9]), now))).toEqual([1, 3, 5, 7, 9]);
+    });
+
+    it('exactly 7 days is still kept, and so is an unknown last read', () => {
+      const caches = [read(1, npm, '2026-12-26T12:00:00Z'), read(2, npm, '2026-12-26T11:59:59Z'), read(3, npm, undefined), read(4, npm, 'garbage')];
+      expect(ids(selectCachesToDelete(caches, new Set(), now))).toEqual([2]);
+    });
+
+    it('an unread newest TRAP cache goes once, and the newest overlay that is read stays', () => {
+      const caches = [read(1, trapKey('javascript', 1), '2026-12-15T16:25:00Z'), read(2, overlayKey('javascript', 2), '2027-01-02T10:48:00Z')];
+      expect(selectCachesToDelete(caches, new Set(), now).map((d) => d.id)).toEqual([1]);
+    });
+
+    it('nothing goes without open-PR evidence', () => {
+      expect(selectCachesToDelete([read(1, npm, '2026-12-01T00:00:00Z')], null, now)).toEqual([]);
+    });
+  });
+
   it('selects non-npm caches of closed PRs and keeps open PR caches', () => {
     const caches = [c(20, 'build-x', '2026-11-01T00:00:00Z', 'refs/pull/7/merge'), c(21, 'build-y', '2026-11-01T00:00:00Z', 'refs/pull/8/merge')];
     expect(ids(selectCachesToDelete(caches, new Set([8])))).toEqual([20]);
@@ -199,7 +225,7 @@ if(a.includes('/pulls')){
 }\n`,
       );
       chmodSync(fake, 0o755);
-      const r = spawnSync(process.execPath, [script, '--repo=o/r', ...extraArgs], {
+      const r = spawnSync(process.execPath, [options.script ?? script, '--repo=o/r', ...extraArgs], {
         cwd: dir,
         env: { PATH: process.env.PATH, GH_BIN: fake },
         encoding: 'utf8',
@@ -246,7 +272,31 @@ if(a.includes('/pulls')){
         'api -X DELETE repos/o/r/actions/caches/1',
         'api -X DELETE repos/o/r/actions/caches/4',
       ]);
-      expect(applied.r.stdout).toContain('Acceptance passed: 3120000000 bytes < 4000000000; all 1 npm cache IDs remain');
+      expect(applied.r.stdout).toContain('Acceptance passed: 3120000000 bytes < 4000000000; all 1 kept npm cache IDs remain');
+    });
+
+    it('accepts that an npm cache unread for 7 days is gone after the run', () => {
+      const caches = [
+        { ...c(1, 'node-cache-x', '2026-11-01T00:00:00Z'), last_accessed_at: '2026-11-02T00:00:00Z', size_in_bytes: 2500000000 },
+        { ...c(2, 'node-cache-y', '2026-11-01T00:00:00Z'), last_accessed_at: new Date().toISOString(), size_in_bytes: 2500000000 },
+      ];
+      const { r, deletes } = run(['--apply', '--verify-acceptance'], { caches });
+      expect(r.status).toBe(0);
+      expect(deletes).toEqual(['api -X DELETE repos/o/r/actions/caches/1']);
+      expect(r.stdout).toContain('all 1 kept npm cache IDs remain');
+    });
+
+    it('fails the final check when a selection picks an npm cache that was read lately', () => {
+      const source = readFileSync(script, 'utf8');
+      const wrong = source.replace('if (unread(c, now)) {', "if (c.key.startsWith('node-cache-')) {");
+      expect(wrong).not.toBe(source);
+      const wrongScript = join(realpathSync(mkdtempSync(join(tmpdir(), 'prune-wrong-'))), 'prune-actions-caches.mjs');
+      writeFileSync(wrongScript, wrong);
+      const caches = [{ ...c(1, 'node-cache-x', '2026-11-01T00:00:00Z'), last_accessed_at: new Date().toISOString(), size_in_bytes: 1000 }, { ...js(2, '22'), size_in_bytes: 1000 }];
+      const { r, deletes } = run(['--apply', '--verify-acceptance'], { caches, script: wrongScript });
+      expect(deletes).toEqual(['api -X DELETE repos/o/r/actions/caches/1']);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('pre-run npm cache IDs missing');
     });
 
     it('rejects a negative remaining size even when it cancels an oversized positive record', () => {
@@ -293,7 +343,7 @@ if(a.includes('/pulls')){
     it('measures acceptance from the post-delete list', () => {
       const { r, calls, deletes } = run(['--apply', '--verify-acceptance'], { usageBytes: 11020000000 });
       expect(r.status).toBe(0);
-      expect(r.stdout).toContain('Acceptance passed: 3000000000 bytes < 4000000000; all 1 npm cache IDs remain');
+      expect(r.stdout).toContain('Acceptance passed: 3000000000 bytes < 4000000000; all 1 kept npm cache IDs remain');
       expect(deletes).toEqual(['api -X DELETE repos/o/r/actions/caches/1']);
       expect(calls).toEqual([
         'api --paginate --slurp repos/o/r/actions/caches?per_page=100',

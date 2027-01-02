@@ -4161,6 +4161,13 @@ export const netDiffExecIn = (cwd, maxBuffer = NET_DIFF_MAX_BUFFER) => (cmd, arg
  * no red team ran, so an accept says nothing about the content.
  */
 export const REVIEWABLE_DIFF_BYTES = 1_000_000;
+/** The parsers of a patch make a string for every line. A patch with more lines is not read: it counts as unscored. */
+export const NET_DIFF_MAX_LINES = 1_000_000;
+const hasMoreLinesThan = (text, max) => {
+  let lines = 0;
+  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) if (++lines > max) return true;
+  return false;
+};
 /** Marks the score of a PR whose net diff the review can't have read: it merges only with a person's clearance of this head. */
 export function holdUnreviewableDiff(score, netDiffText) {
   if (netDiffText?.scored !== true || Buffer.byteLength(netDiffText.text) <= REVIEWABLE_DIFF_BYTES) return score;
@@ -4590,6 +4597,7 @@ export function computeNetDiffText({ exec, remote = 'origin', base = 'main', rev
     // binary blobs into it would splat megabytes of asset bytes into the reviewer-facing text (see
     // `diff-hunks.mjs`, where `--text` is right precisely because the payload is one bounded file).
     const text = String(netDiffGit(exec, ['diff', '--src-prefix=a/', '--dst-prefix=b/', '--end-of-options', diffBase, candidate], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '');
+    if (hasMoreLinesThan(text, NET_DIFF_MAX_LINES)) return { ...unscored, reason: 'too-many-lines' };
     return { text, base: diffBase, rev: candidate, scored: true, ...(revSha ? { revSha } : {}) };
   } catch (err) {
     // the text diff failed even though the basis resolved → caller falls back to `gh pr diff`

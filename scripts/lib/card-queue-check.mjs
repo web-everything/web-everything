@@ -12,15 +12,17 @@
  * Usage (a pull request's merge commit): node scripts/lib/card-queue-check.mjs
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { classifyManifestPath, credentialContentFinding } from '../readiness/forge-exec-manifest.mjs';
+import { classifyManifestPath, credentialContentFinding, secretText } from '../readiness/forge-exec-manifest.mjs';
 import { buildDecisionRecord } from './decision-docket-data.mjs';
 import { renderDocketHtml } from './decision-docket-render.mjs';
 import { findRawMarkers } from './docket-raw-markers.mjs';
 
-const TEMPLATE_PATH = join(dirname(fileURLToPath(import.meta.url)), '../../skills-src/decision-docket/template.html');
+// Several times the largest card there is.
+const MAX_CARD_BYTES = 1024 * 1024;
+const TEMPLATE_PATH =join(dirname(fileURLToPath(import.meta.url)), '../../skills-src/decision-docket/template.html');
 
 const RULE_WORDS = {
   'pem-header': 'the first line of a key block',
@@ -34,17 +36,26 @@ const RULE_WORDS = {
   'unsupported-text-encoding': 'bytes that are not plain UTF-8 text',
 };
 
-/** The first line at which the text so far is refused. Only asked once the whole text is. */
-function findingLine(path, text) {
-  const lines = text.split('\n');
-  let clean = 0, refused = lines.length;
-  while (refused - clean > 1) {
-    const middle = Math.floor((clean + refused) / 2);
-    if (credentialContentFinding(path, Buffer.from(lines.slice(0, middle).join('\n')))) refused = middle;
-    else clean = middle;
+/**
+ * The first line at which the bytes so far are refused by the rule that refuses the whole text. Other rules may be
+ * met earlier; their lines are not this one.
+ */
+function findingLine(path, bytes, rule) {
+  const ends = [];
+  for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, end + 1)) ends.push(end);
+  ends.push(bytes.length);
+  let before = -1, at = ends.length - 1;
+  while (at - before > 1) {
+    const middle = Math.floor((before + at) / 2);
+    if (credentialContentFinding(path, bytes.subarray(0, ends[middle])) === rule) at = middle;
+    else before = middle;
   }
-  return refused;
+  return at + 1;
 }
+
+/** A path as it may be printed: whatever in it has a form that the text rules refuse is left out. */
+export const shownPath = (path) => secretText.reduce(
+  (shown, [pattern]) => shown.replace(new RegExp(pattern.source, `${pattern.flags}g`), '[not shown]'), path);
 
 /** The frontmatter of a decision card that the decision page lists, or null. */
 export function liveDecisionCard(file, text) {
@@ -77,8 +88,9 @@ export function cardQueueFinding({ path, text: content }) {
   if (classifyManifestPath(bytes).credentialSource) {
     const rule = credentialContentFinding(bytes, Buffer.from(content));
     if (rule) {
-      const line = findingLine(bytes, text);
-      const what = RULE_WORDS[rule] ?? `a value the rule "${rule}" refuses`;
+      const line = findingLine(bytes, Buffer.from(content), rule);
+      // Only words from the list above: the name of another rule can hold words of the card.
+      const what = RULE_WORDS[rule] ?? 'a value a credential rule refuses';
       return { rule, line, reason: `would stop the merge queue: the file name reads as a credential's, and line ${line} `
         + `holds what looks like ${what} (not shown here). Say it in words, or put a sample together from pieces.` };
     }
@@ -107,10 +119,15 @@ export function main({ root = process.cwd(), write = (line) => process.stderr.wr
   const paths = changedPaths(root).split('\0').filter((path) => path.endsWith('.md'));
   let refused = 0;
   for (const path of paths) {
-    const finding = cardQueueFinding({ path, text: readFileSync(join(root, path)) });
+    // A link is not followed and a very large file is not read: neither is a card.
+    const stat = lstatSync(join(root, path));
+    const finding = stat.isFile() && stat.size <= MAX_CARD_BYTES
+      ? cardQueueFinding({ path, text: readFileSync(join(root, path)) })
+      : { reason: `is not a plain file of at most ${MAX_CARD_BYTES} bytes, so it is not read.` };
     if (!finding) continue;
     refused += 1;
-    write(`::error::${JSON.stringify(path)} ${finding.reason}`);
+    // `%` starts an escape in an annotation; line breaks are already escaped by the quoting.
+    write(`::error::${JSON.stringify(shownPath(path)).replaceAll('%', '%25')} ${finding.reason}`);
   }
   write(`card-queue-check: ${paths.length} card(s) asked, ${refused} would stop the merge queue`);
   return refused ? 1 : 0;

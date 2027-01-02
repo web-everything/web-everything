@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { crashForm, main, RERUN_EXIT } from '../crash-rerun.mjs';
 
 const nodeCrash = (frame) => [
@@ -142,6 +142,49 @@ describe('the two forms, and no other', () => {
     ['the timeout text alone', 'Error: [vitest-worker]: Timeout calling "onTaskUpdate"'],
   ])('a lost worker with %s stays red', (_name, log) => {
     expect(crashForm({ exit: 1, log })).toBeNull();
+  });
+
+  const SUMMARY = ' Test Files  218 passed (219)';
+  it.each([
+    ['every file accounted for', WORKER.replace(SUMMARY, ' Test Files  219 passed (219)')],
+    ['every file passed or skipped', WORKER.replace(SUMMARY, ' Test Files  217 passed | 2 skipped (219)')],
+    ['no file total', WORKER.replace(SUMMARY, ' Test Files  218 passed')],
+    ['a failed global teardown', `${WORKER}\nerror during global teardown of vitest.globalSetup.mjs Error: made up`],
+    ['a failed close', `${WORKER}\nerror during close Error: made up`],
+  ])('a lost worker with %s stays red', (_name, log) => {
+    expect(crashForm({ exit: 1, log, report: report() })).toBeNull();
+  });
+  it('a file is still missing when others are skipped', () => {
+    expect(crashForm({ exit: 1, log: WORKER.replace(SUMMARY, ' Test Files  216 passed | 2 skipped (219)') })).toBe('vitest-lost-worker');
+  });
+
+  it.each([
+    ['a report', FULFILLED, report()],
+    ['a file summary', `${FULFILLED}\n Test Files  219 passed (219)`, null],
+    ['a test summary', `      Tests  13383 passed (13383)\n${FULFILLED}`, undefined],
+  ])('exit 133 after %s stays red: Vitest had not died before it', (_name, log, text) => {
+    expect(crashForm({ exit: 133, log, report: text })).toBeNull();
+  });
+
+  it('many worker errors are read without copying the rest of the log for each', () => {
+    const count = 2000;
+    const log = [
+      `Vitest caught ${count} unhandled errors during the test run.`,
+      ...Array.from({ length: count }, () => lost('Unhandled Rejection')),
+      ' Test Files  218 passed (219)', '      Tests  1 passed (2)', `     Errors  ${count} errors`,
+    ].join('\n');
+    const lines = log.split('\n').length;
+    const slice = Array.prototype.slice;
+    let copied = 0;
+    const spy = vi.spyOn(Array.prototype, 'slice').mockImplementation(function counting(...args) {
+      const out = Reflect.apply(slice, this, args);
+      copied += out.length;
+      return out;
+    });
+    let form;
+    try { form = crashForm({ exit: 1, log }); } finally { spy.mockRestore(); }
+    expect(form).toBe('vitest-lost-worker');
+    expect(copied).toBeLessThan(lines * 10);
   });
 });
 

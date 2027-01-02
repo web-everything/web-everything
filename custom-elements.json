@@ -501,9 +501,10 @@
             {
               "name": "type",
               "type": {
-                "text": "string"
+                "text": "'text' | 'search' | 'email' | 'url' | 'tel' | 'password'"
               },
-              "description": "As on the text field, such as search; an unknown word is text."
+              "description": "As on the text field, such as search; an unknown word is text.",
+              "default": "text"
             },
             {
               "name": "placeholder",
@@ -656,7 +657,7 @@
             {
               "name": "aggregation",
               "type": {
-                "text": "string"
+                "text": "'single' | 'batch'"
               },
               "description": "Aggregation mode: 'single' (one entry at a time) or 'batch' (many concurrent tasks, each with its own progress and retry).",
               "default": "single",
@@ -665,7 +666,7 @@
             {
               "name": "persistence",
               "type": {
-                "text": "string"
+                "text": "'transient' | 'sticky'"
               },
               "description": "Resolved-entry persistence: 'transient' (auto-clear on success) or 'sticky' (keep until dismissed); errors are always sticky.",
               "default": "transient",
@@ -1336,7 +1337,7 @@
             {
               "name": "pressed",
               "type": {
-                "text": "string"
+                "text": "'true' | 'false'"
               },
               "description": "Makes it a switch: \"false\" is off, anything else is on.",
               "x-webeverything": {
@@ -1353,9 +1354,10 @@
             {
               "name": "open",
               "type": {
-                "text": "string"
+                "text": "'true' | 'false'"
               },
               "description": "With controls: whether that element is open. \"false\" or not given is closed.",
+              "default": "false",
               "x-webeverything": {
                 "changedByUse": true
               }
@@ -2740,7 +2742,7 @@
               "name": "state",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "'whole' | 'part' | 'unsettled' | 'empty' | 'unread' | 'withheld' | 'reading'"
               },
               "description": "The attribute state. Set to undefined or null, it writes an empty one, which counts as unread."
             },
@@ -2830,7 +2832,7 @@
               "name": "tone",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "'warning' | 'error'"
               },
               "description": "The attribute tone."
             },
@@ -4446,7 +4448,7 @@
               "name": "reason",
               "privacy": "public",
               "type": {
-                "text": "string | null"
+                "text": "'none' | 'no-match' | 'part' | 'unread' | 'withheld' | 'reading' | 'not-connected' | 'not-chosen' | null"
               },
               "description": "The attribute reason. Set to null, it takes the reason away."
             },
@@ -5897,7 +5899,7 @@
             {
               "name": "data-form",
               "type": {
-                "text": "string"
+                "text": "'pane' | 'drawer' | 'sheet' | 'closed'"
               },
               "description": "On we-detail-panel. The part writes it on itself: pane, drawer, sheet or closed."
             }
@@ -5927,7 +5929,7 @@
               "name": "form",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "'pane' | 'drawer' | 'sheet' | 'closed'"
               },
               "description": "On we-detail-panel. Says what form is shown. Read-only.",
               "readonly": true
@@ -6116,7 +6118,8 @@
               "type": {
                 "text": "number"
               },
-              "description": "The end of the range. Default 1."
+              "description": "The end of the range. Default 1.",
+              "default": "1"
             },
             {
               "name": "label",
@@ -7261,7 +7264,8 @@
               "type": {
                 "text": "number"
               },
-              "description": "The end of the task. Default 1."
+              "description": "The end of the task. Default 1.",
+              "default": "1"
             },
             {
               "name": "label",
@@ -9248,7 +9252,7 @@
             {
               "name": "scale",
               "type": {
-                "text": "string"
+                "text": "'log'"
               },
               "description": "log for numbers and durations above zero. Without it the scale is even."
             },
@@ -9660,9 +9664,10 @@
             {
               "name": "order",
               "type": {
-                "text": "string"
+                "text": "'oldest-first' | 'newest-first'"
               },
-              "description": "oldest-first (also when not given) or newest-first: the order in which the page gives the entries."
+              "description": "oldest-first (also when not given) or newest-first: the order in which the page gives the entries.",
+              "default": "oldest-first"
             },
             {
               "name": "days",
@@ -9802,16 +9807,17 @@
             {
               "name": "whole",
               "type": {
-                "text": "string"
+                "text": "number"
               },
               "description": "For shares: the size that the full width stands for, when larger than the sum."
             },
             {
               "name": "max-cells",
               "type": {
-                "text": "string"
+                "text": "number"
               },
-              "description": "For equal cells: how many of the last cells are shown. 14 when not given."
+              "description": "For equal cells: how many of the last cells are shown. 14 when not given.",
+              "default": "14"
             },
             {
               "name": "empty",
@@ -10431,21 +10437,21 @@
             {
               "name": "max",
               "type": {
-                "text": "string"
+                "text": "number"
               },
               "description": "Fixes the upper end of the range."
             },
             {
               "name": "min",
               "type": {
-                "text": "string"
+                "text": "number"
               },
               "description": "Fixes the lower end of the range."
             },
             {
               "name": "max-readings",
               "type": {
-                "text": "string"
+                "text": "number"
               },
               "description": "How many of the last readings are drawn."
             },
@@ -11412,7 +11418,7 @@
             {
               "name": "scroll",
               "type": {
-                "text": "string"
+                "text": "'auto' | 'manual' | 'none'"
               },
               "description": "On <we-route-view>: scroll restoration mode ('auto' | 'manual' | 'none').",
               "default": "auto",
@@ -11454,7 +11460,7 @@
               "name": "scrollMode",
               "privacy": "public",
               "type": {
-                "text": "string | null"
+                "text": "'auto' | 'manual' | 'none' | null"
               },
               "description": "Gets the value of the scroll attribute on <we-route-view> ('auto' | 'manual' | 'none'), or null when it has none, which counts as auto. Read-only.",
               "readonly": true,
@@ -12505,7 +12511,7 @@
               "name": "tone",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "'neutral' | 'info' | 'success' | 'warning' | 'error'"
               },
               "description": "The attribute tone."
             }
@@ -13624,7 +13630,7 @@
             {
               "name": "level",
               "type": {
-                "text": "string"
+                "text": "'auto' | '1' | '2' | '3' | '4' | '5' | '6'"
               },
               "description": "On <auto-heading>: an explicit heading level (e.g. \"3\"), clamped to a maximum of 6, is the default source for the resolved <hN> tag. The opt-in value \"auto\" instead computes the level from sectioning-ancestor depth — the document-outline behaviour native HTML never shipped — and overrides any injector-provided level (#2058).",
               "fieldName": "level"
