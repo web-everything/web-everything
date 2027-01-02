@@ -55,7 +55,7 @@ function faults(tree: Tree): string[] {
     if (!ROLES.includes(tree.arrange)) found.push(`unknown role: ${tree.arrange}`);
     found.push(...names.filter((name) => !known.has(`data-${name}`)).map((name) => `arrange has no ${name}`));
   }
-  found.push(...addresses(tree.set));
+  found.push(...addresses(tree.set), ...linksOut(tree.set));
   return [...found, ...Object.values(tree.in ?? {}).flat().flatMap(faults)];
 }
 
@@ -64,6 +64,17 @@ function addresses(value: unknown): string[] {
   if (typeof value === 'string') return /^\s*([a-z][a-z0-9+.-]*:\S|\/\S)/i.test(value) ? [`an address out of the page: ${value}`] : [];
   if (Array.isArray(value)) return value.flatMap(addresses);
   return value && typeof value === 'object' ? Object.values(value).flatMap(addresses) : [];
+}
+
+/** A setting or a key that holds links: `href`, `action-href`, `link`, `links`, `laneLinks`. */
+const isLink = (name: string) => /(^|-)href$|links?$/i.test(name);
+
+/** What a link may be given: a place on the same page, written with `#` first. Anything else would load another page. */
+function linksOut(value: unknown, link = false): string[] {
+  if (typeof value === 'string') return link && !/^#[^\s]+$/.test(value) ? [`a link out of the page: ${value}`] : [];
+  if (Array.isArray(value)) return value.flatMap((one) => linksOut(one, link));
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([name, one]) => linksOut(one, isLink(name)));
 }
 
 describe('the examples of the parts', () => {
@@ -105,6 +116,9 @@ describe('the examples of the parts', () => {
     [{ element: 'p', set: { style: 'color: red' } }, 'refused: style'],
     [{ element: 'a', set: { href: 'https://example.com/' } }, 'an address out of the page: https://example.com/'],
     [{ part: 'record-list', set: { items: [{ href: '/tasks' }] } }, 'an address out of the page: /tasks'],
+    [{ element: 'a', set: { href: 'orders' } }, 'a link out of the page: orders'],
+    [{ part: 'button', set: { href: '?page=2' } }, 'a link out of the page: ?page=2'],
+    [{ part: 'we-record-column', set: { links: ['#first', { href: '../tasks' }] } }, 'a link out of the page: ../tasks'],
     [{ arrange: 'row' }, 'unknown role: row'],
     [{ element: 'p', in: { '': [{ element: 'iframe' }] } }, 'element not allowed: iframe'],
   ] as [Tree, string][])('a wrong example is found: %j', (tree, fault) => {
