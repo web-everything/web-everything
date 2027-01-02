@@ -4,8 +4,9 @@
  *   `we:scripts/merge-ai-prs.mjs` asks {@link directMergeRedTeamGate} right before its own merge call.
  *
  *   A change of kind B (`./change-kind.mjs`: it could let somebody in, or in doubt) is asked the queue's question with
- *   the queue's functions, on exactly the pinned head, with comments read now. Kind A merges without the question. The
- *   kind is judged here from the request itself, whatever `mergeGate.reviewAfterMerge` says.
+ *   the queue's functions, on exactly the pinned head, with comments read now. Kind A merges without the question, but
+ *   a label that holds a request stops it too, as in the queue. The kind is judged here from the request itself, whatever
+ *   `mergeGate.reviewAfterMerge` says.
  *
  *   A hold is never final: the next pass asks again. The red team itself comes from the review service, for a head that
  *   has a review. A head with no result and no `review:` label has none, so nobody would ever start one; the request is
@@ -55,7 +56,6 @@ export function directMergeRedTeamHold({ slug, num, headSha, env = process.env, 
     if (!headSha) return 'no pinned head to ask the red team about';
     const kind = readKind({ slug, num, headSha, gh });
     if (kind.head !== undefined && kind.head !== headSha) return 'the head changed or could not be read right before the merge';
-    if (kind.kind === 'A') return null;
     const live = JSON.parse(gh(['pr', 'view', String(num), '--repo', slug, '--json', 'headRefOid,labels,reviews']));
     if (live?.headRefOid !== headSha) return 'the head changed or could not be read right before the merge';
     if (!Array.isArray(live.labels) || live.labels.some((label) => typeof (label?.name ?? label) !== 'string'))
@@ -64,6 +64,7 @@ export function directMergeRedTeamHold({ slug, num, headSha, env = process.env, 
     // A passing result cannot cancel an explicit hold. Direct merges do not sync labels:
     // reconcile a stale pending label on this head, then the next pass asks again.
     if (labelHold) return `${labelHold}; reconcile the labels for this head before retrying`;
+    if (kind.kind === 'A') return null;
     const comments = readCompletePrComments(num, { repo: slug, exec: (_file, args) => gh(args) });
     let standingRuling = null;
     try { standingRuling = readStanding({ repo: slug, pr: { number: num, headRefOid: headSha, comments } }) ?? null; } catch { /* no automatic credit */ }

@@ -168,7 +168,7 @@ describe('a direct merge of a change that could let somebody in', () => {
     heldBy(await pass({ liveHead: 'c'.repeat(40), comments: (pr) => [result(pr)] }), 'the head changed');
   });
 
-  // Operator ruling: unreadable classification means kind B, not an unconditional hold.
+  // Unreadable facts make a request kind B: a clear result on this head still releases it.
   it.each(['files', 'request'])('requires current-head clearance when the classification %s read fails', async (classificationFailure) => {
     heldBy(await pass({ body: 'Update the readme.', classificationFailure }), 'request facts unreadable');
     const cleared = await pass({ body: 'Update the readme.', classificationFailure, comments: (pr) => [result(pr)] });
@@ -245,6 +245,14 @@ describe('a direct merge of a plain change', () => {
     stored.evidence = { ...NONE, inFlight: true, scheduled: true };
     const out = await pass({ body: 'Update the readme.' });
     expect(out.merged, out.stderr).toEqual([42]);
+    expect(stored.asked).toBe(0);
+  });
+
+  it.each(['red-team:blocked', 'red-team:pending', 'review:changes'])('is held by a live %s label, and merges once it is gone', async (label) => {
+    const names = (...more) => ['ready-to-merge', 'review:accepted', ...more].map((name) => ({ name }));
+    heldBy(await pass({ body: 'Update the readme.', liveLabels: names(label) }), 'reconcile the labels');
+    const released = await pass({ body: 'Update the readme.', liveLabels: names() });
+    expect(released.merged, released.stderr).toEqual([42]);
     expect(stored.asked).toBe(0);
   });
 });
