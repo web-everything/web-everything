@@ -132,6 +132,26 @@ describe('reviews-owed', () => {
     expect(repo.writes()).toEqual([]);
   });
 
+  it.each([
+    ['a hold label arrived', { labels: ['after-merge-review:owed', 'review:accepted', 'review:human'] }],
+    ['the acceptance was taken off', { labels: ['after-merge-review:owed'] }],
+    ['the head is another one', { headRefOid: 'b'.repeat(40) }],
+    ['the request cannot be read again', null],
+  ])('with --settle keeps the label when, after the comments were read, %s', (_, change) => {
+    const repo = forge(view());
+    let views = 0;
+    const out = run(['--settle'], (args) => {
+      const answer = repo.gh(args);
+      if (args[1] !== 'view' || ++views === 1) return answer;
+      if (change === null) throw new Error('no');
+      const labels = change.labels?.map((name) => ({ name }));
+      return JSON.stringify({ ...JSON.parse(answer), ...change, ...(labels ? { labels } : {}) });
+    });
+    expect(views).toBe(2);
+    expect(out.text).toContain(`${repos[0]}#2 merged`);
+    expect(repo.writes()).toEqual([]);
+  });
+
   it('knows every hold there is, the mechanical one too', () => {
     expect(REVIEW_HOLD_LABELS).toEqual(expect.arrayContaining(['review:pending', 'review:changes', 'review:human', 'review:held-mechanical']));
   });

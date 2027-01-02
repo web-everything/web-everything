@@ -6,7 +6,7 @@
  *   A change of kind B (`./change-kind.mjs`: it could let somebody in, or in doubt) is asked the queue's question with
  *   the queue's functions, on exactly the pinned head, with comments read now. Kind A merges without the question, but
  *   a label that holds a request stops it too, as in the queue. The kind is judged here from the request itself, whatever
- *   `mergeGate.reviewAfterMerge` says.
+ *   `mergeGate.reviewAfterMerge` says, and judged again in the last read before the merge.
  *
  *   A hold is never final: the next pass asks again. The red team itself comes from the review service, for a head that
  *   has a review. A head with no result and no `review:` label has none, so nobody would ever start one; the request is
@@ -46,11 +46,14 @@ function readKind({ slug, num, headSha, gh }) {
 /**
  * Why may this request not be merged directly on `headSha` yet? `null` = it may. Never throws.
  * `labelsOnly` refreshes the head and labels after the gate has checked every member's evidence.
- * @param {{slug:string, num:number, headSha:string, usesMergeQueue?:boolean, labelsOnly?:boolean, env?:object, gh?:Function,
+ * `onKindExempt` is called when kind A is what lets the request through without evidence; the refresh of such a request
+ * passes `recheckKind`, and the kind is judged again from what the request holds then.
+ * @param {{slug:string, num:number, headSha:string, usesMergeQueue?:boolean, labelsOnly?:boolean, recheckKind?:boolean,
+ *   onKindExempt?:() => void, env?:object, gh?:Function,
  *   readEvidence?:Function, readStanding?:Function, readSafety?:Function, readPublication?:Function, log?:(line:string) => void}} o
  * @returns {string|null}
  */
-export function directMergeRedTeamHold({ slug, num, headSha, usesMergeQueue = false, labelsOnly = false, env = process.env, gh = runGh,
+export function directMergeRedTeamHold({ slug, num, headSha, usesMergeQueue = false, labelsOnly = false, recheckKind = false, onKindExempt, env = process.env, gh = runGh,
   readEvidence = readDrainRedTeamEvidence, readStanding = standingRulingScope, readSafety = readDrainQueueSafety,
   readPublication = readRedTeamPublicationHold,
   log = (line) => process.stderr.write(`${line}\n`) } = {}) {
@@ -69,11 +72,16 @@ export function directMergeRedTeamHold({ slug, num, headSha, usesMergeQueue = fa
     // A passing result cannot cancel an explicit hold. Direct merges do not sync labels:
     // reconcile a stale pending label on this head, then the next pass asks again.
     if (labelHold) return `${labelHold}; reconcile the labels for this head before retrying`;
+    if (labelsOnly && recheckKind) {
+      const again = readKind({ slug, num, headSha, gh });
+      if (again.head !== undefined && again.head !== headSha) return 'the head changed or could not be read right before the merge';
+      if (again.kind !== 'A') return `no longer kind A right before the merge: ${again.reason}`;
+    }
     if (labelsOnly || (!wait && !(checkRunOnly && usesMergeQueue))) return null;
     const kind = readKind({ slug, num, headSha, gh });
     if (kind.head !== undefined && kind.head !== headSha) return 'the head changed or could not be read right before the merge';
     // Every queue gate source requires evidence even for kind A; otherwise a direct peer could land alone.
-    if (kind.kind === 'A' && !usesMergeQueue) return null;
+    if (kind.kind === 'A' && !usesMergeQueue) { onKindExempt?.(); return null; }
     let checkHold = null;
     if (checkRunOnly) {
       const unpublished = readPublication({ repo: slug, pr: num, head: headSha, env });
@@ -133,12 +141,13 @@ function handToReview({ slug, num, live, evidence, gh, log }) {
  */
 export function directMergeRedTeamGate({ c, halves = [], headSha, localSlug, enqueues, env, hold = directMergeRedTeamHold }) {
   if (enqueues(c.repo) && halves.every((x) => enqueues(x.repo))) return null;
+  const kindExempt = new Set();
   for (const labelsOnly of [false, true]) {
     // Refresh the candidate last so no peer reads sit between its last label check and the merge.
     for (const x of labelsOnly ? [...halves, c] : [c, ...halves]) {
       const slug = x.repo || localSlug;
       const reason = hold({ slug, num: x.num, headSha: x === c ? headSha : x.listedHeadSha || x.headSha,
-        usesMergeQueue: enqueues(x.repo), labelsOnly, env });
+        usesMergeQueue: enqueues(x.repo), labelsOnly, recheckKind: labelsOnly && kindExempt.has(x), onKindExempt: () => kindExempt.add(x), env });
       if (reason) return { skipped: DIRECT_MERGE_HOLD, reason: `${x.repo ? `${x.repo}#` : '#'}${x.num}: ${reason}` };
     }
   }

@@ -35,12 +35,16 @@ const listArgs = (repo) => ['api', '--paginate', `repos/${repo}/issues?state=clo
  */
 function settleReview({ gh, repo, number }) {
   try {
-    const request = JSON.parse(gh(['pr', 'view', String(number), '--repo', repo, '--json', 'headRefOid,labels']));
-    const has = (label) => hasReviewLabel(request.labels, label);
-    if (!has(REVIEW_LABELS.accepted) || REVIEW_HOLD_LABELS.some(has)) return false;
+    const read = () => JSON.parse(gh(['pr', 'view', String(number), '--repo', repo, '--json', 'headRefOid,labels']));
+    const accepted = ({ labels }) => hasReviewLabel(labels, REVIEW_LABELS.accepted) && !REVIEW_HOLD_LABELS.some((label) => hasReviewLabel(labels, label));
+    const request = read();
+    if (!accepted(request)) return false;
     // Every page, and as many as GitHub counts: the newest marker of a long thread is on its last page.
     const comments = readCompletePrComments(number, { repo, gh: (args) => JSON.parse(gh(args)) });
     if (!acceptanceCoversHead({ acceptedSha: parseReviewedSha(comments), headSha: request.headRefOid }).covers) return false;
+    // Read again right before the write: reading the comments takes time.
+    const again = read();
+    if (!accepted(again) || again.headRefOid !== request.headRefOid) return false;
     gh(['pr', 'edit', String(number), '--repo', repo, '--remove-label', REVIEW_OWED_LABEL]);
     return true;
   } catch { return false; }

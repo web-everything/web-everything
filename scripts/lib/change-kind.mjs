@@ -15,9 +15,16 @@
  *   request) | `on`. Standard `report`. Cascade: standard -> platform preferences -> repo settings ->
  *   MERGE_GATE_REVIEW_AFTER_MERGE. The variable can only be `off` or `report`: `on` comes from a settings file.
  *   Any invalid or unreadable layer means `off`, and so does a key written twice.
+ *
+ *   `mergeGate.reviewAfterMergeByRepo`: the same value for one repository, named by its key (`we`, `frontierui`,
+ *   `plateau-app`, …). In each settings layer a repository's own entry stands before that layer's general value; a later
+ *   layer still overrides an earlier one, and the variable applies to every repository. A repository that is not known, an
+ *   invalid entry or a second spelling of the name means `off` for it. An entry under a name that is no repository, or a
+ *   block that is not an object, means `off` for all of them.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { CONSTELLATION_REPOS, PENDING_REPOS, repoKeyForSlug } from './constellation-repos.mjs';
 import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
 import { requestOwner } from './our-account.mjs';
 import { readDeclaredSettingsStrict, hasRepeatedKey } from './settings-files.mjs';
@@ -39,36 +46,63 @@ const CLEARABLE = ['blast-radius (', 'size (', 'dismissed-findings (', 'cross-re
 
 const PLATFORM_PATH = new URL('./delivery-platform-preferences.json', import.meta.url);
 
-/** PURE: absent values do not override; an invalid or unreadable layer gives `off`. */
-export function resolveReviewAfterMerge({ platform, repo, env, readErrors = [] } = {}) {
+const REPOS = Object.freeze({ ...CONSTELLATION_REPOS, ...PENDING_REPOS });
+
+/** The key of the repository a key or `owner/name` slug stands for, or null. */
+function repoKeyOf(name) {
+  if (typeof name !== 'string') return null;
+  const lower = name.toLowerCase();
+  return repoKeyForSlug(lower) ?? Object.keys(PENDING_REPOS).find((key) => key === lower || PENDING_REPOS[key].slug.toLowerCase() === lower) ?? null;
+}
+
+/**
+ * PURE: absent values do not override; an invalid or unreadable layer gives `off`.
+ * `forRepo` (key or slug) asks for one repository; left out, the general value is answered. `platformByRepo` and
+ * `repoByRepo` are the layers' `reviewAfterMergeByRepo` blocks.
+ */
+export function resolveReviewAfterMerge({ platform, repo, platformByRepo, repoByRepo, env, readErrors = [], forRepo } = {}) {
   let value = STANDARD_REVIEW_AFTER_MERGE, source = 'standard';
   const invalid = [...readErrors];
-  for (const [name, v] of [['platform', platform], ['repo', repo], ['env', env]]) {
-    if (v === undefined || (name === 'env' && (v === '' || v === null))) continue;
-    if (!REVIEW_AFTER_MERGE_MODES.includes(v)) { invalid.push(`${name} value is not off, report or on`); continue; }
-    // The variable can only make the rule stricter.
-    if (name === 'env' && v === 'on') { invalid.push('env value can only be off or report'); continue; }
-    value = v;
-    source = name;
+  const asked = forRepo === undefined ? null : repoKeyOf(forRepo);
+  if (forRepo !== undefined && !asked) invalid.push('the repository is not known');
+  for (const [name, general, byRepo] of [['platform', platform, platformByRepo], ['repo', repo, repoByRepo], ['env', env]]) {
+    if (!(general === undefined || (name === 'env' && (general === '' || general === null)))) {
+      if (!REVIEW_AFTER_MERGE_MODES.includes(general)) invalid.push(`${name} value is not off, report or on`);
+      // The variable can only make the rule stricter.
+      else if (name === 'env' && general === 'on') invalid.push('env value can only be off or report');
+      else { value = general; source = name; }
+    }
+    if (byRepo === undefined) continue;
+    if (byRepo === null || typeof byRepo !== 'object' || Array.isArray(byRepo)) { invalid.push(`${name} per-repository block is not an object`); continue; }
+    for (const [written, own] of Object.entries(byRepo)) {
+      if (!Object.hasOwn(REPOS, written)) {
+        const meant = repoKeyOf(written);
+        if (!meant) invalid.push(`${name} per-repository block names an unknown repository`);
+        else if (meant === asked) invalid.push(`${name} names this repository in another spelling than its key`);
+      } else if (written === asked) {
+        if (!REVIEW_AFTER_MERGE_MODES.includes(own)) invalid.push(`${name} value for this repository is not off, report or on`);
+        else { value = own; source = name; }
+      }
+    }
   }
   if (invalid.length) return { value: 'off', source: `fail-closed (${invalid.join('; ')})` };
   return { value, source };
 }
 
 /** IO: read the three layers and resolve. Never throws. */
-export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFORM_PATH, readFile = readFileSync, readDeclared = readDeclaredSettingsStrict, settingsAt } = {}) {
+export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFORM_PATH, readFile = readFileSync, readDeclared = readDeclaredSettingsStrict, settingsAt, forRepo } = {}) {
   const readErrors = [];
-  const valueOf = (settings, name) => {
-    if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) { readErrors.push(`${name} settings are not an object`); return undefined; }
+  const blockOf = (settings, name) => {
+    if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) { readErrors.push(`${name} settings are not an object`); return {}; }
     const block = settings.mergeGate;
-    if (block === undefined) return undefined;
-    if (block === null || typeof block !== 'object' || Array.isArray(block)) { readErrors.push(`${name} mergeGate block is not an object`); return undefined; }
-    return block.reviewAfterMerge;
+    if (block === undefined) return {};
+    if (block === null || typeof block !== 'object' || Array.isArray(block)) { readErrors.push(`${name} mergeGate block is not an object`); return {}; }
+    return block;
   };
-  let platform, repo;
+  let platform = {}, repo = {};
   try {
     const text = String(readFile(platformPath, 'utf8'));
-    platform = valueOf(JSON.parse(text), 'platform');
+    platform = blockOf(JSON.parse(text), 'platform');
     if (hasRepeatedKey(text)) readErrors.push('platform file writes a key twice');
   }
   catch (e) { if (e?.code !== 'ENOENT') readErrors.push('platform file unreadable'); }
@@ -76,9 +110,10 @@ export function loadReviewAfterMerge({ env = process.env, platformPath = PLATFOR
     const { settings, errors, duplicates } = readDeclared(settingsAt);
     if (errors?.length) readErrors.push('repo settings unreadable');
     if ((duplicates || []).some((d) => /^mergeGate(\.|$)/.test(String(d?.path)))) readErrors.push('mergeGate set by more than one settings file');
-    repo = valueOf(settings, 'repo');
+    repo = blockOf(settings, 'repo');
   } catch { readErrors.push('repo settings unreadable'); }
-  return resolveReviewAfterMerge({ platform, repo, env: env?.[REVIEW_AFTER_MERGE_ENV], readErrors });
+  return resolveReviewAfterMerge({ platform: platform.reviewAfterMerge, repo: repo.reviewAfterMerge, platformByRepo: platform.reviewAfterMergeByRepo,
+    repoByRepo: repo.reviewAfterMergeByRepo, env: env?.[REVIEW_AFTER_MERGE_ENV], readErrors, forRepo });
 }
 
 // Any line of the request text that names the question, whatever stands around it. Only a bare "no" or one of
