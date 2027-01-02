@@ -642,7 +642,8 @@ export const FALSE_GREEN_LOG_PATH = process.env.WE_FALSE_GREEN_LOG || join(ROOT,
 
 /** Real git runner for the CLI edge — `git <args>` from the repo root, trimmed stdout. */
 function realGit(args) {
-  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  // The list of tracked files alone is longer than Node's default limit of 1 MiB.
+  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
 /** Read + JSON-parse a file, or return `fallback` (never throws — a missing/corrupt file is a soft miss). */
@@ -720,15 +721,29 @@ function vitestRelatedSelectedFiles(changedFiles) {
   return report && validateVitestReport(report, { allowEmpty: true }).ok ? allFilesFromVitestJson(report) : null;
 }
 
-function runCli(argv) {
+/** The measured choice: what the static edges reach, plus the tests no edge leads to (`wholeRepoChoice` of repo-scan-tests.mjs). */
+export function measureShadow({ changedFiles, files, readFile, wholeRepoChoice }) {
+  return shadowSelection({
+    changedFiles,
+    files,
+    readFile,
+    extraTests: wholeRepoChoice({ changedFiles, files }),
+    isFullSuiteTrigger: (file) => isLocalFullSuiteTrigger(file) || isSensitivePath(file),
+  });
+}
+
+async function runCli(argv) {
   const flags = parseFlags(argv);
   const base = typeof flags.base === 'string' ? flags.base : 'origin/main';
-  const shadow = flags.measure && (process.env.WE_STATIC_EDGES_SHADOW || selectionFlagEnabled(process.env))
-    ? ({ changedFiles }) => shadowSelection({
+  const measures = flags.measure && (process.env.WE_STATIC_EDGES_SHADOW || selectionFlagEnabled(process.env));
+  // Loaded here only: it brings the TypeScript compiler, and many programs import this module.
+  const { wholeRepoChoice } = measures ? await import('../lib/repo-scan-tests.mjs') : {};
+  const shadow = measures
+    ? ({ changedFiles }) => measureShadow({
+      wholeRepoChoice,
       changedFiles,
       files: realGit(['ls-files', '-z']).split('\0').filter(Boolean),
       readFile: (file) => readShadowFile(ROOT, file),
-      isFullSuiteTrigger: (file) => isLocalFullSuiteTrigger(file) || isSensitivePath(file),
     }) : undefined;
   const decision = selectTests({ base, runGit: realGit, env: process.env, shadow });
 
@@ -804,4 +819,4 @@ function runCli(argv) {
 }
 
 const IS_CLI = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
-if (IS_CLI) runCli(process.argv.slice(2));
+if (IS_CLI) await runCli(process.argv.slice(2));
