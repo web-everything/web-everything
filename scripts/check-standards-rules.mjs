@@ -1,6 +1,7 @@
 export { validateRaisedBy } from './lib/raised-by.mjs';
 import { readTestsFirstPolicy } from './lib/tests-first-policy.mjs';
 import { DEFAULT_LEASE_TTL_MINUTES } from './lib/lane-lease.mjs';
+import { GIT_GLOBAL_VALUE_OPTIONS } from './lib/push-gate-lint.mjs';
 /**
  * check-standards-rules.mjs — pure, individually-testable rule bodies for the validator.
  *
@@ -40,9 +41,9 @@ export function scanGitRemoteOptionSeparators(docs) {
   const ts = requireCjs('typescript');
   const findings = [];
   const commands = new Set(['fetch', 'ls-remote', 'clone']);
-  const valueOptions = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path',
-    '-c', '--config', '-o', '--server-option', '--upload-pack', '--exec',
-    '-b', '--branch', '--origin', '--depth', '--filter', '--shallow-since', '--shallow-exclude',
+  const globalValueOptions = new Set(GIT_GLOBAL_VALUE_OPTIONS);
+  const valueOptions = new Set(['-c', '--config', '-o', '--server-option', '--upload-pack', '--exec', '-u',
+    '-b', '--branch', '--origin', '--depth', '--deepen', '--sort', '--filter', '--shallow-since', '--shallow-exclude',
     '--reference', '--reference-if-able', '--separate-git-dir', '--template', '--revision',
     '--refmap', '--negotiation-tip', '-j', '--jobs']);
   for (const { file, content, baseline } of docs) {
@@ -55,9 +56,19 @@ export function scanGitRemoteOptionSeparators(docs) {
       const unwrap = node => wrapped(node) ? unwrap(node.expression) : node;
       const literal = node => ts.isStringLiteralLike(unwrap(node)) ? unwrap(node).text : null;
       const option = node => {
+        node = unwrap(node);
         const text = literal(node);
         if (text !== null) return text.startsWith('-') && text !== '--';
         return ts.isConditionalExpression(node) && option(node.whenTrue) && option(node.whenFalse);
+      };
+      const globalOption = node => {
+        node = unwrap(node);
+        if (option(node)) return true;
+        if (ts.isTemplateExpression(node)) return node.head.text.startsWith('-');
+        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          return literal(node.left)?.startsWith('-') || globalOption(node.left);
+        }
+        return ts.isConditionalExpression(node) && globalOption(node.whenTrue) && globalOption(node.whenFalse);
       };
       const visit = node => {
         // Argv arrays may also be returned, assigned later, or nested in properties and conditionals.
@@ -65,8 +76,10 @@ export function scanGitRemoteOptionSeparators(docs) {
           const args = [...node.elements];
           let index = literal(args[0] ?? node) === 'git' ? 1 : 0;
           // Git's global options precede the subcommand.
-          while (index < args.length && option(args[index])) {
-            index += valueOptions.has(literal(args[index])) ? 2 : 1;
+          // Computed global flags and spreads must not hide a later literal transport command.
+          // This is conservative detection, not permission to execute an unknown prefix.
+          while (index < args.length && (globalOption(args[index]) || ts.isSpreadElement(args[index]))) {
+            index += globalValueOptions.has(literal(args[index])) ? 2 : 1;
           }
           if (commands.has(literal(args[index] ?? node))) {
             index++;

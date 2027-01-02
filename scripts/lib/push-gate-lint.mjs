@@ -10,8 +10,11 @@
 import ts from 'typescript';
 
 const SPAWNS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']);
-const GLOBAL_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env',
-  '--exec-path', '--bare', '--no-pager', '--paginate', '--no-replace-objects', '--literal-pathspecs',
+// Shared with the transport-address lint so both scanners consume global option values alike.
+export const GIT_GLOBAL_VALUE_OPTIONS = Object.freeze(['-C', '-c', '--git-dir', '--work-tree',
+  '--namespace', '--config-env', '--exec-path', '--config', '--attr-source']);
+const GLOBAL_FLAGS = new Set([...GIT_GLOBAL_VALUE_OPTIONS,
+  '--bare', '--no-pager', '--paginate', '--no-replace-objects', '--literal-pathspecs',
   '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks']);
 // Treat hyphen-prefixed tokens as flags, never optional values: letting both
 // consume them creates exponentially many partitions. A bare '-' remains a value.
@@ -113,7 +116,7 @@ export function findRawPushes(source, filename = 'scripts/source.mjs', commands)
       || !node.arguments[1] || !ts.isArrayLiteralExpression(node.arguments[1]) || !pinnableOptions(node)) return null;
     const args = node.arguments[1].elements;
     let i = 0;
-    const valued = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--exec-path']);
+    const valued = new Set(GIT_GLOBAL_VALUE_OPTIONS);
     while (i < args.length) {
       if (ts.isSpreadElement(args[i])) return null;
       const word = staticText(args[i]);
@@ -124,7 +127,8 @@ export function findRawPushes(source, filename = 'scripts/source.mjs', commands)
         i += 2;
         continue;
       }
-      if (GLOBAL_FLAGS.has(word) || /^(?:--(?:git-dir|work-tree|namespace|config-env|exec-path)=|-C.|-c.)/.test(word)) { i++; continue; }
+      if (GLOBAL_FLAGS.has(word) || (word.includes('=') && valued.has(word.split('=')[0]))
+        || /^(?:-C.|-c.)/.test(word)) { i++; continue; }
       return null;
     }
     const subcommand = args[i] && staticText(args[i++]);

@@ -668,7 +668,9 @@ function gate({ changes = { changedFiles: ['changed.md'], deletedFiles: [] }, lo
   return { err, read, readlink };
 }
 describe('R971 standards producer', () => {
-  it.each(['', "'-C', dir, ", "'--git-dir', dir, ", "'--work-tree', dir, ", "'--namespace', ns, ", "'--exec-path', dir, "])(
+  it.each(['', "'-C', dir, ", "'--git-dir', dir, ", "'--work-tree', dir, ", "'--namespace', ns, ", "'--exec-path', dir, ",
+    '`--git-dir=${dir}`, ', "'--git-dir=' + dir, ", '...pins, ', "'-C', dir, ...pins, ",
+    "'--config-env', setting, ", "'--attr-source', tree, "])(
     'reports new Git option-separator and privacy findings together, preserving baseline exemptions: %s', globalOptions => {
     const file = 'scripts/example.mjs';
     const unsafe = `readGit([${globalOptions}'fetch', remote]);`;

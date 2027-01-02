@@ -23,7 +23,7 @@ describe('computed Git transport addresses require an option separator', () => {
     expect(scan("const args = (['clone', remote] as const)")).toHaveLength(1);
   });
 
-  it.each(['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '-c', '--config'])(
+  it.each(['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '-c', '--config', '--config-env', '--attr-source'])(
     'checks bounded commands, global options, assigned argv and git process argv with %s', flag => {
       for (const command of ['fetch', 'clone', 'ls-remote']) {
         const argv = `['${flag}', dir, '${command}', remote]`;
@@ -43,6 +43,42 @@ describe('computed Git transport addresses require an option separator', () => {
       }
     },
   );
+
+  it.each([
+    ['template global option', '`--git-dir=${dir}`'],
+    ['concatenated global option', "'--git-dir=' + dir"],
+    ['split global option prefix', "'--' + 'git-dir=' + dir"],
+    ['escaped global option prefix', "'\\x2d\\x2dgit-dir=' + dir"],
+    ['wrapped global option', "(('--git-dir=' + dir) as string)"],
+    ['conditional global option', "ready ? `--git-dir=${dir}` : '--git-dir=' + other"],
+    ['leading spread', '...pins'],
+    ['spread after a global option', "'-C', dir, ...pins"],
+    ['spread in a global value slot', "'-C', ...pins"],
+  ])('checks transport addresses after %s', (_name, prefix) => {
+    for (const command of ['fetch', 'clone', 'ls-remote']) {
+      expect(scan(`readGit([${prefix}, '${command}', remote])`)).toHaveLength(1);
+      expect(scan(`execRead('wrapper', ['git', ${prefix}, '${command}', remote])`)).toHaveLength(1);
+      expect(scan(`readGit([${prefix}, '${command}', '--', remote])`)).toEqual([]);
+    }
+  });
+
+  it('does not treat command option prefixes or earlier option values as a transport command', () => {
+    expect(scan("readGit(['fetch', `--${name}`, remote])")).toHaveLength(1);
+    expect(scan("readGit(['-C', 'fetch', 'status', remote])")).toEqual([]);
+    expect(scan("readGit(['--git-dir', 'clone', 'status', remote])")).toEqual([]);
+    expect(scan("readGit(['-C', dir, 'status', 'fetch', remote])")).toEqual([]);
+  });
+
+  it.each([
+    ['fetch', '--deepen'],
+    ['ls-remote', '--sort'],
+    ['clone', '-u'],
+  ])('checks %s addresses after the value of %s', (command, flag) => {
+    expect(scan(`readGit(['${command}', '${flag}', 'value', remote])`)).toHaveLength(1);
+    expect(scan(`readGit(['${command}', '${flag}', value, remote])`)).toHaveLength(1);
+    expect(scan(`readGit(['${command}', '${flag}', '--', remote])`)).toHaveLength(1);
+    expect(scan(`readGit(['${command}', '${flag}', value, '--', remote])`)).toEqual([]);
+  });
 
   it('allows separators, option values, literal remotes and computed refspecs after a literal remote', () => {
     for (const source of [

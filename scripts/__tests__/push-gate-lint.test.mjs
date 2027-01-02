@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { findRawPushes, isLintedScript } from '../lib/push-gate-lint.mjs';
+import { findRawPushes, isLintedScript, GIT_GLOBAL_VALUE_OPTIONS } from '../lib/push-gate-lint.mjs';
 import { REPO_SCAN_TESTS } from '../lib/repo-scan-tests.mjs';
 
 it('refuses unreadable source and invalid syntax for manual inspection', () => {
@@ -17,6 +17,16 @@ it('reports call lines and kinds once per call, including property helpers', () 
 it('distinguishes flag values from pushes following git global flags', () => {
   expect(findRawPushes("git('log', '--grep', 'push'); git(['log', '--author', 'push']);")).toEqual([]);
   expect(findRawPushes("git('-C', 'push'); git(['-c', 'push']);")).toHaveLength(2);
+});
+
+it.each(GIT_GLOBAL_VALUE_OPTIONS)('consumes shared global value option %s without relaxing command pins', flag => {
+  const scan = argv => findRawPushes(`spawn('git', [${argv}]);`, 'scripts/source.mjs', [['rev-parse', '--verify']]);
+  expect(() => scan(`'${flag}', 'value', 'rev-parse', '--verify', ref`)).not.toThrow();
+  if (flag.startsWith('--')) {
+    expect(() => scan(`'${flag}=value', 'rev-parse', '--verify', ref`)).not.toThrow();
+  }
+  expect(() => scan(`'${flag}', 'value', 'push', ref`)).toThrow(/not pinned/);
+  expect(() => scan(`'${flag}', ...values, 'rev-parse', '--verify', ref`)).toThrow(/not pinned/);
 });
 
 it('reads static template text without inventing command text across interpolation', () => {
