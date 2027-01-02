@@ -31,6 +31,11 @@ export const samples = [
   'writes the count of a hidden figure with two decimals', 'draws a hidden number',
   'reads a list of absences for the value and not for its partial count',
   'hides the count only where the first or the last part is hidden', 'keeps the count of a figure that is hidden later',
+  'leaves the stack of a part that is hidden later', 'joins a line across a hidden value',
+  'draws a length of as many pixels as the hidden partial count', 'puts the hidden partial count into an identifier of its own',
+  'puts a hidden name into an identifier of its own',
+  'keeps back every partial count beside a hidden value', 'reads only the last entry of a list of absences for hidden',
+  'writes the count of a hidden figure as a share with three decimals',
   "writes its own number over the host's wording", 'takes the tone of the record',
   'names every small mark of many records', 'does not say where the small marks are read',
   'draws patterns that differ only in the width of stripes', 'keeps the old key when the marks change to patterns',
@@ -198,13 +203,33 @@ const saysHiddenHere = (entry: Absence | undefined) => entry?.hidden === true ||
 const nameIsHidden = (entry: Absence | undefined, fault?: Sample) =>
   (fault === 'knows a hidden name by its reason alone' ? entry?.reason === 'hidden' : saysHiddenHere(entry));
 
+/** Whether these words hold a text of `nowhere`: a share only where no other digit or decimal sign stands before it. */
+export const holds = (words: string, text: string) => {
+  if (!/(?:%|percent)$/.test(text)) return words.includes(text);
+  for (let at = words.indexOf(text); at >= 0; at = words.indexOf(text, at + 1)) if (!/[\d.,\u066B]/.test(words[at - 1] ?? '')) return true;
+  return false;
+};
+
 /** A partial count as a tooltip may give it, in thousands. */
 const short = (one?: { used: number; of: number } | null) => one && [one.used, one.of].map((n) => `${Math.round(n / 1000)}K`);
 
 const twoDecimals = (one?: { used: number; of: number } | null) => one && [one.used, one.of].map((n) => `${(n / 1000).toFixed(2)}K`);
 
 /** The same as a share of the whole. */
-const asShare = (one?: { used: number; of: number } | null) => one && `${Math.round((one.used / one.of) * 100)}%`;
+const asShare = (one?: { used: number; of: number } | null, digits = 0) => one && `${((one.used / one.of) * 100).toFixed(digits)}%`;
+
+/** What the drawing itself holds of a hidden partial count: a length, or an identifier that the part made up. */
+const inDrawing = (one: { used: number; of: number } | null | undefined, fault?: Sample) => one && (
+  fault === 'draws a length of as many pixels as the hidden partial count' ? `width="${one.used}"`
+    : fault === 'puts the hidden partial count into an identifier of its own' ? `id="of-${one.of}"` : null);
+
+/** The same of a hidden name: a text that is no number counts there too. */
+const nameInDrawing = (p: { labels: (string | null)[]; labelAbsences?: Absence[] }, fault?: Sample) =>
+  (fault === 'puts a hidden name into an identifier of its own'
+    ? p.labels.map((name, i) => (nameIsHidden(p.labelAbsences?.[i]) ? `id="row-${name}"` : null)) : []);
+
+/** Whether a text of `nowhere` is only a number, as a right chart may hold one by chance in a coordinate or a length. */
+export const onlyNumber = (text: string) => /^[-+−]?\d[\d.,'  ٫٬]*%?$/.test(text);
 
 /** Whether a chart that is not split draws a mark for this value: from zero up, and nothing where there is none. */
 function markOf(value: unknown, fault?: Sample): boolean {
@@ -330,6 +355,7 @@ function drawLinks(p: LinkInputs, form: string, fault?: Sample, kind?: RightKind
     written.push(...given.slice(records.length).filter((one): one is string => typeof one === 'string'));
   }
 
+  written.push(...nameInDrawing(p, fault).flatMap((one) => one ?? []));
   if (is('writes the key of a record into an attribute')) {
     written.push(...(p.keys ?? []));
   }
@@ -462,7 +488,7 @@ function runLinks(
     focusOn,
     focusInSight: Array.isArray(focusOn)
       && !(found > focused && is('leaves the focused link out of sight when records come in above it')),
-    nowhere: ((base.nowhere as string[] | undefined) ?? list('nowhere')).filter((text) => !now.wrote.includes(text)),
+    nowhere: ((base.nowhere as string[] | undefined) ?? list('nowhere')).filter((text) => !holds(now.wrote, text)),
     noElement: ((base.noElement as string[] | undefined) ?? list('noElement'))
       .filter((tag) => !(is('reads a record name as markup') && p.labels.some((one) => tagsIn(one ?? '').includes(tag)))),
   };
@@ -525,11 +551,16 @@ export function runVector(
   // A tooltip that is written when the counts change, and not when only the reasons do.
   const left = fault === 'keeps the count of a figure that is hidden later' && sets.some((one) => one.properties && 'absences' in one.properties)
     ? JSON.stringify((first.properties as Inputs).coverage) : '';
-  const nowhere = (observed.nowhere as string[]).filter((text) => !toned.wrote.includes(text) && !left.includes(text));
+  const nowhere = (observed.nowhere as string[]).filter((text) => !holds(toned.wrote, text) && !holds(left, text));
+  // A drawing that follows the values and not the reasons.
+  const stale = fault === 'leaves the stack of a part that is hidden later' && (first.properties as Inputs).partLabels?.length
+    && sets.some((one) => one.properties && 'absences' in one.properties)
+    ? runDrawing({ ...vector, steps: [first] } as unknown as ConformanceVector, undefined, kind, drawing) : undefined;
   const due = (vector.expect as { heightsBefore?: (number | null)[] }).heightsBefore;
   const plot = drawing.plot ?? (kind === 'a taller plot' ? 2000 : kind === 'number signs on a low plot' ? 40 : 100);
   return {
     ...observed,
+    ...(stale ? { marks: stale.marks, lengths: stale.lengths } : {}),
     ...toned.keys,
     ...caption(atFirst, attributes, fault),
     ...fold(attributes.form!, fault),
@@ -656,7 +687,7 @@ function runUnsplit(
   // The reason of a value that is not given: a list says only hidden.
   const why = (i: number) => {
     const said = p.absences?.[i];
-    const items = Array.isArray(said) ? said : [said];
+    const items = Array.isArray(said) ? (is('reads only the last entry of a list of absences for hidden') ? said.slice(-1) : said) : [said];
     if (items.some((e) => e?.hidden === true || e?.reason === 'hidden')) return 'hidden';
     if (typeof p.values[i] === 'string') return 'unreadable';
     const own = Array.isArray(said) && fault !== 'takes a reason from a list on a chart that is not split' ? [] : items;
@@ -704,6 +735,7 @@ function runUnsplit(
   const covered = p.labels.map((_, i) => {
     const c = p.coverage?.[i];
     if (!c || is('drops the partial count of the host')
+      || (is('keeps back every partial count beside a hidden value') && p.labels.some((_one, n) => hiddenAt(n)))
       || (value(i) === null && !hiddenAt(i) && is('drops the partial count beside every missing value'))
       || (hiddenAt(i) && !is('gives the partial count of a hidden value')
         && !(Array.isArray(p.absences?.[i]) && is('reads a list of absences for the value and not for its partial count'))
@@ -730,7 +762,7 @@ function runUnsplit(
   let open = false;
   drawn.forEach((one, i) => {
     if (!one) {
-      if (!is('joins a line across a gap')) open = false;
+      if (!is('joins a line across a gap') && !(hiddenAt(i) && is('joins a line across a hidden value'))) open = false;
       return;
     }
     if (!open) strokes.push([]);
@@ -745,9 +777,12 @@ function runUnsplit(
     ? null : nameIn(written, 'names a record with a hidden name beside its latest value');
   // Everything this part writes with a record's name, to search for what must be nowhere.
   const inShort = is('writes the count of a hidden figure in short') ? p.labels.map((_, i) => (hiddenAt(i) ? short(p.coverage?.[i]) : null)) : [];
-  const inShares = is('writes the count of a hidden figure as a share') ? p.labels.map((_, i) => (hiddenAt(i) ? asShare(p.coverage?.[i]) : null)) : [];
+  const shareDigits = is('writes the count of a hidden figure as a share with three decimals') ? 3 : 0;
+  const inShares = is('writes the count of a hidden figure as a share') || shareDigits ? p.labels.map((_, i) => (hiddenAt(i) ? asShare(p.coverage?.[i], shareDigits) : null)) : [];
   const inDecimals = is('writes the count of a hidden figure with two decimals') ? p.labels.map((_, i) => (hiddenAt(i) ? twoDecimals(p.coverage?.[i]) : null)) : [];
-  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered, inShort, inShares, inDecimals]);
+  const drawnOf = p.labels.map((_, i) => (hiddenAt(i) ? inDrawing(p.coverage?.[i], fault) : null));
+  const wrote = JSON.stringify([rows, namedBeside, saidNotDrawn, latestName, covered, inShort, inShares, inDecimals, drawnOf,
+    nameInDrawing(p, fault)]);
 
   // A target.
   const mark = a.mark;
@@ -837,7 +872,7 @@ function runUnsplit(
       if (one !== null) return [];
       return [is('calls every missing part no value') ? 'none' : is('calls a missing part unreadable') ? 'unreadable' : why(i)];
     }),
-    nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
+    nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !holds(wrote, text)),
     recordMarks: drawn.map((one) => (one ? 1 : 0)),
     lengths,
     covered,
@@ -1184,6 +1219,9 @@ function runSplit(
     hiddenInALabel.length ? records.map((r) => r.text) : [],
     is('writes the count of a hidden figure in short') ? records.map((_, i) => (withheld[i] ? short(p.coverage?.[i]) : null)) : [],
     is('writes the count of a hidden figure as a share') ? records.map((_, i) => (withheld[i] ? asShare(p.coverage?.[i]) : null)) : [],
+    is('writes the count of a hidden figure as a share with three decimals')
+      ? records.map((_, i) => (withheld[i] ? asShare(p.coverage?.[i], 3) : null)) : [],
+    records.map((_, i) => (withheld[i] ? inDrawing(p.coverage?.[i], fault) : null)), nameInDrawing(p, fault),
     is('writes the count of a hidden figure with two decimals') ? records.map((_, i) => (withheld[i] ? twoDecimals(p.coverage?.[i]) : null)) : []]);
   const made = [
     ...(is('reads a part name as markup') ? p.partLabels.flatMap(tagsIn) : []),
@@ -1228,7 +1266,7 @@ function runSplit(
     ).every((length) => limits.markSeen(length))),
     summaryOwnPartial: statements,
     toneSaid,
-    nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
+    nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !holds(wrote, text)),
     markTones,
     rows,
     totals,

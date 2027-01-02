@@ -143,6 +143,12 @@ describe('record treemap on the model', () => {
     }
   });
 
+  it('a part that draws every box opens nothing for "other", and its sum keeps its words', () => {
+    const v = cases.find((one) => short(one.id) === 'sum/of-opened-other-with-the-open-record-partly-known')!;
+    const got = runVector(v, 'ignores max-boxes');
+    expect([got.sumSeenSays, got.sumToldSays]).toEqual([v.expect.sumSeenSays, v.expect.sumToldSays]);
+  });
+
   it('a driver that presses each refused link once, on a page of its own, misses one that is followed later', () => {
     const later: Sample = 'follows a refused address on a later press only';
     const own = lines.filter((line) => line.words === later);
