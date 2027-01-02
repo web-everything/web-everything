@@ -176,7 +176,8 @@ export function verifyPolicyInputs(env = process.env, { root = TOOLING_ROOT, ali
 /** Canonical JSON (sorted object keys, preserved array order), hashed over every effective verify value. */
 export function verifyPolicyKey(env = process.env, options) {
   const inputs = verifyPolicyInputs(env, options);
-  if (inputs.aliases === null || !inputs.verifier.sha) return null;
+  // A verifier whose scripts are not clean is not the one its commit names.
+  if (inputs.aliases === null || !inputs.verifier.sha || inputs.verifier.scriptsClean !== true) return null;
   const canonical = value => Array.isArray(value) ? value.map(canonical)
     : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
   return createHash('sha256').update(JSON.stringify(canonical(inputs))).digest('hex');

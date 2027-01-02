@@ -119,7 +119,7 @@ describe('refresh and a lane whose settings cannot be read', () => {
     const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
     writeFileSync(join(base, 'bin', 'git'), `#!/bin/sh\ncase "$*" in *"config --show-scope --list"*) exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
     const r = run(['refresh', '--lane=2', '--force']);
-    expect(r.text).toContain('a filter or hook setting could not be removed');
+    expect(r.text).toContain('its settings could not be listed');
     expect(existsSync(aside())).toBe(false);
     expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
   });
@@ -263,7 +263,7 @@ describe('one more look before a lane is moved', () => {
     gitDoing(`case " $* " in *"config --show-scope --list"*) exit 1;; *" ls-files --stage "*) if [ ! -e '${failed}' ]; then : > '${failed}'; exit 1; fi;; esac`);
     const r = run(['refresh', '--lane=2', '--force']);
     expect(existsSync(failed)).toBe(true);
-    expect(r.text).toContain('a filter or hook setting could not be removed');
+    expect(r.text).toContain('its settings could not be listed');
     expect(existsSync(aside())).toBe(false);
     expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
   });
@@ -344,12 +344,61 @@ describe('a settings listing that fails once', () => {
     expect(git(['rev-parse', 'HEAD'], lane)).toBe(head);
   });
 
-  it('keeps the lane under --force too, since nothing was cleaned', () => {
+  it('is listed and cleaned once more, and then used', () => {
+    git(['config', 'filter.made.smudge', 'false'], lane);
     const head = failsOnce();
     const r = run(['refresh', '--lane=2', '--force']);
-    expect(r.text).toContain('not used');
+    expect(existsSync(join(lane, '.git', 'fail-once'))).toBe(false);
+    expect(r.text).not.toContain('not used');
+    expect(git(['rev-parse', 'HEAD'], lane)).not.toBe(head);
+    expect(git(['config', '--local', '--list'], lane)).not.toContain('filter.made');
+  });
+});
+
+describe('a settings listing the machine keeps failing', () => {
+  /** git is killed at every listing of lane 2 made while `when` (a shell test) holds. */
+  const killed = (when) => gitDoing(`case "$*" in *"config --show-scope --list"*) if ${when}; then kill -9 $$; fi;; esac`);
+  const inLane2 = () => `[ "$(pwd -P)" = "$(cd '${lane}' && pwd -P)" ]`;
+  /** An acquire asks GitHub about merged branches when no lane is free; here it is told of none. */
+  beforeEach(() => {
+    writeFileSync(join(base, 'bin', 'gh'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
+    rmSync(join(lane, 'kept.txt'));
+  });
+  const parked = () => readdirSync(join(base, 'pool', 'healpool')).filter((name) => name.startsWith('.acquire-refused-'));
+  const laneNames = () => readdirSync(join(base, 'pool', 'healpool')).filter((name) => /^lane-\d+$/.test(name)).sort();
+
+  it('parks no lane and grows nothing at acquire', () => {
+    expect(run(['acquire', '--lane=1', '--session=other', '--force']).code).toBe(0);
+    // Only once lane 2 is claimed, so that the look before the claim still answers.
+    killed(`${inLane2()} && [ -e .git/.lane-lease ]`);
+    const before = laneNames();
+    const r = run(['acquire', '--session=s', '--wait-ms=0']);
+    expect(r.code).not.toBe(0);
+    expect(r.text).toContain('its settings could not be listed');
+    expect(parked()).toEqual([]);
+    expect(laneNames()).toEqual(before);
+  });
+
+  it('parks no lane when the listing after the cleaning is the one that is killed', () => {
+    git(['config', 'filter.made.smudge', 'false'], lane);
+    expect(run(['acquire', '--lane=1', '--session=other', '--force']).code).toBe(0);
+    const flag = join(base, 'cleaned');
+    gitDoing(`case " $* " in *" --unset-all "*) : > '${flag}';; *"config --show-scope --list"*) if [ -e '${flag}' ]; then kill -9 $$; fi;; esac`);
+    const r = run(['acquire', '--session=s', '--wait-ms=0']);
+    expect(r.code).not.toBe(0);
+    expect(existsSync(flag)).toBe(true);
+    expect(r.text).toContain('its settings could not be listed');
+    expect(parked()).toEqual([]);
+  });
+
+  it('skips the lane at refresh and leaves it where it is', () => {
+    killed(inLane2());
+    const head = git(['rev-parse', 'HEAD'], lane);
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('SKIPPED');
+    expect(r.text).toContain('its settings could not be listed');
+    expect(existsSync(aside())).toBe(false);
     expect(git(['rev-parse', 'HEAD'], lane)).toBe(head);
-    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
   });
 });
 

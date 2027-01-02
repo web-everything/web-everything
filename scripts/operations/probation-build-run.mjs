@@ -914,6 +914,8 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
   launcherPushEnv(runEnv);
   // What pushes is checked first, as `launcherPush` does it, and signs in only the way it hands out.
   const pushFrom = (dir, branch) => launcherPush({ laneDir: dir, branch, env: runEnv, remote: 'origin' });
+  // For a call that writes or deletes work tree files: it is told which folder, so no lane setting moves it elsewhere.
+  const onWorkTree = (env_, dir) => ({ ...env_, GIT_WORK_TREE: resolve(dir) });
   // cwd alone is insufficient: backlog/operation tools derive their roots from import.meta.url.
   // Daemon clones are allowed as read-only launch sources; every writer uses the lane's script copy.
   const node = (script, args, opts) => trySh(process.execPath, [join(opts.cwd, script), ...args], opts);
@@ -975,14 +977,14 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
       sh('git', ['update-ref', `refs/heads/${ref}`, sha], { cwd: dir, env: laneEnv });
     },
     startPrepareAssembly: (dir, base) => {
-      sh('git', ['reset', '--hard', base], { cwd: dir, env: laneEnv });
+      sh('git', ['reset', '--hard', base], { cwd: dir, env: onWorkTree(laneEnv, dir) });
     },
     cherryPickPrepare: (dir, card) => {
       sh('git', ['fetch', '--no-recurse-submodules', '--no-tags', card.lanePath, card.sha], { cwd: dir, env: laneEnv });
-      const picked = trySh('git', ['-c', 'rerere.enabled=false', 'cherry-pick', card.sha], { cwd: dir, env: laneEnv });
+      const picked = trySh('git', ['-c', 'rerere.enabled=false', 'cherry-pick', card.sha], { cwd: dir, env: onWorkTree(laneEnv, dir) });
       if (picked.ok) return { ok: true };
       const conflicts = sh('git', ['diff', '--name-only', '--diff-filter=U'], { cwd: dir, env: laneEnv }).trim();
-      sh('git', ['cherry-pick', '--abort'], { cwd: dir, env: laneEnv });
+      sh('git', ['cherry-pick', '--abort'], { cwd: dir, env: onWorkTree(laneEnv, dir) });
       if (!conflicts) throw new Error('prepare cherry-pick failed without a file conflict');
       return { ok: false, conflict: true };
     },
@@ -1106,10 +1108,11 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
     addedPaths: (dir, base) => sh('git', ['-C', dir, 'diff', '--no-renames', '--diff-filter=A', '--name-only', base], { cwd: dir, env: laneEnv }).split('\n').filter(Boolean),
     prepareScopeDiff: (dir, sha, base, paths) => sh('git', ['-C', dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', `${sha}..${base}`, '--', ...paths], { cwd: dir, env: laneEnv }),
     diffText: (dir, base, paths = []) => sh('git', ['-C', dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', base,...(paths.length ? ['--', ...paths] : [])], { cwd: dir, env: laneEnv }),
-    untracked: (dir) => sh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: laneEnv }).split('\n').filter(Boolean),
+    // What a clean or reset below deletes is listed in the folder they work in, never in one a lane setting names.
+    untracked: (dir) => sh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: onWorkTree(laneEnv, dir) }).split('\n').filter(Boolean),
     diffNumstat: (dir, base, exclude = []) => {
-      const created = newUntrackedPaths(exclude, sh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: laneEnv }).split('\n').filter(Boolean));
-      if (created.length) trySh('git', ['-C', dir, 'add', '--intent-to-add', '--', ...created], { cwd: dir, env: laneEnv });
+      const created = newUntrackedPaths(exclude, sh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: onWorkTree(laneEnv, dir) }).split('\n').filter(Boolean));
+      if (created.length) trySh('git', ['-C', dir, 'add', '--intent-to-add', '--', ...created], { cwd: dir, env: onWorkTree(laneEnv, dir) });
       if (exclude.length) trySh('git', ['-C', dir, 'reset', '-q', '--', ...exclude], { cwd: dir, env: laneEnv });
       // #4291 plan-review finding (security, round 8) — `--no-renames`, explicit and unconditional: with rename
       // detection on (a local `diff.renames` config, not this repo's own default), a renamed file's numstat
@@ -1128,10 +1131,10 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
     // deliberately: this is the LAST-RESORT cleanup `abandon` calls from inside a `catch`, so a git hiccup here
     // must degrade (best-effort) rather than throw past it and skip the scorecard row / final report entirely.
     discardChanges: (dir, base, preexisting = []) => {
-      const listed = trySh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: laneEnv });
+      const listed = trySh('git', ['-C', dir, 'ls-files', '--others', '--exclude-standard'], { cwd: dir, env: onWorkTree(laneEnv, dir) });
       const created = listed.ok ? newUntrackedPaths(preexisting, listed.out.split('\n').filter(Boolean)) : [];
-      trySh('git', ['-C', dir, 'reset', '--hard', base], { cwd: dir, env: laneEnv });
-      if (created.length) trySh('git', ['-C', dir, 'clean', '-f', '--', ...created], { cwd: dir, env: laneEnv });
+      trySh('git', ['-C', dir, 'reset', '--hard', base], { cwd: dir, env: onWorkTree(laneEnv, dir) });
+      if (created.length) trySh('git', ['-C', dir, 'clean', '-f', '--', ...created], { cwd: dir, env: onWorkTree(laneEnv, dir) });
     },
     resolveItem: (n, dir) => {
       const r = node('scripts/operations/run.mjs', ['resolve', `--ref=${n}`, '--json'], { cwd: dir, env: laneEnv });

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { scrubRiskyLaneConfig, namesLanePrograms, hidingLaneSettings } from '../../../lib/lane-git-hardening.mjs';
+import { scrubRiskyLaneConfig, namesLanePrograms, hidingLaneSettings, failedForTheHost } from '../../../lib/lane-git-hardening.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
 export default {
@@ -49,15 +49,17 @@ export default {
           return scrubRiskyLaneConfig(dir, { ...opts, run: () => {
             if (broken && dir.endsWith('lane-1')) {
               configFailures.push(dir);
-              throw Error(damage);
+              // git itself refuses the listing: it ends with a status.
+              throw Object.assign(Error(damage), { status: 128 });
             }
             return '';
           } });
         },
         log: () => {}, journalLaneEvent: () => {},
-        foreignGitDir: () => false, // the lane's .git is its own folder in this scenario
+        foreignGitDir: () => false, WALKED_GIT_DIRS: new Set(), // the lane's .git is its own folder in this scenario
         nestedRepositoryState: () => null, nestedRepositoryReason: () => null, LANE_GIT_ENV: {},
         laneConfigListing, namesLanePrograms, hidingLaneSettings, PROGRAM_SETTING: text('PROGRAM_SETTING'), HIDING_SETTING: text('HIDING_SETTING'),
+        SETTINGS_NOT_LISTED: text('SETTINGS_NOT_LISTED'), failedForTheHost, HOST_FAILED: { laneLocalRefusal: false, hostFailed: true },
       });
       const recloneLane = () => { broken = false; };
       const fetchOriginHealing = fn('fetchOriginHealing', {
@@ -66,7 +68,7 @@ export default {
         laneDir, fetchOriginPruneWithRetry: (dir) => { if (broken && dir.endsWith('lane-1')) throw Error(damage); },
         healSharedStoreFor: () => false, diagnoseLane: () => ({ ok: !broken, problems: [damage] }),
         looksLikeCorruption: () => false, msgOf: (e) => e.message, log: () => {}, healLaneRefs: () => {},
-        recloneLane,
+        refuseForeignGitDir: () => {}, recloneLane,
       });
       const refresh = fn('refreshLane', {
         laneDir, scrubClaimedLaneConfig, fetchOriginHealing, refuseLane, log: () => {},
@@ -81,8 +83,9 @@ export default {
       try { for (const n of [1, 2]) refresh({}, n); }
       catch (e) { violations.push({ invariant: 'recovery-reachable', detail: `${damage}: ${e.message}` }); }
       if (broken || configured.length !== 2) violations.push({ invariant: 'pool-progress', detail: damage });
-      if (scrubbed.join(',') !== '/fixture/lane-1,/fixture/lane-2'
-        || configFailures.join(',') !== '/fixture/lane-1') {
+      // A listing that fails is made once more, so a lane can be named twice.
+      if ([...new Set(scrubbed)].join(',') !== '/fixture/lane-1,/fixture/lane-2'
+        || [...new Set(configFailures)].join(',') !== '/fixture/lane-1') {
         violations.push({ invariant: 'config-failure-exercised', detail: damage });
       }
     }

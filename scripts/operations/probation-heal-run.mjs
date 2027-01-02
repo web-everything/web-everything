@@ -475,6 +475,8 @@ export function realIo({ session, env = process.env, run = trySh } = {}) {
   const workerEnv = { ...env, LANE_SESSION: session };
   // Of the caller's git settings only what makes git stricter is kept.
   const laneEnv = withHooksDisabled(keepCallerRestrictions(laneGitHardeningEnv(scrubInheritedGitEnv(workerEnv)), workerEnv));
+  // A command that writes, deletes or lists work tree files is told where they are: no lane setting moves it elsewhere.
+  const onWorkTree = (env_, dir) => ({ ...env_, GIT_WORK_TREE: resolve(dir) });
   // A setting the push could not carry on stops the run here, before anything is paid for.
   launcherPushEnv(workerEnv);
   return {
@@ -550,10 +552,11 @@ export function realIo({ session, env = process.env, run = trySh } = {}) {
       if (!r.ok) return '';
       try { return JSON.parse(r.out).lastMessage ?? ''; } catch { return ''; }
     },
-    untracked: (dir) => sh('git', ['-C', dir, 'ls-files', '-z', '--others', '--exclude-standard'], { env: laneEnv }).split('\0').filter(Boolean),
+    // What a clean or reset below deletes is listed in the folder they work in, never in one a lane setting names.
+    untracked: (dir) => sh('git', ['-C', dir, 'ls-files', '-z', '--others', '--exclude-standard'], { env: onWorkTree(laneEnv, dir) }).split('\0').filter(Boolean),
     diffNumstat: (dir, base, preexisting = []) => {
-      const created = newUntrackedPaths(preexisting, sh('git', ['-C', dir, 'ls-files', '-z', '--others', '--exclude-standard'], { env: laneEnv }).split('\0').filter(Boolean));
-      if (created.length) trySh('git', ['-C', dir, 'add', '--intent-to-add', '--', ...created], { env: laneEnv });
+      const created = newUntrackedPaths(preexisting, sh('git', ['-C', dir, 'ls-files', '-z', '--others', '--exclude-standard'], { env: onWorkTree(laneEnv, dir) }).split('\0').filter(Boolean));
+      if (created.length) trySh('git', ['-C', dir, 'add', '--intent-to-add', '--', ...created], { env: onWorkTree(laneEnv, dir) });
       // The launcher intent-adds every untracked file for its own diff; take the pre-existing ones back out of the
       // index so no intent-to-add entry for a file the worker never wrote is left in the lane.
       if (preexisting.length) trySh('git', ['-C', dir, 'reset', '-q', '--', ...preexisting], { env: laneEnv });
@@ -565,10 +568,10 @@ export function realIo({ session, env = process.env, run = trySh } = {}) {
     // Undo ONLY the worker's own changes: reset tracked files, and delete just the untracked paths it created.
     // `trySh` throughout: a git hiccup listing untracked files must not skip the reset below.
     discardChanges: (dir, base, preexisting = []) => {
-      const listed = trySh('git', ['-C', dir, 'ls-files', '-z', '--others', '--exclude-standard'], { env: laneEnv });
+      const listed = trySh('git', ['-C', dir, 'ls-files', '-z', '--others', '--exclude-standard'], { env: onWorkTree(laneEnv, dir) });
       const created = listed.ok ? newUntrackedPaths(preexisting, listed.out.split('\0').filter(Boolean)) : [];
-      trySh('git', ['-C', dir, 'reset', '--hard', base], { env: laneEnv });
-      if (created.length) trySh('git', ['-C', dir, 'clean', '-f', '--', ...created], { env: laneEnv });
+      trySh('git', ['-C', dir, 'reset', '--hard', base], { env: onWorkTree(laneEnv, dir) });
+      if (created.length) trySh('git', ['-C', dir, 'clean', '-f', '--', ...created], { env: onWorkTree(laneEnv, dir) });
     },
     commit: (dir, paths, message) => {
       const msgFile = join(dir, '.git', 'probation-heal-commit-msg.txt');

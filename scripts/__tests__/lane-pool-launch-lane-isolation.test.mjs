@@ -591,7 +591,7 @@ describe.skipIf(!inScope)('launch-lane guard sinks', () => {
   describe.each(['liveRemoteShasProbe', 'liveRemoteBranchProbe'])('%s alias proofs', name => {
     function probeHarness(effectiveOrigin, { transportFails = false, resolutionThrows = false } = {}) {
       const calls = [], removed = [];
-      const probe = extracted(name, {
+      const seams = {
         tryGit: (args, cwd, options) => {
           calls.push({ args, cwd, options: { ...options, env: { ...options.env } } });
           if (args.includes('--get-url')) {
@@ -608,7 +608,9 @@ describe.skipIf(!inScope)('launch-lane guard sinks', () => {
           GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.ext.allow', GIT_CONFIG_VALUE_0: 'always',
           GIT_ALLOW_PROTOCOL: 'ext:file',
         } },
-      });
+      };
+      seams.isolatedOrigin = extracted('isolatedOrigin', seams);
+      const probe = extracted(name, seams);
       const result = probe({ originUrl: 'mirror/web-everything.git' }, 'decoy');
       return { result, calls, removed };
     }

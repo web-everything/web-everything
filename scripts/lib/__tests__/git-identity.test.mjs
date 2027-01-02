@@ -234,7 +234,7 @@ describe('hook repair failures cannot silently disable commit guards', () => {
       ensureLaneHooksPath: () => ({ status, detail: 'repair failed' }),
       laneDir: () => '/lane', log: () => {},
       laneEnvLocal: () => 'PORT=1234',
-      writeFileSync: () => { writes++; }, join: (...parts) => parts.join('/'),
+      rmSync: () => {}, writeFileSync: () => { writes++; }, join: (...parts) => parts.join('/'),
     });
     expect(invoke).toThrow(/core\.hooksPath.*pre-commit guards/);
     expect(writes).toBe(0);
@@ -245,7 +245,7 @@ describe('hook repair failures cannot silently disable commit guards', () => {
       ensureLaneHooksPath: () => ({ status }),
       laneDir: () => '/lane', log: () => {},
       laneEnvLocal: () => 'PORT=1234',
-      writeFileSync: () => { writes++; }, join: (...parts) => parts.join('/'),
+      rmSync: () => {}, writeFileSync: () => { writes++; }, join: (...parts) => parts.join('/'),
     });
     expect(writes).toBe(1);
   });

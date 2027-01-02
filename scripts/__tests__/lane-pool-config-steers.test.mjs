@@ -4,8 +4,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync, utimesSync, readdirSync, renameSync, appendFileSync, lstatSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync, utimesSync, readdirSync, renameSync, appendFileSync, lstatSync, truncateSync, linkSync, statSync } from 'node:fs';
+import { resolve, join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { originDrift, namesLanePrograms, nestedRepositoryState, surelyHoldsNoRepository, laneReadArgs, laneGitHardeningEnv, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
 import { cleanLaneLitter } from '../lib/lane-litter.mjs';
@@ -119,6 +119,17 @@ describe('a lane whose settings steer its fetch', () => {
     ['http.proxy', 'http://127.0.0.1:9'],
     ['http.https://example.invalid/.proxy', 'http://127.0.0.1:9'],
     ['remote.origin.proxy', 'http://127.0.0.1:9'],
+    ['remote.origin.proxyAuthMethod', 'basic'],
+    ['remote.origin.vcs', 'made-up'],
+    ['remote.origin.serverOption', 'made-up'],
+    ['http.curloptResolve', 'example.invalid:443:127.0.0.1'],
+    ['http.extraHeader', 'made-up: value'],
+    ['http.sslVerify', 'false'],
+    ['fetch.bundleURI', 'http://127.0.0.1:9/made-up'],
+    ['core.askPass', 'false'],
+    ['core.alternateRefsCommand', 'false'],
+    ['protocol.ext.allow', 'always'],
+    ['include.path', 'made-up-file'],
     ['core.sshCommand', 'false'],
     ['core.gitProxy', 'false'],
     ['credential.helper', 'false'],
@@ -251,6 +262,25 @@ describe('the pool writes its own origin back before a fetch', () => {
     expect(r.text).toContain('is not what this fetch brought');
   });
 
+  it('reclaim looks once more, right before the reset, that origin/main is what its fetch brought', () => {
+    env.WE_LANE_SALVAGE_QUIET_MIN = '0';
+    const made = unpushedAsOriginMain();
+    const head = at(two);
+    git(['update-ref', 'refs/remotes/origin/main', head], two);
+    moveOrigin();
+    // The remembered origin/main is moved right after the first look, which passes.
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const flag = join(base, 'looked');
+    mkdirSync(join(base, 'late-bin'));
+    writeFileSync(join(base, 'late-bin', 'git'),
+      `#!/bin/sh\ncase " $* " in *" merge-base --is-ancestor refs/remotes/origin/main FETCH_HEAD "*) if [ ! -e '${flag}' ]; then : > '${flag}'; '${real}' "$@"; code=$?; '${real}' --git-dir='${join(two, '.git')}' update-ref refs/remotes/origin/main ${made}; exit $code; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    env.PATH = `${join(base, 'late-bin')}:${env.PATH}`;
+    const r = run(['reclaim', '--lane=2']);
+    expect(existsSync(flag), r.text).toBe(true);
+    expect(r.text).toContain('is not what this fetch brought');
+    expect(at(two)).toBe(head);
+  });
+
   /** A `git` that writes a file into lane 2 while the pool's own fetch before a reset is running. */
   const writeDuringFetch = (file) => {
     const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
@@ -307,6 +337,69 @@ exec "${real}" "$@"
     env.WE_LANE_SALVAGE_QUIET_MIN = '0';
     const r = run(['reclaim', '--lane=2', ...more]);
     expect(existsSync(late), r.text).toBe(true);
+  });
+
+  it.each([
+    ['refresh', ['refresh', '--lane=2']],
+    ['acquire', ['acquire', '--lane=2', '--session=second']],
+  ])('%s goes to the commit its fetch brought, also when the remembered ref is moved after the check', (_name, args) => {
+    const next = moveOrigin();
+    // Right before the checkout or reset, origin/main is moved to a commit that origin never had.
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const flag = join(base, 'moved');
+    mkdirSync(join(base, 'late-bin'));
+    writeFileSync(join(base, 'late-bin', 'git'),
+      `#!/bin/sh\ncase " $* " in *" -B main "*|*" reset --hard "*) : > '${flag}'; made=$('${real}' -c user.email=t@t.com -c user.name=t commit-tree 'HEAD^{tree}' -p HEAD -m moved); '${real}' update-ref refs/remotes/origin/main "$made";; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    env.PATH = `${join(base, 'late-bin')}:${env.PATH}`;
+    const r = run(args);
+    expect(existsSync(flag), r.text).toBe(true);
+    expect(at(two), r.text).toBe(next);
+    expect(git(['rev-parse', '--abbrev-ref', 'main@{upstream}'], two)).toBe('origin/main');
+  });
+
+  it('reclaim does not reset when origin cannot be reached', () => {
+    env.WE_LANE_SALVAGE_QUIET_MIN = '0';
+    const head = at(two);
+    // The lane remembers a newer origin/main than it stands on, so a reset would show.
+    const next = moveOrigin();
+    git(['fetch', '--quiet', 'origin'], two);
+    expect(at(two, 'refs/remotes/origin/main')).toBe(next);
+    renameSync(originDir, join(base, 'gone.git'));
+    const r = run(['reclaim', '--lane=2']);
+    expect(r.text).toMatch(/NOT reclaimed — origin cannot be fetched/);
+    expect(at(two), r.text).toBe(head);
+  });
+
+  describe('a pool address that the global settings rewrite', () => {
+    const ALIAS = 'made-up:pool';
+    let direct;
+    beforeEach(() => {
+      direct = originDir;
+      env.GIT_CONFIG_GLOBAL = join(base, 'gitconfig');
+      writeFileSync(env.GIT_CONFIG_GLOBAL, `[url "${direct}"]\n\tinsteadOf = ${ALIAS}\n`);
+      // Only the address given to the pool: the made-up repositories stay where they are.
+      originDir = ALIAS;
+    });
+    afterEach(() => { originDir = direct; });
+    const follows = () => {
+      const next = commit(referenceDir, 'next.txt');
+      git(['push', '--quiet', direct, 'main'], referenceDir);
+      const r = run(['refresh', '--lane=2']);
+      expect(at(two), r.text).toBe(next);
+    };
+
+    it('leaves a lane that names the repository itself', () => {
+      follows();
+      expect(own('remote.origin.url')).toBe(direct);
+    });
+
+    it('writes the pool\'s own address into a lane that names another', () => {
+      originDir = direct; // the made-up other repository is a clone of the real one
+      otherAddress();
+      originDir = ALIAS;
+      follows();
+      expect(own('remote.origin.url')).toBe(ALIAS);
+    });
   });
 
   it('reclaim --salvage saves but does not reset when origin cannot be reached', () => {
@@ -397,6 +490,22 @@ describe('a lane whose git folder is not its own', () => {
     expect(at(one, 'refs/heads/main'), r.text).toBe(work);
   });
 
+  it.each(['config', 'config.worktree', 'index', 'HEAD', 'refs', 'objects', 'packed-refs', 'logs'])(
+    'does not use a lane whose .git/%s is a link', (name) => {
+      const entry = join(two, '.git', name);
+      const elsewhere = join(base, 'elsewhere');
+      // The link leads to the lane's own content, so nothing but the link tells it apart.
+      if (existsSync(entry)) renameSync(entry, elsewhere);
+      else if (name === 'logs') mkdirSync(elsewhere);
+      else writeFileSync(elsewhere, '');
+      symlinkSync(elsewhere, entry);
+      moveOrigin();
+      const r = run(['refresh', '--lane=2', '--force']);
+      expect(r.text).toContain('its .git is not a folder of its own');
+      // Looked for in the work tree: git cannot read a repository through every one of these links.
+      expect(existsSync(join(two, 'next.txt')), r.text).toBe(false);
+    });
+
   it.each(roads.flatMap(([name, args]) => ['refs', 'refs/heads'].map((inside) => [name, inside, args])))('%s does nothing through a linked .git/%s', (_name, inside, args) => {
     const work = heldWithWork();
     rmSync(join(two, '.git', inside), { recursive: true, force: true });
@@ -425,6 +534,78 @@ describe('a lane whose git folder is not its own', () => {
     symlinkSync(join(referenceDir, '.git'), join(two, '.git'));
     const r = run(args);
     expect(git(['rev-parse', 'refs/heads/main'], referenceDir), r.text).toBe(work);
+  });
+
+  /** `.git/<name>` is moved out of the lane and reached through a link, or gets a second name outside. */
+  const share = (kind, name) => {
+    const entry = join(two, '.git', name);
+    const elsewhere = join(base, 'elsewhere');
+    mkdirSync(dirname(entry), { recursive: true });
+    if (!existsSync(entry)) writeFileSync(entry, `${at(two)}\n`);
+    if (kind === 'second name') linkSync(entry, elsewhere);
+    else { renameSync(entry, elsewhere); symlinkSync(elsewhere, entry); }
+    return elsewhere;
+  };
+
+  it.each([
+    ['link', 'logs/HEAD'], ['link', 'logs/refs/heads/main'], ['link', 'logs/refs/remotes/origin/main'],
+    ['link', 'FETCH_HEAD'], ['link', 'refs/heads'], ['link', 'refs/remotes/origin'],
+    ['second name', 'logs/HEAD'], ['second name', 'FETCH_HEAD'], ['second name', 'ORIG_HEAD'],
+    ['second name', 'config'], ['second name', 'refs/heads/kept'],
+  ])('does not use a lane with a %s at .git/%s', (kind, name) => {
+    const elsewhere = share(kind, name);
+    const read = () => (statSync(elsewhere).isFile() ? readFileSync(elsewhere, 'utf8') : readdirSync(elsewhere).join());
+    const before = read();
+    moveOrigin();
+    for (const args of [['refresh', '--lane=2', '--force'], ['acquire', '--lane=2', '--force', '--session=second']]) {
+      const r = run(args);
+      expect(r.text).toContain('its .git is not a folder of its own');
+      expect(existsSync(join(two, 'next.txt')), r.text).toBe(false);
+      expect(read(), r.text).toBe(before);
+    }
+  });
+
+  it('does not use a lane with a part of its git folder that cannot be read', () => {
+    const closed = join(two, '.git', 'logs', 'refs');
+    chmodSync(closed, 0o000);
+    try {
+      moveOrigin();
+      const r = run(['refresh', '--lane=2', '--force']);
+      expect(r.text).toContain('its .git is not a folder of its own');
+      expect(existsSync(join(two, 'next.txt')), r.text).toBe(false);
+    } finally { chmodSync(closed, 0o755); }
+  });
+
+  it('uses a lane whose own object has a second name, as a local clone makes them', () => {
+    writeFileSync(join(base, 'blob.txt'), 'made up\n');
+    const id = git(['hash-object', '-w', join(base, 'blob.txt')], two);
+    linkSync(join(two, '.git', 'objects', id.slice(0, 2), id.slice(2)), join(base, 'elsewhere'));
+    expect(refreshed().followed).toBe(true);
+  });
+
+  it('repairs nothing through such a lane when it is asked for by number', () => {
+    const work = heldWithWork();
+    git(['branch', 'kept'], one);
+    rmSync(join(two, '.git', 'refs'), { recursive: true, force: true });
+    symlinkSync(join(one, '.git', 'refs'), join(two, '.git', 'refs'));
+    const r = run(['acquire', '--lane=2', '--force', '--session=second']);
+    expect(r.text).toContain('its .git is not a folder of its own');
+    expect(r.text).not.toContain('QUARANTINED');
+    expect(at(one, 'refs/heads/kept'), r.text).toBe(work);
+    expect(at(one, 'refs/heads/main'), r.text).toBe(work);
+  });
+
+  it('passes such a lane over by name and hands out another', () => {
+    const entry = join(one, '.git', 'logs', 'HEAD');
+    renameSync(entry, join(base, 'elsewhere'));
+    symlinkSync(join(base, 'elsewhere'), entry);
+    moveOrigin();
+    const r = run(['acquire', '--session=second']);
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/lane-1\b.*its \.git is not a folder of its own/);
+    expect(existsSync(join(two, 'next.txt')), r.text).toBe(true);
+    expect(existsSync(join(one, 'next.txt')), r.text).toBe(false);
+    expect(run(['status', '--json']).code).toBe(0);
   });
 });
 
@@ -645,6 +826,13 @@ describe('a lane that holds a nested repository', () => {
     it('leaves an index that changes while it is read to git', () => {
       const read = (fd) => { const bytes = readFileSync(fd); appendFileSync(index(), 'x'); return bytes; };
       expect(surelyHoldsNoRepository(two, { read })).toBe(false);
+    });
+
+    it('does not read an index over 64 MiB, and leaves it to git', () => {
+      truncateSync(index(), 64 * 1024 * 1024 + 1);
+      let reads = 0;
+      expect(surelyHoldsNoRepository(two, { read: (fd) => { reads += 1; return readFileSync(fd); } })).toBe(false);
+      expect(reads).toBe(0);
     });
   });
 

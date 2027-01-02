@@ -28,6 +28,55 @@ function cloneFixture(src, dest) {
   execFileSync('git', ['clone', '--quiet', '--no-local', '--depth=1', `file://${src}`, dest], { stdio: 'pipe' });
 }
 
+describe('realIo() calls that write work tree files', () => {
+  it.each([
+    ['discardChanges', (io, dir, { base }) => io.discardChanges(dir, base, [])],
+    ['startPrepareAssembly', (io, dir, { base }) => io.startPrepareAssembly(dir, base)],
+    ['cherryPickPrepare', (io, dir, { base, side }) => { io.startPrepareAssembly(dir, base); io.cherryPickPrepare(dir, { lanePath: dir, sha: side }); }],
+  ])('%s writes nothing in a folder the lane settings name as its work tree', (_name, run) => {
+    const dir = mkdtempSync(join(tmpdir(), 'build-tree-'));
+    const other = mkdtempSync(join(tmpdir(), 'build-tree-other-'));
+    try {
+      const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { encoding: 'utf8' });
+      git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+      writeFileSync(join(dir, 'tracked.txt'), 'original\n');
+      git('add', '.'); git('commit', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD').trim();
+      writeFileSync(join(dir, 'added.txt'), 'side\n');
+      git('add', '.'); git('commit', '-qm', 'side');
+      const side = git('rev-parse', 'HEAD').trim();
+      writeFileSync(join(other, 'only-here.txt'), 'theirs\n');
+      git('config', 'core.worktree', other);
+      run(realIo({ session: 's' }), dir, { base, side });
+      expect(readdirSync(other)).toEqual(['only-here.txt']);
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ['as the worker left it', false],
+    ['after its changes were counted', true],
+  ])('discardChanges keeps files that lay in the lane before, when a new name in the folder its settings name is the same: %s', (_name, counted) => {
+    const dir = mkdtempSync(join(tmpdir(), 'discard-same-')), other = mkdtempSync(join(tmpdir(), 'discard-same-other-'));
+    try {
+      const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+      git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+      writeFileSync(join(dir, '.gitignore'), 'ignored.txt\n');
+      git('add', '.'); git('commit', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD').trim(), io = realIo({ session: 's' });
+      for (const name of ['before.txt', 'ignored.txt']) writeFileSync(join(dir, name), 'mine\n');
+      git('config', 'core.worktree', other);
+      const preexisting = io.untracked(dir);
+      for (const name of ['before.txt', 'ignored.txt']) writeFileSync(join(other, name), 'theirs\n');
+      writeFileSync(join(dir, 'new.txt'), 'worker\n');
+      if (counted) io.diffNumstat(dir, base, preexisting);
+      io.discardChanges(dir, base, preexisting);
+      expect(readdirSync(dir).sort()).toEqual(['.git', '.gitignore', 'before.txt', 'ignored.txt']);
+      for (const name of ['before.txt', 'ignored.txt']) expect(readFileSync(join(dir, name), 'utf8')).toBe('mine\n');
+      expect(readdirSync(other).sort()).toEqual(['before.txt', 'ignored.txt']);
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
+  });
+});
+
 describe('realIo().blockedByGraph', () => {
   it('includes hash-named cards and validates their parsed proposals against the loaded graph', async () => {
     const { parseProposedBlockedBy, validateProposedBlockedBy } = await import('../../lib/probation-launcher.mjs');

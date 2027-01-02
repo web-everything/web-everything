@@ -9,7 +9,7 @@
  *   describe block uses for the bare `check` CLI, applied here to the function `pr-land.mjs` actually calls —
  *   no `gh`, no push, no network: `resolveFinishGuardVerdict` never touches either.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -17,6 +17,12 @@ import { join } from 'node:path';
 import { resolveFinishGuardVerdict } from '../pr-land.mjs';
 import * as land from '../pr-land.mjs';
 import * as verifyGate from '../lib/verify-lane-gate.mjs';
+// The checkout that runs these tests may hold uncommitted scripts, which gives no key: a clean verifier stands in.
+vi.mock('../lib/verify-lane-gate.mjs', async (importOriginal) => {
+  const real = await importOriginal();
+  const verifier = { sha: 'c'.repeat(40), scriptsClean: true };
+  return { ...real, verifyPolicyKey: (env, options) => real.verifyPolicyKey(env, { verifier, ...options }) };
+});
 import { existsSync, readFileSync } from 'node:fs';
 const sharedPath = join(process.cwd(), 'scripts/lib/verify-shared-marker.mjs');
 const sharedStore = existsSync(sharedPath) ? await import(sharedPath) : {};

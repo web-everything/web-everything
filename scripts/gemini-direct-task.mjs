@@ -85,6 +85,7 @@
 import { pickAgyEvidence, agyRunEvidence, readAgyHold, saveAgyHold } from './lib/antigravity-run-evidence.mjs';
 import { hasAntigravityEffortSuffix } from './lib/antigravity-model-effort.mjs';
 import { appendAgyUsage } from './lib/codex-usage-ledger.mjs';
+import { nestedRepositoryState } from './lib/lane-git-hardening.mjs';
 import { spawn as nodeSpawn, execFileSync, ChildProcess } from 'node:child_process';
 import { mkdtempSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -373,7 +374,10 @@ export function captureDiff({ dir, startSha, execFn = defaultExecFn }) {
   const diffStat = execFn('git', ['-C', dir, 'diff', '--stat', startSha]);
   const commitsRaw = execFn('git', ['-C', dir, 'log', '--oneline', `${startSha}..HEAD`]);
   const commits = commitsRaw.split('\n').map((l) => l.trim()).filter(Boolean);
-  return { status: status.split('\0').filter(Boolean).join('\n'), diff, diffStat, commits, hasChanges: diff.trim().length > 0 || commits.length > 0 };
+  // A diff does not show what was edited inside a nested repository: say so, and count it as a change.
+  const unseen = existsSync(dir) && nestedRepositoryState(dir, process.env) !== null;
+  return { status: status.split('\0').filter(Boolean).join('\n'), diff, diffStat, commits, hasChanges: unseen || diff.trim().length > 0 || commits.length > 0,
+    ...(unseen ? { note: 'the checkout holds a nested repository: the diff does not show what changed inside it' } : {}) };
 }
 
 /**
@@ -695,6 +699,7 @@ export function formatReport(report) {
     ? 'The wrapper committed/pushed nothing; the agent violated the no-commit instruction above.'
     : 'NOTHING WAS COMMITTED OR PUSHED BY THIS SCRIPT. The agent was instructed likewise; pushes cannot be verified by a local diff.');
   lines.push("This run had NO real sandbox — agy's own file tools can read/write outside the target directory even with --sandbox on (see this file's header). Review the diff below before trusting that nothing else on this machine was touched. A target diff cannot prove that.");
+  if (report.diff.note) lines.push(`\n${report.diff.note}`);
   lines.push(`\nstatus:\n${report.diff.status || '(clean)'}`, `diff stat:\n${report.diff.diffStat || '(empty)'}`,
     `diff against ${report.startSha}:\n${report.diff.diff || '(empty)'}`);
   if (report.gate.ran) {

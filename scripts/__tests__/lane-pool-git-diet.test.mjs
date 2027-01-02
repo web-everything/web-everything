@@ -52,6 +52,10 @@ it('read-only regression: ordinary hardened callers retain their transport polic
   expect(laneGitConfigArgs().some(arg => arg.startsWith('protocol.'))).toBe(false);
 });
 
+// The probe and the function that tells it how origin is reached, out of the program's text.
+const remoteProbeSource = () => ['isolatedOrigin', 'liveRemoteShasProbe'].map(name =>
+  new RegExp(`function ${name}\\([^]*?\\n\\}`).exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0]).join('\n');
+
 // --origin accepts arbitrary Git URLs. Built-in HTTP/Git/SSH and local transports are supported;
 // other schemes (including executable remote helpers) must fail closed even if inherited config allows them.
 it.each([
@@ -70,7 +74,7 @@ it.each([
   ['custom::pool', 'custom', false],
 ])(
   'remote probe isolates lane config: %s (%s supported=%s)', (originUrl, protocol, supported) => {
-  const source = /function liveRemoteShasProbe\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
+  const source = remoteProbeSource();
   const calls = [], removed = [];
   const inherited = { GIT_DIR: '/lane/.git', GIT_COMMON_DIR: '/lane/.git', GIT_WORK_TREE: '/lane',
     GIT_CONFIG: '/lane/.git/config', GIT_CONFIG_PARAMETERS: "'protocol.allow=always'" };
@@ -113,13 +117,13 @@ it.each([
 
 it.each(['missing origin', 'failed Git read', 'failed isolation'])(
   'remote probe fails closed on %s', (failure) => {
-  const source = /function liveRemoteShasProbe\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
+  const source = remoteProbeSource();
   const calls = [], removed = [];
-  const probe = new Function('tryGit', 'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'resolve', 'scrubGitRepoEnv',
+  const probe = new Function('tryGit', 'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'resolve', 'scrubGitRepoEnv', 'isAbsolute',
     `${source}; return liveRemoteShasProbe;`)(
     (...args) => { calls.push(args); return null; },
     () => { if (failure === 'failed isolation') throw Error('unavailable'); return '/isolated/probe'; },
-    () => '/isolated', join, () => '/isolated', (dir) => removed.push(dir), laneGitHardeningEnv, resolve, scrubGitRepoEnv,
+    () => '/isolated', join, () => '/isolated', (dir) => removed.push(dir), laneGitHardeningEnv, resolve, scrubGitRepoEnv, isAbsolute,
   );
   expect(probe({ originUrl: failure === 'missing origin' ? null : 'https://example.com/pool.git' }))
     .toEqual({ ok: false, shas: new Set() });
