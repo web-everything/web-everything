@@ -4,14 +4,36 @@
  * no type of any value is judged, and comments are not read.
  */
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { join, sep } from 'node:path';
 
-const NOT_FOUND = new Set([2304, 2552, 2580, 2584, 2591, 2662, 2663, 18004]);
 // What Node gives every file, and what it gives a CommonJS file on top. `.js` here may be either.
-const NODE = ['process', 'Buffer', 'global', 'setImmediate', 'clearImmediate'];
+// Explicit so test-runner globals and a browser hosting the checker cannot widen the Node environment.
+const NODE = [
+  'process', 'Buffer', 'global', 'setImmediate', 'clearImmediate', 'console',
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask', 'structuredClone',
+  'URL', 'URLSearchParams', 'URLPattern', 'TextEncoder', 'TextDecoder', 'atob', 'btoa',
+  'AbortController', 'AbortSignal', 'DOMException', 'QuotaExceededError',
+  'Event', 'EventTarget', 'CustomEvent', 'MessageEvent', 'CloseEvent', 'ErrorEvent',
+  'BroadcastChannel', 'MessageChannel', 'MessagePort', 'Blob', 'File', 'fetch', 'FormData',
+  'Headers', 'Request', 'Response', 'WebSocket', 'crypto', 'Crypto', 'CryptoKey', 'SubtleCrypto',
+  'ReadableStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest',
+  'ReadableByteStreamController', 'ReadableStreamDefaultController', 'WritableStream',
+  'WritableStreamDefaultController', 'WritableStreamDefaultWriter', 'TransformStream',
+  'TransformStreamDefaultController', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy',
+  'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream',
+  'performance', 'Performance', 'PerformanceEntry', 'PerformanceMark', 'PerformanceMeasure',
+  'PerformanceObserver', 'PerformanceObserverEntryList', 'PerformanceResourceTiming',
+  'navigator', 'Navigator', 'localStorage', 'sessionStorage', 'Storage', 'WebAssembly',
+].filter(name => Object.hasOwn(globalThis, name));
 const COMMONJS = ['require', 'module', 'exports', '__dirname', '__filename'];
 // What the workflow runtime hands to the scripts it runs.
 const WORKFLOW = ['agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', 'workflow'];
+// These scripts send functions to Playwright pages. Permit only the browser names each one uses.
+const BROWSER = new Map([
+  ['scripts/design-refs.mjs', ['window']],
+  ['scripts/dev/render-check.mjs', ['document', 'window', 'getComputedStyle']],
+]);
 
 const BATCH = 100;
 
@@ -24,6 +46,7 @@ function given(file) {
     ...NODE,
     ...(file.endsWith('.mjs') ? [] : COMMONJS),
     ...(file.startsWith('scripts/workflows/') ? WORKFLOW : []),
+    ...(BROWSER.get(file) ?? []),
   ]);
 }
 
@@ -32,22 +55,43 @@ function given(file) {
  * @param {string[]} files paths from `root`
  * @returns {{file: string, line: number, name: string}[]}
  */
-export function findUndeclaredNames(root, files) {
+export function findUndeclaredNames(root, files, { readFile } = {}) {
   if (!files.length) return [];
   const ts = createRequire(import.meta.url)('typescript');
+  const notFound = new Set(Object.values(ts.Diagnostics)
+    .filter(({ message }) => message.startsWith('Cannot find name'))
+    .map(({ code }) => code));
+  notFound.add(18004); // A shorthand property with no value in scope.
   const options = {
     allowJs: true, checkJs: true, noEmit: true, noResolve: true, skipLibCheck: true, types: [],
-    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, lib: ['lib.esnext.d.ts', 'lib.dom.d.ts'],
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, lib: ['lib.esnext.d.ts'],
+    libReplacement: false, // Use TypeScript's own libraries without probing parent trees for replacements.
     // Each file has its own names, also one without an import: else one script's declaration would stand for another's.
     moduleDetection: ts.ModuleDetectionKind.Force,
   };
   const host = ts.createCompilerHost(options);
   host.jsDocParsingMode = ts.JSDocParsingMode.ParseNone;
+  // Imported names are declarations for this check; their types and packages are irrelevant.
+  // noResolve stops adding dependencies but still probes for them unless resolution is disabled here.
+  host.resolveModuleNames = names => names.map(() => undefined);
+  host.resolveTypeReferenceDirectives = names => names.map(() => undefined);
+  if (readFile) host.readFile = readFile;
   // The libraries are read once for all batches.
   const libraries = new Map();
   const read = host.getSourceFile.bind(host);
   host.getSourceFile = (path, ...rest) => {
-    if (!path.endsWith('.d.ts')) return read(path, ...rest);
+    if (!path.endsWith('.d.ts')) {
+      const source = read(path, ...rest);
+      if (source) {
+        // Diagnostics must judge names even under @ts-nocheck, @ts-ignore or @ts-expect-error.
+        // Clearing parsed directives preserves offsets, line endings, strings and all other comments.
+        source.checkJsDirective = undefined;
+        source.commentDirectives = undefined;
+        source.libReferenceDirectives = [];
+        source.hasNoDefaultLib = false;
+      }
+      return source;
+    }
     if (!libraries.has(path)) libraries.set(path, read(path, ...rest));
     return libraries.get(path);
   };
@@ -61,11 +105,22 @@ export function findUndeclaredNames(root, files) {
       if (!source) throw new Error(`the checker did not read ${file}`);
       const known = given(file);
       for (const { code, start, length } of program.getSemanticDiagnostics(source)) {
-        if (!NOT_FOUND.has(code)) continue;
+        if (!notFound.has(code)) continue;
         const name = source.text.slice(start, start + length);
         if (!known.has(name)) found.push({ file, line: source.getLineAndCharacterOfPosition(start).line + 1, name });
       }
     }
   }
   return found;
+}
+
+/** The standards gate: null scans the tree; a supplied list reads only its existing script files. */
+export function checkUndeclaredNames(root, files = null, io = {}) {
+  const scripts = (files ?? (existsSync(join(root, 'scripts'))
+    ? readdirSync(join(root, 'scripts'), { recursive: true }).map(file => `scripts/${String(file).split(sep).join('/')}`) : []))
+    .filter(file => isCheckedScript(file) && existsSync(join(root, file)) && statSync(join(root, file)).isFile());
+  return findUndeclaredNames(root, scripts, io).map(({ file, line, name }) => ({
+    message: `${file}:${line} uses \`${name}\`, which is neither declared nor imported — the line throws when it runs`,
+    descriptor: { kind: 'undeclared-name', file },
+  }));
 }

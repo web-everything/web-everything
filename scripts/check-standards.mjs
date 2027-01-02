@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { validateRaisedBy, scanUnrealpathedCliGuards } from './check-standards-rules.mjs';
-import { findUndeclaredNames, isCheckedScript } from './lib/undeclared-names.mjs';
+import { checkUndeclaredNames } from './lib/undeclared-names.mjs';
 import { isTerminalStatus } from './lib/backlog-status.cjs';
 import { relatedReportRefs } from './lib/related-report.cjs';
 /**
@@ -2242,14 +2242,8 @@ mark("6f-iii. PROVENANCE gate (#3026) — a backticked identifier in prose must 
 // Such a name fails only when its line runs, so tests can all pass over it. Each file is judged by itself, so under
 // `--local --files=…` only the lane's own files are read.
 try {
-  const files = (SCOPE_TO_FILES ? [...EFFECTIVE_FILES]
-    : existsSync(join(ROOT, 'scripts'))
-      ? readdirSync(join(ROOT, 'scripts'), { recursive: true }).map((f) => `scripts/${String(f).replaceAll('\\', '/')}`)
-      : [])
-    .filter((f) => isCheckedScript(f) && existsSync(join(ROOT, f)) && statSync(join(ROOT, f)).isFile());
-  for (const { file, line, name } of findUndeclaredNames(ROOT, files)) {
-    err(`${file}:${line} uses \`${name}\`, which is neither declared nor imported — the line throws when it runs`,
-      { kind: 'undeclared-name', file });
+  for (const finding of checkUndeclaredNames(ROOT, SCOPE_TO_FILES ? [...EFFECTIVE_FILES] : null)) {
+    err(finding.message, finding.descriptor);
   }
 } catch (e) {
   err(`the undeclared-name check failed: ${e.message}`);
