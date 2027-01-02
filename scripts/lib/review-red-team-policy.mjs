@@ -14,9 +14,13 @@ const isText = v => typeof v === 'string';
 const optionalText = v => v === undefined || v === null || isText(v);
 const textOrNull = v => v === null || isText(v);
 
-/** The files read behind a "no": at least one, each a path of the repository. One check for a re-check's answer and a
- *  stored finding. */
-const readPaths = v => Array.isArray(v) && v.length > 0 && Array.from(v).every(isRepoPath);
+/** A file read as a comment can show it: a path of the repository, short enough to post whole, and not the word the
+ *  writer puts for an empty list. One check for the writer and a stored row. PURE. */
+export const isListedReadPath = p => isRepoPath(p) && p.length <= STORED_TEXT_LIMIT && p !== 'none';
+const listedPaths = v => Array.isArray(v) && Array.from(v).every(isListedReadPath);
+
+/** The files read behind a "no": at least one. One check for a re-check's answer and a stored finding. */
+const readPaths = v => listedPaths(v) && v.length > 0;
 
 /** A "no" is read only from a fixed form: every required field there, every value of its type, no other field. */
 const inForm = (value, required, optional = {}) => plainObject(value)
@@ -92,7 +96,7 @@ const WRITTEN_FINDING = {
   confirmedByRecheck: isBoolean, couldBeSecurity: isBoolean, securityReachableToday: isBoolean, confirmedByClaude: isBoolean,
   confirmed: isFalse, unverifiable: isFalse, findingClass: knownClass,
   recheckOutcome: v => v === 'not confirmed' || v === 'unverifiable',
-  filesRead: v => Array.isArray(v) && Array.from(v).every(isRepoPath),
+  filesRead: listedPaths,
   alsoClasses: v => Array.isArray(v) && Array.from(v).every(knownClass),
 };
 /** The fields the writer stores as `null` when it has no value; in any other field `null` is a damaged value. */
@@ -169,7 +173,15 @@ const damagedBreakRecord = r => !Array.isArray(r?.findings) || !Array.from(r.fin
   || missCountUnshown(r)
   || (r?.foldedVerdict === 'changes' && !listed(r).some(recordedBreak))
   || listed(r).some(f => (f?.recheckOutcome === 'confirmed' && !recordedBreak(f))
-    || [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'));
+    || [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'))
+  // Counted as a finished and whole pass, and still not publishable: resume refuses such a row when it stands alone.
+  || (r.ruledResult == null && finishedWholeRedTeamSeat(r) && !publishableEvidence(storedRowEvidence(r)));
+
+/** What a seat row says, as the publication check reads it. An older row may name no miss count and no verdict: its
+ *  list then speaks for both. A verdict written as null is not a missing one. PURE. */
+export const storedRowEvidence = r => ({ findings: r.findings,
+  foldedVerdict: r.foldedVerdict === undefined ? 'accept' : r.foldedVerdict,
+  confirmedMissCount: r.confirmedMissCount === undefined ? r.findings.filter(recordedBreak).length : r.confirmedMissCount });
 
 /** A seat that did not complete and holds a damaged record of a break. One that wrote no list at all records none. A
  *  completed seat with a damaged flag is no finished pass and runs once more instead. PURE. */
@@ -233,6 +245,9 @@ export const breakOnAnotherRow = (rows, last, releasedNow = []) => {
   return false;
 };
 
+/** Does a row that holds no record of a break fail to hold up, so that the pass is run once more? A row with a break, a
+ *  verdict other than `accept`, a ruling or an unreadable list is never run again; those stay for a person. Of the rest,
+ *  one whose count does not match its list, or whose list cannot be published as it stands, is unfinished. PURE. */
 export const redTeamRowUnfinished = r => Array.isArray(r?.findings)
   && !((r.confirmedMissCount !== undefined && r.confirmedMissCount !== 0) || ![undefined, null, 'accept'].includes(r.foldedVerdict)
     || r.findings.some(recordedBreak) || r.ruledResult != null || !r.findings.every(plainObject))
