@@ -45,7 +45,7 @@ if (decls.length === 0) {
 }
 
 const planned = [];
-const DEVICE = /^(con|prn|aux|nul|com\d|lpt\d) *(\.|$)/i; // Windows opens a device under these names, whatever follows the first point
+const DEVICE = /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$) *(\.|$)/i; // Windows opens a device under these names, whatever follows the first point
 const names = new Map(); // ASCII file names; some disks read small and capital letters as one
 for (const [at, { declaration }] of decls.entries()) {
   if (typeof declaration.name !== 'string' || !declaration.name) throw new Error(`gen:wrapper: declaration ${at + 1} of ${decls.length}, <${declaration.tagName}>, has no name`);

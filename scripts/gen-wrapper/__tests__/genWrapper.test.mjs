@@ -908,6 +908,68 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
         expect([element.chosen, writes]).toEqual([expected, expectedWrites]);
       });
 
+    it.each([[['a', 'b']], [['b', 'a']]])('mutually resetting setters stop within the write budget, in the order %j', async (names) => {
+      const element = {};
+      const given = { a: 1, b: 2, step: 1 };
+      const update = mounted([...names, 'step'], element, given);
+      const at = { a: 0, b: 0 };
+      let writes = 0;
+      const put = (name, other, value) => {
+        if (++writes > 50) throw new Error('cyclic setters exceeded the fail-fast limit');
+        at[name] = value;
+        at[other] = 0;
+      };
+      delete element.a;
+      delete element.b;
+      Object.setPrototypeOf(element, {
+        get a() { return at.a; }, set a(value) { put('a', 'b', value); },
+        get b() { return at.b; }, set b(value) { put('b', 'a', value); },
+      });
+      await define();
+      update({ ...given, step: 2 });
+      expect(writes).toBe(8); // one pass plus at most one more for each of the three given properties
+    });
+
+    it.each([false, true])('comparison of a parent with 200 linked children bounds property reads, fresh getter: %s', (fresh) => {
+      let reads = 0;
+      const track = (value) => new Proxy(value, {
+        get(target, key, receiver) {
+          if (++reads > 100000) throw new Error('linked comparison exceeded the fail-fast limit');
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const parent = track({ children: [] });
+      parent.children = Array.from({ length: 200 }, (_, id) => track({ id, parent }));
+      let kept = parent;
+      let writes = 0;
+      const element = {
+        get value() { return fresh ? { ...kept } : kept; },
+        set value(next) { writes++; kept = next; },
+      };
+      const update = mounted(['value', 'step'], element, { value: parent, step: 1 });
+      reads = 0;
+      update({ value: parent, step: 2 });
+      expect(reads).toBeLessThan(20000);
+      expect(writes).toBe(1);
+    });
+
+    it('a shared record is compared against every distinct counterpart', async () => {
+      const given = { left: { id: 1 }, right: { id: 2 } };
+      const element = {};
+      const update = mounted(['value', 'step'], element, { value: given, step: 1 });
+      const shared = { id: 1 };
+      let kept = { left: shared, right: shared };
+      let writes = 0;
+      delete element.value;
+      Object.setPrototypeOf(element, {
+        get value() { return { ...kept }; }, set value(next) { writes++; kept = next; },
+      });
+      await define();
+      update({ value: given, step: 2 });
+      expect(kept).toEqual(given);
+      expect(writes).toBe(1);
+    });
+
     it('a restored draft snapshot keeps cycles and non-enumerable fields', async () => {
       const element = {};
       const chosen = [{ id: 1 }];
@@ -2645,7 +2707,7 @@ describe('the command that writes the wrappers', () => {
   it.each([['a sign that ends a text', 'Lamp\0'], ['a line end', 'Lamp\nShade'], ['a final line end', 'Lamp\n'],
     ['a final carriage return', 'Lamp\r'], ['a final Unicode line separator', 'Lamp\u2028'], ['a final Unicode paragraph separator', 'Lamp\u2029'],
     ['more signs than a disk takes', 'L'.repeat(300)],
-    ['more than 80 ASCII signs', 'L'.repeat(81)], ['points alone', '..'], ...['CON', 'nul', 'Com1', 'LPT9.old', 'aux .x'].map((name) => ['the name of a Windows device', name]),
+    ['more than 80 ASCII signs', 'L'.repeat(81)], ['points alone', '..'], ...['CON', 'nul', 'Com1', 'LPT9.old', 'aux .x', 'CONIN$', 'CONOUT$', 'conin$.old', 'ConOut$ .x'].map((name) => ['the name of a Windows device', name]),
     ['supplementary-plane letters exceeding the filesystem byte limit', '\u{10400}'.repeat(80)],
     ['an ASCII prefix and too many UTF-8 bytes', `L${'\u{10400}'.repeat(79)}`],
     ['a Unicode normalization variant', 'Cafe\u0301'], ['a Unicode case-fold variant', 'Lo\u017f'], ['an expanding case-fold variant', 'L\u00df'],
@@ -2686,5 +2748,9 @@ describe('the command that writes the wrappers', () => {
   it('writes an 80-character ASCII filename at the accepted boundary', () => {
     const name = 'L'.repeat(80);
     run([name], ({ status, files }) => expect([status, files]).toEqual([0, [`${name}.tsx`]]));
+  });
+
+  it('writes names that only start with the name of a console device', () => {
+    run(['CONIN$Lamp', 'CONOUT$Lamp'], ({ status, files }) => expect([status, files]).toEqual([0, ['CONIN$Lamp.tsx', 'CONOUT$Lamp.tsx']]));
   });
 });

@@ -719,18 +719,23 @@ ${props.map((p) => `        [${quoted(p.name)}, props.${propName(p.name)}],`).jo
         const $defined = () => Object.getPrototypeOf($element) !== $kind || [...$waiting].some((name) => !$keeps(name));
         // Whether two lists, plain objects or dates hold the same, for a getter that gives a copy at each read. Of anything else,
         // and of what lies very deep, it can't be told: undefined.
-        const $same = (one: unknown, other: unknown, deep = 0): boolean | undefined => {
+        const $same = (one: unknown, other: unknown, deep = 0, seen = new WeakMap<object, WeakSet<object>>()): boolean | undefined => {
           if (Object.is(one, other)) return true;
           if (typeof one !== 'object' || typeof other !== 'object' || !one || !other) return typeof one === 'function' && typeof other === 'function' ? undefined : false;
           const kind = Object.getPrototypeOf(one);
           if (kind !== Object.getPrototypeOf(other)) return false;
           if (kind === Date.prototype) return Object.is(Number(one), Number(other));
+          // A shared or cyclic pair is visited once in this comparison; distinct counterparts still need their own check.
+          if (seen.get(one)?.has(other)) return true;
           if (deep > 9 || kind !== null && kind !== Object.prototype && kind !== Array.prototype) return undefined;
+          let pairs = seen.get(one);
+          if (!pairs) { pairs = new WeakSet<object>(); seen.set(one, pairs); }
+          pairs.add(other);
           const names = Reflect.ownKeys(one); // of a list also its length
           if (names.length !== Reflect.ownKeys(other).length) return false;
           let sure = true;
           for (const name of names) {
-            const same = Object.hasOwn(other, name) && $same(Reflect.get(one, name), Reflect.get(other, name), deep + 1);
+            const same = Object.hasOwn(other, name) && $same(Reflect.get(one, name), Reflect.get(other, name), deep + 1, seen);
             if (same === false) return false;
             if (same === undefined) sure = false;
           }

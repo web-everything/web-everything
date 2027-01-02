@@ -49,6 +49,12 @@ A1 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Op
 6. **State over time** — n/a: one run, one result.
 7. **Who wrote it** — n/a: no authorship is read.
 
+## Review prevention follow-ups (PR #8391)
+
+- Linked object comparisons now have a property-read budget test for a parent with 200 children, for both stable and fresh-copy getters. Follow-up: apply the same deterministic work-budget check to other graph comparisons in generators.
+- Mutually resetting setters now have a named test in both manifest orders, with an exact write count and a fail-fast counter. Follow-up: mutation coverage of the generated wrapper's loop bounds must make this test fail when the bound is removed or loosened.
+- Console device names now have CLI tests for `CONIN$`, `CONOUT$`, mixed case, extensions and spaces before an extension, asserting that existing output survives rejection. Follow-up: share reserved-filename validation wherever a generator writes manifest-derived file names, and enforce its use in standards checks.
+
 ## Duplicate admission
 
 No card covers how genWrapper writes attribute names outside plain ASCII letters; found by the review of web-everything#8073
