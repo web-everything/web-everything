@@ -412,8 +412,7 @@ const namesCaseOneOrTheTestRule = (text) => {
 
 /** Do the finding's own words speak against its answer `none`? The second net beside the way-in answer. PURE. */
 function contradictsNoCase(raw) {
-  // Panel categories carry a lens prefix. Ask about the point's own category, so the security seat can still
-  // list harmless points. Other text (including nested fields) is checked before normalization shortens it.
+  // Panel categories carry a lens prefix. Ask about the point's own category, not the prefix. Other text (including nested fields) is checked before normalization shortens it.
   const category = typeof raw.category === 'string' ? raw.category : '';
   const slash = category.indexOf('/');
   const ownCategory = slash >= 0 && PANEL_LENSES.includes(category.slice(0, slash)) ? category.slice(slash + 1) : category;
@@ -434,7 +433,12 @@ function hasOnlyHarmlessWords(raw) {
     && (absent(alsoClasses) || (Array.isArray(alsoClasses) && alsoClasses.every(harmlessClass)));
 }
 
-/** The `sendBackCase` a finding keeps, or `undefined`. `none` is kept only beside `securityReachableToday` exactly
+/** Did the panel stamp this category for the security seat (see `buildPanelFindings`)? PURE. */
+const isSecuritySeatCategory = (category) => typeof category === 'string'
+  && (category === MANDATE_LENSES.SECURITY || category.startsWith(`${MANDATE_LENSES.SECURITY}/`));
+
+/** The `sendBackCase` a finding keeps, or `undefined`. An answer of `none` from the security seat is not read.
+ *  From any other seat, `none` is kept only beside `securityReachableToday` exactly
  *  `false`, with all three routing answers, a readable rating, only harmless words and nothing against it in the text.
  *  A written `blocker` is never harmless. For a listed point whose three answers route to blocker,
  *  `normalizeFinding` keeps those answers without adding that word, so subsequent reads need no trusted mark.
@@ -442,7 +446,8 @@ function hasOnlyHarmlessWords(raw) {
 function keptSendBackCase(raw) {
   const answer = raw.sendBackCase;
   if ((typeof answer !== 'string' && typeof answer !== 'number') || !SEND_BACK_ANSWERS.includes(String(answer))) return undefined;
-  if (String(answer) === 'none' && (raw.securityReachableToday !== false || typeof raw.impactIfUnfixed !== 'string'
+  if (String(answer) === 'none' && (isSecuritySeatCategory(raw.category)
+    || raw.securityReachableToday !== false || typeof raw.impactIfUnfixed !== 'string'
     || !hasOnlyHarmlessWords(raw) || contradictsNoCase(raw) || deriveFindingDisposition(raw) === undefined)) return undefined;
   return String(answer);
 }
@@ -617,6 +622,23 @@ export function withoutWrittenMarks(rawList) {
     if (!raw || typeof raw !== 'object' || !Object.hasOwn(raw, 'routedBlocker')) return raw;
     const { routedBlocker: _written, ...answers } = raw;
     return answers;
+  });
+}
+
+/**
+ * One seat's answers before anything reads them: an answer of `none` from the security seat is not read. The lens
+ * is the seat's, set by the program, never taken from the answer. A list that is not an array is returned as it is.
+ * PURE.
+ * @param {*} rawList
+ * @param {string} lens
+ * @returns {*}
+ */
+export function withoutUnreadAnswers(rawList, lens) {
+  if (lens !== MANDATE_LENSES.SECURITY || !Array.isArray(rawList)) return rawList;
+  return rawList.map((raw) => {
+    if (raw?.sendBackCase !== 'none') return raw;
+    const { sendBackCase: _unread, ...rest } = raw;
+    return rest;
   });
 }
 

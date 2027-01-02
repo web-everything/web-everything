@@ -237,7 +237,7 @@ import {
   fenceUntrusted,
   MUTATION_PROBE_RULE,
 } from '../lib/review-core.mjs';
-import { CITATION_SCOPES, DISPOSITIONS, SEND_BACK_ANSWERS, VERDICTS, isFindingOutstanding, isListedPoint, scopeFindingsToCitedFiles, withoutWrittenMarks } from '../lib/jury-core.mjs';
+import { CITATION_SCOPES, DISPOSITIONS, SEND_BACK_ANSWERS, VERDICTS, isFindingOutstanding, isListedPoint, scopeFindingsToCitedFiles, withoutUnreadAnswers, withoutWrittenMarks } from '../lib/jury-core.mjs';
 import { normalizeFinding as normalizeOneFinding } from '../lib/jury-core.mjs';
 // Card 5469 — the scoped re-review rule's "did this finding hold the live verdict" test (pure).
 import { findingHeldVerdict } from '../lib/review-round-rules.mjs';
@@ -3059,7 +3059,7 @@ export function reviewPrOperation({
         let everyListGiven = true;
         for (const seat of seats) {
           const given = seat.answer && typeof seat.answer === 'object' ? seat.answer : {};
-          const answer = Array.isArray(given.findings) ? { ...given, findings: withoutWrittenMarks(given.findings) } : given;
+          const answer = Array.isArray(given.findings) ? { ...given, findings: withoutUnreadAnswers(withoutWrittenMarks(given.findings), seat.lens) } : given;
           everyListGiven &&= Array.isArray(answer.findings);
           securityRaised ||= Array.isArray(answer.findings) && answer.findings.some((f) => rawCouldBeSecurity(f, seat.lens));
           if (answer.skipped && !ADVISORY_SEAT_STEPS.includes(seat.step)) {

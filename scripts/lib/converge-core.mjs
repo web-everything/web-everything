@@ -27,7 +27,8 @@
  *   from we:scripts/lib/jury-core.mjs   — `deriveVerdict` (findings → one lens verdict), `derivePanelVerdict`
  *     (lens verdicts + findings → one panel verdict, by diversity-selection), `deriveNegotiationOutcome`
  *     (verdict + round + cap + requiredTestGreen → land|continue|escalate), `normalizeReviewerFindings` (raw juror
- *     output → the canonical finding shape), `buildPanelFindings` (findings → findings stamped with their
+ *     output → the canonical finding shape), `withoutUnreadAnswers` (one seat's answers before they are read),
+ *     `buildPanelFindings` (findings → findings stamped with their
  *     originating lens as `category: '<lens>/<cat>'`), `redTeamRequired` + `foldRedTeamVerdict` (the #2707
  *     pre-LAND ratification pair), `MANDATORY_LENSES`, `NEGOTIATION_ROUND_CAP`, `VERDICTS`,
  *     `NEGOTIATION_OUTCOMES`.
@@ -55,6 +56,7 @@ import {
   derivePanelVerdict,
   deriveNegotiationOutcome,
   normalizeReviewerFindings,
+  withoutUnreadAnswers,
   buildPanelFindings,
   redTeamRequired,
   foldRedTeamVerdict,
@@ -346,7 +348,7 @@ export function reducePanelRound(state, obs, { conflict } = {}) {
   const allFindings = [];
   for (const r of obs.panel.lensResults) {
     if (!r.ok) continue;
-    const findings = normalizeReviewerFindings(r.findings);
+    const findings = normalizeReviewerFindings(withoutUnreadAnswers(r.findings, r.lens));
     lensVerdicts[r.lens] = deriveVerdict({ findings });
     // Provenance comes from the shared `buildPanelFindings` (the `category: '<lens>/<cat>'` stamp), not from an
     // inline `{...f, lens}` re-implementation (PR #1064 review). `lens` is kept alongside it because the

@@ -17,11 +17,11 @@ import { createMemoryOutbox, outboxBeside } from '../../lib/follow-up-outbox.mjs
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 import { validateEntry } from '../../conveyor/learnings-drop.mjs';
 import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
-import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { buildRedTeamTask, claudeFindingsFromLoop, renderRedTeamComment } from '../review-extra-seats.mjs';
 import { buildRoundCardsFilingInput, roundCardsByKeyLine, roundCardsFindingKeys, roundCardsFindingsFingerprint, roundCardsHeldKeys, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
-import { SECURITY_MARKS, couldBeSecurity, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
-import { normalizeFinding, sendsBack } from '../../lib/jury-core.mjs';
+import { SECURITY_MARKS, couldBeSecurity, holdsNoWayIn, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { SEND_BACK_ANSWERS, normalizeFinding, sendsBack } from '../../lib/jury-core.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
@@ -129,8 +129,51 @@ describe('review: ordinary findings become follow-ups', () => {
     const f = noCasePoint();
     expect(sendsBack(f)).toBe(false);
     const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN, [seat]: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe(seat === 'security' ? 'changes' : 'accept');
+    expect(v.listedPoints ?? []).toHaveLength(seat === 'security' ? 0 : 1);
+  });
+
+  it.each([
+    'the log line is vague', 'A reviewer can approve their own change', 'A pull request merges without a human review',
+  ])('an answer of none from the security seat is not read: %s', summary => {
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN, security: { summary: 's', findings: [noCasePoint({ summary })] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
+  });
+
+  it.each([['judge', false], ['judgeCorrectnessAdvisory', true]])('the same point from %s is listed', (seat, correctnessAdvisory) => {
+    const readPr = reader({ paths: ['scripts/a.mjs'] });
+    const declaration = reviewPrOperation({ readPr, correctnessAdvisory, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, [seat]: { summary: 's', findings: [noCasePoint()] } } });
     expect(v.verdict).toBe('accept');
     expect(v.listedPoints).toHaveLength(1);
+  });
+
+  it.each([{ parallelizable: true }, { worseThanBase: false }])('a security point that is carved out is still listed: %j', over => {
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN, security: { summary: 's', findings: [noCasePoint(over)] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.listedPoints).toHaveLength(1);
+  });
+
+  it('the red team is not told to skip a point that only its answer keeps from sending back', () => {
+    const claudeFindings = claudeFindingsFromLoop({ findings: {
+      judge: { findings: [noCasePoint({ summary: 'listed title' }), noCasePoint({ summary: 'carved title', parallelizable: true })] },
+      judgeSecurity: { findings: [noCasePoint({ summary: 'security title' })] },
+    } });
+    const task = buildRedTeamTask({ pr: 7, repo, title: 't', dir: '/x', diffFile: '/x/d', bodyFile: '/x/b', claudeFindings });
+    expect(task).not.toContain('listed title');
+    expect(task).toContain('carved title');
+    expect(task).toContain('security title');
+  });
+
+  it.each(SEND_BACK_ANSWERS)('the follow-up route holds every answer but none: %s', answer => {
+    const f = finding({ impactIfUnfixed: 'cosmetic', sendBackCase: answer });
+    expect(holdsNoWayIn(normalizeFinding(f))).toBe(answer !== 'none');
+    const v = reduce({ correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe(answer === 'none' ? 'accept' : 'changes');
+    expect(v.followUps ?? []).toHaveLength(answer === 'none' ? 1 : 0);
   });
 
   it('does not join independent harmless fields into a security phrase', () => {
@@ -186,7 +229,7 @@ describe('review: ordinary findings become follow-ups', () => {
     const routed = finding({ file: 'scripts/a.mjs', category: 'logs', disposition: undefined, sendBackCase: 'none', securityReachableToday: false, introduced: true, worseThanBase: true, parallelizable: false });
     const verdictOf = f => reduce({ paths: ['scripts/a.mjs'], [seat === 'judge' ? 'correctness' : 'security']: { summary: 's', findings: [f] },
       ...(seat === 'judge' ? {} : { correctness: CLEAN }) }).verdict;
-    expect(verdictOf(routed)).toBe('accept');
+    expect(verdictOf(routed)).toBe(seat === 'judge' ? 'accept' : 'changes');
     expect(verdictOf({ ...routed, disposition: 'blocker' })).toBe('changes');
     expect(verdictOf({ ...routed, disposition: 'blocker', routedBlocker: true })).toBe('changes');
   });

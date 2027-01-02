@@ -3,7 +3,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   SEND_BACK_ANSWERS, SEND_BACK_CASES, VERDICTS, buildSubjectMandate, deriveVerdict, earnsRound, foldRedTeamVerdict, isListedPoint,
   normalizeFinding, normalizeFindings, sendsBack,
@@ -29,6 +30,40 @@ const listedPoint = { ...unansweredPoint, ...answers };
 const askedPoint = { summary: 'guard is inverted', file: 'b.mjs', line: 9, impactIfUnfixed: 'broken', sendBackCase: '4', category: 'correctness/logic',prevention: 'test it', preventionCaptured: true };
 
 describe('which points send a change back', () => {
+  const routedNone = { ...listedPoint, category: 'logs', impactIfUnfixed: 'degraded', worseThanBase: true, parallelizable: false };
+
+  it.each([['security', VERDICTS.CHANGES], ['correctness', VERDICTS.ACCEPT]])('the panel round of the %s lens reads an answer of none as %s', (lens, verdict) => {
+    const out = reducePanelRound({}, { read: { ok: true }, panel: { absentMandatory: [], mandatoryLenses: [lens], lensResults: [{ lens, ok: true, findings: [routedNone] }] } });
+    expect(out.lensVerdicts).toEqual({ [lens]: verdict });
+    expect(out.verdict).toBe(verdict);
+  });
+
+  it.each(['security', 'security/logs'])('a point stamped %s sends back, read once or twice', (category) => {
+    const f = { ...routedNone, category };
+    expect(reduceReview({ findings: [f] }).verdict).toBe(VERDICTS.CHANGES);
+    for (const point of [f, normalizeFinding(f), normalizeFinding(normalizeFinding(f))]) expect(sendsBack(point)).toBe(true);
+    expect(normalizeFinding(f)).not.toHaveProperty('sendBackCase');
+  });
+
+  it.each([
+    ['Links for repeated lines name a place in a list, not one entry.', 'When the list changes, a saved link can open another entry. The existing case checks one snapshot only.'],
+    ["The pagination model follows the current page's link despite PG-7 requiring that pressing it do nothing.", 'Whenever numbered pagination uses param, activate() handles links before checking whether the requested page is current, so pressing the current number records navigation. No case presses a number link.'],
+  ])('a recorded low point of the correctness seat stays listed: %s', (summary, failure_scenario) => {
+    const f = { ...routedNone, category: 'correctness/logic', summary, failure_scenario };
+    expect(isListedPoint(f)).toBe(true);
+    expect(reduceReview({ findings: [f] }).verdict).toBe(VERDICTS.ACCEPT);
+  });
+
+  it('the parked review loop drops an answer of none of the security lens before it reduces', () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../workflows/review-parked-prs.mjs'), 'utf8');
+    const source = src.match(/^function withoutUnreadAnswers\([\s\S]*?^}$/m)[0];
+    const clean = new Function(`${source}; return withoutUnreadAnswers;`)();
+    const handed = (lens) => JSON.parse(JSON.stringify({ findings: clean([routedNone], lens) }));
+    expect(reduceReview(handed('security')).verdict).toBe(VERDICTS.CHANGES);
+    expect(reduceReview(handed('correctness')).verdict).toBe(VERDICTS.ACCEPT);
+    expect(src).toContain('findings: withoutUnreadAnswers(r.findings, r.lens)');
+  });
+
   it.each(['cosmetic', 'degraded'])('`none` rated %s is listed, and alone it accepts', (impactIfUnfixed) => {
     const f = { ...listedPoint, impactIfUnfixed };
     expect(sendsBack(f)).toBe(false);

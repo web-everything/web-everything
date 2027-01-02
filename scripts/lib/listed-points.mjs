@@ -13,7 +13,7 @@ export const LISTED_POINTS_SENTENCE = 'These points are not part of this repair:
 /** The same text with both marker lines made plain text. The renderer puts everything it writes outside the listed
  *  part through this, so a comment holds the markers only where the renderer set them. */
 export const withoutListedMarkers = (text) => [LISTED_POINTS_START, LISTED_POINTS_END]
-  .reduce((out, marker) => out.replaceAll(marker, marker.replace('<', '&lt;')), String(text));
+  .reduce((out, marker) => out.replaceAll(marker, marker.replaceAll('<', '&lt;')), String(text));
 
 const LISTED_TITLE_MAX = 160;
 const LISTED_CONSEQUENCE_MAX = 300;

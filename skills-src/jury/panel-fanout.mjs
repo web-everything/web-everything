@@ -103,7 +103,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { judgePanel } from '../../scripts/lib/judge-panel.mjs';
-import { IMPACT_LEVELS } from '../../scripts/lib/jury-core.mjs';
+import { IMPACT_LEVELS, withoutUnreadAnswers } from '../../scripts/lib/jury-core.mjs';
 
 /** The `impactIfUnfixed` vocabulary, IMPORTED (not hand-copied) — the drift the harness literal could not avoid. */
 export const IMPACT_LEVEL_VALUES = Object.freeze(Object.values(IMPACT_LEVELS));
@@ -399,7 +399,9 @@ export async function panelFanout({
       ok: j.ok,
       // A seat's findings are its OWN answer, passed through untouched. No union, no dedup, no ranking — the
       // reduce path in jury-core owns every one of those (see the header on the second-reducer prohibition).
-      findings: (j.ok && j.value && Array.isArray(j.value.findings)) ? j.value.findings : [],
+      // One answer is left out, never a finding: the security seat's send-back answer of `none` is not read. Here
+      // the lens is still the roster's; later steps see the findings without it.
+      findings: (j.ok && j.value && Array.isArray(j.value.findings)) ? withoutUnreadAnswers(j.value.findings, j.lens) : [],
       notes: (j.ok && j.value && typeof j.value.notes === 'string') ? j.value.notes : '',
       error: j.error,
       costUsd: j.costUsd,

@@ -409,10 +409,10 @@ const harmlessCategory = f => HARMLESS_CATEGORIES.has(String(f?.category ?? '').
 
 /**
  * Does this finding still hold a change with no way in? A security finding, one whose category is not plainly harmless,
- * one with no stated impact, and a broken or unrecoverable one that is more than a missing test. PURE.
+ * one with a send-back answer other than `none`, one with no stated impact, and a broken or unrecoverable one that is more than a missing test. PURE.
  */
 export function holdsNoWayIn(f) {
-  return couldBeSecurity(f) || !harmlessCategory(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
+  return couldBeSecurity(f) || !harmlessCategory(f) || ![undefined, null, 'none'].includes(f?.sendBackCase) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
     || (['broken', 'unrecoverable'].includes(f.impactIfUnfixed) && !missingTestOnly(f));
 }
 
