@@ -46,7 +46,7 @@ export async function projectVectors() {
 
 /** Stops when an `is` case has no `type` twin and `NOT_IN_TYPE_FORM` does not name it. */
 export function requireTypeForms({ webdirectivesSsrSuite: suite, typeForms }) {
-  const cases = [...suite.vectors, ...suite.refusals];
+  const cases = [...suite.vectors, ...(suite.refusals ?? [])];
   const missing = typeForms(cases).unlisted.map((id) => {
     const { input } = cases.find((c) => c.id === id);
     return `${id} (${/^\s*(<template\s+is="[^"]*"|<!--\s*[^\s>]*)/.exec(input)?.[1] ?? input.slice(0, 40)})`;

@@ -28,6 +28,7 @@ export default {
           if (args.includes('POST')) { cancels++; return ''; }
           if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest,
             object: { parents: { nodes: [{ oid: 'b'.repeat(40) }, { oid: head }] } } } } });
+          if (args[1] === 'repos/acme/web/actions/runs/1') return JSON.stringify({ ...attempt, run_attempt: runAttempt });
           if (args.some(a => a.includes('status=in_progress'))) return JSON.stringify([{ workflow_runs: [{ ...attempt, run_attempt: runAttempt }] }]);
           if (args.some(a => a.includes('status=queued'))) return JSON.stringify([{ workflow_runs: [] }]);
           return '[[]]';

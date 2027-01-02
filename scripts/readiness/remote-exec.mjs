@@ -1494,9 +1494,15 @@ export function detectTestNeedsGit({argv,cwd,route=routeNeedsGit,unproven=select
  * called, because what it hands on cannot be watched; `failed` is run for such an answer instead. */
 function watchNativeOnly(answer,failed){
   if(types.isPromise(answer)){
-    // The built-in `then` asks the promise for its constructor; the answer must not decide that.
-    Reflect.defineProperty(answer,'constructor',{value:Promise});
-    Promise.prototype.then.call(answer,undefined,failed);
+    // The built-in `then` asks the promise for its constructor; the answer must not decide that. It asks during the
+    // call, so the promise gets its own property back afterwards: it belongs to the callback.
+    const own=Reflect.getOwnPropertyDescriptor(answer,'constructor');
+    const set=Reflect.defineProperty(answer,'constructor',own?{value:Promise}:{value:Promise,configurable:true});
+    try {Promise.prototype.then.call(answer,undefined,failed);}
+    finally {
+      if(set&&own)Reflect.defineProperty(answer,'constructor',own);
+      else if(set)Reflect.deleteProperty(answer,'constructor');
+    }
   } else if(typeof answer?.then==='function')failed(new Error('answer not followed'));
 }
 

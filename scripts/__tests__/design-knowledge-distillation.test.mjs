@@ -62,7 +62,7 @@ describe('design-knowledge distillation (#1589)', () => {
     expect(axis).toContain(`: ${principle}`);
     expect(axis).not.toMatch(/clarity/i);
     const cited = [...axis.split('|')[5].matchAll(/`([a-z0-9-]+)`/g)].map((m) => m[1]);
-    expect(cited).toContain('apple-hig');
+    expect(cited).toEqual(expect.arrayContaining(['apple-hig', 'uicrit-uist24']));
     for (const id of cited) expect(row(id), id).toBeDefined();
   });
 

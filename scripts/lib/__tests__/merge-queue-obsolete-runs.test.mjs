@@ -72,20 +72,23 @@ describe('a requested second attempt', () => {
 describe('a requested second attempt, pull request facts', () => {
   const queueBranch = `gh-readonly-queue/main/pr-42-${'b'.repeat(40)}`;
   const rerun = run({ run_attempt: 2, head_branch: queueBranch });
-  const answer = ({ state = 'OPEN', head = 'head-1', inQueue = false, tested = 'head-1' } = {}) => JSON.stringify({ data: { repository: {
+  const [HEAD, NEW_HEAD] = ['1'.repeat(40), '2'.repeat(40)];
+  const answer = ({ state = 'OPEN', head = HEAD, inQueue = false, tested = HEAD } = {}) => JSON.stringify({ data: { repository: {
     pullRequest: { state, headRefOid: head, isInMergeQueue: inQueue }, object: { parents: { nodes: [{ oid: 'base' }, { oid: tested }] } },
   } } });
-  const drive = (graphql, runs = [rerun]) => {
+  const drive = (graphql, runs = [rerun], { current = id => runs.find(each => each.id === id), clock } = {}) => {
     const calls = [], logs = [];
     const exec = (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args.includes('POST')) return '';
       if (args.includes('graphql')) return graphql();
+      const one = /\/actions\/runs\/([0-9]+)$/.exec(args[1]);
+      if (one) return JSON.stringify(current(Number(one[1])));
       if (args.some(a => a.includes('status=in_progress'))) return JSON.stringify([{ workflow_runs: runs }]);
       if (args.some(a => a.includes('status=queued'))) return JSON.stringify([{ workflow_runs: [] }]);
       return '[[]]';
     };
-    const result = cancelObsoleteQueueRuns({ repo: 'owner/repo', exec, nowMs, settings, log: line => logs.push(line) });
+    const result = cancelObsoleteQueueRuns({ repo: 'owner/repo', exec, nowMs, settings, log: line => logs.push(line), ...(clock ? { clock } : {}) });
     return { result, logs, posts: calls.filter(c => c.includes('POST')), reads: calls.filter(c => c.includes('graphql')) };
   };
 
@@ -97,7 +100,7 @@ describe('a requested second attempt, pull request facts', () => {
     expect(result).toMatchObject({ considered: 1, cancelled: [], kept: 1 });
     expect(logs).toContain(`merge-queue: keeping second attempt of merge_group run 42 on ${queueBranch} (pull request open at the tested head)`);
   });
-  it.each([{ state: 'CLOSED' }, { head: 'head-2' }, { inQueue: true }])('cancels after reading %j', change => {
+  it.each([{ state: 'CLOSED' }, { head: NEW_HEAD }, { inQueue: true }])('cancels after reading %j', change => {
     expect(drive(() => answer(change)).posts).toHaveLength(1);
   });
   it.each([
@@ -110,6 +113,42 @@ describe('a requested second attempt, pull request facts', () => {
     expect(posts.map(c => c.at(-1))).toEqual(['repos/owner/repo/actions/runs/43/cancel']);
     expect(result).toMatchObject({ kept: 1 });
     expect(result.error).toBeUndefined();
+  });
+  it('reads commit ids without regard to letter case', () => {
+    expect(drive(() => answer({ head: 'A'.repeat(40), tested: 'a'.repeat(40) })).posts).toEqual([]);
+  });
+  it.each([
+    ['an unknown state', { state: 'DRAFT' }],
+    ['an empty head', { head: '' }],
+    ['a head that is no commit id', { head: 'head-1' }],
+    ['a tested head that is no commit id', { tested: true }],
+    ['a short tested head', { tested: 'abc' }],
+  ])('keeps the run for this round after %s', (_name, change) => {
+    expect(drive(() => answer(change)).posts).toEqual([]);
+  });
+  it.each([
+    ['a newer attempt', { run_attempt: 3 }],
+    ['a run that has ended', { status: 'completed' }],
+    ['no run', null],
+  ])('does not cancel when the check just before finds %s', (_name, change) => {
+    const { result, posts, logs } = drive(() => answer({ state: 'CLOSED' }), [rerun], { current: () => change && { ...rerun, ...change } });
+    expect(posts).toEqual([]);
+    expect(result).toMatchObject({ cancelled: [], failed: [] });
+    expect(logs.some(line => line.includes('not cancelled merge_group run 42'))).toBe(true);
+  });
+  const many = count => Array.from({ length: count }, (_, i) => ({ ...rerun, id: 100 + i }));
+  it('asks once for the same pull request and commit', () => {
+    const { reads, posts } = drive(() => answer({ state: 'CLOSED' }), many(3));
+    expect(reads).toHaveLength(1);
+    expect(posts).toHaveLength(3);
+  });
+  it('stops asking when the time for one sweep is used up, and keeps the rest', () => {
+    let now = 0;
+    const runs = many(5).map((each, i) => ({ ...each, head_sha: String(i).repeat(40) }));
+    const { reads, result, posts } = drive(() => { now += 25_000; throw new Error('timeout'); }, runs, { clock: () => now });
+    expect(reads).toHaveLength(3);
+    expect(posts).toEqual([]);
+    expect(result).toMatchObject({ kept: 5 });
   });
   it('keeps a run whose branch name holds no number, without asking', () => {
     const { reads, posts } = drive(() => answer(), [run({ run_attempt: 2 })]);

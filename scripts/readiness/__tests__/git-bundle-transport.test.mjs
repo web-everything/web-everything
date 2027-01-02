@@ -988,6 +988,26 @@ describe('what the client prints and saves about a refusal or a warning', () => 
     expect(transport.mock.calls.some(([call]) => call.file === 'ssh' && call.args.at(-1).split(' ').at(-1) === 'run')).toBe(true);
   });
 
+  // The promise is the callback's own: after the call it is as it was before.
+  it.each([
+    ['no constructor of its own', () => {}],
+    ['a constructor of its own', promise => Object.defineProperty(promise, 'constructor', { configurable: true, enumerable: true, value: promise.constructor })],
+  ])('a promise of a subclass with %s is left unchanged', async (_form, prepare) => {
+    class Own extends Promise {}
+    const answers = [], before = [];
+    const onWarning = () => {
+      const promise = Own.resolve();
+      prepare(promise);
+      answers.push(promise);
+      before.push(Object.getOwnPropertyDescriptor(promise, 'constructor'));
+      return promise;
+    };
+    await warned('note.md', { warningSink: vi.fn(), onWarning });
+    expect(answers.length).toBeGreaterThan(0);
+    expect(answers.map(promise => Object.getOwnPropertyDescriptor(promise, 'constructor'))).toEqual(before);
+    for (const promise of answers) expect(promise.then(() => {})).toBeInstanceOf(Own);
+  });
+
   it('a warning callback may return a value that is no promise', async () => {
     const warningSink = vi.fn(), onWarning = vi.fn(() => ({ then: 1 }));
     await warned('note.md', { warningSink, onWarning });
