@@ -5,32 +5,67 @@ import { join } from 'node:path';
 /**
  * An example shows a part with data that a reader knows from work: a title, one sentence, and a tree of parts, arranged
  * elements, plain elements and text. It is data: whoever shows a library draws it with the build that stands there.
+ * A node may have an `id`, its own in the example; a setting that refers to an id names a node of the same example.
  */
-type Tree = string | { part?: string; element?: string; arrange?: string; set?: Record<string, unknown>; in?: Record<string, Tree[]> };
+type Tree = string | { part?: string; element?: string; arrange?: string; id?: string; set?: Record<string, unknown>; in?: Record<string, Tree[]> };
 type Example = { id: string; title: string; shows: string; view: Tree; state?: string; opener?: string };
-type Named = { name: string; on?: string[]; type?: string };
+type Named = { name: string; on?: string[]; type?: string; description?: string };
 type Block = { id: string; tagName?: unknown; attributes?: Named[]; properties?: Named[]; examples?: Example[] };
 
 const folder = join(__dirname, '../blocks');
 const blocks = readdirSync(folder).filter((file) => file.endsWith('.json'))
   .map((file) => JSON.parse(readFileSync(join(folder, file), 'utf8')) as Block);
-const tags = (block: Block): string[] => (Array.isArray(block.tagName) ? block.tagName as { tag: string }[] : [])
-  .map((one) => one.tag);
+/** A block names its tags as a list, or as one text. */
+const tags = (block: Block): string[] => (typeof block.tagName === 'string' ? [block.tagName]
+  : (Array.isArray(block.tagName) ? block.tagName as { tag: string }[] : []).map((one) => one.tag));
 const STATES = ['empty', 'loading', 'hidden', 'error', 'disabled'];
 const ROLES = ['stack', 'cluster', 'grid', 'switcher', 'sidebar'];
 const ELEMENTS = ['a', 'button', 'dd', 'div', 'dl', 'dt', 'h2', 'h3', 'hr', 'li', 'p', 'span', 'strong', 'ul'];
 /** What a plain element may be given besides its content. */
 const ON_ELEMENT = ['aria-current', 'aria-hidden', 'aria-label', 'href', 'role'];
+/** What one plain element may be given and the others not: a native button can be off and still be reached. */
+const ON_ONE_ELEMENT: Record<string, string[]> = { button: ['aria-disabled'] };
 /** Would run a script or write markup, or belongs to the page that shows the example. */
 const refused = (name: string) => /^on/i.test(name) || ['style', 'srcdoc', 'innerhtml', 'outerhtml', 'is'].includes(name.toLowerCase());
 
-/** The names that a part takes, by the block's id or by its tag. */
-function namesOf(part: string): Set<string> | null {
+/** The settings that a part takes, by the block's id or by its tag. */
+function settingsOf(part: string): Named[] | null {
   const block = blocks.find((one) => one.id === part || tags(one).includes(part));
   if (!block) return null;
   const tag = part === block.id ? tags(block)[0] : part;
-  return new Set([...block.attributes ?? [], ...block.properties ?? []]
-    .filter((one) => !one.on || tag === undefined || one.on.includes(tag)).map((one) => one.name));
+  return [...block.attributes ?? [], ...block.properties ?? []]
+    .filter((one) => !one.on || tag === undefined || one.on.includes(tag));
+}
+
+const namesOf = (part: string): Set<string> | null => {
+  const settings = settingsOf(part);
+  return settings && new Set(settings.map((one) => one.name));
+};
+
+/** The settings of a part that hold ids, as their descriptions say: "the id of", "the ids of". */
+const refersTo = (part: string): string[] => [...new Set((settingsOf(part) ?? [])
+  .filter((one) => /\bids? of\b/i.test(one.description ?? '')).map((one) => one.name))];
+
+const nodes = (tree: Tree): Exclude<Tree, string>[] =>
+  (typeof tree === 'string' ? [] : [tree, ...Object.values(tree.in ?? {}).flat().flatMap(nodes)]);
+
+/** Ids are unique in an example, and a setting that holds ids names nodes of that example, never one of the page around. */
+function idFaults(view: Tree): string[] {
+  const all = nodes(view);
+  const ids = all.map((node) => node.id).filter((id) => id !== undefined);
+  const found = ids.filter((id) => typeof id !== 'string' || !/^\S+$/.test(id)).map((id) => `not an id: ${String(id)}`);
+  found.push(...ids.filter((id, at) => ids.indexOf(id) !== at).map((id) => `id used twice: ${id}`));
+  for (const node of all) {
+    if (node.part === undefined) continue;
+    for (const name of refersTo(node.part)) {
+      const value = node.set?.[name];
+      if (value === undefined || value === null) continue;
+      const wanted = String(value).split(/\s+/).filter(Boolean);
+      if (!wanted.length) found.push(`${node.part} ${name} names no id`);
+      found.push(...wanted.filter((id) => !ids.includes(id)).map((id) => `${node.part} ${name}: no node has the id ${id}`));
+    }
+  }
+  return found;
 }
 
 /** The words that a setting of the arranged layouts takes; null where it takes others too. */
@@ -81,7 +116,8 @@ function faults(tree: Tree): string[] {
   }
   if (tree.element !== undefined) {
     if (!ELEMENTS.includes(tree.element)) found.push(`element not allowed: ${tree.element}`);
-    found.push(...names.filter((name) => !ON_ELEMENT.includes(name)).map((name) => `${tree.element} takes no ${name}`));
+    const allowed = [...ON_ELEMENT, ...ON_ONE_ELEMENT[tree.element] ?? []];
+    found.push(...names.filter((name) => !allowed.includes(name)).map((name) => `${tree.element} takes no ${name}`));
   }
   if (tree.arrange !== undefined) {
     const known = namesOf('arrange')!;
@@ -150,6 +186,38 @@ describe('the examples of the parts', () => {
   it('use only names that the parts have, and nothing that runs or leads away', () => {
     expect(all.flatMap(({ block, example }) => faults(example.view).map((fault) => `${block.id}/${example.id}: ${fault}`)))
       .toEqual([]);
+  });
+
+  it('give each node an id of its own, and refer only to ids of the same example', () => {
+    expect(all.flatMap(({ block, example }) => idFaults(example.view).map((fault) => `${block.id}/${example.id}: ${fault}`)))
+      .toEqual([]);
+  });
+
+  it('find the settings that hold ids in what the parts say of them', () => {
+    expect(['copy-button', 'we-tooltip', 'data-state', 'meter', 'record-strip'].map(refersTo))
+      .toEqual([['from'], ['for'], ['for'], ['said-beside'], ['said-beside']]);
+  });
+
+  it.each([
+    [{ part: 'copy-button', set: { from: 'pier-address' } }, 'copy-button from: no node has the id pier-address'],
+    [{ element: 'div', in: { '': [{ element: 'span', id: 'a' }, { part: 'meter', set: { 'said-beside': 'b' } }] } },
+      'meter said-beside: no node has the id b'],
+    [{ element: 'div', in: { '': [{ element: 'span', id: 'a' }, { part: 'data-state', set: { for: 'a b' } }] } },
+      'data-state for: no node has the id b'],
+    [{ part: 'we-tooltip', set: { for: '' } }, 'we-tooltip for names no id'],
+    [{ element: 'div', in: { '': [{ element: 'span', id: 'a' }, { element: 'p', id: 'a' }] } }, 'id used twice: a'],
+    [{ element: 'p', id: 'two words' }, 'not an id: two words'],
+  ] as [Tree, string][])('a wrong id is found: %j', (tree, fault) => {
+    expect(idFaults(tree)).toContain(fault);
+  });
+
+  it.each(['we-popover', 'we-menu', 'we-dialog', 'we-drawer'])('knows a part by its tag, named as text or in a list: %s', (tag) => {
+    expect(faults({ part: tag })).toEqual([]);
+  });
+
+  it('lets a native button, and nothing else, say that it is off', () => {
+    expect(faults({ element: 'button', set: { 'aria-disabled': 'true' } })).toEqual([]);
+    expect(faults({ element: 'a', set: { 'aria-disabled': 'true' } })).toContain('a takes no aria-disabled');
   });
 
   it('can be seen: a part that is closed at first has a button with words that opens it', () => {

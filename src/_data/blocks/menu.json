@@ -86,7 +86,7 @@
     }
   },
   "examples": [
-    {"id": "order-actions", "title": "Actions on an order", "shows": "Press the button: actions and a link, one of which can't be taken now.", "view": {"part": "menu", "set": {"label": "Order actions"}, "in": {"": [{"part": "button", "set": {"label": "Edit the order"}}, {"part": "button", "set": {"label": "Make a copy"}}, {"element": "a", "set": {"href": "#slip-1042"}, "in": {"": ["Packing slip"]}}, {"element": "hr"}, {"part": "button", "set": {"label": "Cancel the order", "disabled": true}}]}}},
+    {"id": "order-actions", "title": "Actions on an order", "shows": "Press the button: actions and a link, one of which can't be taken now.", "view": {"part": "menu", "set": {"label": "Order actions"}, "in": {"": [{"part": "button", "set": {"label": "Edit the order"}}, {"part": "button", "set": {"label": "Make a copy"}}, {"element": "a", "set": {"href": "#slip-1042"}, "in": {"": ["Packing slip"]}}, {"element": "hr"}, {"element": "button", "set": {"aria-disabled": "true"}, "in": {"": ["Cancel the order"]}}]}}},
     {"id": "three-dots", "title": "More for today's list", "shows": "Three dots on the button, and actions in a named group.", "view": {"part": "menu", "set": {"label": "More actions"}, "in": {"button": [{"element": "span", "set": {"aria-hidden": "true"}, "in": {"": ["⋯"]}}], "": [{"element": "div", "set": {"role": "group", "aria-label": "This list"}, "in": {"": [{"part": "button", "set": {"label": "Print"}}, {"part": "button", "set": {"label": "Send to the drivers"}}]}}, {"element": "hr"}, {"element": "a", "set": {"href": "#settings"}, "in": {"": ["Settings"]}}]}}}
   ]
 }
