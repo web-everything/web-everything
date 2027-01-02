@@ -537,6 +537,106 @@ describe('credentials a change adds', async () => {
     expect(introducedCredentials(text)).toEqual([]);
   });
 
+  describe.each(["'", '"', '`', '<', '>'])('a password with an at sign and then %s', (sign) => {
+    const login = (user, password) => `DB=${['postgres', '://'].join('')}${user}:${password}@db.example/x`;
+    it.each([
+      ['swapped', login('app', `p@o${sign}${word}`), login('app', `p@o${sign}ld`)],
+      ['beside a placeholder', login('app', `\${x}@${sign}${word}`), ''],
+      ['at its start', login('app', `@${sign}${word}`), ''],
+      ['after a user with a server', login('user@server', `${sign}${word}`), ''],
+    ])('is a value: %s', (_, now, before) => {
+      expect(introducedCredentials(now, before)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    });
+  });
+
+  it.each([["'", "'"], ['"', '"'], ['`', '`'], ['<', '>']])('ends an address between %s and %s there', (open, close) => {
+    const text = `[${open}${['postgres', '://'].join('')}user@db.example${close},{a:1,b:${open}x@y${close}}]`;
+    expect(introducedCredentials(text)).toEqual([]);
+  });
+
+  describe.each([
+    ['bare', text => `DB=${text}`],
+    ['JSON', text => JSON.stringify({ u: text })],
+    ['single-quoted JS', text => `const u = '${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}';`],
+    ['template JS', text => '`' + text.replaceAll('\\', '\\\\').replaceAll('`', '\\`') + '`'],
+    ['YAML doubled quote', text => `u: '${text.replaceAll("'", "''")}'`],
+    ['shell double-quoted segment', text => "DB='" + text.replaceAll("'", "'\"'\"'") + "'"],
+    ['shell escaped quote segment', text => "DB='" + text.replaceAll("'", "'\\''") + "'"],
+  ])('password quote representations: %s', (_, write) => {
+    it.each(["'", '"', '`', '<', '>'])('reads the whole password containing %s', sign => {
+      const login = (password, user = 'app') => write(['postgres', '://', user, ':', password, '@db.example/x'].join(''));
+      for (const prefix of ['p@o', '${x}@', '@']) {
+        const now = login(`${prefix}${sign}${word}`);
+        expect(introducedCredentials(now)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+        expect(introducedCredentials(now, login(`${prefix}${sign}old`))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+        expect(introducedCredentials(now, now)).toEqual([]);
+      }
+      expect(introducedCredentials(login(`${sign}${word}`, 'user@server'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    });
+  });
+
+  it.each([
+    ['JSON', '"', text => JSON.stringify({ u: text })],
+    ['single-quoted JS', "'", text => "'" + text.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'"],
+    ['template JS', '`', text => '`' + text.replaceAll('\\', '\\\\').replaceAll('`', '\\`') + '`'],
+    ['YAML', "'", text => "'" + text.replaceAll("'", "''") + "'"],
+    ['shell double-quoted segment', "'", text => "'" + text.replaceAll("'", "'\"'\"'") + "'"],
+    ['shell escaped quote segment', "'", text => "'" + text.replaceAll("'", "'\\''") + "'"],
+  ])('preserves a backslash before a password quote written as %s', (_, sign, write) => {
+    const login = value => write(['postgres', '://app:${x}@', '\\', sign, value, '@db/x'].join(''));
+    expect(introducedCredentials(login(word))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(introducedCredentials(login(word), login('old'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(introducedCredentials(login(word), login(word))).toEqual([]);
+  });
+
+  it.each([0, 1, 2, 3])('recognizes an opening quote after %s backslashes', count => {
+    const login = value => '\\'.repeat(count) + '"' + ['postgres', '://app:${x}@', count % 2 ? '"' : '\\"', value, '@db/x"'].join('');
+    expect(introducedCredentials(login(word), login('old'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+  });
+
+  it.each(['\\"', '""', "'\"'\"'", "'\\''"])('fails closed when the login limit cuts through quote spelling %s', spelling => {
+    const quote = spelling.startsWith("'") ? "'" : '"';
+    const login = value => quote + ['postgres', '://app:p@', 'x'.repeat(16376), spelling, value, '@db/x', quote].join('');
+    expect(introducedCredentials(login(word), login('old'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+    expect(introducedCredentials(login(word), login(word))).toEqual([]);
+  });
+
+  it.each([
+    ['unpaired angle bracket', '<a href=', '>'],
+    ['unpaired double quote', '"see ', '"'],
+    ['unpaired single quote', "'see ", "'"],
+    ['unpaired backtick', '`see ', '`'],
+    ['no delimiter', '', ''],
+  ])('finds an address inside an expression after an outer login with %s', (_, before, after) => {
+    const nested = password => ['postgres', '://a:', password, '@h'].join('');
+    const outer = password => before + 'https://user@host' + after + '${f("' + nested(password) + '")}@y';
+    for (const prefix of ['${x}@', 'p@']) {
+      const now = outer(prefix + word);
+      expect(introducedCredentials(now)).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+      expect(introducedCredentials(now, outer(prefix + 'old'))).toEqual([{ pattern: 'url-inline-cred', line: 1 }]);
+      expect(introducedCredentials(now, now)).toEqual([]);
+    }
+  });
+
+  it('seeded nesting never loses a hit from scanning each address separately', () => {
+    let seed = 8407;
+    const pick = values => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return values[seed % values.length];
+    };
+    for (let sample = 0; sample < 100; sample++) {
+      const before = pick(['<a href=', '"see ', "'see ", '`see ', '']);
+      const after = pick(['>', '<', '"', "'", '`', '']);
+      const user = pick(['user', '${user}', 'user@server']);
+      const prefix = pick(['${x}@', 'p@', '@']);
+      const make = value => ['postgres', '://app:', prefix, value, '@db.example/x'].join('');
+      const nest = address => before + 'https://' + user + '@host' + after + '${f("' + address + '")}@y';
+      const [now, old] = [make(word), make('old')];
+      expect(introducedCredentials(nest(now))).toEqual(introducedCredentials(now));
+      expect(introducedCredentials(nest(now), nest(old))).toEqual(introducedCredentials(now, old));
+    }
+  });
+
   it('reads a long text of dots once', () => {
     const started = performance.now();
     for (const text of ['a.'.repeat(4000) + '://', ['ab', "://x:${'"].join('').repeat(2000)]) introducedCredentials(text);

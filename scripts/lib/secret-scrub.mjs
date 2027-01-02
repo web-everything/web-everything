@@ -431,15 +431,29 @@ function sourceCredentialUrls(text) {
     let separator = -1;
     let unsure = false;
     let end = -1;
+    // A quote, `<` or `>` can stand in a password. It ends the address only as the partner of the sign right before it.
+    const opening = text[start - 1];
+    let escapedOpening = false;
+    for (let back = start - 2; text[back] === '\\'; back--) escapedOpening = !escapedOpening;
+    const quoted = !escapedOpening && /["'`]/.test(opening ?? '');
+    const closing = opening === '<' ? '>' : quoted ? opening : null;
     let i = mark + 3;
     for (; i < limit; i++) {
       const char = text[i];
-      if (char === '$' && text[i + 1] === '{') {
+      // Preserve a literal backslash before a YAML double or shell quote sequence; read that sequence next.
+      if (quoted && char === '\\' && (text.startsWith(closing + closing, i + 1)
+        || (closing === "'" && (text.startsWith("'\"'\"'", i + 1) || text.startsWith("'\\''", i + 1))))) continue;
+      // Read the source spelling of a quoted password, including YAML doubles and shell quote concatenation.
+      else if (quoted && char === '\\' && (text[i + 1] === closing || text[i + 1] === '\\')) i++;
+      else if (quoted && char === closing && text[i + 1] === closing) i++;
+      else if (closing === "'" && text.startsWith("'\"'\"'", i)) i += 4;
+      else if (closing === "'" && text.startsWith("'\\''", i)) i += 3;
+      else if (char === '$' && text[i + 1] === '{') {
         const close = expressionEnd(text, i, limit);
         if (close === -1) { unsure = true; break; }
         i = close - 1;
       } else if (char === '@') end = i; // the login goes up to the last @ of the address, as address readers take it
-      else if (/[\s/]/.test(char) || (end !== -1 && /[?#"'`<>\\]/.test(char))) break;
+      else if (/[\s/]/.test(char) || (end !== -1 && (/[?#\\]/.test(char) || char === closing))) break;
       else if (char === ':' && separator === -1) separator = i;
     }
     // The limit cut the address short if an `@` was seen, or one (or an expression) still follows in the same run.
@@ -457,9 +471,10 @@ function sourceCredentialUrls(text) {
       urls.push({ start, to: limit, value: rest, password: null });
     } else if (end !== -1 && separator !== -1 && end > separator + 1) {
       urls.push({ start, to: end + 1, value: text.slice(start, end + 1), password: text.slice(separator + 1, end) });
+      done = end + 1;
     }
-    // An uncertain range may contain more URLs: count those separately instead of skipping the range.
-    done = Math.max(done, mark + 3, end + 1);
+    // An uncertain or password-free range may contain more URLs: skip only a login actually captured above.
+    done = Math.max(done, mark + 3);
     if (done > mark + 3) mark = done - 3;
   }
   return urls;
