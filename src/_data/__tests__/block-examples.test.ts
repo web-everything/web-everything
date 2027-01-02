@@ -45,6 +45,9 @@ function faults(tree: Tree): string[] {
     const known = namesOf(tree.part);
     if (!known) found.push(`unknown part: ${tree.part}`);
     else found.push(...names.filter((name) => !known.has(name)).map((name) => `${tree.part} has no ${name}`));
+    if (['pagination', 'we-pagination'].includes(tree.part) && names.includes('param')) {
+      found.push('pagination examples cannot use param');
+    }
   }
   if (tree.element !== undefined) {
     if (!ELEMENTS.includes(tree.element)) found.push(`element not allowed: ${tree.element}`);
@@ -69,12 +72,16 @@ function addresses(value: unknown): string[] {
 /** A setting or a key that holds links: `href`, `action-href`, `link`, `links`, `laneLinks`. */
 const isLink = (name: string) => /(^|-)href$|links?$/i.test(name);
 
-/** What a link may be given: a place on the same page, written with `#` first. Anything else would load another page. */
+/** Links may be null, fragments, or lists/objects of those values; navigation entries also carry label/note/current metadata. */
 function linksOut(value: unknown, link = false): string[] {
-  if (typeof value === 'string') return link && !/^#[^\s]+$/.test(value) ? [`a link out of the page: ${value}`] : [];
+  if (value === null) return [];
+  if (typeof value === 'string') return link && (!value.startsWith('#') || value.length < 2 || /\s/.test(value))
+    ? [`a link out of the page: ${value}`] : [];
   if (Array.isArray(value)) return value.flatMap((one) => linksOut(one, link));
-  if (!value || typeof value !== 'object') return [];
-  return Object.entries(value).flatMap(([name, one]) => linksOut(one, isLink(name)));
+  if (typeof value !== 'object') return link ? [`a link out of the page: ${String(value)}`] : [];
+  const entry = link && Object.hasOwn(value, 'href');
+  return Object.entries(value).flatMap(([name, one]) => linksOut(one,
+    isLink(name) || (link && !(entry && ['label', 'note', 'current'].includes(name)))));
 }
 
 describe('the examples of the parts', () => {
@@ -118,10 +125,36 @@ describe('the examples of the parts', () => {
     [{ part: 'record-list', set: { items: [{ href: '/tasks' }] } }, 'an address out of the page: /tasks'],
     [{ element: 'a', set: { href: 'orders' } }, 'a link out of the page: orders'],
     [{ part: 'button', set: { href: '?page=2' } }, 'a link out of the page: ?page=2'],
+    [{ part: 'button', set: { href: 1042 } }, 'a link out of the page: 1042'],
+    [{ part: 'button', set: { href: true } }, 'a link out of the page: true'],
+    [{ part: 'pagination', set: { param: 'page' } }, 'pagination examples cannot use param'],
+    [{ part: 'we-pagination', set: { param: 'page' } }, 'pagination examples cannot use param'],
+    [{ part: 'pagination', set: { param: null } }, 'pagination examples cannot use param'],
+    [{ element: 'div', in: { '': [{ part: 'pagination', set: { param: 'page' } }] } }, 'pagination examples cannot use param'],
     [{ part: 'we-record-column', set: { links: ['#first', { href: '../tasks' }] } }, 'a link out of the page: ../tasks'],
     [{ arrange: 'row' }, 'unknown role: row'],
     [{ element: 'p', in: { '': [{ element: 'iframe' }] } }, 'element not allowed: iframe'],
   ] as [Tree, string][])('a wrong example is found: %j', (tree, fault) => {
     expect(faults(tree)).toContain(fault);
+  });
+
+  it.each([
+    0, 1042, true, false, undefined, '', '#', '#order\n', '#order\u2028', '#order details',
+    ['#first', false],
+    { destination: 1042 },
+    { destination: 'orders' },
+    { href: 1042, label: 'Order' },
+    { href: '#order', label: 'Order', destination: true },
+    [{ destination: ['#first', { nested: true }] }],
+  ].map((value) => [value]))('refuses invalid values anywhere inside a link setting: %j', (value) => {
+    expect(linksOut({ href: value }).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    null, '#order-1042', ['#first', null, '#last'],
+    { first: '#first', last: ['#last', null] },
+    [{ href: '#order', label: 'Order', note: '2', current: true }],
+  ].map((value) => [value]))('accepts null and fragment values inside a link setting: %j', (value) => {
+    expect(linksOut({ href: value })).toEqual([]);
   });
 });
