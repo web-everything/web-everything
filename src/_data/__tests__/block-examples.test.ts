@@ -7,8 +7,8 @@ import { join } from 'node:path';
  * elements, plain elements and text. It is data: whoever shows a library draws it with the build that stands there.
  */
 type Tree = string | { part?: string; element?: string; arrange?: string; set?: Record<string, unknown>; in?: Record<string, Tree[]> };
-type Example = { id: string; title: string; shows: string; view: Tree; state?: string };
-type Named = { name: string; on?: string[] };
+type Example = { id: string; title: string; shows: string; view: Tree; state?: string; opener?: string };
+type Named = { name: string; on?: string[]; type?: string };
 type Block = { id: string; tagName?: unknown; attributes?: Named[]; properties?: Named[]; examples?: Example[] };
 
 const folder = join(__dirname, '../blocks');
@@ -31,6 +31,36 @@ function namesOf(part: string): Set<string> | null {
   const tag = part === block.id ? tags(block)[0] : part;
   return new Set([...block.attributes ?? [], ...block.properties ?? []]
     .filter((one) => !one.on || tag === undefined || one.on.includes(tag)).map((one) => one.name));
+}
+
+/** The words that a setting of the arranged layouts takes; null where it takes others too. */
+function wordsOf(name: string): string[] | null {
+  const type = blocks.find((one) => one.id === 'arrange')!.attributes!.find((one) => one.name === `data-${name}`)?.type;
+  return type && /^'[^']*'( \| '[^']*')*$/.test(type) ? type.split(' | ').map((one) => one.slice(1, -1)) : null;
+}
+
+/** Parts that are seen while they are closed: each draws the control that opens it, or is that control. */
+const SEEN_CLOSED = ['button', 'disclosure', 'master-detail', 'menu', 'popover', 'view-switcher'];
+
+/** The parts in a tree that show nothing until the page opens them, such as a dialog: each that has `open` and isn't named above. */
+function unseen(tree: Tree): { part: string; set?: Record<string, unknown> }[] {
+  if (typeof tree === 'string') return [];
+  const block = blocks.find((one) => one.id === tree.part || tags(one).includes(tree.part ?? ''));
+  const waits = block && !SEEN_CLOSED.includes(block.id) && namesOf(tree.part!)!.has('open');
+  return [...(waits ? [{ part: tree.part!, set: tree.set }] : []), ...Object.values(tree.in ?? {}).flat().flatMap(unseen)];
+}
+
+/**
+ * Such a part is drawn closed, with a button beside it that opens it: `opener` holds the words of that button. It never
+ * starts open, because a page with several examples would open them all on loading.
+ */
+function openerFaults({ view, opener }: Pick<Example, 'view' | 'opener'>): string[] {
+  const waiting = unseen(view);
+  const found = waiting.filter((one) => one.set && Object.hasOwn(one.set, 'open')).map((one) => `${one.part} starts open`);
+  if (waiting.length > 1) found.push('one opener for several parts');
+  if (waiting.length && (typeof opener !== 'string' || !opener.trim() || opener.length > 40)) found.push('nothing opens it');
+  if (!waiting.length && opener !== undefined) found.push('an opener with nothing to open');
+  return found;
 }
 
 /** What is wrong in a tree, in words. */
@@ -57,9 +87,17 @@ function faults(tree: Tree): string[] {
     const known = namesOf('arrange')!;
     if (!ROLES.includes(tree.arrange)) found.push(`unknown role: ${tree.arrange}`);
     found.push(...names.filter((name) => !known.has(`data-${name}`)).map((name) => `arrange has no ${name}`));
+    found.push(...Object.entries(tree.set ?? {}).filter(([name, value]) => wordsOf(name)?.includes(String(value)) === false)
+      .map(([name, value]) => `${name} takes no ${String(value)}`));
   }
-  found.push(...addresses(tree.set), ...linksOut(tree.set));
+  found.push(...written(tree.set), ...addresses(tree.set), ...linksOut(tree.set));
   return [...found, ...Object.values(tree.in ?? {}).flat().flatMap(faults)];
+}
+
+/** Lists and objects stand as data, never as text that a part would read: what such text holds is checked by nobody. */
+function written(value: unknown): string[] {
+  if (typeof value === 'string') return /^\s*[[{]/.test(value) ? [`data written as text: ${value}`] : [];
+  return value && typeof value === 'object' ? Object.values(value).flatMap(written) : [];
 }
 
 /** An address leads to a place on the same page: an example never takes its reader away or loads anything. */
@@ -69,8 +107,8 @@ function addresses(value: unknown): string[] {
   return value && typeof value === 'object' ? Object.values(value).flatMap(addresses) : [];
 }
 
-/** A setting or a key that holds links: `href`, `action-href`, `link`, `links`, `laneLinks`. */
-const isLink = (name: string) => /(^|-)href$|links?$/i.test(name);
+/** A setting or a key that holds links: `href`, `action-href`, `link`, `links`, `laneLinks`, `src`, `logoSrc`. */
+const isLink = (name: string) => /(href|links?|src)$/i.test(name);
 
 /** Links may be null, fragments, or lists/objects of those values; navigation entries also carry label/note/current metadata. */
 function linksOut(value: unknown, link = false): string[] {
@@ -107,6 +145,24 @@ describe('the examples of the parts', () => {
       .toEqual([]);
   });
 
+  it('can be seen: a part that is closed at first has a button with words that opens it', () => {
+    expect(all.flatMap(({ block, example }) => openerFaults(example).map((fault) => `${block.id}/${example.id}: ${fault}`)))
+      .toEqual([]);
+    const opened = all.filter(({ example }) => unseen(example.view).length).map(({ block }) => block.id);
+    expect(opened).toEqual(expect.arrayContaining(['dialog', 'drawer']));
+  });
+
+  it.each([
+    [{ view: { part: 'dialog' } }, 'nothing opens it'],
+    [{ view: { part: 'we-drawer' }, opener: ' ' }, 'nothing opens it'],
+    [{ view: { element: 'div', in: { '': [{ part: 'dialog' }] } } }, 'nothing opens it'],
+    [{ view: { part: 'dialog', set: { open: true } }, opener: 'Cancel order 1042' }, 'dialog starts open'],
+    [{ view: { element: 'div', in: { '': [{ part: 'dialog' }, { part: 'drawer' }] } }, opener: 'Open' }, 'one opener for several parts'],
+    [{ view: { part: 'button' }, opener: 'Open' }, 'an opener with nothing to open'],
+  ] as [Pick<Example, 'view' | 'opener'>, string][])('an example that can\'t be seen as meant is found: %j', (example, fault) => {
+    expect(openerFaults(example)).toContain(fault);
+  });
+
   it('show the part that they belong to', () => {
     const uses = (tree: Tree, block: Block): boolean => typeof tree !== 'string' && (tree.part === block.id
       || tags(block).includes(tree.part ?? '') || (block.id === 'arrange' && tree.arrange !== undefined)
@@ -132,6 +188,18 @@ describe('the examples of the parts', () => {
     [{ part: 'pagination', set: { param: null } }, 'pagination examples cannot use param'],
     [{ element: 'div', in: { '': [{ part: 'pagination', set: { param: 'page' } }] } }, 'pagination examples cannot use param'],
     [{ part: 'we-record-column', set: { links: ['#first', { href: '../tasks' }] } }, 'a link out of the page: ../tasks'],
+    [{ part: 'we-record-column', set: { links: ['orders'] } }, 'a link out of the page: orders'],
+    [{ part: 'we-record-row', set: { link: 'orders' } }, 'a link out of the page: orders'],
+    [{ part: 'record-lanes', set: { laneLinks: ['orders'] } }, 'a link out of the page: orders'],
+    [{ part: 'we-record-row', set: { 'action-href': 'orders' } }, 'a link out of the page: orders'],
+    [{ part: 'app-shell', set: { config: { brand: { logoSrc: 'logo.svg' } } } }, 'a link out of the page: logo.svg'],
+    [{ part: 'app-shell', set: { config: { brand: { 'logo-src': 'logo.svg' } } } }, 'a link out of the page: logo.svg'],
+    [{ part: 'app-shell', set: { config: { brand: { LOGOSRC: 'logo.svg' } } } }, 'a link out of the page: logo.svg'],
+    [{ part: 'breadcrumb', set: { items: '[{"href":"https://example.com/"}]' } },
+      'data written as text: [{"href":"https://example.com/"}]'],
+    [{ part: 'app-shell', set: { config: { nav: ' {"href":"orders"}' } } }, 'data written as text:  {"href":"orders"}'],
+    [{ arrange: 'sidebar', set: { 'side-width': '14rem' } }, 'side-width takes no 14rem'],
+    [{ arrange: 'grid', set: { 'min-cell': '14rem' } }, 'min-cell takes no 14rem'],
     [{ arrange: 'row' }, 'unknown role: row'],
     [{ element: 'p', in: { '': [{ element: 'iframe' }] } }, 'element not allowed: iframe'],
   ] as [Tree, string][])('a wrong example is found: %j', (tree, fault) => {
