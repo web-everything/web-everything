@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { validateRaisedBy, scanUnrealpathedCliGuards } from './check-standards-rules.mjs';
+import { checkUndeclaredNames } from './lib/undeclared-names.mjs';
 import { isTerminalStatus } from './lib/backlog-status.cjs';
 import { relatedReportRefs } from './lib/related-report.cjs';
 /**
@@ -2237,6 +2238,17 @@ mark("6f-ii-e. BLANK-LINE CITATION (#4454)");
 }
 
 mark("6f-iii. PROVENANCE gate (#3026) — a backticked identifier in prose must resolve, or be marked");
+// ── 6f-iv. A name a script uses is declared or imported ──
+// Such a name fails only when its line runs, so tests can all pass over it. Each file is judged by itself, so under
+// `--local --files=…` only the lane's own files are read.
+try {
+  for (const finding of checkUndeclaredNames(ROOT, SCOPE_TO_FILES ? [...EFFECTIVE_FILES] : null)) {
+    err(finding.message, finding.descriptor);
+  }
+} catch (e) {
+  err(`the undeclared-name check failed: ${e.message}`);
+}
+mark("6f-iv. A name a script uses is declared or imported");
 // ── 6g. Catalog-index completeness — every artifact type is reachable from a top-level index + nav ──
 // The recurring "expose everything" drift (#1803): a type ships detail pages (/<type>/{id}/) but never
 // gets a top-level index (/<type>/) or a nav entry, so it's only reachable by deep-linking. Derive the

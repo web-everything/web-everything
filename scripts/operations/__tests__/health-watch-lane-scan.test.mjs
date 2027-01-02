@@ -479,13 +479,13 @@ describe('fresh per-lane safety check before any destructive action', () => {
     gitMocks.push(exec);
     expect(freshLaneSafety({ path: '/l', exec })).toMatchObject({ hasUnsafeWork: true, reason });
   });
-  it('refuses every destructive action when status would hide submodule changes without an explicit override', () => {
-    // Model Git hiding submodule dirt unless the command explicitly overrides ignore settings.
-    // The fallback is clean (not an error), so omission must fail by authorizing the action.
+  it('refuses every destructive action on a nested repository whose edits status keeps back', () => {
+    // As Git does: an edit inside a nested repository shows only when status is told to ignore nothing of it.
+    // The fallback is clean (not an error), so a missing refusal must fail by authorizing the action.
     const exec = vi.fn((bin, argv) => {
       if (argv[0] === 'config') return '';
-      if (argv[0] === 'status') return argv.includes('--ignore-submodules=dirty') ? ' M child\n' : '';
-      if (argv[0] === 'ls-files') return argv[1] === '--stage' ? '' : 'H child\n';
+      if (argv[0] === 'status') return argv.includes('--ignore-submodules=none') ? ' M child\n' : '';
+      if (argv[0] === 'ls-files') return argv[1] === '--stage' ? `160000 ${'a'.repeat(40)} 0\tchild\0` : 'H child\n';
       if (argv[0] === 'stash') return '';
       if (argv[0] === 'rev-parse') return '.git/info/grafts\n';
       if (argv[0] === 'rev-list') return '0\n';
@@ -494,9 +494,10 @@ describe('fresh per-lane safety check before any destructive action', () => {
     gitMocks.push(exec);
     for (const action of ['reclaim', 'reset', 'reuse', 'release-on-behalf']) {
       expect(guardLaneAction({ path: '/l', action, exec, log: vi.fn() })).toMatchObject({
-        act: false, fresh: { hasUnsafeWork: true, reason: 'worktree has changes' },
+        act: false, fresh: { hasUnsafeWork: true, reason: 'submodule safety requires separate inspection' },
       });
     }
+    expect(exec.mock.calls.filter(([, argv]) => argv[0] === 'status')).toEqual([]);
   });
   it.each(['h', 'S', 's', 'M', '?'])(
     'refuses every destructive action when index tag %s hides work despite clean status', tag => {
