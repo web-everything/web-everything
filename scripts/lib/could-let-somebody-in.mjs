@@ -147,7 +147,9 @@ export const OFF_THE_LIST = Object.freeze({
     stays: [...['live.ts', 'site-stream.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
       'figures.ts', 'format.ts', 'things-store.ts', 'stored-requests.test.ts', 'text-only.test.ts', 'dom-links.test.ts']
       .map(name => `src/plateau/data/${name}`),
-    ...['feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts'].map(name => `src/plateau/types/${name}`)],
+    // The last two also test code that sends data.
+    ...['feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts', 'reviews/open.test.ts',
+      'capacity/capacity.test.ts'].map(name => `src/plateau/types/${name}`)],
     // the reports load pictures from outside
     staysStartingWith: ['src/plateau/data/stored-keys', 'src/plateau/types/brief/report'],
     // Tests elsewhere under src/ guard servers, sign-in and older pages that write markup.

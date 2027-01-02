@@ -466,7 +466,8 @@ describe('Plateau files that are off the list', () => {
   it.each([
     ...['live.ts', 'site-stream.ts', 'stored-keys.ts', 'stored-requests.test.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
       'text-only.test.ts', 'dom-links.test.ts'].map(data),
-    ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts'].map(types),
+    ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts',
+      'reviews/open.test.ts', 'capacity/capacity.test.ts'].map(types),
     // code that can send data, also a new file
     data('values.mjs'), data('brand-new.mjs'), data('brand-new.js'), data('brand-new.cjs'), types('order/records.mjs'), types('x/brand-new.mts'),
     // the file's own name holds a word
