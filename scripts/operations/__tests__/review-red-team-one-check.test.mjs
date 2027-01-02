@@ -14,6 +14,12 @@ import { isPublishableRedTeamResult, parseRedTeamComment } from '../../lib/red-t
 import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
 import { informationalProvenance } from '../../lib/carried-provenance.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
+import { createReviewJobIo } from '../review-job.mjs';
+
+vi.mock('../../lib/red-team-status-labels.mjs', () => ({
+  syncRedTeamStatusLabels: vi.fn(),
+  settleGhFor: () => () => { throw Error('unexpected GitHub call'); },
+}));
 
 const PR = 5, REV = 'a'.repeat(40);
 const finding = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', couldBeSecurity: false,
@@ -97,6 +103,35 @@ describe('the one further pass after an unfinished one', () => {
   // A process number far above any a host hands out, so nothing answers to it.
   const GONE = 2 ** 31 - 1;
 
+  it.each(['rollback', 'refund'])('an early take between the queued read and write survives %s', action => withStatus(env => {
+    const loopPayload = { findings: { read: { netBasis: { rev: REV } } } };
+    recordRedTeamStatus({ ...key, loopPayload, status: 'running' }, { env });
+    const writeStatus = vi.fn((input, options) => {
+      // The job has captured running status and markers.retry === false. The early pass now takes its retry.
+      expect(spendRedTeamRetry({ ...key, env })).toBe(true);
+      return recordRedTeamStatus(input, options);
+    });
+    const job = createReviewJobIo({ env, writeStatus, readEvidence: () => ({}) });
+    job.redTeamStatus({ ...key, loopPayload, status: 'queued', speculativePid: process.pid });
+    expect(writeStatus).toHaveBeenCalledTimes(1);
+    expect(writeStatus.mock.calls[0][0].retryCount).toBeUndefined();
+    expect(readRedTeamStatus({ ...key, env })).toMatchObject({ status: 'queued', retryCount: 1 });
+    if (action === 'rollback') job.clearRedTeamQueued(key);
+    else recordRedTeamStatus({ ...key, loopPayload, status: 'finished', refundRetry: true }, { env });
+    expect(existsSync(markPath(env))).toBe(true);
+    expect(spendRedTeamRetry({ ...key, env })).toBe(false);
+    expect(readRedTeamStatus({ ...key, env }).retryCount).toBe(1);
+  }));
+
+  it.each([undefined, false, 1, 'true'])('a queued count without proven ownership (%s) cannot refund a marker', retryOwned => withStatus(env => {
+    admit(env);
+    writeStatus(env, { ...readRedTeamStatus({ ...key, env }), retryOwned });
+    recordRedTeamStatus({ ...key, loopPayload: { findings: { read: { netBasis: { rev: REV } } } },
+      status: 'finished', refundRetry: true }, { env });
+    expect(existsSync(markPath(env))).toBe(true);
+    expect(spendRedTeamRetry({ ...key, env })).toBe(false);
+  }));
+
   it.each([1, 2, '1', null])('is refused for a status that says it was spent (%s), and no marker is made', spent => withStatus(env => {
     writeStatus(env, { retryCount: spent });
     expect(spendRedTeamRetry({ ...key, env })).toBe(false);
@@ -164,6 +199,17 @@ describe('the one further pass after an unfinished one', () => {
       writeRawAnswer: () => '/nowhere/raw', runSeat: asked, logTrial: () => true, ...(spend ? { spendRedTeamRetry: spend } : {}) });
     return { out, asked, released };
   };
+
+  it('admits no retry with an unfinished row and no status file', () => withStatus(async env => {
+    rmSync(statusFile(env));
+    const spend = vi.fn(input => spendRedTeamRetry({ ...input, env }));
+    const first = await review(spend);
+    const second = await review(spend);
+    expect(spend).toHaveBeenCalledTimes(2);
+    expect(first.asked).not.toHaveBeenCalled();
+    expect(second.asked).not.toHaveBeenCalled();
+    expect(existsSync(markPath(env))).toBe(false);
+  }));
 
   it('a normal review asks for it before its call, and calls when it gets it', async () => {
     const spend = vi.fn(() => true);
