@@ -267,8 +267,11 @@ export const wholeRedTeamPass = rows => {
 
 /** Two passes on one head came out unfinished (unreadable answer, or a row that does not hold up): no further one is
  *  started. A call that failed (quota, timeout, error) is not one. PURE. */
-export const redTeamUnfinishedTwice = rows => rows.filter(row => row?.status === 'unparseable'
-  || (completedRedTeamSeat(row) && !finishedWholeRedTeamSeat(row))).length >= 2;
+const unfinishedPasses = rows => rows.filter(row => row?.status === 'unparseable'
+  || (completedRedTeamSeat(row) && !finishedWholeRedTeamSeat(row))).length;
+export const redTeamUnfinishedTwice = rows => unfinishedPasses(rows) >= 2;
+/** Would the next pass on this head be the one further pass after an unfinished one? PURE. */
+export const redTeamNextPassIsRetry = rows => unfinishedPasses(rows) === 1;
 
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,

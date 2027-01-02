@@ -84,6 +84,7 @@ function fakeIo(over = {}) {
       rows.push(row);
     },
     cliAvailable: () => true,
+    spendRedTeamRetry: () => true,
     makeScratch: (o) => { calls.push(['scratch', o]); return '/tmp/x00g3tt-scratch'; },
     removeScratch: (d) => calls.push(['rm', d]),
     writeFile: (p, t) => calls.push(['write', p, t]),

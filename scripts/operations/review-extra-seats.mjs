@@ -8,7 +8,7 @@ import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { renderNoPromptCommandRules } from '../lib/no-prompt-command-rules.mjs';
 import { FINDING_CLASSES, classAction, stricterClass, readFindingClassPolicy, validAlsoClasses } from '../lib/finding-class-policy.mjs';
 import { decodeRecoveryAdmission } from '../lib/drain-red-team-evidence.mjs';
-import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir, withRedTeamStatusClaim } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir, spendRedTeamRetry, withRedTeamStatusClaim } from '../lib/drain-red-team-evidence.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence, readRedTeamRecoveryFact, resolveWeAppId, withRedTeamCheckLock } from '../lib/red-team-check-run.mjs';
@@ -20,7 +20,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, RED_TEAM_RELEASE_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence, recordedBreak, headRedTeamRows, isListedReadPath, storedRowEvidence } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, RED_TEAM_RELEASE_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak, breakOnAnotherRow, publishableEvidence, recordedBreak, headRedTeamRows, isListedReadPath, storedRowEvidence, redTeamNextPassIsRetry } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -1938,7 +1938,7 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
     const recording = record !== false && loopPayload?.replay !== true;
     const pass = await speculateRedTeam({ pr, repo, lanePath, read, loopPayload, claudeFindings: claudeFindingsFromLoop(loopPayload),
       ...(recovery?.ruledResult ? { ruledResult: recovery.ruledResult, ruledFindings: recovery.ruledFindings } : {}),
-      env, post, record: recording, resumeOnly: resumeOnly || redTeamMode === 'resume' },
+      env, post, record: recording, resumeOnly: resumeOnly || redTeamMode === 'resume', retrySpent: redTeamMode !== undefined },
       recovery ? { ...io, readRecords: () => recovery.records, readLiveRecords: () => io.readRecords({ strict: true }) } : io);
     if (pass.status !== 'speculated') return pass;
     return await completeRedTeam({ pr, repo, loopPayload, pass, post, record: recording }, io);
@@ -2061,7 +2061,7 @@ export function redTeamReadFingerprint(read) {
  * `resumeOnly` refuses an unreadable store or missing completed prior row before provider selection or reservation.
  */
 export async function speculateRedTeam({
-  pr, repo, lanePath, read, loopPayload = null, claudeFindings = null, ruledResult, ruledFindings = [], env = process.env, post = true, record = true, onReserved = null, onTiming = () => {}, resume = true, resumeOnly = false,
+  pr, repo, lanePath, read, loopPayload = null, claudeFindings = null, ruledResult, ruledFindings = [], env = process.env, post = true, record = true, onReserved = null, onTiming = () => {}, resume = true, resumeOnly = false, retrySpent = false,
 } = {}, io = createRedTeamIo({ env })) {
   try {
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
@@ -2273,6 +2273,18 @@ export async function speculateRedTeam({
         io.log(reason);
         try { io.releaseCalls?.({ provider, callIds: [callId] }); } catch (e) { io.log(`red-team reservation release failed: ${e.message}`); }
         return { status: 'skipped', deferredByGuard: true, reason };
+      }
+    }
+    // The one further pass after an unfinished one is taken once, by whichever way in gets there first. Recovery took
+    // it before it got here. Taken last, so that a round that does not start does not use it up. The call goes on only
+    // on a plain yes.
+    if (record && !ruledResult && !retrySpent && redTeamNextPassIsRetry(headRedTeamRows(records, pr, rev, repo))) {
+      let taken;
+      try { taken = io.spendRedTeamRetry?.({ repo, pr, head: rev }); }
+      catch (e) { io.log(`red-team further pass could not be taken: ${String(e?.code ?? 'unreadable evidence')}`); }
+      if (taken !== true) {
+        try { io.releaseCalls?.({ provider, callIds: [callId] }); } catch (e) { io.log(`red-team reservation release failed: ${e.message}`); }
+        return { status: 'error', reason: `the one further red-team pass on #${pr} at ${rev.slice(0, 12)} is not free; inspect stored evidence — no call launched` };
       }
     }
     const timeoutMs = resolveSeatTimeoutMs(env);
@@ -2541,6 +2553,7 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
       ? readHistoryRecords(storePath ?? resolveScorecardStorePath(env)) : strict
       ? readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records : base.readRecords(),
     readRedTeamStatus: input => readRedTeamStatus({ ...input, env }),
+    spendRedTeamRetry: input => spendRedTeamRetry({ ...input, env }),
     readRecoveryComments: readCompleteComments,
     readStandingRuling: standingRulingScope, env,
     readRecoveryHead: ({ repo, pr }) => {

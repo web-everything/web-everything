@@ -229,6 +229,24 @@ export function readRedTeamStatus({ repo, pr, head, env = process.env } = {}) {
   return status;
 }
 
+/** Take a head's one further pass before its model call, so that of all the ways in only one gets it. False when it is
+ *  taken, when the status says it was spent, or when a marker stands without its status. With neither there is no retry
+ *  to race, and a marker alone would read as incomplete evidence. */
+export function spendRedTeamRetry({ repo, pr, head, env = process.env } = {}) {
+  const path = statusPath({ repo, pr, head }, env);
+  const status = readStatusFile(path, { repo, pr, head });
+  if (status === null) return !retryMarkerSpent(path);
+  if (![undefined, 0].includes(status.retryCount) && !retryMarkerSpent(path)) return false;
+  return takeRetryMark(path);
+}
+
+/** The one take of a head's retry mark, for a review and for the status writer. It is never freed: nothing stored tells
+ *  a process that ended before its model call from one that ended after it. */
+function takeRetryMark(path) {
+  try { closeSync(openSync(`${path}.retry-1`, 'wx', 0o600)); return true; }
+  catch (e) { if (e.code === 'EEXIST') return false; throw e; }
+}
+
 /** Absence is null even beside a marker: only the writer may read that state, and it keeps the marker's spend. */
 function readStatusFile(path, { repo, pr, head }) {
   let status;
@@ -1179,17 +1197,10 @@ function writeRedTeamStatusLocked(path, { repo, pr, head, loopPayload, status, r
     && prior.pid === process.pid && prior.host === host && prior.pidNamespace === namespace
     && prior.pidStart === readPidStart(process.pid);
   if (refund) rmSync(retryMarker, { force: true });
-  // The exclusive create is the spend: status read/write/read cannot arbitrate workers.
+  // The exclusive take is the spend: status read/write/read cannot arbitrate workers.
   // Keep the marker even if the subsequent write fails; an operator must inspect that attempt.
-  if (retryCount === 1) {
-    if (spent >= 1) throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
-    let fd;
-    try { fd = openSync(retryMarker, 'wx', 0o600); }
-    catch (e) {
-      if (e.code === 'EEXIST') throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
-      throw e;
-    }
-    closeSync(fd);
+  if (retryCount === 1 && (spent >= 1 || !takeRetryMark(path))) {
+    throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
   }
   let claimed = 0;
   try { statSync(retryMarker); claimed = 1; }
