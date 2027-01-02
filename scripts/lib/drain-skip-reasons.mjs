@@ -12,7 +12,7 @@
 
 export const SKIP_KINDS = Object.freeze([
   'claim-held', 'unknown-mergeability', 'conflicting', 'behind', 'checks-failed', 'checks-pending', 'review-hold', 'cap', 'head-moved',
-  'couple-held', 'blocked-by', 'overlap-yield', 'rebuilt-pending-ci', 'merge-failed', 'parked',
+  'couple-held', 'blocked-by', 'overlap-yield', 'rebuilt-pending-ci', 'merge-failed', 'merge-unanswered', 'parked',
   // Former "other" bucket, now named: every skip says which rule held it.
   'restamp-stale-code', 'not-certified', 'off-base', 'codeql-failed', 'empty-body', 'stale-read', 'escalated',
   'partner-pending', 'ready-not-reached', 'red-main-hold', 'unrecognized-reason', 'card-grouped',
@@ -59,6 +59,7 @@ const keyOf = (x) => `${x?.repo ?? ''}#${x?.num}`;
  * @param {Array<{num,repo?,decision?,reason?}>} p.verdicts  every PR considered this pass
  * @param {Array<{num,repo?}>} [p.merged]
  * @param {Array<{num,repo?,detail?}>} [p.failedMerges]
+ * @param {Array<{num,repo?,reason}>} [p.unansweredMerges]
  * @param {Array<{num,repo?,reason}>} [p.revalidationAborted]
  * @param {Array<number>} [p.pendingRebased]
  * @param {Array<{num,repo?,reason?,role?}>} [p.coupleHeld]
@@ -67,7 +68,7 @@ const keyOf = (x) => `${x?.repo ?? ''}#${x?.num}`;
  * @param {Array<{num,repo?,outcome?,kind?,reason?}>} [p.enqueueOutcomes] real enqueue holds for ready PRs (#6222)
  * @returns {Array<{num:number,repo:string|null,kind:string,reason:string,source:string}>}
  */
-export function buildSkipReasons({ verdicts = [], merged = [], failedMerges = [], revalidationAborted = [], pendingRebased = [], coupleHeld = [], deferred = [], parked = [], enqueueOutcomes = [] } = {}) {
+export function buildSkipReasons({ verdicts = [], merged = [], failedMerges = [], unansweredMerges = [], revalidationAborted = [], pendingRebased = [], coupleHeld = [], deferred = [], parked = [], enqueueOutcomes = [] } = {}) {
   const landed = new Set(merged.map(keyOf));
   const rows = new Map();
   const put = (x, kind, reason, source) => {
@@ -76,6 +77,7 @@ export function buildSkipReasons({ verdicts = [], merged = [], failedMerges = []
     rows.set(k, { num: Number(x.num), repo: x.repo ?? null, kind, reason: String(reason ?? ''), source });
   };
   for (const x of failedMerges) put(x, 'merge-failed', x.detail, 'failedMerges');
+  for (const x of unansweredMerges) put(x, 'merge-unanswered', x.reason, 'unansweredMerges');
   for (const x of revalidationAborted) put(x, classifySkipReason(x.reason), x.reason, 'revalidationAborted');
   const rebased = new Set(pendingRebased.map(Number));
   for (const v of verdicts) if (rebased.has(Number(v.num))) put(v, 'rebuilt-pending-ci', 'rebuilt onto main this pass; checks re-running, lands on a later pass', 'pendingRebased');

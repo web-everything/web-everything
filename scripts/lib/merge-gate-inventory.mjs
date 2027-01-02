@@ -93,6 +93,7 @@ export const NON_GATE_CALLS = Object.freeze({
 export const NON_GATE_SKIP_KINDS = Object.freeze({
   'claim-held': 'S6a-1 diagnostic only: no drain caller yet; classify the live claim gate when S6a-2 wires it (card 5745)',
   'merge-failed': 'the merge write itself failed (GitHub reports a failed queue merge)',
+  'merge-unanswered': 'the merge call ended with no clear answer; the next pass reads GitHub first',
 });
 
 export const GATE_IDS = Object.freeze(DRAIN_GATES.map((g) => g.id));

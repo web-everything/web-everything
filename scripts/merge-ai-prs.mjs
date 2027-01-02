@@ -4980,10 +4980,11 @@ export function ghListErrText(e) {
 
 /**
  * Partial merge success exits 0 while JSON `failed` stays populated; `ok` requires a known clean duplicate check.
- * An unknown duplicate check (null) or a failure with no landed PRs exits 2. Duplicates take precedence (exit 3).
+ * An unknown duplicate check (null), or a failure or a merge call without a clear answer with no landed PRs, exits 2.
+ * Duplicates take precedence (exit 3).
  */
-export function passExitCode({ dup = [], failed = [], mergedCount = 0 } = {}) {
-  return dup?.length ? 3 : (dup === null || (failed.length && mergedCount === 0) ? 2 : 0);
+export function passExitCode({ dup = [], failed = [], unanswered = [], mergedCount = 0 } = {}) {
+  return dup?.length ? 3 : (dup === null || (failed.length + unanswered.length && mergedCount === 0) ? 2 : 0);
 }
 
 export function engineTierForCandidate(score) { // `score` names the real future param — unused until #3493 unblocks
@@ -6055,7 +6056,7 @@ async function runPass(argv, { env, stdout, exit }) {
       if (fast.kind !== 'merge-owner') recordEnqueue(result.enqueueOutcomes, localSlug,
         { num: Number(onlyPr), repo: localSlug, outcome: fast.enqueued ? 'enqueued' : 'not-enqueued', kind: fast.kind || 'prestage', ...fast });
       summarizeAsyncShadow(result.enqueueOutcomes, prestageShadowCandidate ? [prestageShadowCandidate] : []);
-      return { result, merged: [], failedMerges: [], pendingRebased: [], deferred: [], duplicateIdsOnMain: [] };
+      return { result, merged: [], failedMerges: [], unansweredMerges: [], pendingRebased: [], deferred: [], duplicateIdsOnMain: [] };
     }
     process.stderr.write('drain-prestage: cache miss/stale — full fast drain\n');
   }
@@ -7677,6 +7678,7 @@ async function runPass(argv, { env, stdout, exit }) {
 
   const merged = [];
   const failedMerges = [];
+  const unansweredMerges = []; // the merge call ended with no clear answer: merged or not, GitHub knows
   const enqueueOutcomes = [];
   // #2779-incident — the OTHER currently-open PR numbers for a candidate's own repo, at pass-start, EXCLUDING
   // the candidate's own `c.num` and any number already recorded into `merged` THIS pass (a sibling that merged
@@ -8308,6 +8310,16 @@ async function runPass(argv, { env, stdout, exit }) {
             if (!AS_JSON) process.stderr.write(`  ✓ ${repoTag(c.repo)}${c.num} confirmed merged despite the gh error above (local branch-delete/network failure, or a concurrent lander) — running its numbering/resolve/regen follow-up now, idempotently (xvzc4v4)\n`);
             continue;
           }
+          // The call ended without a clear answer and may have arrived: not a failed merge, and listed by itself. It
+          // is not made again in this pass; the next one reads GitHub before anything else.
+          if (e?.endedAtLimit) {
+            const why = 'the merge call ended with no clear answer; GitHub is read again at the next pass';
+            unansweredMerges.push({ num: c.num, repo: c.repo, reason: why, headSha: c.headSha ?? null });
+            const cc = remaining.find((x) => sameCand(x, c)); if (cc) cc.decision = 'skip';
+            noteSplit(why);
+            process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} ${why}\n`);
+            continue;
+          }
           // Defer required-workflows recovery until the live cascade finishes.
           if (e?.code && e.code === REQUIRED_WORKFLOWS_UNSATISFIED) {
             c.decision = 'skip'; const cc = remaining.find((x) => sameCand(x, c)); if (cc) cc.decision = 'skip';
@@ -8667,7 +8679,7 @@ async function runPass(argv, { env, stdout, exit }) {
   const ledgerShadow = await runLedgerShadow({ verdicts, localSlug, dryRun: DRY_RUN });
   process.stderr.write(`${formatShadowLine(ledgerShadow)}\n`);
   await mqFailureRoutes.complete();
-  const skipReasons = buildSkipReasons({ verdicts, merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
+  const skipReasons = buildSkipReasons({ verdicts, merged, failedMerges, unansweredMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
   process.stderr.write(`merge-ai-prs · pass timings: ${formatTimingsSummary(timingSteps, { total: passTotalMs, order: PASS_STEP_ORDER })} (considered ${verdicts.length}, merged ${merged.length}, ${formatSkipSummary(skipReasons)}; ${formatConcurrencySources(resolvedMergePolicy.policy)})\n`);
   // Card 122 slice 1 — logging only: the machine-readable twin of the summary above (coroner / perf-snapshot read it).
   process.stderr.write(`${formatSkipReasonsLine(skipReasons)}\n`);
@@ -8675,14 +8687,14 @@ async function runPass(argv, { env, stdout, exit }) {
     const mark = stuckUnknownMarks.get(`${alert.repo}#${alert.num}`);
     return mark && !mark.resolved;
   });
-  const result = { alerts, ok: duplicateIdsOnMain?.length === 0, dryRun: DRY_RUN, label, repos: REPOS.map((r) => r || localSlug || 'cwd'), considered: verdicts.length, heldCoupleMembers, skipReasons, ...(overlapYieldSkips.length ? { overlapYieldSkips } : {}), toMerge: toMerge.map((v) => ({ num: v.num, repo: v.repo || localSlug, headSha: v.headSha ?? null, ...(v.resolutionBasis ? { resolutionBasis: v.resolutionBasis } : {}) })), merged, failed: failedMerges, ...(revalidationAborted.length ? { revalidationAborted } : {}), ...(coupleHeld.length ? { coupleHeld } : {}), ...(coupleSplit.length ? { coupleSplit } : {}), rebased, pendingRebased, healed, deferred, localSynced, ...(primarySynced !== null ? { primarySynced } : {}), ...(numbered.assigned.length ? { jitNumbered: numbered.assigned } : {}), ...(numbered.warning ? { numberingWarning: numbered.warning } : {}), ...(resolveOnLandReport.resolved.length || resolveOnLandReport.deferred.length || resolveOnLandReport.failed.length || resolveOnLandReport.alreadyResolved.length ? { resolveOnLand: resolveOnLandReport } : {}), ...((strandedSweep.autoResolvable.length || strandedSweep.applied.length || !strandedSweep.ok) ? { strandedSweep } : {}), ...(duplicateIdsOnMain?.length ? { duplicateIdsOnMain } : {}), derivedRegenerated: derived.done, derivedFailed: derived.failed, ...(derived.warning ? { derivedWarning: derived.warning } : {}), reconciledLabels, ...(failedListings.length ? { failedRepos: failedListings.map((l) => ({ repo: l.repo || localSlug, kind: l.err.kind, text: l.err.text, retryable: !!l.err.retryable })) } : {}), parked, skipped: skipped.map((v) => ({ num: v.num, repo: v.repo || localSlug, reason: v.reason, ...(v.escalated ? { escalated: v.escalated } : {}), ...(v.humanRequired ? { humanRequired: true } : {}), headSha: v.headSha ?? null, ...(v.resolutionBasis ? { resolutionBasis: v.resolutionBasis } : {}) })), timings };
+  const result = { alerts, ok: duplicateIdsOnMain?.length === 0, dryRun: DRY_RUN, label, repos: REPOS.map((r) => r || localSlug || 'cwd'), considered: verdicts.length, heldCoupleMembers, skipReasons, ...(overlapYieldSkips.length ? { overlapYieldSkips } : {}), toMerge: toMerge.map((v) => ({ num: v.num, repo: v.repo || localSlug, headSha: v.headSha ?? null, ...(v.resolutionBasis ? { resolutionBasis: v.resolutionBasis } : {}) })), merged, failed: failedMerges, ...(unansweredMerges.length ? { unanswered: unansweredMerges } : {}), ...(revalidationAborted.length ? { revalidationAborted } : {}), ...(coupleHeld.length ? { coupleHeld } : {}), ...(coupleSplit.length ? { coupleSplit } : {}), rebased, pendingRebased, healed, deferred, localSynced, ...(primarySynced !== null ? { primarySynced } : {}), ...(numbered.assigned.length ? { jitNumbered: numbered.assigned } : {}), ...(numbered.warning ? { numberingWarning: numbered.warning } : {}), ...(resolveOnLandReport.resolved.length || resolveOnLandReport.deferred.length || resolveOnLandReport.failed.length || resolveOnLandReport.alreadyResolved.length ? { resolveOnLand: resolveOnLandReport } : {}), ...((strandedSweep.autoResolvable.length || strandedSweep.applied.length || !strandedSweep.ok) ? { strandedSweep } : {}), ...(duplicateIdsOnMain?.length ? { duplicateIdsOnMain } : {}), derivedRegenerated: derived.done, derivedFailed: derived.failed, ...(derived.warning ? { derivedWarning: derived.warning } : {}), reconciledLabels, ...(failedListings.length ? { failedRepos: failedListings.map((l) => ({ repo: l.repo || localSlug, kind: l.err.kind, text: l.err.text, retryable: !!l.err.retryable })) } : {}), parked, skipped: skipped.map((v) => ({ num: v.num, repo: v.repo || localSlug, reason: v.reason, ...(v.escalated ? { escalated: v.escalated } : {}), ...(v.humanRequired ? { humanRequired: true } : {}), headSha: v.headSha ?? null, ...(v.resolutionBasis ? { resolutionBasis: v.resolutionBasis } : {}) })), timings };
   if (enqueueOutcomes.length) result.enqueueOutcomes = enqueueOutcomes;
   if (localWriteRefusal) result.localWriteRefusal = localWriteRefusal;
   if (duplicateIdsOnMain === null) {
     result.duplicateIdCheck = { status: 'unknown', reason: 'checkout-sync-refused', fallback: 'Operator must sync main and rerun the drain.' };
   }
   if (followup.mode === 'job' || followup.job) result.followupJob = { handedOff: followup.handedOff, job: followup.job ?? null, actions: followup.actions ?? [], ...(followup.handedOff ? {} : { reason: followup.reason }) }; // x4y74wj — a launch-failed job rides along (handedOff:false) so the fallback to inline is visible
-  return { result, merged, failedMerges, pendingRebased: pendingAll, deferred, duplicateIdsOnMain };
+  return { result, merged, failedMerges, unansweredMerges, pendingRebased: pendingAll, deferred, duplicateIdsOnMain };
   }; // end sweepOnce
 
   // ── Whole-process drain lease — ALWAYS-ON for full/label sweeps + watches (#2449; #2391/#2424/#2443) ──────
@@ -8793,19 +8805,19 @@ async function runPass(argv, { env, stdout, exit }) {
 
   // ── Driver — one sweep (the /drain one-shot + /merge bare), or the `--watch` monitor (`/drain watch`) ──────
   if (!WATCH) {
-    let { result, failedMerges, duplicateIdsOnMain } = await sweepOnce();
+    let { result, failedMerges, unansweredMerges, duplicateIdsOnMain } = await sweepOnce();
     // #2230 — the label index lags the producer's label write, so a one-shot fired right after labelling can see
     // the just-labelled PR as absent. Re-poll ONCE after a short delay before concluding the queue is empty.
     // Fail-soft: a still-empty re-poll is a legitimate empty queue, not an error.
     if (shouldRepollForLabelLag({ label, found: result.considered, expect: EXPECT, retried: false })) {
       if (!AS_JSON) process.stderr.write(`  · ${result.considered} labelled candidate(s)${EXPECT ? ` (< expected ${EXPECT})` : ''} — re-polling once in ${REPOLL_SEC}s (label index may lag the producer's label write)…\n`);
       sleepSync(REPOLL_SEC * 1000);
-      ({ result, failedMerges, duplicateIdsOnMain } = await sweepOnce());
+      ({ result, failedMerges, unansweredMerges, duplicateIdsOnMain } = await sweepOnce());
     }
     if (AS_JSON) writeStdout(JSON.stringify(result) + '\n');
     // #2318 — a duplicate id surviving on main is a LOUD failure (exit 3), distinct from a merge failure (exit 2):
     // main is in a globally-red state until it is resolved by hand, so the drain must never exit 0 over it.
-    const exitCode = passExitCode({ dup: duplicateIdsOnMain, failed: failedMerges, mergedCount: result.merged.length });
+    const exitCode = passExitCode({ dup: duplicateIdsOnMain, failed: failedMerges, unanswered: unansweredMerges, mergedCount: result.merged.length });
     exit(exitCode);
   }
 
@@ -8821,6 +8833,7 @@ async function runPass(argv, { env, stdout, exit }) {
   let batchNonRunningStreak = 0; // #2330 — consecutive passes the feed is KNOWN and reports no running batch
   let batchFeedAbsentWarned = false; // #2330 — emit the "feed absent ⇒ inert" note at most once
   let lastFailed = [];
+  let lastUnanswered = [];
   let lastDup = [];
   let redMainStopped = false; // #2681 — a freeze raised MID-watch stops the line this pass
   for (let pass = 1; ; pass++) {
@@ -8843,10 +8856,11 @@ async function runPass(argv, { env, stdout, exit }) {
       break;
     }
     if (!AS_JSON) process.stderr.write(`── pass ${pass} ──\n`);
-    const { result, merged, failedMerges, pendingRebased, deferred, duplicateIdsOnMain } = await sweepOnce();
+    const { result, merged, failedMerges, unansweredMerges, pendingRebased, deferred, duplicateIdsOnMain } = await sweepOnce();
     passes.push(result);
     allMerged.push(...merged);
     lastFailed = failedMerges;
+    lastUnanswered = unansweredMerges;
     lastDup = duplicateIdsOnMain;
     // #2318 — a duplicate id on main is a hard, LOUD stop: polling won't clear it (main is globally red), so
     // break the watch immediately and surface it rather than spinning idle passes over a broken main.
@@ -8890,6 +8904,7 @@ async function runPass(argv, { env, stdout, exit }) {
         passes.push(confirm.result);
         allMerged.push(...confirm.merged);
         lastFailed = confirm.failedMerges;
+        lastUnanswered = confirm.unansweredMerges;
         lastDup = confirm.duplicateIdsOnMain;
         if (lastDup === null) {
           if (!AS_JSON) process.stderr.write('watch: STOPPING — duplicate-ID tripwire unknown; operator must sync main and rerun the drain.\n');
@@ -8920,7 +8935,7 @@ async function runPass(argv, { env, stdout, exit }) {
   if (!AS_JSON) process.stderr.write(`watch: stopped after ${passes.length} pass(es); merged ${allMerged.length} PR(s) total.\n`);
   // A red-main freeze already emitted its own stop payload (above) — don't double-emit; just exit 5.
   if (redMainStopped) exit(5);
-  if (AS_JSON) writeStdout(JSON.stringify({ ok: lastDup?.length === 0, watch: true, label, interval: INTERVAL, maxIdle: MAX_IDLE, passes: passes.length, merged: allMerged, lastFailed, ...(lastDup === null ? { duplicateIdCheck: { status: 'unknown', reason: 'checkout-sync-refused' } } : lastDup.length ? { duplicateIdsOnMain: lastDup } : {}) }) + '\n');
-  const exitCode = passExitCode({ dup: lastDup, failed: lastFailed, mergedCount: allMerged.length });
+  if (AS_JSON) writeStdout(JSON.stringify({ ok: lastDup?.length === 0, watch: true, label, interval: INTERVAL, maxIdle: MAX_IDLE, passes: passes.length, merged: allMerged, lastFailed, ...(lastUnanswered.length ? { lastUnanswered } : {}), ...(lastDup === null ? { duplicateIdCheck: { status: 'unknown', reason: 'checkout-sync-refused' } } : lastDup.length ? { duplicateIdsOnMain: lastDup } : {}) }) + '\n');
+  const exitCode = passExitCode({ dup: lastDup, failed: lastFailed, unanswered: lastUnanswered, mergedCount: allMerged.length });
   exit(exitCode);
 }

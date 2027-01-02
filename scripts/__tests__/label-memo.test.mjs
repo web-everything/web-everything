@@ -21,7 +21,7 @@ describe('implicit repository label wiring', () => {
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'we-label-repo-')); });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  const wire = (path, effectiveRepo, { localSlug = 'alice/fork', env = { GH_REPO: effectiveRepo }, caller = env.GH_REPO, repoReadError = null } = {}) => {
+  const wire = (path, effectiveRepo, { localSlug = 'alice/fork', env = { GH_REPO: effectiveRepo }, repoReadError = null } = {}) => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'merge-ai-prs.mjs'), 'utf8');
     const setup = src.slice(src.indexOf('  const repoFlag ='), src.indexOf('  // #gh-graphql-budget'));
     const provision = src.slice(src.indexOf('  const ensuredLabels ='), src.indexOf('  // #2263'));
@@ -43,7 +43,7 @@ describe('implicit repository label wiring', () => {
     // main now supplies env to these closures; preserve that scope in the extracted wiring.
     const cliEnv = { ...env, WE_DRAIN_LABEL_MEMO_PATH: path };
     const api = runInNewContext(`${setup}\n${provision}\n({ memoRepo, labelEnsurer, healLabelNotFoundIn, addPrLabel })`, {
-      localSlug, env: cliEnv, callerGhRepo: caller, process: { env: cliEnv, cwd: () => '/checkout' },
+      localSlug, env: cliEnv, process: { env: cliEnv, cwd: () => '/checkout' },
       REVIEW_LABEL_META: { 'review:human': META }, CI_LIFECYCLE_LABEL_META: { 'ci:failed': META },
       execFileSync: exec, createLabelEnsurer, isLabelNotFoundError,
     });
@@ -81,25 +81,6 @@ describe('implicit repository label wiring', () => {
     api.labels.clear();
     expect(() => api.addPrLabel(repo, 7, 'review:human')).not.toThrow();
     expect(api.calls.every(c => c.target === repo)).toBe(true);
-  });
-
-  it('a caller that names another repository leaves the labels in the one the pass works in', () => {
-    const api = wire(join(dir, 'memo.json'), 'alice/fork', { caller: 'other/project' });
-    expect(api.memoRepo(null)).toBe('alice/fork');
-    expect(() => api.addPrLabel(null, 7, 'review:human')).not.toThrow();
-    expect(api.calls.every(c => c.target === 'alice/fork')).toBe(true);
-  });
-
-  it('a pass-set GH_REPO provisions and heals in origin without asking gh for its default', () => {
-    const api = wire(join(dir, 'memo.json'), 'alice/fork', { caller: null });
-    // The pass set GH_REPO after the caller supplied no repository.
-    expect(api.memoRepo(null)).toBe('alice/fork');
-    api.labelEnsurer.ensure(api.memoRepo(null), 'review:human', META);
-    api.labels.clear();
-    expect(() => api.addPrLabel(null, 7, 'review:human')).not.toThrow();
-    expect(api.calls.filter(c => c.args[0] === 'repo')).toEqual([]);
-    expect(api.calls.filter(c => c.args[0] === 'label')).toHaveLength(2);
-    expect(api.calls.every(c => c.target === 'alice/fork')).toBe(true);
   });
 
   it.each(['alice/fork', null])('resolves gh\'s default repository once instead of guessing from origin %s', (localSlug) => {

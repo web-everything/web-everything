@@ -647,6 +647,11 @@ describe('summarizeFastDrain — queue-mode accounting (live 2026-10-13, #5202)'
     const json = { considered: 1, toMerge: [{ num: 5202 }], failed: [], skipReasons: [{ num: 5202, kind: 'ready-not-reached', reason: 'ready at pass start; the pass ended before it was reached' }] };
     expect(summarizeFastDrain(json, 5202)).toMatch(/enqueued/);
   });
+  it('does not report a merge call without a clear answer as enqueued', () => {
+    const json = { considered: 1, toMerge: [{ num: 7 }], unanswered: [{ num: 7, reason: 'no clear answer' }] };
+    expect(summarizeFastDrain(json, 7)).toMatch(/^unanswered:/);
+    expect(enqueueModule.fastDrainOutcome({ summary: summarizeFastDrain(json, 7) })).toBe('other');
+  });
   it('reports a revalidation abort as not enqueued', () => {
     const json = { considered: 1, toMerge: [{ num: 7 }], revalidationAborted: [{ num: 7, reason: 'numbered card(s) on branch before enqueue' }], skipReasons: [] };
     expect(summarizeFastDrain(json, 7)).toMatch(/^not enqueued: revalidation-aborted$/);

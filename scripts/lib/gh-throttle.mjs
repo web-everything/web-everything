@@ -2585,7 +2585,12 @@ export function runGhCliPassthrough(argv, options = {}) {
   const nested = options.throttle?.env?.[GH_OUTER_INV_ENV] || process.env[GH_OUTER_INV_ENV];
   return observeGh(nested ? 'nested' : 'invoke', nested ? [] : [argv, 'requested'], () => runGhCliPassthroughObserved(argv, options));
 }
-function runGhCliPassthroughObserved(argv, { throttle = {}, spawn = spawnSync, bin = 'gh' } = {}) {
+/** The exit code for "the real gh was ended before it answered" (a signal, or our time limit): a write may have
+ *  arrived. The same code `run-in-group.mjs` uses; gh's own refusals are ordinary codes and are handed on as they are. */
+export const GH_ENDED_UNANSWERED_EXIT = 124;
+const ghExitStatus = (r) => r.status ?? (r.signal ? GH_ENDED_UNANSWERED_EXIT : 1);
+
+function runGhCliPassthroughObserved(argv,{ throttle = {}, spawn = spawnSync, bin = 'gh' } = {}) {
   // With routing inactive the passthrough inherits process.env, even when throttle.env configures gates.
   const cache = finishedCiContext(throttle, process.env, bin);
   const candidate = cache.settings.enabled && cache.settings.maxBytes > 0 && cache.authScope && !isGhLocalOnly(argv) ? classifyFinishedCiRead(argv) : null;
@@ -2744,7 +2749,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
     } finally {
       if (acq.ok) failOpenGate('release', () => releaseGhSlotSync({ lockRoot, cap: slotCap, owner }), gateOpts);
     }
-    if (r.error) { recordGhCallLogEntry(logPath, { op: opLabel, attempt, points, outcome: 'call', ok: false, caller, inv, ...ghCallHoldFields(argv, r.error), ...(outer ? { outer } : {}) }); throw r.error; } // e.g. `gh` not on PATH — not a `gh`-level failure to retry
+    if (r.error) { recordGhCallLogEntry(logPath, { op: opLabel, attempt, points, outcome: 'call', ok: false, caller, inv, ...ghCallHoldFields(argv, r.error), ...(outer ? { outer } : {}) }); if (r.signal || r.error.code === 'ETIMEDOUT') r.error.ghEndedUnanswered = true; throw r.error; } // e.g. `gh` not on PATH — not a `gh`-level failure to retry
     const stdoutOverflow = capture && r.stdout && r.stdout.length > maxBuffer;
     const rawStderrText = r.stderr ? r.stderr.toString('utf8') : '';
     // Classify on the STRIPPED text (what the caller would have seen without debug): the raw trace includes
@@ -2791,7 +2796,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
       continue;
     }
     if (!failed || !isRateLimitShaped(stderrText)) {
-      return { status: r.status == null ? (r.signal ? 128 : 1) : r.status, stdout: r.stdout || Buffer.alloc(0), stderr: stderrOut };
+      return { status: ghExitStatus(r),stdout: r.stdout || Buffer.alloc(0), stderr: stderrOut };
     }
     const headers = parseGhDebugResponseHeaders(rawStderrText); // the LAST response block's headers, pre-strip
     if (classifyRateLimitSignal(headers).kind === 'secondary' || /secondary rate limit|abuse detection/i.test(stderrText)) {
@@ -2829,7 +2834,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
           }
           continue;
         }
-        return { status: r.status == null ? 1 : r.status, stdout: r.stdout || Buffer.alloc(0), stderr: stderrOut };
+        return { status: ghExitStatus(r), stdout: r.stdout || Buffer.alloc(0), stderr: stderrOut };
       }
     }
     // A reserved read makes exactly ONE attempt: no retry ladder or backoff can run it past its call bound (the freeze holds; the next tick re-reads). Budget-block recording above still runs.
@@ -2837,7 +2842,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
       recordGhCallLogEntry(logPath, { op: opLabel, attempt, points, outcome: 'retry_exhausted', caller, w: isWrite, id: identity });
       recordGhThrottleMetric('gh.throttle.rate_limited', 1, { op: opLabel, attempt, source: classifyRateLimitSignal(headers).kind, outcome: 'exhausted' });
       recordGhThrottleMetric('gh.throttle.exhausted', 1, { op: opLabel, attempt });
-      return { status: r.status == null ? (r.signal ? 128 : 1) : r.status, stdout: r.stdout || Buffer.alloc(0), stderr: stderrOut };
+      return { status: ghExitStatus(r), stdout: r.stdout || Buffer.alloc(0), stderr: stderrOut };
     }
     const backoff = calibratedBackoffMs({ headers, attempt, tuning: retryTuning, nowMs: now(), headerCapMs });
     recordGhThrottleMetric('gh.throttle.rate_limited', 1, { op: opLabel, attempt, source: backoff.source, outcome: 'retry' });
@@ -2875,7 +2880,7 @@ async function main(argv) {
 // Run the IO shell only when invoked directly (`node scripts/lib/gh-throttle.mjs <gh argv>`) — never on import,
 // so every function above stays importable with no subprocess side effect.
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  main(process.argv.slice(2)).catch((e) => { process.stderr.write(`✗ gh-throttle error: ${String(e && e.stack || e)}\n`); process.exitCode = 1; });
+  main(process.argv.slice(2)).catch((e) => { process.stderr.write(`✗ gh-throttle error: ${String(e && e.stack || e)}\n`); process.exitCode = e?.ghEndedUnanswered ? GH_ENDED_UNANSWERED_EXIT : 1; });
 }
 
 // ── WIRING NOTE (the conveyor runner's own first real adoption — #3621) ──────────────────────────────────────

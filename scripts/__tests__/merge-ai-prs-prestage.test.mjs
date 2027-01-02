@@ -242,7 +242,11 @@ describe('real drain pre-stage path', () => {
       expect([...new Set(where)]).toEqual([slug]);
     } finally { delete prestagePorts.node; }
   }));
-  it.each(['github-merge-queue', 'drain-direct'])('without GH_REPO too, also when the tool has another default repository (%s)', strategy => world(async ({pr,run,dir,slug}) => {
+  // `main` may be handed an env of its own, not the process environment: it gets the repository too.
+  it.each([
+    ['github-merge-queue', undefined], ['drain-direct', undefined],
+    ['github-merge-queue', { MADE_UP_MAIN_ONLY: '1' }], ['drain-direct', { MADE_UP_MAIN_ONLY: '1' }],
+  ])('without GH_REPO too, also when the tool has another default repository (%s, own env for main: %j)', (strategy, mainOnlyEnv) => world(async ({pr,run,dir,slug}) => {
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
     pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
     pr.mergeStateStatus = 'CLEAN';
@@ -250,8 +254,9 @@ describe('real drain pre-stage path', () => {
     vi.stubEnv('PRESTAGE_GH_DEFAULT', 'frontier-ui/frontierui');
     vi.stubEnv('GH_REPO', undefined);
     try {
-      const next = await run();
+      const next = await run(false, { mainOnlyEnv });
       expect(next.report.failed ?? [], next.stderr).toEqual([]);
+      expect(next.calls.filter(a => a[0] === 'repo' && a[1] === 'view' && a.includes('url')), next.stderr).toEqual([]);
       const creates = next.calls.filter(a => a[0] === 'label' && a[1] === 'create');
       expect(creates.length).toBeGreaterThan(0);
       expect(creates.every(a => a.includes('--repo') && a[a.indexOf('--repo') + 1] === slug)).toBe(true);
