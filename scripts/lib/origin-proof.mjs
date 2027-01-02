@@ -1,0 +1,76 @@
+/**
+ * @file scripts/lib/origin-proof.mjs
+ * @description Asks origin itself what it holds, from an empty folder in which no setting of a lane or clone takes part.
+ *   A tracking ref only says what origin held at the last fetch: a branch can have been rewritten since.
+ */
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { boundedGitCommand, BOUNDED_GIT_GRACE_MS } from './git-bounded.mjs';
+import { laneGitHardeningEnv, scrubGitRepoEnv } from './lane-git-hardening.mjs';
+import { execRead, readGit } from './proc-read.mjs';
+
+const ASK_MS = 20_000;
+const FETCH_MS = 120_000;
+
+const ask = (args, cwd, opts = {}) => {
+  try { return readGit(args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: ASK_MS, ...opts }).replace(/\r?\n$/, ''); } catch { return null; }
+};
+
+/** How a git call in the empty folder `probeDir` reaches `originUrl`: no setting of a lane takes part. Null when unknown. */
+export function isolatedOrigin(originUrl, probeDir, run = ask) {
+  const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0', GIT_CEILING_DIRECTORIES: dirname(probeDir) }, { remoteProbe: true });
+  // Expand aliases outside the lane before deciding whether the origin is caller-relative.
+  // This read performs no transport and uses the same scrubbed config as the live proof.
+  const effectiveOrigin = run(['ls-remote', '--get-url', '--', originUrl], probeDir, { timeout: ASK_MS, env });
+  if (!effectiveOrigin) return null;
+  const remote = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+    ? originUrl : resolve(effectiveOrigin);
+  // Explicit local pool origins are supported too. Permit file transport only for that canonical
+  // path, in this isolated process; lane protocol settings never participate in this decision.
+  // GIT_ALLOW_PROTOCOL overrides even per-protocol inherited config and a parent's wider allowlist.
+  env.GIT_ALLOW_PROTOCOL = 'https:http:git:ssh';
+  if (isAbsolute(effectiveOrigin) || !/^[^/]*:/.test(effectiveOrigin) || effectiveOrigin.startsWith('file://')) {
+    env.GIT_ALLOW_PROTOCOL += ':file';
+    const i = Number(env.GIT_CONFIG_COUNT);
+    env[`GIT_CONFIG_KEY_${i}`] = 'protocol.file.allow';
+    env[`GIT_CONFIG_VALUE_${i}`] = 'always';
+    env.GIT_CONFIG_COUNT = String(i + 1);
+  }
+  return { remote, env };
+}
+
+/** Make `folder` an empty repository that borrows the objects in `objects` and holds the history of origin's `branches`.
+ *  Only what those objects lack is fetched, and nothing is written outside `folder`. Throws when it cannot be had. */
+export function fetchOriginBranches(folder, { originUrl, objects, branches }) {
+  const at = isolatedOrigin(originUrl, folder);
+  if (!at) throw new Error('origin has no address that can be asked');
+  const options = { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: at.env };
+  readGit(['init', '--quiet', '--bare'], { ...options, timeout: ASK_MS });
+  writeFileSync(join(folder, 'objects', 'info', 'alternates'), `${realpathSync(objects)}\n`);
+  const fetch = boundedGitCommand(['-c', 'protocol.ext.allow=never', 'fetch', '--upload-pack=git-upload-pack', '--no-recurse-submodules', '--quiet', '--no-tags', at.remote,
+    ...branches.map((branch) => `+refs/heads/${branch}:refs/heads/${branch}`)], FETCH_MS);
+  execRead(fetch.file, fetch.args, { ...options, timeout: FETCH_MS + BOUNDED_GIT_GRACE_MS });
+  return at.env;
+}
+
+/** The commit that the clone at `dir` remembers as origin's `branch`, when origin's present `branch` still holds it: what
+ *  that commit reaches is then not lost with the clone. Throws when origin cannot be asked, or no longer holds it. */
+export function trackedBranchOnOrigin(dir, branch) {
+  const env = laneGitHardeningEnv(scrubGitRepoEnv(process.env));
+  const tracked = ask(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`], dir, { env });
+  const address = ask(['config', '--get-all', 'remote.origin.url'], dir, { env })?.split('\n')[0];
+  const objects = ask(['rev-parse', '--git-path', 'objects'], dir, { env });
+  if (!tracked || !address || !objects) throw new Error(`no origin/${branch} is known here to compare with origin`);
+  const folder = mkdtempSync(join(tmpdir(), 'lane-origin-proof-'));
+  try {
+    const originUrl = /^[^/]*:/.test(address) || isAbsolute(address) ? address : resolve(dir, address);
+    let isolated;
+    try { isolated = fetchOriginBranches(folder, { originUrl, objects: resolve(dir, objects), branches: [branch] }); }
+    catch { throw new Error(`origin could not be asked for ${branch}; the clone stays`); }
+    if (ask(['merge-base', '--is-ancestor', tracked, `refs/heads/${branch}`], folder, { env: isolated }) === null) {
+      throw new Error(`origin's ${branch} no longer holds what this clone remembers of it; the clone stays`);
+    }
+    return tracked;
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+}

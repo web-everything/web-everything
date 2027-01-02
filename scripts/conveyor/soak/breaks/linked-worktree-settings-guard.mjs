@@ -105,7 +105,7 @@ export default {
       parseWorktreeList: () => [{}], submoduleRepository: () => null, goneWorktreesHolding: () => [],
       findRepositories: () => [], realpathSync: p => p, leadsToOwnRecord: () => true,
       notInStore: (_dir, entries) => entries, resolveSalvageRoot: () => 'fixture/saves', basename: () => 'pool',
-      commitsPresent: () => [], TRACKING: 'refs/remotes/origin/', OTHER_WORK: 'unsaved tracking commit',
+      commitsPresent: () => [], presentObjects: () => null, TRACKING: 'refs/remotes/origin/', otherWorkIn: () => 'unsaved tracking commit',
     });
     if (!trackingGuard({ branch: 'main' }, 3, () => live)) violations.push('unknown rewritten tip excused a tracking-only commit');
 

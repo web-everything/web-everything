@@ -52,9 +52,9 @@ it('read-only regression: ordinary hardened callers retain their transport polic
   expect(laneGitConfigArgs().some(arg => arg.startsWith('protocol.'))).toBe(false);
 });
 
-// The probe and the function that tells it how origin is reached, out of the program's text.
-const remoteProbeSource = () => ['isolatedOrigin', 'liveRemoteShasProbe'].map(name =>
-  new RegExp(`function ${name}\\([^]*?\\n\\}`).exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0]).join('\n');
+// The probe and the function that tells it how origin is reached, out of the programs' text.
+const remoteProbeSource = () => `const ASK_MS = 20_000;\n${[['scripts/lib/origin-proof.mjs', 'isolatedOrigin'], ['scripts/lane-pool.mjs', 'liveRemoteShasProbe']].map(([file, name]) =>
+  new RegExp(`function ${name}\\([^]*?\\n\\}`).exec(readFileSync(resolve(ROOT, file), 'utf8'))[0]).join('\n')}`;
 
 // --origin accepts arbitrary Git URLs. Built-in HTTP/Git/SSH and local transports are supported;
 // other schemes (including executable remote helpers) must fail closed even if inherited config allows them.

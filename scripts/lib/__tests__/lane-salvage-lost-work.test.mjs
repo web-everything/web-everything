@@ -743,3 +743,48 @@ describe('a copied nested repository with a linked store', () => {
       expect(rows()).toEqual([]);
     });
 });
+
+describe('the sweep asks origin itself before a clone goes', () => {
+  it('keeps a clone that remembers a main origin has written anew since', () => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    writeFileSync(join(dir, 'a.txt'), 'once on main\n'); git(dir, 'commit', '-qam', 'once on main'); git(dir, 'push', '-q', 'origin', 'main');
+    const sha = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+    git(lane, 'commit', '-q', '--allow-empty', '-m', 'instead'); git(lane, 'push', '-q', '--force', 'origin', 'main');
+    const [row] = sweep().actions;
+    expect(row.error).toMatch(/no longer holds/);
+    expect(row.done).toBeUndefined();
+    expect(git(dir, 'cat-file', '-t', sha)).toBe('commit');
+    expect(rows()).toEqual([]);
+  });
+
+  it('keeps a clone when origin cannot be asked', () => {
+    const { dir } = strayClone();
+    renameSync(origin, `${origin}.away`);
+    const [row] = sweep().actions;
+    expect(row.error).toMatch(/could not be asked/);
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it('removes a clone that is only behind, and leaves no folder of its own behind', () => {
+    const { dir, sha } = strayClone();
+    git(lane, 'commit', '-q', '--allow-empty', '-m', 'forward'); git(lane, 'push', '-q', 'origin', 'main');
+    const proofs = () => readdirSync(tmpdir()).filter((name) => name.startsWith('lane-origin-proof-'));
+    const before = proofs();
+    expect(sweep().actions[0]).toMatchObject({ done: true });
+    expect(existsSync(dir)).toBe(false);
+    expect(git(lane, 'bundle', 'list-heads', rows()[0].bundle)).toContain(sha);
+    expect(proofs().filter((name) => !before.includes(name))).toEqual([]);
+  });
+
+  it('writes no second save when an earlier sweep stopped between the save and the removal', () => {
+    const { dir } = strayClone();
+    salvageLane({ dir, lane: 'stray', pool: 'p', branchRef: 'origin/main', salvageRoot, now: new Date(Date.now() + 8 * DAY_MS - 60_000), reason: 'stopped', includeLocalBranches: true });
+    git(dir, 'reset', '-q', '--hard');
+    expect(rows()).toHaveLength(1);
+    expect(sweep().actions[0]).toMatchObject({ done: true });
+    expect(rows().filter((r) => r.bundle)).toHaveLength(1);
+  });
+});
