@@ -402,16 +402,21 @@ const ciScripts = (root = REPO_ROOT) => readCommitted(root, 'package.json', JSON
 
 function ciWorkflowProblems(workflows = ciWorkflows(), scripts = ciScripts()) {
   const disabled = (condition) => condition === false || /^(?:false|\$\{\{\s*false\s*\}\})$/i.test(String(condition).trim());
+  // Support the workflows' quoted arguments and one-level command substitutions. Unknown shell syntax fails closed.
+  const shellText = /(?:[^()"'\\;|&<>`]|\\[^\r\n]|"(?:[^"\\`]|\\.)*"|'[^']*')/.source;
+  const oneAssignment = new RegExp(`^test_args=\\((?:${shellText}|\\$\\(${shellText}*\\))*\\)$`);
   return CI_SUITE_STEPS.flatMap((suite) => {
     const job = workflows[suite.workflow]?.jobs?.[suite.job];
     const step = job?.steps?.find((step) => (step.id ?? step.name) === suite.step);
     const run = step?.run?.trim() ?? '';
     // Apart from its one assignment the array may only be expanded, never changed on the way to its invocation.
     const code = run.split('\n').map((line) => line.trim()).filter((line) => !line.startsWith('#'));
-    const assigned = code.findIndex((line) => line.startsWith(`test_args=(npm run ${suite.script} -- `));
-    const otherUses = code.filter((_line, index) => index !== assigned).join('\n').replace(/\$\{test_args\[[@*]\]\}/g, '');
+    const prefix = `test_args=(npm run ${suite.script} -- `;
+    const assigned = code.findIndex((line) => line.startsWith(prefix));
+    const otherUses = code.map((line, index) => index === assigned ? line.slice(prefix.length) : line)
+      .join('\n').replace(/\$\{test_args\[[@*]\]\}/g, '');
     const hasCommand = suite.array
-      ? assigned >= 0 && !/\btest_args\b/.test(otherUses)
+      ? assigned >= 0 && oneAssignment.test(code[assigned]) && !/\btest_args\b/.test(otherUses)
         && /^\s*timeout --kill-after=30s [24]0m "\$\{test_args\[@\]\}"(?:\s|$)/m.test(run)
       : run === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
     return job && step && !disabled(job.if) && !disabled(step.if) && hasCommand
@@ -712,6 +717,16 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
     const scripts = ciScripts();
     it('links every counted suite to ci.yml or live-tests.yml and its package command', () => {
       expect(ciWorkflowProblems(ciWorkflows(), scripts)).toEqual([]);
+    });
+
+    it.each(CI_SUITE_STEPS.filter((suite) => suite.array))('rejects argument-array replacement on its declaration line ($script)', (suite) => {
+      for (const suffix of ['; test_args=(true)', ' && unset test_args', '; true', ' && true', ' || true', '; (true)', ' other_args=(true)', ' > >(true)']) {
+        const workflows = ciWorkflows();
+        const step = workflows[suite.workflow].jobs[suite.job].steps.find((step) => (step.id ?? step.name) === suite.step);
+        step.run = step.run.replace(/^(\s*test_args=\(.*)$/m, (assignment) => `${assignment}${suffix}`);
+        expect(ciWorkflowProblems(workflows, scripts), suffix)
+          .toEqual(expect.arrayContaining([expect.stringContaining(`${suite.workflow}:${suite.job}:${suite.step}:`)]));
+      }
     });
 
     it.each(CI_SUITE_STEPS)('refuses missing, disabled or replaced execution for $workflow:$job:$step', (suite) => {

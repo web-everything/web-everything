@@ -145,7 +145,7 @@ export function cancelObsoleteQueueRuns({ repo, exec = execFileSync, nowMs = Dat
   // The cancel endpoint takes the run id alone and so reaches whatever attempt is running by then.
   const unchanged = id => {
     const listed = attempts.get(id);
-    if (listed === undefined) return true;
+    if (!Number.isInteger(listed) || listed < 1) return false;
     try {
       const now = JSON.parse(api([`repos/${repo}/actions/runs/${id}`]));
       return now?.run_attempt === listed && typeof now.status === 'string' && now.status !== 'completed';
