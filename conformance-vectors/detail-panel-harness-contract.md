@@ -233,6 +233,7 @@ a line. One that knows no `also`, `fields`, `fragment`, `own`, `set`, `set-size`
   `last`), answer only one read: of the reads of the record that have no answer yet, the one the part asked for first, or
   last. Every other read stays held. A driver that cannot answer one read alone reports the case as incomplete, naming
   `which`.
+  Where no such read waits, as in a part that asked for fewer, the step does nothing and the case goes on: the keys tell it.
 - `retry`: press the control that tries again. With no such control, do nothing and go on.
 - `scroll-content`: first check that the end of the record's content is out of sight; if it is in sight, the case has
   not been run. Then scroll over the panel as a reader does (wheel or touch, not by script) to the end of the content,
@@ -579,7 +580,7 @@ against a logic model, which draws nothing and proves no driver.
 | a late answer is drawn when it is for the record shown | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `saysFailed` |
 | the record's own content is left out | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `contentOf` |
 | the row's words stay as the title | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `title` |
-| the default prefix is another than `item-` | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `shown`, `title`, `contentOf`, `stillLoading`, `readAnew` |
+| the default prefix is another than `item-` | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `shown`, `title`, `contentOf`, `readAnew` |
 | a row chosen shows another record than its own | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `shown`, `title`, `contentOf`, `stillLoading` |
 | a record opened a second time is not read again | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
 | a part that reads the next record ahead stops every read and then shows the one it has just stopped | `loading/late-answer-cannot-replace-current/older-failure-of-the-same-record` | `readAnew` |
