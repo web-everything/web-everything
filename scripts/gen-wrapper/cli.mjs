@@ -45,12 +45,13 @@ if (decls.length === 0) {
 }
 
 const planned = [];
+const DEVICE = /^(con|prn|aux|nul|com\d|lpt\d) *(\.|$)/i; // Windows opens a device under these names, whatever follows the first point
 const names = new Map(); // ASCII file names; some disks read small and capital letters as one
 for (const [at, { declaration }] of decls.entries()) {
   if (typeof declaration.name !== 'string' || !declaration.name) throw new Error(`gen:wrapper: declaration ${at + 1} of ${decls.length}, <${declaration.tagName}>, has no name`);
   const name = basename(declaration.name);
   // Checked before anything is removed. ASCII bounds UTF-8 bytes as well as characters and avoids Unicode case-fold collisions.
-  if (!name || name.length > 80 || /[^A-Za-z0-9_$ .-]/.test(name) || /^\.+$/.test(name)) throw new Error(`gen:wrapper: the name of declaration ${at + 1} of ${decls.length}, <${declaration.tagName}>, can't be the name of a file`);
+  if (!name || name.length > 80 || /[^A-Za-z0-9_$ .-]/.test(name) || /^\.+$/.test(name) || DEVICE.test(name)) throw new Error(`gen:wrapper: the name of declaration ${at + 1} of ${decls.length}, <${declaration.tagName}>, can't be the name of a file`);
   const key = name.toLowerCase();
   const same = names.get(key);
   if (same !== undefined) throw new Error(`gen:wrapper: two declarations would be written to one file: ${JSON.stringify(same)} and ${JSON.stringify(declaration.name)}`);

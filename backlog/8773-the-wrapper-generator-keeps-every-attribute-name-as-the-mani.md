@@ -37,7 +37,7 @@ A1 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Op
 
 - [N1] The name of the wrapper's own prop, which is made from the attribute's name.
 - [N2] Other questions of how values are written than those in A4 to A8.
-- [N3] A known limit of the Vue wrapper, for an element that is defined after it is drawn: whatever a page sets by hand on a given property between the last draw and the moment the browser tells the wrapper of the definition, also before the definition itself, is written over once, with the given value, at the next draw. The wrapper can't tell such a change from one that the definition made, and giving back what a definition replaced matters more often. Later changes stay.
+- [N3] A known limit of the Vue wrapper, for an element that is defined after it is drawn: whatever a page sets by hand on a given property between the last draw and the moment the browser tells the wrapper of the definition, also before the definition itself, is written over once, with the given value, at the next draw. The wrapper can't tell such a change from one that the definition made, and giving back what a definition replaced matters more often. Later changes stay, except on a property that could not be read at that moment: its own default can't be told from a later change, so it is written once with the given value too.
 
 ## Edge cases this change must handle
 
