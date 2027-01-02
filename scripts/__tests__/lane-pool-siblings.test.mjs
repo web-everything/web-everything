@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync, realpathSync, linkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import foreignGitDirBreak from '../conveyor/soak/breaks/pool-clone-foreign-git-dir.mjs';
@@ -140,6 +140,52 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(existsSync(join(poolRoot, 'web-everything', 'plateau-app', 'dist'))).toBe(false);
   });
 
+  it.each([['before the first clone', false], ['after it', true]])(
+    'reads a relative address of the primary checkout from that checkout, set %s', (_name, cloneFirst) => {
+      // Without build tools: their output would leave the clone dirty, and a dirty clone is not reset.
+      const { checkout, originBare } = makeSiblingPrimary('frontierui', { withBuildTools: false });
+      makeSiblingPrimary('plateau-app', { withBuildTools: false });
+      const provision = () => runPool(
+        ['provision', '--count=1', `--origin=${originDir}`, `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
+        { LANE_POOL_ROOT: poolRoot },
+      );
+      const fuiDir = join(poolRoot, 'web-everything', 'frontierui');
+      if (cloneFirst) expect(provision().code).toBe(0);
+      writeFileSync(join(checkout, 'file.txt'), 'v2\n');
+      git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-am', 'v2'], checkout);
+      git(['push', '--quiet', 'origin', 'main'], checkout);
+      git(['remote', 'set-url', 'origin', '../frontierui-origin.git'], checkout);
+      const r = provision();
+      expect(r.code, r.err).toBe(0);
+      expect(realpathSync(git(['remote', 'get-url', 'origin'], fuiDir)), r.err).toBe(realpathSync(originBare));
+      expect(git(['rev-parse', 'HEAD'], fuiDir), r.err).toBe(git(['rev-parse', 'HEAD'], checkout));
+    });
+
+  it('resets a sibling to the commit its fetch brought, also when the remembered ref is moved after the check', () => {
+    const { checkout } = makeSiblingPrimary('frontierui', { withBuildTools: false });
+    makeSiblingPrimary('plateau-app', { withBuildTools: false });
+    const provision = (extra = {}) => runPool(
+      ['provision', '--count=1', `--origin=${originDir}`, `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
+      { LANE_POOL_ROOT: poolRoot, ...extra },
+    );
+    expect(provision().code).toBe(0);
+    writeFileSync(join(checkout, 'file.txt'), 'v2\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-am', 'v2'], checkout);
+    git(['push', '--quiet', 'origin', 'main'], checkout);
+    // Right before the checkout and the reset, origin/main is moved to a commit that origin never had.
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const flag = join(base, 'moved');
+    mkdirSync(join(base, 'late-bin'));
+    writeFileSync(join(base, 'late-bin', 'git'),
+      `#!/bin/sh\ncase "$PWD" in */frontierui) case " $* " in *" -B main "*|*" reset --hard "*) : > '${flag}'; made=$('${real}' -c user.email=t@t.com -c user.name=t commit-tree 'HEAD^{tree}' -p HEAD -m moved); '${real}' update-ref refs/remotes/origin/main "$made";; esac;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const r = provision({ PATH: `${join(base, 'late-bin')}:${process.env.PATH}` });
+    expect(r.code, r.err).toBe(0);
+    expect(existsSync(flag), r.err).toBe(true);
+    const fuiDir = join(poolRoot, 'web-everything', 'frontierui');
+    expect(git(['rev-parse', 'HEAD'], fuiDir), r.err).toBe(git(['rev-parse', 'HEAD'], checkout));
+    expect(git(['rev-parse', '--abbrev-ref', 'main@{upstream}'], fuiDir)).toBe('origin/main');
+  });
+
   it('replaces a legacy pre-#2282 symlink sibling with a real clone', () => {
     makeSiblingPrimary('frontierui', { withBuildTools: true });
     makeSiblingPrimary('plateau-app', { withBuildTools: false });
@@ -261,10 +307,48 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(existsSync(join(other, 'only-here.txt')), r.err + r.out).toBe(true);
   });
 
+  it('skips a sibling whose settings the machine could not list, and goes on', () => {
+    expect(provisionWePool().code).toBe(0);
+    const bin = join(base, 'bin');
+    mkdirSync(bin);
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    // The listing ends by a signal in that one folder: a fault of the machine, not of the clone.
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$(pwd -P) $*" in *web-everything/frontierui*--list*) kill -9 $$;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+
+    const r = runPool(
+      ['refresh', `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
+      { LANE_POOL_ROOT: poolRoot, PATH: `${bin}:${process.env.PATH}` },
+    );
+    expect(r.code, r.err).toBe(0);
+    expect(r.err + r.out).toMatch(/frontierui sibling: SKIPPED/);
+  });
+
+  it('writes the lane env file anew, not into a link that has its name', () => {
+    expect(provisionWePool().code).toBe(0);
+    const envFile = join(poolRoot, 'web-everything', 'lane-1', '.env.local');
+    const outside = join(base, 'outside.txt');
+    writeFileSync(outside, 'not the lane\n');
+    rmSync(envFile, { force: true });
+    // Ignored in a real checkout, so the clean before the write leaves it there.
+    writeFileSync(join(envFile, '..', '.git', 'info', 'exclude'), '.env.local\n');
+    symlinkSync(outside, envFile);
+
+    const r = runPool(
+      ['refresh', `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
+      { LANE_POOL_ROOT: poolRoot },
+    );
+    expect(r.code, r.err).toBe(0);
+    expect(readFileSync(outside, 'utf8')).toBe('not the lane\n');
+    expect(lstatSync(envFile).isFile()).toBe(true);
+  });
+
   it.each(['frontierui', 'plateau-app'].flatMap((name) => ['refresh', 'provision'].flatMap((command) => [
     [name, command, 'a commondir file', (own, other) => writeFileSync(join(own, 'commondir'), `${other}\n`)],
     [name, command, 'a linked .git', (own, other) => { rmSync(own, { recursive: true, force: true }); symlinkSync(other, own); }],
     [name, command, 'a .git file', (own, other) => { rmSync(own, { recursive: true, force: true }); writeFileSync(own, `gitdir: ${other}\n`); }],
+    [name, command, 'a linked .git/config', (own, other) => { rmSync(join(own, 'config')); symlinkSync(join(other, 'config'), join(own, 'config')); }],
+    [name, command, 'a linked .git/logs/HEAD', (own, other) => { rmSync(join(own, 'logs', 'HEAD')); symlinkSync(join(other, 'logs', 'HEAD'), join(own, 'logs', 'HEAD')); }],
+    [name, command, 'a second name for .git/config', (own, other) => { rmSync(join(own, 'config')); linkSync(join(other, 'config'), join(own, 'config')); }],
   ])))('%s changes nothing through a foreign Git directory (%s --force, %s)', (name, command, _how, point) => {
     expect(provisionWePool().code).toBe(0);
     const other = join(base, 'other');

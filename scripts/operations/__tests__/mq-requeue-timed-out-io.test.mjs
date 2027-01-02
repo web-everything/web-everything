@@ -618,6 +618,21 @@ it.each(['dirty', 'skip-worktree', 'fsmonitor'])('I25 source isolation: %s', asy
   }
   if (kind === 'fsmonitor') expect(hookCalls).toBe(0);
 });
+it('I25 a source checkout that holds a nested repository does not read as clean', async () => {
+  const f = fixture();
+  f.index = `H 100644 ${'a'.repeat(40)} 0\ta.mjs\nH 160000 ${'b'.repeat(40)} 0\tinner\n`;
+  const r = await reader(f)(context);
+  expect(r.source.paths).toBe('');
+  expect(r.source.dirty).toBe(true);
+  await refused(f, () => planMqRequeue(r, input));
+});
+it('I25 a source checkout whose index cannot be read does not read as clean', async () => {
+  const f = fixture();
+  Object.defineProperty(f, 'index', { get() { throw new Error('made-up index failure'); } });
+  const r = await reader(f)(context);
+  expect(r.source.error).toMatch(/made-up index failure/);
+  await refused(f, () => planMqRequeue(r, input));
+});
 it('I26 registry import tolerates lazy merge-gate load failure; running refuses drain-gates', async () => {
   const f = fixture(); terminal(); ports.loadFailure = true; ports.realLand = true;
   for (const [k, v] of Object.entries(f.env)) vi.stubEnv(k, v);

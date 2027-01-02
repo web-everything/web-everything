@@ -16,11 +16,11 @@ function commit(contents) {
   return git(['rev-parse', 'HEAD'], originDir);
 }
 
-function runPool(args) {
+function runPool(args, extraEnv = {}) {
   const r = spawnSync(process.execPath, [SCRIPT, ...args, `--origin=${originDir}`,
     `--reference=${referenceDir}`, '--name=refresh-test', '--branch=main', '--no-install'], {
     encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
-    env: withGhStub({ ...process.env, LANE_POOL_ROOT: poolRoot, LANE_SESSION: 'refresh-isolation-test' }),
+    env: withGhStub({ ...process.env, LANE_POOL_ROOT: poolRoot, LANE_SESSION: 'refresh-isolation-test', ...extraEnv }),
   });
   return { code: r.status ?? 1, out: r.stdout || '', err: r.stderr || '' };
 }
@@ -133,6 +133,23 @@ describe('lane-pool refresh isolation (3725 defect 2)', () => {
     writeFileSync(join(lane(2), '.git', 'config.lock'), ''); // so the pool cannot write its own address back
     const r = runPool(args);
     expect(r.code).not.toBe(0);
+    expect(r.err).toContain('lane-2: FAILED (');
+    expect(head(1)).toBe(next);
+    expect(head(2)).toBe(oldHead);
+    expect(head(3)).toBe(next);
+  });
+
+  it.each([
+    ['refresh', ['refresh']],
+    ['plain provision', ['provision', '--count=3']],
+  ])('%s logs a sound lane whose fetch fails, continues later lanes, and exits non-zero', (_name, args) => {
+    const next = commit('next\n');
+    const bin = join(base, 'bin');
+    mkdirSync(bin);
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$(pwd -P) $* " in *refresh-test/lane-2*" fetch "*) echo 'fatal: unable to access: Could not resolve host' >&2; exit 128;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = runPool(args, { PATH: `${bin}:${process.env.PATH}` });
+    expect(r.code, r.err).not.toBe(0);
     expect(r.err).toContain('lane-2: FAILED (');
     expect(head(1)).toBe(next);
     expect(head(2)).toBe(oldHead);

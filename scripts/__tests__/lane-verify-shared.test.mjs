@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, it, expect } from 'vitest';
+import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, statSync, realpathSync, symlinkSync, rmSync, readdirSync, lstatSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadVerifySettingsFile, resolveVerifySettings } from '../lib/verify-settings.mjs';
@@ -13,6 +13,13 @@ import * as land from '../pr-land.mjs';
 import { shouldRecordGreen, repoSlugFromRemote } from '../lib/lane-verify.mjs';
 import { laneGitHardeningEnv, hardenLaneGitArgs, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 import { isAllowlistedLitterPath } from '../lib/lane-litter.mjs';
+
+// The checkout that runs these tests may hold uncommitted scripts, which gives no key: a clean verifier stands in.
+vi.mock('../lib/verify-lane-gate.mjs', async (importOriginal) => {
+  const real = await importOriginal();
+  const verifier = { sha: 'c'.repeat(40), scriptsClean: true };
+  return { ...real, verifyPolicyKey: (env, options) => real.verifyPolicyKey(env, { verifier, ...options }) };
+});
 
 // Unknown WE_* names enter the digest automatically; only exact exceptions need review.
 const producerEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) =>
@@ -71,7 +78,7 @@ function producer(overrides = {}) {
   const notes = [];
   const resolved = { command: 'npm run test:unit', decision: { mode: 'full', selectionMode: { mode: 'pr' } } };
   const context = { ...store, shouldRecordGreen, repoSlugFromRemote, laneGitHardeningEnv, hardenLaneGitArgs,
-    isAllowlistedLitterPath, gateCommandsEqual: gate.gateCommandsEqual, verifyPolicyKey: key,
+    isAllowlistedLitterPath, gateCommandsEqual: gate.gateCommandsEqual, verifyPolicyKey: key, nestedRepositoryState: () => null,
     VERIFIER_AT_START: { sha, scriptsClean: true }, sharedFullPhaseComplete: true,
     execFileSync: producerGit, basename, join, REPO: laneA, headSha: sha, GATE: resolved.command, resolvedGate: resolved,
     resolveBuildDefaultGate: () => resolved, flags: {}, FORCE_LOCAL: false, admissionFallback: false, revertRed: null,
@@ -311,6 +318,7 @@ function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = r
     execFileSync: (_command, args, options) => runGit(args, options.cwd),
     defaultFileConfig: loadVerifySettingsFile(), resolveVerifySettings, SELECTION_FLAG: 'WE_DIFF_TEST_SELECTION',
     lstatSync, realpathSync, isAbsolute, nestedRepositoryState,
+    holdsUnlistedFiles: () => false,
     process: { env: {} },
   });
 }
@@ -358,7 +366,8 @@ it('F7 tooling identity is startup HEAD plus scripts cleanliness, independent of
   expect(first.verifyPolicyKey({}, { aliasInputs: [] })).toBe(firstKey);
   const second = policyProcess({ runGit });
   expect(second.verifyPolicyInputs({}).verifier).toEqual({ sha: toolingHead, scriptsClean: false });
-  expect(second.verifyPolicyKey({}, { aliasInputs: [] })).not.toBe(firstKey);
+  expect(firstKey).not.toBeNull();
+  expect(second.verifyPolicyKey({}, { aliasInputs: [] })).toBeNull();
   dirty = false;
   expect(second.verifyPolicyInputs({}).verifier.scriptsClean).toBe(false);
 });
@@ -626,6 +635,24 @@ it.each(['missing full report', 'guards only', 'missing file', 'zero executed fi
     producer({ sharedFullPhaseComplete: false, sharedTestCounts: [10] });
     expect(store.readSharedGreen(args({ policyKey: key(producerEnv()) }))).toBeNull();
   });
+it('a checkout that holds a nested repository publishes no shared result', () => {
+  const inner = join(laneA, 'inner');
+  git(root, ['init', '-q', inner]);
+  writeFileSync(join(inner, 'file.txt'), 'committed\n');
+  git(inner, ['add', 'file.txt']);
+  git(inner, ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'inner']);
+  git(laneA, ['add', 'inner']);
+  git(laneA, ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'holds a repository']);
+  sha = git(laneA, ['rev-parse', 'HEAD']);
+  mergeBase = sha;
+  git(laneA, ['update-ref', 'refs/remotes/origin/main', sha]);
+  writeFileSync(join(inner, 'file.txt'), 'unsaved\n');
+  expect(producer({ nestedRepositoryState })).not.toBe('');
+  expect(store.readSharedGreen(args({ policyKey: key(producerEnv()) }))).toBeNull();
+  // The same checkout without that question does publish: the question is what stops it.
+  producer();
+  expect(store.readSharedGreen(args({ policyKey: key(producerEnv()) }))).not.toBeNull();
+});
 it('F7 dirty scripts at process start cannot publish even if later clean', () => {
   producer({ VERIFIER_AT_START: { sha: 'a'.repeat(40), scriptsClean: false } });
   expect(store.readSharedGreen(args({ policyKey: key(producerEnv()) }))).toBeNull();

@@ -4,7 +4,7 @@
  */
 import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi, afterEach } from 'vitest';
@@ -380,6 +380,48 @@ describe('realIo().discardChanges (#4338)', () => {
       expect(readFileSync(join(dir, 'tracked.txt'), 'utf8')).toBe('original\n');
       expect(readFileSync(join(dir, 'keep.txt'), 'utf8')).toBe('mine\n');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('writes and deletes nothing in a folder the lane settings name as its work tree', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'discard-'));
+    const other = mkdtempSync(join(tmpdir(), 'discard-other-'));
+    try {
+      const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+      git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+      writeFileSync(join(dir, 'tracked.txt'), 'original\n');
+      git('add', '.'); git('commit', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD').trim();
+      writeFileSync(join(dir, 'tracked.txt'), 'edited\n');
+      writeFileSync(join(other, 'only-here.txt'), 'theirs\n');
+      git('config', 'core.worktree', other);
+      realIo({ session: 't' }).discardChanges(dir, base, []);
+      expect(readdirSync(other)).toEqual(['only-here.txt']);
+      expect(readFileSync(join(dir, 'tracked.txt'), 'utf8')).toBe('original\n');
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ['as the worker left it', false],
+    ['after its changes were counted', true],
+  ])('discardChanges keeps files that lay in the lane before, when a new name in the folder its settings name is the same: %s', (_name, counted) => {
+    const dir = mkdtempSync(join(tmpdir(), 'discard-same-')), other = mkdtempSync(join(tmpdir(), 'discard-same-other-'));
+    try {
+      const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+      git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+      writeFileSync(join(dir, '.gitignore'), 'ignored.txt\n');
+      git('add', '.'); git('commit', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD').trim(), io = realIo({ session: 's' });
+      for (const name of ['before.txt', 'ignored.txt']) writeFileSync(join(dir, name), 'mine\n');
+      git('config', 'core.worktree', other);
+      const preexisting = io.untracked(dir);
+      for (const name of ['before.txt', 'ignored.txt']) writeFileSync(join(other, name), 'theirs\n');
+      writeFileSync(join(dir, 'new.txt'), 'worker\n');
+      if (counted) io.diffNumstat(dir, base, preexisting);
+      io.discardChanges(dir, base, preexisting);
+      expect(readdirSync(dir).sort()).toEqual(['.git', '.gitignore', 'before.txt', 'ignored.txt']);
+      for (const name of ['before.txt', 'ignored.txt']) expect(readFileSync(join(dir, name), 'utf8')).toBe('mine\n');
+      expect(readdirSync(other).sort()).toEqual(['before.txt', 'ignored.txt']);
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
   });
 });
 

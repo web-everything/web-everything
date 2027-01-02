@@ -990,6 +990,8 @@ export function surelyHoldsNoRepository(dir, { read = readFileSync } = {}) {
     try {
       const before = fstatSync(fd);
       if (!before.isFile()) return false;
+      // An index over this size is not read into memory; git's own listing reads it.
+      if (before.size > 64 * 1024 * 1024) return false;
       const index = read(fd);
       const after = fstatSync(fd);
       if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || index.length !== before.size) return false;
@@ -1141,6 +1143,12 @@ export function laneReadArgs(args) {
   let first = rest.findIndex((word) => !VALUELESS_SWITCH_RE.test(String(word)));
   if (first < 0) first = rest.length;
   return [...args.slice(0, at + 1), ...rest.slice(0, first), '--ignore-submodules=dirty', ...rest.slice(first), ...tail];
+}
+
+/** The environment for a `git status` of a clone read from outside it. A folder without its own `.git` is not a clone
+ *  and is read with `env` as given. Throws like {@link laneEnvWithoutOwnFilters}. */
+export function laneStatusEnv(dir, env) {
+  return existsSync(join(dir, '.git')) ? laneEnvWithoutOwnFilters(dir, env) : env;
 }
 
 /**
@@ -1377,8 +1385,10 @@ export function scrubRiskyLaneConfig(dir, {
 } = {}) {
   const removed = [], kept = [];
   const opts = { cwd: dir };
+  let listed = false, listError;
   try {
     const output = String(run([...LANE_CONFIG_LIST_ARGS], opts));
+    listed = true;
     onConfig(output);
     const parts = output.split('\0');
     const sections = new Set(), foreign = strict ? foreignKeys(output).takeOut : new Set();
@@ -1412,12 +1422,21 @@ export function scrubRiskyLaneConfig(dir, {
         removed.push(key);
       } catch (e) { kept.push(`${key} (${String(e?.message ?? e).split('\n')[0]})`); }
     }
-  } catch (e) { kept.push(`config list failed (${String(e?.message ?? e).split('\n')[0]})`); }
+  } catch (e) {
+    if (!listed) listError = e;
+    kept.push(`config list failed (${String(e?.message ?? e).split('\n')[0]})`);
+  }
   if (removed.length || kept.length) {
     try {
       // Keys stay raw in the returned lists (callers act on them); every report of them is redacted.
       log(redactUrlCredentials(`${basename(dir)}: scrubbed unsafe git config keys (${removed.join(', ')}) before hand-out${kept.length ? `; kept (${kept.join(', ')})` : ''}`));
     } catch { /* diagnostics must not interrupt acquisition */ }
   }
-  return { removed, kept };
+  return listError ? { removed, kept, listError } : { removed, kept };
+}
+
+/** Did a git call fail because of the machine (no answer in time, killed, not started), not because of what git read?
+ *  Only git's own exit status speaks for what it read. Pure. */
+export function failedForTheHost(e) {
+  return !!e && (e.code === 'ETIMEDOUT' || typeof e.status !== 'number');
 }

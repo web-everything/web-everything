@@ -1356,6 +1356,29 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
     }
   });
 
+  it('does not report a self-review as clear when the diff cannot show a nested repository', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'we-direct-nested-'));
+    const real = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, stdio: 'pipe' });
+    real(dir, 'init', '-q');
+    real(dir, 'init', '-q', 'inner');
+    writeFileSync(join(dir, 'inner', 'file.txt'), 'one\n');
+    real(join(dir, 'inner'), 'add', 'file.txt');
+    real(join(dir, 'inner'), 'commit', '-qm', 'inner');
+    real(dir, 'add', 'inner');
+    real(dir, 'commit', '-qm', 'holds a repository');
+    const { fn } = fakeSpawn('{"type":"thread.started","thread_id":"builder"}\n');
+    const execFn = (_bin, args) => args.includes('--absolute-git-dir') ? join(dir, 'metadata') : args.includes('rev-parse') ? 'sha' : '';
+    try {
+      const report = await codexDirectTask({ task: 'fixture', dir, gate: 'none', selfReview: true, stream: false, log: false,
+        execFn, spawnFn: fn, selfReviewFn: async () => [], readQuotaFn: () => ({ quota: null, rolloutFile: null }) });
+      expect(report.diff.hasChanges).toBe(true);
+      expect(report.selfReview.incomplete).toBe(true);
+      expect(report.selfReview.notes).toEqual([expect.stringContaining('holds a nested repository')]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['gate-deferred', { status: 75 }], ['gate-timeout', { timedOut: true }],
     [undefined, { status: 1 }], ['gate-unconfirmed', { status: 124 }],

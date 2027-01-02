@@ -254,6 +254,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/lib/lane-git-diet.mjs', 'scripts/lib/__tests__/lane-git-diet.test.mjs'],
   },
   {
+    test: 'scripts/__tests__/lane-status-readers.test.mjs',
+    scope: 'files',
+    why: 'every script that reads a status through the shared lane git settings asks about nested repositories or is named with a reason',
+    matches: (f) => /\.mjs$/.test(f) && !skipped(f) && !/\.test\./.test(f) && inTree(f, ['scripts']),
+    inputs: ['scripts/lib/lane-git-hardening.mjs', 'scripts/__tests__/lane-status-readers.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/__tests__/pr-label-mirror.test.mjs',
     scope: 'full',
     why: 'enforces the ruling-needed reference allowlist: mirror reconciliation, verdict-swap removal, and readers',

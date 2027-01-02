@@ -65,7 +65,7 @@
 
 import { planningRead } from '../lib/planning-snapshot.mjs';
 import { readGit } from '../lib/proc-read.mjs';
-import { isRepositoryMode, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
+import { isRepositoryMode, laneGitHardeningEnv, laneStatusEnv, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -415,7 +415,9 @@ function tryGit(args, cwd) {
     // "contributes [] observed, log and move on" — so failing fast on a timeout is strictly an improvement, never
     // a new failure mode.
     // #74d — proc-read: an oversize/failed read THROWS into the catch below (null = unknown), never a truncated string.
-    return readGit(args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL' }).trimEnd();
+    // A status read of another clone uses none of that clone's own programs.
+    const env = args[0] === 'status' ? laneStatusEnv(cwd, laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' })) : undefined;
+    return readGit(args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL', ...(env && { env }) }).trimEnd();
   } catch {
     return null;
   }
@@ -560,9 +562,9 @@ function main(argv) {
     const path = lane?.path;
     if (!path) return [];
     if (observedCache.has(path)) return observedCache.get(path);
-    let observed;
+    let observed, repoKey = null;
     try {
-      const repoKey = repoKeyForLane(lane);
+      repoKey = repoKeyForLane(lane);
       // 2026-10-06, lane-19 / PR #4072: a stale lane ref read merged work as live → false `overlaps lane-19`.
       // The DIFF BASE uses the freshest upstream tip the lane can see, so commits already on main drop out.
       const upstream = upstreamForLane(path);
@@ -580,7 +582,8 @@ function main(argv) {
       // Diverged ⇒ the committed-range diff is untrustworthy; fall back to the uncommitted working tree only
       // (still a real, reliable live-work signal regardless of the lane's history health).
       const diffOut = diverged ? '' : tryGit(['diff', '--name-only', '--end-of-options', `${base}...HEAD`], path) || '';
-      const porcelainOut = tryGit(['status', '--porcelain', '--ignore-submodules=dirty'], path) || '';
+      const statusRead = tryGit(['status', '--porcelain', '--ignore-submodules=dirty'], path);
+      const porcelainOut = statusRead || '';
       if (diverged) {
         log(
           `  ⚠ lane-${lane?.lane ?? '?'}: history diverged from origin/main (${aheadCount} ahead / ${behindCount} behind) — ` +
@@ -594,11 +597,12 @@ function main(argv) {
       const held = state === 'nested'
         ? (tryGit(['ls-files', '--stage', '-z'], path) || '').split('\0').filter((l) => isRepositoryMode(parseInt(l, 8))).map((l) => l.slice(l.indexOf('\t') + 1))
         : [];
-      const unseen = state !== null && !held.length ? [...held, '.git/index'] : held;
+      // A status that failed is unknown, not "no files": the index stands for that too.
+      const unseen = statusRead === null || (state !== null && !held.length) ? [...held, '.git/index'] : held;
       observed = parseObservedFiles({ diffOut: [diffOut, ...unseen].join('\n'), porcelainOut, repoKey });
     } catch (e) {
-      log(`  ⚠ lane-${lane?.lane ?? '?'}: git read failed (${String(e.message || e).split('\n')[0]}) — treating observed scope as empty`);
-      observed = [];
+      log(`  ⚠ lane-${lane?.lane ?? '?'}: git read failed (${String(e.message || e).split('\n')[0]}) — treating observed scope as unknown`);
+      observed = parseObservedFiles({ diffOut: '.git/index', repoKey });
       divergedCache.set(path, false);
     }
     observedCache.set(path, observed);

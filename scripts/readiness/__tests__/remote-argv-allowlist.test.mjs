@@ -14,6 +14,7 @@ function mainGateArgv() {
   const gate = resolveDefaultGate({ fileConfig: null,
     env: { WE_VERIFY_SELECTION: 'pr', WE_VERIFY_RELATED: 'import-only', WE_VERIFY_TEST_TIMEOUT_FACTOR: '3' },
     runGit(args) {
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return ''; // no checkout behind this stand-in
       if (args[0] === 'merge-base') return 'deadbeef';
       if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : files.join('\n');
       if (args[0] === 'ls-files') return '';

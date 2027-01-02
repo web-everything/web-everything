@@ -12,6 +12,7 @@ const options = (files = ['src/a.ts'], tracked = []) => ({
   base: 'upstream/release', scripts: ['test', 'check:standards'], env: { WE_VERIFY_SELECTION: 'pr', WE_VERIFY_TEST_TIMEOUT_FACTOR: '1' }, fileConfig: null,
   fileExists: () => false, readRepoFile: path => (path.endsWith('.test.ts') ? "import './a.ts'" : ''),
   runGit: vi.fn(args => {
+    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return ''; // no checkout behind this stand-in
     if (args[0] === 'merge-base') return 'base-sha';
     if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : files.join('\n');
     if (args[0] === 'ls-files') return args.includes('--cached') ? tracked.join('\n') : '';
