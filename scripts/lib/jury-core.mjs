@@ -410,13 +410,28 @@ const namesCaseOneOrTheTestRule = (text) => {
   return CASE_ONE_OR_TEST_WORDS.some((words) => words.test(bare));
 };
 
-/** Do the finding's own words speak against its answer `none`? The second net beside the way-in answer. PURE. */
-function contradictsNoCase(raw) {
-  // Panel categories carry a lens prefix. Ask about the point's own category, not the prefix. Other text (including nested fields) is checked before normalization shortens it.
+// review-pr's optional seats have bookkeeping lenses outside PANEL_LENSES; they do not add mandatory lenses.
+// Pinned against its ADVISORY_SEATS by review-follow-ups.test.mjs.
+const FINDING_ONLY_LENSES = ['codex-correctness', 'antigravity-review', 'agy-correctness'];
+
+/** Remove only the panel's single known lens prefix; unknown shapes remain unknown. PURE. */
+function ownFindingCategory(raw) {
   const category = typeof raw.category === 'string' ? raw.category : '';
   const slash = category.indexOf('/');
-  const ownCategory = slash >= 0 && PANEL_LENSES.includes(category.slice(0, slash)) ? category.slice(slash + 1) : category;
-  if (hasSecurityText({ ...raw, category: ownCategory })) return true;
+  const lens = category.slice(0, slash);
+  return slash >= 0 && (PANEL_LENSES.includes(lens) || FINDING_ONLY_LENSES.includes(lens)) ? category.slice(slash + 1) : category;
+}
+
+// A word-list miss is not evidence that an arbitrary category is harmless. These ordinary categories may keep
+// `none` only with every other check below. `logic` retains the recorded link/pagination findings; security text
+// still vetoes it, as it does logs. Missing, new, compound and differently spelled categories fail closed.
+const LISTABLE_CATEGORIES = new Set(['logs', 'logic', 'coverage', 'test-coverage', 'missing-test', 'wording', 'style',
+  'speed', 'performance', 'simplification', 'layout']);
+
+/** Do the finding's own words speak against its answer `none`? The second net beside the way-in answer. PURE. */
+function contradictsNoCase(raw) {
+  // Other text (including nested fields) is checked before normalization shortens it.
+  if (hasSecurityText({ ...raw, category: ownFindingCategory(raw) })) return true;
   return [raw.summary ?? raw.finding, raw.failure_scenario].map((text) => String(text ?? ''))
     .some((text) => namesACase(text) || OPENS_WITH_A_CASE.test(text) || BRACKETED_CASE.test(text)
       || namesCaseOneOrTheTestRule(text));
@@ -439,7 +454,8 @@ const isSecuritySeatCategory = (category) => typeof category === 'string'
 
 /** The `sendBackCase` a finding keeps, or `undefined`. An answer of `none` from the security seat is not read.
  *  From any other seat, `none` is kept only beside `securityReachableToday` exactly
- *  `false`, with all three routing answers, a readable rating, only harmless words and nothing against it in the text.
+ *  `false`, with a known harmless category, all three routing answers, a readable rating, only harmless words
+ *  and nothing against it in the text.
  *  A written `blocker` is never harmless. For a listed point whose three answers route to blocker,
  *  `normalizeFinding` keeps those answers without adding that word, so subsequent reads need no trusted mark.
  *  Every dropped answer reads as missing. PURE. */
@@ -447,6 +463,7 @@ function keptSendBackCase(raw) {
   const answer = raw.sendBackCase;
   if ((typeof answer !== 'string' && typeof answer !== 'number') || !SEND_BACK_ANSWERS.includes(String(answer))) return undefined;
   if (String(answer) === 'none' && (isSecuritySeatCategory(raw.category)
+    || !LISTABLE_CATEGORIES.has(ownFindingCategory(raw))
     || raw.securityReachableToday !== false || typeof raw.impactIfUnfixed !== 'string'
     || !hasOnlyHarmlessWords(raw) || contradictsNoCase(raw) || deriveFindingDisposition(raw) === undefined)) return undefined;
   return String(answer);

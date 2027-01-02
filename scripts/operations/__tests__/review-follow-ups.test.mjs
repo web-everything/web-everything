@@ -10,7 +10,7 @@ import { RED_TEAM_MISS_DISPATCH_KIND } from '../../lib/review-red-team-policy.mj
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
-import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
+import { ADVISORY_SEATS, REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
 import { fileItemForPreventionViaLandingJob, runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
 import { createMemoryOutbox, outboxBeside } from '../../lib/follow-up-outbox.mjs';
@@ -22,6 +22,7 @@ import { buildRoundCardsFilingInput, roundCardsByKeyLine, roundCardsFindingKeys,
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
 import { SECURITY_MARKS, couldBeSecurity, holdsNoWayIn, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
 import { SEND_BACK_ANSWERS, normalizeFinding, sendsBack } from '../../lib/jury-core.mjs';
+import { WAYS_IN } from '../../lib/could-let-somebody-in.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
@@ -76,6 +77,16 @@ const ACCESS_WORDS = [
   'Somebody could gain access without a password', 'Authentication is bypassed when the header is empty',
   'The new guard fails open on an empty value', 'The access token is written to the public log',
   'There are two ways in through this port',
+  'A reviewer can approve their own change',
+  'A pull request merges without a human review',
+  'The approval check is skipped when the list is empty',
+  'The guard accepts a missing value',
+  'Any pull request can clear the label',
+  'A stranger can read the records',
+  'The port is reachable from outside',
+  'Held-back text shows up in the comment',
+  'An empty approver passes the new check, so the change merges',
+  'The held-back text is printed in the comment',
 ];
 const noCasePoint = over => finding({ file: 'scripts/a.mjs', category: 'logs', summary: 'the log line is vague',
   disposition: undefined, sendBackCase: 'none', securityReachableToday: false,
@@ -92,6 +103,59 @@ function reduce({ correctness = BLOCKING, security = CLEAN, ...o } = {}) {
 }
 
 describe('review: ordinary findings become follow-ups', () => {
+  const plainWaysIn = {
+    'sign-in and access': 'A stranger can read the records',
+    'reachable from outside': 'The port is reachable from outside',
+    'keys and secrets': 'Held-back text shows up in the comment',
+    'who may approve or merge': 'A reviewer can approve their own change',
+    'guards on these': 'The guard accepts a missing value',
+  };
+  it.each(WAYS_IN)('the correctness seat sends back plain words for %s in every text location', way => {
+    expect(plainWaysIn[way]).toBeTypeOf('string');
+    for (const category of ['logs', 'guard', 'approval', 'access']) {
+      for (const field of ['summary', 'failure_scenario']) {
+        const f = noCasePoint({ category, [field]: plainWaysIn[way] });
+        expect(sendsBack(f)).toBe(true);
+        expect(sendsBack(normalizeFinding(normalizeFinding(f)))).toBe(true);
+        const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+        expect(v.verdict).toBe('changes');
+        expect(v.listedPoints ?? []).toHaveLength(0);
+      }
+    }
+  });
+
+  it.each([undefined, null, '', 'invented', 'guard', 'approval', 'access', 'correctness/guard',
+    'correctness', 'logs/guard', 'correctness/correctness/logs', 'invented/logs', 'Logs', ' logs', ['logs'], 'lo\u200bgs'])
+  ('none requires a known harmless category: %j', category => {
+    const f = noCasePoint({ category });
+    expect(sendsBack(f)).toBe(true);
+    expect(normalizeFinding(f)).not.toHaveProperty('sendBackCase');
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
+  });
+
+  it.each(ADVISORY_SEATS)('the declared advisory prefix $lens preserves only a harmless category', ({ lens }) => {
+    const f = noCasePoint({ category: `${lens}/logs` });
+    expect(normalizeFinding(normalizeFinding(f)).sendBackCase).toBe('none');
+    expect(sendsBack(f)).toBe(false);
+    for (const category of [`${lens}/guard`, `${lens}/unknown`, `${lens}/${lens}/logs`]) {
+      expect(normalizeFinding({ ...f, category })).not.toHaveProperty('sendBackCase');
+    }
+    expect(sendsBack({ ...f, summary: 'A reviewer can approve their own change' })).toBe(true);
+  });
+
+  it.each([
+    ['Links for repeated lines name a place in a list, not one entry.', 'When the list changes, a saved link can open another entry. The existing case checks one snapshot only.'],
+    ["The pagination model follows the current page's link despite PG-7 requiring that pressing it do nothing.", 'Whenever numbered pagination uses param, activate() handles links before checking whether the requested page is current, so pressing the current number records navigation. No case presses a number link.'],
+  ])('the correctness reduce step keeps the recorded harmless point listed: %s', (summary, failure_scenario) => {
+    const f = noCasePoint({ category: 'logic', summary, failure_scenario });
+    expect(sendsBack(f)).toBe(false);
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.listedPoints).toHaveLength(1);
+  });
+
   it.each([
     ['coverage: no test', 'broken', false],
     ['needs COVERAGE: no test', 'broken', false],

@@ -13,6 +13,11 @@ const SECURITY_WORDS = new RegExp([
   'anyone', 'any ?visitor', 'publicly', 'arbitrary', 'user ?input', '(?:another|other) ?customer', 'unvalidated',
   '\\beval\\b', '\\bacls?\\b', '\\bcaller\\b',
   // Effects said in plain words, taken from reviews.
+  'approv', 'merg', 'held ?back', 'stranger',
+  'reachable(?: [a-z]+){0,3} outside',
+  '\\bclear(?:s|ed|ing)?(?: [a-z]+){0,4} labels?\\b',
+  '\\b(?:guards?|checks?)(?: [a-z]+){0,6} (?:accept|allow|pass|skip)',
+  '\\bskip(?:s|ped|ping)?(?: [a-z]+){0,4} (?:guards?|checks?)\\b',
   'another ?account',
   '\\bways? in\\b',
   'different ?user',
