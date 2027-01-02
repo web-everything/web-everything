@@ -24,6 +24,39 @@ import { keepAliveScript } from '../test-keepalive.mjs';
 import { deriveVerdict, scopeFindingsToCitedFiles } from '../jury-core.mjs';
 import { roundBudgetDecision } from '../review-loop-policy.mjs';
 
+// Keep command output scoped before the cleanup can turn listed paths into filesystem reads.
+const ownReviewListing = (bin, table, pids) => bin === 'lsof'
+  ? table.split(/(?<=\n)(?=p\d+\n)/).filter((part) => pids.has(Number(part.match(/^p(\d+)\n/)?.[1]))).join('')
+  : `${table.split('\n').filter((line) => pids.has(Number(line.trim().split(/\s+/)[0]))).join('\n')}\n`;
+
+// Whole-host listings exercise process visibility, but only fixture paths need real inode/device checks.
+const reviewFsPort = (roots, stat = fs.promises.stat) => ({ promises: { ...fs.promises, stat: async (at) => {
+  if (!roots.some((root) => at === root || at.startsWith(root + path.sep))) {
+    throw Object.assign(new Error('outside the review fixture'), { code: 'ENOENT' });
+  }
+  return stat(at);
+} } });
+
+it('review listing ports exclude unrelated processes and their open paths', () => {
+  const pids = new Set([123, 456]);
+  expect(ownReviewListing('ps', ' 123 1 1 S start\n 999 1 1 S start\n 456 1 1 S start\n', pids))
+    .toBe(' 123 1 1 S start\n 456 1 1 S start\n');
+  expect(ownReviewListing('lsof', 'p123\nfcwd\nn/fixture\np999\nfcwd\nn/unrelated-lane\nf7\nn/unrelated-operations\np456\nf8\nn/fixture/open\n', pids))
+    .toBe('p123\nfcwd\nn/fixture\np456\nf8\nn/fixture/open\n');
+});
+
+it('whole-host review stats never read outside the fixture roots', async () => {
+  const stat = vi.fn(async () => ({ ino: 1, dev: 2 }));
+  const port = reviewFsPort(['/fixture', '/canonical/fixture'], stat);
+  for (const at of ['/fixture', '/fixture/tree/file', '/canonical/fixture/tree2']) {
+    await expect(port.promises.stat(at)).resolves.toEqual({ ino: 1, dev: 2 });
+  }
+  for (const at of ['/', '/fixture-other/file', '/unrelated-lane/file', '/unrelated-operations/file']) {
+    await expect(port.promises.stat(at)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+  expect(stat.mock.calls.map(([at]) => at)).toEqual(['/fixture', '/fixture/tree/file', '/canonical/fixture/tree2']);
+});
+
 // Import actual module text in a fixture tree. Its dependency ports cannot consult host settings,
 // resolve a real CLI, or read a real checkout; only the injected lane and probe root exist here.
 function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
@@ -591,17 +624,17 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
     let outside, workers, uid, tamper, real, port;
 
     // The process table is cut to this test and what it started: which other processes a host has, and whether they
-    // can be read, is not this test's to say (a Linux host reached over SSH always has some that cannot). `lsof` and
-    // `ps` themselves are the real ones.
-    const ours = (table) => {
+    // can be read, is not this test's to say (a Linux host reached over SSH always has some that cannot). The open
+    // files are cut to those same pids before tampering; `lsof` and `ps` themselves are the real ones.
+    const ours = (bin, table) => {
       const pids = new Set([process.pid, ...workers.map((child) => child.pid)]);
-      return `${table.split('\n').filter((line) => pids.has(Number(line.trim().split(/\s+/)[0]))).join('\n')}\n`;
+      return ownReviewListing(bin, table, pids);
     };
     // The real commands, with a chance to change what they say.
     const childProcess = {
       execFileSync: (bin, args, options) => tamper(basename(bin), execFileSync(bin, args, options)).stdout,
       execFile: (bin, args, options, done) => execFile(bin, args, options, (error, stdout, stderr) => {
-        const said = tamper(basename(bin), basename(bin) === 'ps' ? ours(stdout) : stdout);
+        const said = tamper(basename(bin), ours(basename(bin), stdout));
         done(said.error ?? error, said.stdout, said.stderr ?? stderr);
       }),
     };
@@ -670,7 +703,7 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
       const whole = loadJudge({ root, driver, processPort: port, ports: {
         childProcess: { execFileSync, execFile }, boundedChild,
         process: { pid: process.pid, getuid: () => uid, platform: process.platform, env: { ...process.env } },
-      } });
+      }, fsPort: reviewFsPort([root, fs.realpathSync(root)]) });
       const { left } = await run({ using: whole });
       expect(lines()).toEqual([]);
       expect(left).toEqual(KEPT);
