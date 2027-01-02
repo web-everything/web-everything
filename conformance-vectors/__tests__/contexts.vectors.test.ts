@@ -35,11 +35,24 @@ describe('contexts on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(contextsSuite)).not.toThrow();
     expect(conformanceSuites).toContain(contextsSuite);
-    expect(cases).toHaveLength(91);
+    expect(cases).toHaveLength(95);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right build passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it('a driver that records the calls of the steps that the row of `calls` names passes every case', () => {
+    const row = section('## What a driver returns').find((line) => line.startsWith('| `calls`')) ?? '';
+    const recording = quoted(row);
+    const failed = cases.filter((v) => v.observeVia.includes('calls')).filter((v) => {
+      const steps = v.steps as unknown as { do: string; id?: string; as?: string }[];
+      const names = new Set(steps.filter((step) => recording.includes(step.do)).map((step) => step.as ?? step.id));
+      const got = runVector(v);
+      const calls = Object.entries(got.calls as Record<string, unknown>).filter(([name]) => names.has(name));
+      return broken(v, { ...got, calls: Object.fromEntries(calls) }).length > 0;
+    });
+    expect(failed.map((v) => short(v.id))).toEqual([]);
   });
 
   describe.each(['plain', 'row', 'condition'] as const)('CX-8 addresses in a %s reader', (kind) => {

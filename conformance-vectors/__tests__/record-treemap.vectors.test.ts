@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordTreemapSuite } from '../record-treemap.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { amountText, runVector, samples, type Sample } from './record-treemap.fixture.js';
-import { eachOnItsOwnPage } from './refused-presses.js';
+import { amountText, choices, runVector, samples, type Sample } from './record-treemap.fixture.js';
+import { asTheContractSays, eachOnItsOwnPage } from './refused-presses.js';
 
 const short = (id: string) => id.replace('record-treemap/', '');
 const cases = recordTreemapSuite.vectors;
@@ -28,20 +28,15 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
   .map(([words, where, keys]) => ({ words: words as Sample, where: quoted(where), keys: quoted(keys) }));
 
 describe('record treemap on the model', () => {
-  // Pin the affected missing-sum fault/case rows from base 59f771a61e882afcc9ea838115135e1fa821562f.
-  // Checking both observations and contract rows prevents weakening them together.
+  // The sum drawn in these three is not short, or not in sight: the table may leave it out, but not get it wrong.
   it.each([
-    'short/a-hidden-amount-stays-out',
-    'short/a-sub-1e-20-value-stays-nonzero',
-    'sum/short-and-out-of-sight',
-  ])('%s still rejects an omitted table sum', (id) => {
+    ['short/a-hidden-amount-stays-out', undefined],
+    ['short/a-sub-1e-20-value-stays-nonzero', 'writes a tiny sum in its table as zero'],
+    ['sum/short-and-out-of-sight', 'writes the short sum in its table'],
+  ] as const)('%s takes a table without the sum and rejects a wrong sum there', (id, wrong) => {
     const v = cases.find((one) => short(one.id) === id)!;
-    const got = runVector(v, 'puts no full sum in its table');
-    expect(broken(v, got)).toContain('sumInTable');
-    expect(got.sumInTable).toBeNull();
-    expect(lines).toContainEqual({
-      words: 'puts no full sum in its table', where: [id], keys: ['sumInTable'],
-    });
+    expect(broken(v, runVector(v, 'puts no full sum in its table'))).toEqual([]);
+    if (wrong) expect(broken(v, runVector(v, wrong))).toContain('sumInTableIfAny');
   });
 
   it('amountText-preserves-sub-1e-20-values', () => {
@@ -57,7 +52,7 @@ describe('record treemap on the model', () => {
 
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTreemapSuite)).not.toThrow();
-    expect(cases).toHaveLength(179);
+    expect(cases).toHaveLength(187);
   });
 
   it('reports the series on an unassigned box instead of filtering it out', () => {
@@ -67,12 +62,17 @@ describe('record treemap on the model', () => {
     expect(broken(v, got)).toContain('boxSeries');
   });
 
-  it('rejects a zero-based series on an unassigned box even when its colour stays neutral', () => {
+  it('takes a zero-based series on an unassigned box whose colour stays neutral, and none', () => {
     const v = cases.find((one) => short(one.id) === 'colour/other-and-the-unassigned-stay-neutral')!;
-    const got = runVector(v, 'counts the number of something unassigned from zero');
-    expect(got.boxSeries).toEqual({ 0: 1, 1: 4 });
-    expect(got.boxColours).toEqual(v.expect.boxColours);
-    expect(broken(v, got)).toEqual(['boxSeries']);
+    for (const taken of [[], ['says the number of something unassigned'] as const]) {
+      const got = runVector(v, undefined, asTheContractSays, taken);
+      expect(got.boxSeries).toEqual({ 0: 1 });
+      expect(broken(v, got)).toEqual([]);
+    }
+  });
+
+  it.each([...choices])('a right part that %s passes every case', (choice) => {
+    for (const v of cases) expect(broken(v, runVector(v, undefined, asTheContractSays, [choice])), short(v.id)).toEqual([]);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {

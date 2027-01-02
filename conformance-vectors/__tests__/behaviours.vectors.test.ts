@@ -41,10 +41,10 @@ describe('behaviours on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(behavioursSuite)).not.toThrow();
     expect(conformanceSuites).toContain(behavioursSuite);
-    expect(cases).toHaveLength(50);
+    expect(cases).toHaveLength(55);
   });
 
-  describe.each(['batched', 'eager'] as const)('a right build that is %s', (build) => {
+  describe.each(['batched', 'eager', 'late'] as const)('a right build that is %s', (build) => {
     it.each(cases.map((v) => [short(v.id), v] as const))('passes %s', (_, v) => {
       expect(broken(v, runVector(v, undefined, build))).toEqual([]);
     });

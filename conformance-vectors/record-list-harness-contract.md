@@ -42,8 +42,9 @@ never asks for class names or a markup shape.
   page is served as for `render`. In such a case `focus-row` puts the focus on the link of the title of that row of the
   list, and `focusBefore` is read after it.
 - `set-list`: on the `list` of a `render-list`, still in the page, set these `attributes` and `properties` in one turn
-  of the script. After a hidden entry, first read in that same turn `noText` and `notTold`, as for `set`. Then wait
-  until it is drawn and read every key, these two again; both readings must hold.
+  of the script. After a hidden entry, and after anything that is set while it stands, first read in that same turn
+  `noText`, `notTold` and `nowhere`, those that the case asks. Then wait until it is drawn and read every key, these
+  again; both readings must hold.
 - `render-more`: build a record list of the page's own, whose `label` is the `of` of `attributes` (`Open` where there
   is none), holding two rows, and after it one control (`we-record-more`) with `attributes`, inside a shadow root of
   the page's; wait until it is drawn. A driver listens on the document for events, from before the control is built.
@@ -112,6 +113,8 @@ never asks for class names or a markup shape.
   checks that the line says its age, else the case has not been run.
   In these cases `set` sets on that tile or row (a property `forecast` of `null` takes it away), and `read` notes the keys
   named in `of`. A key that the table below gives to a list or a row is read here of the tile or row and of its set or list.
+  After a hidden entry, first read in that same turn `noText`, `nowhere` and `sameAsWithout`, those that the case
+  asks, then wait and read every key, these again; both readings must hold.
 - `pass`: this many `ms` pass on the page's clock, and the driver waits until what is due has been drawn.
 
 An element's `kind` says what the driver builds:
@@ -139,32 +142,39 @@ driver its own words for each language a case uses. In a `figure` case a key ret
 pieces, in the order in which they stand; punctuation and blanks that only join two pieces are left out. A piece that is
 exactly the part's own words for a code below, in the page's language, is returned as that code; a day or an hour in the
 platform's form as `{ day }` or `{ hour }`; everything else as `{ page: words }`. Words that the implementation gives for
-two different codes are no code: they are returned as `{ page: words }`. On an English page the words are those of the
-column `en`, where it gives some.
+two different codes that could stand in the same place are no code: they are returned as `{ page: words }`. The words
+for `missing` are the same wherever something is missing. The words for `unreadable` may be the same for every `of`:
+the driver then takes `of` from the place where they stand and from what the case gives. The column `en, for example`
+shows English words; a part may use its own, as long as one word stands for one meaning in one place.
 
-| Code | What it is | `en` |
+In `reads` and `tells` of a figure, one word that says the tone of the case and nothing else is left out, and only where
+the case gives a tone and the value isn't hidden: RV-5 lets a part show the tone as a word or as a shape, and `nameParts`
+grades the tone in the link's name. A second such word, or a word for a tone that the case doesn't give, is read like any
+other. `sameAsWithout` compares everything, tone words too.
+
+| Code | What it is | `en`, for example |
 |---|---|---|
 | `{ own: 'at-least' }`, `{ own: 'at-most' }` | the bound | at least, at most |
 | `{ own: 'estimated' }`, `{ own: 'assumed' }`, `{ own: 'median' }`, `{ own: 'mean' }` | the basis | estimated, assumed, middle value, any other word for the mean |
 | `{ own: 'count', used, of }` | the partial count | 9 of 12 |
 | `{ own: 'over', n, unit }` | the span of a length, `unit` being `hour`, `day`, `week`, `month` or `year` | over 14 days, over 1 day |
 | `{ own: 'days', from, to }` | the span of two days; where both are one day, that day may be written once | Dec 18 to Dec 31 |
-| `{ own: 'as-of', ago }` or `{ own: 'as-of', day }` | the age of the count (`ago` is `{ n, unit }` or `now`), or from 30 days on its day | as of 4 min. ago |
+| `{ own: 'as-of', ago }` or `{ own: 'as-of', day, year }` | the age of the count (`ago` is `{ n, unit }` or `now`), or from 30 days on its day; `year` is whether the words hold the year | as of 4 min. ago |
 | `{ own: 'exact', at, shown }` | the exact time of the moment `at`, behind the age | 10:00 AM |
 | `{ own: 'range', from, to }` | the range of a forecast | |
 | `{ own: 'range-from', from }`, `{ own: 'range-to', to }` | a range of which one end is given | |
 | `{ own: 'made', on }` | when the forecast was made | forecast of Jan 1 |
 | `{ own: 'missing' }`, `{ own: 'hidden' }` | the words of RV-1 for a value | |
-| `{ own: 'no-figure' }` | a forecast whose likely day is not given or cannot be read: words for a missing or an unreadable value | |
-| `{ own: 'unreadable', of }` | words that say that `bound`, `basis`, `over`, `as-of` or `made` cannot be read, with or without what was given | |
+| `{ own: 'unreadable', of }` | words that say that `bound`, `basis`, `over`, `as-of`, `made` or a forecast's `likely` cannot be read, with or without what was given; a `likely` that is not given is `{ own: 'missing' }` | |
 | `{ own: 'tone', tone }` | the word of a tone, in the name of a link | warning |
 
 A driver makes days, ages and numbers itself with the platform's own forms in the page's language, and never compares
 with a text that it holds for them. `{ day: 'YYYY-MM-DD' }`, and each day inside a code, is that calendar day with
 `day` numeric and `month` short (`Intl.DateTimeFormat` on the web), the same day in every zone. A part may add the year
-to a day that is not in the year of the clock; a driver takes it with and without. `{ hour }` is the moment given, in
-the reader's zone, with `day` numeric, `month` short, `hour` numeric and `minute` 2-digit; the moment in a case is
-already the nearest full hour. `ago` is written as for Data State (`Intl.RelativeTimeFormat`, short, always with a
+to a day that is not in the year of the clock; a driver takes it with and without, except for the day of an age, which
+has the year when it is not the clock's (RE-2). `{ hour }` is a moment in the reader's zone, with `day` numeric,
+`month` short, `hour` numeric and `minute` 2-digit; the moment that a case expects there is the nearest full hour,
+which need not be the moment that the case gives. `ago` is written as for Data State (`Intl.RelativeTimeFormat`, short, always with a
 number; `now` is its word for no seconds at all). `shown` is `time` (`hour` numeric, `minute` 2-digit), `day` (also
 `day` and `month`) or `year` (also `year`). The words of a forecast's day and of its range hold days; the words around
 them are the part's.
@@ -176,7 +186,8 @@ also say that something is wrong with it; a driver leaves such words out.
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built row, never
 taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail. In a tile case,
-read "row" in the table below as the tile of the case, and "title" as its value.
+read "row" in the table below as the tile of the case, and "title" as its value. In a `render-list` case, read "row"
+as the whole list or group: its name or heading, its count and all that it holds, with every name given to them.
 
 A browser's measures are not exact. A length in CSS pixels is rounded to a hundredth of a pixel before a limit of this
 table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a right side of 24 pixels as 23.991.
@@ -201,7 +212,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `actionClear` | whether every point inside the action's visible shape leads to the action; the corners that a rounded shape leaves out do not count |
 | `actionBigEnough` | whether the action's press area is at least 24 by 24 CSS pixels |
 | `saysRefused` | whether the row says in words that the link isn't allowed; an origin shown beside a link isn't that |
-| `saysHidden` | whether the row shows words where its title would stand; in a `render-list` case, whether the group shows words where its heading would stand |
+| `saysHidden` | whether the row shows, where its title would stand, words of the part that say it is hidden; the title itself, shown, is not such words. In a `render-list` case the same of the group's heading |
 | `tonesMarked` | per row, in order, the tone word that the row carries as a name for styling (`data-tone`), `null` where it carries none |
 | `toneSaid` | per row, the tone when assistive technology gets words of the part that say it with that row, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null`; a row whose state word says its state needs none |
 | `looksToned` | per row, whether what a sighted reader gets of the row differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
@@ -281,13 +292,13 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `said` | each text written into a live region, from the start of the case, in order |
 | `events` | the name of each event that the list, the control for more, or anything in them sends of its own, from the start of the case, in order; what the platform sends by itself for drawing, focus and input does not count. In a case with `render-more`, only what a listener on the document hears |
 | `scrolled` | whether the place that the list stands in, or the page, is no longer at its start; the driver scrolls nothing |
-| `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows` or `set-list`; a link that the change itself adds or takes away does not count |
+| `nodesKept` | whether each row is the very one that stood there before the last `set-rows` or `set-list`; before a `set-rows`, also whether each link that the part drew in it is, where a link that the change itself adds or takes away does not count. A group's `set-list` may draw a row's link anew (`focusOn` grades where the focus is) |
 | `textBefore` | `text` as read before the last `set`: the expected texts that the visible text of the tile contained then |
 | `reads` | the pieces that a reader sees in the tile or row, in reading order, without what the page's Data State line says |
 | `tells` | the pieces that assistive technology gets from the tile or row, in its reading order |
 | `nameParts` | the pieces of the name of the value's link; `null` when the value has no link |
 | `afterLink` | the pieces that assistive technology gets from the tile after that link and that are no part of it, neither of its content nor of its name; empty when there are none; `null` when the value has no link |
-| `sameAsWithout` | whether all that the part writes for the tile or row (words, names, descriptions, tips, and the `data-` names and other attributes of what it draws, not those that the page set) is the same as in a second build of the case in which `bound`, `over`, `as-of`, `full`, `basis` and `forecast` are not given, after the same steps |
+| `sameAsWithout` | whether all that the part writes for the tile or row (words, names, descriptions, tips, and the `data-` names and other attributes of what it draws, not those that the page set) is the same as in a second build of the case in which `bound`, `over`, `as-of`, `full`, `basis` and `forecast` are not given, after the same steps. An id that the part makes up, and what refers to it, is compared by what it points to, not by its text |
 | `figureShownWhole` | whether all words of the tile or row are in sight inside it, no part cut off, covered or replaced by a mark of omission |
 | `numberNotSmaller` | whether the type of the number's words is at least as large as that of each word that the five settings add |
 | `typed` | for each element of the case that is a `field`, in the order of the case, the text that the field now holds, empty when it holds none |
@@ -304,6 +315,10 @@ platform cannot read is reported as incomplete, with the name of each such key, 
 A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
 pass every case for which it has no line. A link that a script puts inside another link still follows its own address, so the sample "puts the action inside the title's link" puts there
 a button that leads nowhere.
+
+The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, `more/<name>` for
+`record-list/more/<name>`, `current/<name>` for `record-list/current/<name>`, and `figure/<name>` for
+`record-list/figure/<name>`.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -502,10 +517,10 @@ a button that leads nowhere.
 | leaves the place of a hidden title blank | `hidden-title-set-later` | `saysHidden` |
 | leaves the place of a hidden title blank | `a-title-hidden-later-loses-its-link` | `saysHidden` |
 | leaves the place of a hidden title blank | `a-hidden-title-shows-no-element` | `saysHidden` |
-| shows a hidden title | `a-hidden-title-has-no-link` | `noText` |
-| shows a hidden title | `hidden-title-set-later` | `noText` `notTold` |
-| shows a hidden title | `a-title-hidden-later-loses-its-link` | `noText` |
-| shows a hidden title | `a-hidden-title-shows-no-element` | `noText` `notTold` |
+| shows a hidden title | `a-hidden-title-has-no-link` | `noText` `saysHidden` |
+| shows a hidden title | `hidden-title-set-later` | `noText` `notTold` `saysHidden` |
+| shows a hidden title | `a-title-hidden-later-loses-its-link` | `noText` `saysHidden` |
+| shows a hidden title | `a-hidden-title-shows-no-element` | `noText` `notTold` `saysHidden` |
 | keeps the link of a hidden title | `a-hidden-title-has-no-link` | `tabStops` `pressTitle` |
 | keeps the link of a hidden title | `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` |
 | keeps the link of a hidden title until the redraw | `a-title-hidden-later-loses-its-link` | `pressTitle` |
@@ -616,7 +631,7 @@ a button that leads nowhere.
 | hides the value of a tile only where the reason is the word hidden | `tile/a-value-with-hidden-true-has-no-link` | `tabStops` `pressValue` `noText` `notTold` `saysHidden` |
 | links a hidden value | `tile/a-value-with-hidden-true-has-no-link` | `tabStops` `pressValue` |
 | takes the value away where a tile does not open | `tile/a-value-with-hidden-true-has-no-link` | `saysHidden` |
-| shows a hidden value | `tile/a-value-with-hidden-true-has-no-link` | `noText` `notTold` |
+| shows a hidden value | `tile/a-value-with-hidden-true-has-no-link` | `noText` `notTold` `saysHidden` |
 | leaves the place of a hidden value blank | `tile/a-value-with-hidden-true-has-no-link` | `saysHidden` |
 | draws a button that leads nowhere | `tile/link-refused-comes-before-href` | `tabStops` |
 | draws a button that leads nowhere | `tile/a-link-of-false-is-refused` | `tabStops` |
@@ -681,6 +696,9 @@ a button that leads nowhere.
 | does not know the attribute that refuses | `tile/a-refusal-set-later` | `tabStops` `pressValue` `saysRefused` |
 | does not know the attribute that refuses | `tile/the-focus-leaves-a-refused-link` | `focusOn` `tabStops` |
 | does not know the attribute that refuses | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `saysRefused` `tabStops` |
+| keeps its first drawing when something is set later | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `noText` `notTold` `nowhere` `saysHidden` |
+| keeps its first drawing when something is set later | `list/a-group-heading-set-while-hidden-stays-unsaid` | `noText` `notTold` `nowhere` `saysHidden` |
+| keeps its first drawing when something is set later | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `headingName` `groupName` |
 | keeps its first drawing when something is set later | `tile/an-address-set-later` | `tabStops` `pressValue` |
 | keeps its first drawing when something is set later | `tile/an-address-taken-away-later` | `tabStops` `pressValue` `looksOpen` `looksOpenUncoloured` |
 | keeps its first drawing when something is set later | `tile/a-refusal-set-later` | `tabStops` `pressValue` `saysRefused` |
@@ -689,12 +707,14 @@ a button that leads nowhere.
 | keeps its first drawing when something is set later | `tile/the-focus-stays-on-the-same-link-over-a-redraw` | `text` |
 | keeps its first drawing when something is set later | `tile/the-focus-leaves-a-refused-link` | `focusOn` `tabStops` |
 | keeps its first drawing when something is set later | `tile/the-focus-leaves-a-link-taken-away` | `focusOn` `tabStops` |
+| takes away what is refused or hidden only with the redraw | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `noText` `notTold` `nowhere` |
+| takes away what is refused or hidden only with the redraw | `list/a-group-heading-set-while-hidden-stays-unsaid` | `noText` `notTold` `nowhere` |
 | takes away what is refused or hidden only with the redraw | `tile/a-refusal-set-later` | `pressValue` |
 | takes away what is refused or hidden only with the redraw | `tile/a-link-of-false-set-later` | `pressValue` |
 | takes away what is refused or hidden only with the redraw | `tile/a-value-hidden-later` | `pressValue` `noText` `notTold` |
 | takes away what is refused or hidden only with the redraw | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `pressTitle` |
 | takes away what is refused or hidden only with the redraw | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` `pressTitle` |
-| takes away what is refused or hidden only with the redraw | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` |
+| takes away what is refused or hidden only with the redraw | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `nowhere` |
 | copies a badge into its place | `tile/an-element-in-the-note` | `elementsKept` |
 | copies a badge into its place | `tile/a-hidden-value-leaves-the-note-element` | `elementsKept` |
 | shows the text beside the element | `tile/an-element-in-the-note` | `noText` |
@@ -839,9 +859,9 @@ a button that leads nowhere.
 | takes the value away where a tile does not open | `tile/a-hidden-value-leaves-the-note-element` | `saysHidden` |
 | takes the value away where a tile does not open | `tile/a-link-object-with-a-script-address-is-refused` | `text` |
 | takes the value away where a tile does not open | `tile/a-link-object-with-a-user-name-is-refused` | `text` |
-| shows a hidden value | `tile/a-hidden-value-has-no-link` | `noText` `notTold` |
-| shows a hidden value | `tile/a-value-hidden-later` | `noText` `notTold` |
-| shows a hidden value | `tile/a-hidden-value-leaves-the-note-element` | `noText` |
+| shows a hidden value | `tile/a-hidden-value-has-no-link` | `noText` `notTold` `saysHidden` |
+| shows a hidden value | `tile/a-value-hidden-later` | `noText` `notTold` `saysHidden` |
+| shows a hidden value | `tile/a-hidden-value-leaves-the-note-element` | `noText` `saysHidden` |
 | leaves the place of a hidden value blank | `tile/a-hidden-value-has-no-link` | `saysHidden` |
 | leaves the place of a hidden value blank | `tile/a-value-hidden-later` | `saysHidden` |
 | leaves the place of a hidden value blank | `tile/a-hidden-value-leaves-the-note-element` | `saysHidden` |
@@ -866,6 +886,8 @@ a button that leads nowhere.
 | keeps its first drawing when something is set later | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `pressTitle` |
 | keeps its first drawing when something is set later | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `saysHidden` `noText` `notTold` `pressTitle` |
 | keeps its first drawing when something is set later | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `warned` |
+| leaves the place of a hidden title blank | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `saysHidden` `groupNamedAsHeading` |
+| leaves the place of a hidden title blank | `list/a-group-heading-set-while-hidden-stays-unsaid` | `saysHidden` `groupNamedAsHeading` |
 | leaves the place of a hidden title blank | `current/a-current-row-with-a-hidden-title` | `saysHidden` |
 | leaves the place of a hidden title blank | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `saysHidden` |
 | keeps the link of a hidden title | `current/a-current-row-with-a-hidden-title` | `currentAt` |
@@ -1224,9 +1246,10 @@ a button that leads nowhere.
 | leaves the place of a hidden title blank | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `saysHidden` `groupNamedAsHeading` |
 | leaves the place of a hidden title blank | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `saysHidden` `groupNamedAsHeading` |
 | keeps the link of a hidden title | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` |
-| shows a hidden title | `a-title-with-hidden-true-has-no-link` | `noText` |
+| shows a hidden title | `a-title-with-hidden-true-has-no-link` | `noText` `saysHidden` |
 | hides a title only where the reason is the word hidden | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` `noText` `saysHidden` |
 | hides a title only where the reason is the word hidden | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `noText` `notTold` `nowhere` `saysHidden` |
+| hides a title only where the reason is the word hidden | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `noText` `notTold` `nowhere` `saysHidden` |
 | keeps one line on a narrow screen | `an-end-that-does-not-fit-beside-the-state-goes-below` | `sideScroll` |
 | keeps one line on a narrow screen | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `sideScroll` |
 | keeps its first drawing when something is set later | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
@@ -1238,6 +1261,8 @@ a button that leads nowhere.
 | keeps its first drawing when something is set later | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementsKept` `tabStops` |
 | keeps its first drawing when something is set later | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` `countShown` |
 | keeps its first drawing when something is set later | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `nowhere` `saysHidden` |
+| keeps its first drawing when something is set later | `figure/a-forecast-set-later-on-a-row` | `readings` |
+| keeps its first drawing when something is set later | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `current/each-list-has-its-own-current-row` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
 | keeps its first drawing when something is set later | `current/current-moves-from-a-row-of-one-group-to-a-row-of-another` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
 | shows the title without its link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` |
@@ -1402,6 +1427,9 @@ a button that leads nowhere.
 | looks for a link only at the element itself | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
 | does not look again into an element that was changed | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
 | keeps an element without a link out where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `readings` |
+| shows a hidden title | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `noText` `notTold` `nowhere` `saysHidden` |
+| shows a hidden title | `list/a-group-heading-set-while-hidden-stays-unsaid` | `noText` `notTold` `nowhere` `saysHidden` |
+| shows a hidden title | `current/a-current-row-with-a-hidden-title` | `saysHidden` |
 | shows a hidden title | `only-a-hidden-title-takes-the-row-tone` | `nowhere` |
 | shows a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
 | keeps the tone of a row with a hidden title | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
@@ -1416,16 +1444,16 @@ a button that leads nowhere.
 | drops the tone of state words beside a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
 | shows a hidden title | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
-| shows a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` |
-| shows a hidden title | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `nowhere` |
-| shows a hidden title | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `noText` `notTold` `nowhere` |
-| shows a hidden title | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `noText` `notTold` `nowhere` |
-| keeps the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| shows a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `saysHidden` `noText` `notTold` |
+| shows a hidden title | `list/a-group-heading-hidden-later-goes-at-once` | `noText` `notTold` `nowhere` `saysHidden` |
+| shows a hidden title | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `noText` `notTold` `nowhere` `saysHidden` |
+| shows a hidden title | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `noText` `notTold` `nowhere` `saysHidden` |
+| keeps the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
 | says the tone of a hidden title to assistive technology | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `nowhere` |
 | draws the shape of the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
 | keeps the tone of a hidden title in a tooltip | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
 | drops the tone beside the page's state element where the title is hidden | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `looksToned` |
-| takes a silent state element for state words | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| takes a silent state element for state words | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
 | says no tone beside a silent state element | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` |
 | does not take the name of a state element for state words | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `looksToned` |
 | keeps a hidden title's tone beside any words of the page | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
@@ -1444,7 +1472,8 @@ a button that leads nowhere.
 | keeps a refused address in a tooltip | `password-only-link-object-is-no-link` | `nowhere` |
 | sorts the records it is given | `list/every-record-in-order` | `recordsShown` `recordsTold` |
 | sorts the records it is given | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` |
-| sorts the records it is given | `list/a-group-cut-by-a-limit` | `recordsShown` |
+| sorts the records it is given | `list/a-group-cut-by-a-limit` | `recordsShown` `recordsTold` |
+| sorts the records it is given | `list/a-group-with-every-record` | `recordsShown` `recordsTold` |
 | sorts the records it is given | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
 | sorts the records it is given | `list/a-text-that-cannot-be-shown` | `recordsShown` |
 | sorts the records it is given | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
@@ -1452,6 +1481,7 @@ a button that leads nowhere.
 | sorts the records it is given | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
 | sorts the records it is given | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `recordsShown` |
 | sorts the records it is given | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `recordsShown` |
+| sorts the records it is given | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `recordsShown` |
 | shows two records that are alike once | `list/every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
 | shows two records that are alike once | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` `itemNames` |
 | shows two records that are alike once | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
@@ -1462,6 +1492,7 @@ a button that leads nowhere.
 | leaves out a record that lacks a value or a name | `list/a-text-that-cannot-be-shown` | `recordsShown` `unreadableItems` |
 | draws the records in another order than it tells them | `list/every-record-in-order` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-group-cut-by-a-limit` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-group-with-every-record` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-text-that-cannot-be-shown` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
 | draws the records in another order than it tells them | `list/tiles-every-record-in-order` | `recordsShown` |
@@ -1470,8 +1501,11 @@ a button that leads nowhere.
 | draws the records in another order than it tells them | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `recordsShown` |
 | draws the records in another order than it tells them | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `recordsShown` |
+| draws the records in another order than it tells them | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `recordsShown` |
 | tells the records in another order than it draws them | `list/every-record-in-order` | `recordsTold` |
 | tells the records in another order than it draws them | `list/tiles-every-record-in-order` | `recordsTold` |
+| tells the records in another order than it draws them | `list/a-group-cut-by-a-limit` | `recordsTold` |
+| tells the records in another order than it draws them | `list/a-group-with-every-record` | `recordsTold` |
 | tells the records in another order than it draws them | `list/texts-and-how-many-more` | `recordsTold` |
 | names each item of a list | `list/every-record-in-order` | `itemNames` |
 | names each item of a list | `list/tiles-every-record-in-order` | `itemNames` |
@@ -1503,19 +1537,28 @@ a button that leads nowhere.
 | writes no heading for a group with records | `list/a-group-cut-by-a-limit` | `headingName` `groupName` `headingLevel` |
 | writes no heading for a group with records | `list/a-group-with-every-record` | `headingName` `groupName` `headingLevel` |
 | writes no heading for a group with records | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` |
-| writes no heading for a group with records | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` `groupNamedAsHeading` |
-| writes no heading for a group with records | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `groupNamedAsHeading` |
-| writes no heading for a group with records | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` `groupNamedAsHeading` `headingLevel` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `headingLevel` `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `headingLevel` `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `headingNameBefore` `headingLevel` `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-set-while-hidden-stays-unsaid` | `groupNamedAsHeading` |
+| writes no heading for a group with records | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `headingName` `groupName` |
 | writes no heading for a group with records | `list/a-group-heading-hidden-and-then-shown-again` | `headingName` `groupName` |
 | writes no heading for a group with records | `list/a-group-heading-set-twice` | `headingNameBefore` `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-cut-by-a-limit` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-with-every-record` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-heading-hidden-later-goes-at-once` | `headingNameBefore` |
+| takes the count into the heading | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `headingNameBefore` |
+| takes the count into the heading | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-heading-hidden-and-then-shown-again` | `headingName` `groupName` |
 | takes the count into the heading | `list/a-group-heading-set-twice` | `headingNameBefore` `headingName` `groupName` |
 | writes every group heading at level three | `list/a-group-cut-by-a-limit` | `headingLevel` |
+| writes every group heading at level three | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `headingLevel` |
 | writes a heading at level two where no level is given | `list/a-group-with-every-record` | `headingLevel` |
+| writes a heading at level two where no level is given | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `headingLevel` |
+| writes a heading at level two where no level is given | `list/a-group-heading-hidden-later-goes-at-once` | `headingLevel` |
+| writes a heading at level two where no level is given | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `headingLevel` |
 | holds the rows of a group in no list | `list/a-group-cut-by-a-limit` | `rowsToldAs` |
 | holds the rows of a group in no list | `list/a-group-with-every-record` | `rowsToldAs` |
 | holds the rows of a group in no list | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `rowsToldAs` |
@@ -1529,21 +1572,26 @@ a button that leads nowhere.
 | draws no button when a limit cut records | `more/named-without-a-list` | `buttonCount` `nameHolds` |
 | draws a link in place of the button | `more/named-with-the-number-and-the-list` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
 | draws a link in place of the button | `more/named-without-a-list` | `buttonCount` `nameHolds` |
-| draws a link in place of the button | `more/a-count-that-cannot-be-read` | `buttonCount` `nameHolds` |
+| draws a link in place of the button | `more/a-count-that-cannot-be-read` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
 | names the button without the number | `more/named-with-the-number-and-the-list` | `nameHolds` |
 | names the button without the number | `more/named-without-a-list` | `nameHolds` |
 | names the button without the list | `more/named-with-the-number-and-the-list` | `nameHolds` |
 | names the button without the list | `more/a-count-that-cannot-be-read` | `nameHolds` |
 | names a list that was not given | `more/named-without-a-list` | `nameLacks` |
 | offers the button when nothing was cut | `more/nothing-cut` | `buttonCount` |
-| drops the button when the count cannot be read | `more/a-count-that-cannot-be-read` | `buttonCount` `nameHolds` |
+| drops the button when the count cannot be read | `more/a-count-that-cannot-be-read` | `buttonCount` `nameHolds` `buttonOutsideList` `events` `eventDetails` |
 | takes a count it cannot read for none | `more/a-count-that-cannot-be-read` | `nameLacks` |
 | writes a count it cannot read as a number | `more/a-count-that-cannot-be-read` | `nameLacks` |
 | puts the button into the list it belongs to | `more/named-with-the-number-and-the-list` | `buttonOutsideList` |
+| puts the button into the list it belongs to | `more/a-count-that-cannot-be-read` | `buttonOutsideList` |
 | sends an event that stays inside its shadow root | `more/named-with-the-number-and-the-list` | `events` `eventDetails` |
+| sends an event that stays inside its shadow root | `more/a-count-that-cannot-be-read` | `events` `eventDetails` |
 | sends a detail with the event | `more/named-with-the-number-and-the-list` | `eventDetails` |
+| sends a detail with the event | `more/a-count-that-cannot-be-read` | `eventDetails` |
 | sends the event twice for one press | `more/named-with-the-number-and-the-list` | `events` `eventDetails` |
+| sends the event twice for one press | `more/a-count-that-cannot-be-read` | `events` `eventDetails` |
 | sends an event of another name | `more/named-with-the-number-and-the-list` | `events` |
+| sends an event of another name | `more/a-count-that-cannot-be-read` | `events` |
 | marks the tone beside a state element by colour alone | `a-tone-beside-a-state-element-is-seen-without-colour` | `looksTonedUncoloured` |
 | draws no tone beside a state element | `a-tone-of-state-words-stays-beside-a-hidden-title` | `looksToned` |
 | draws no tone beside a state element | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
@@ -1559,11 +1607,15 @@ a button that leads nowhere.
 | leaves a group without a name | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `groupNamedAsHeading` |
 | leaves a group without a name | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `groupNamedAsHeading` |
 | leaves a group without a name | `list/a-group-heading-hidden-later-goes-at-once` | `groupNamedAsHeading` |
+| leaves a group without a name | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `groupNamedAsHeading` |
+| leaves a group without a name | `list/a-group-heading-set-while-hidden-stays-unsaid` | `groupNamedAsHeading` |
+| leaves a group without a name | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `groupName` |
 | leaves a group without a name | `list/a-group-heading-hidden-and-then-shown-again` | `groupName` |
 | leaves a group without a name | `list/a-group-heading-set-twice` | `groupName` |
 | draws and tells the records last first | `list/every-record-in-order` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/tiles-every-record-in-order` | `recordsShown` `recordsTold` |
-| draws and tells the records last first | `list/a-group-cut-by-a-limit` | `recordsShown` |
+| draws and tells the records last first | `list/a-group-cut-by-a-limit` | `recordsShown` `recordsTold` |
+| draws and tells the records last first | `list/a-group-with-every-record` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/texts-and-how-many-more` | `recordsShown` `recordsTold` |
 | draws and tells the records last first | `list/a-text-that-cannot-be-shown` | `recordsShown` |
 | draws and tells the records last first | `list/a-number-not-listed-that-cannot-be-read` | `recordsShown` |
@@ -1571,23 +1623,29 @@ a button that leads nowhere.
 | draws and tells the records last first | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
 | draws and tells the records last first | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `recordsShown` |
 | draws and tells the records last first | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `recordsShown` |
+| draws and tells the records last first | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `recordsShown` |
 | takes the button away once it is pressed | `more/named-with-the-number-and-the-list` | `buttonCount` `buttonOutsideList` |
+| takes the button away once it is pressed | `more/a-count-that-cannot-be-read` | `buttonCount` `buttonOutsideList` |
 | moves the button into the list once it is pressed | `more/named-with-the-number-and-the-list` | `buttonOutsideList` |
+| moves the button into the list once it is pressed | `more/a-count-that-cannot-be-read` | `buttonOutsideList` |
 | shows the long name instead of the word | `figure/a-row-with-all-of-them` | `reads` |
+| shows the long name instead of the word | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
 | puts the action before the title | `figure/a-row-with-all-of-them` | `reads` |
+| puts the action before the title | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
 | keeps one line on a narrow screen | `figure/from-right-to-left` | `sideScroll` |
 | keeps one line on a narrow screen | `figure/at-320-pixels` | `sideScroll` |
 | puts the action before the state word | `figure/a-row-with-all-of-them` | `reads` |
+| puts the action before the state word | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
 | keeps its first drawing when something is set later | `figure/a-bound-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `figure/a-basis-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `figure/a-span-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `figure/a-moment-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `figure/full-set-later-changed-and-taken-away` | `readings` |
 | keeps its first drawing when something is set later | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` |
-| keeps its first drawing when something is set later | `figure/a-value-hidden-later-takes-them-away` | `reads` `sameAsWithout` `noText` |
+| keeps its first drawing when something is set later | `figure/a-value-hidden-later-takes-them-away` | `reads` `sameAsWithout` `noText` `nowhere` |
 | keeps its first drawing when something is set later | `a-link-given-another-place-moves-without-a-field` | `tabStops` `elementsKept` |
 | keeps its first drawing when something is set later | `list/a-group-heading-set-twice` | `headingNameBefore` `headingName` `groupName` |
-| takes away what is refused or hidden only with the redraw | `figure/a-value-hidden-later-takes-them-away` | `noText` |
+| takes away what is refused or hidden only with the redraw | `figure/a-value-hidden-later-takes-them-away` | `sameAsWithout` `noText` `nowhere` |
 | makes no link in a tile | `figure/all-together-with-a-link` | `nameParts` `afterLink` |
 | makes no link in a tile | `figure/a-bound-alone-in-the-name` | `nameParts` `afterLink` |
 | makes no link in a tile | `figure/a-basis-alone-in-the-name` | `nameParts` `afterLink` |
@@ -1628,7 +1686,7 @@ a button that leads nowhere.
 | takes the value away where a tile does not open | `figure/a-missing-value-keeps-span-and-age` | `reads` |
 | takes the value away where a tile does not open | `figure/an-empty-value-has-no-bound-and-no-basis` | `reads` |
 | shows a hidden value | `figure/a-hidden-value-says-none-of-them` | `reads` `nowhere` |
-| shows a hidden value | `figure/a-value-hidden-later-takes-them-away` | `reads` `noText` |
+| shows a hidden value | `figure/a-value-hidden-later-takes-them-away` | `reads` `noText` `nowhere` |
 | shows a hidden value | `figure/a-hidden-forecast-says-nothing-of-itself` | `reads` `sameAsWithout` |
 | leaves the place of a hidden value blank | `figure/a-hidden-value-says-none-of-them` | `reads` |
 | leaves the place of a hidden value blank | `figure/a-value-hidden-later-takes-them-away` | `reads` |
@@ -1655,6 +1713,7 @@ a button that leads nowhere.
 | takes no bound | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
 | takes no bound | `figure/a-value-hidden-later-takes-them-away` | `readings` |
 | takes no bound | `figure/a-forecast-with-its-other-settings` | `reads` |
+| takes no bound | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | takes no bound | `figure/a-page-in-de` | `reads` |
 | takes no bound | `figure/a-page-in-ja` | `reads` |
 | takes no bound | `figure/from-right-to-left` | `reads` |
@@ -1663,6 +1722,7 @@ a button that leads nowhere.
 | says at least for at most | `figure/a-bound-set-later-changed-and-taken-away` | `readings` |
 | says at least for at most | `figure/a-row-with-a-bound-alone` | `reads` |
 | says at least for at most | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
+| says at least for at most | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | says the bound after the number | `figure/bound-at-least` | `reads` `tells` |
 | says the bound after the number | `figure/bound-at-most` | `reads` |
 | says the bound after the number | `figure/a-bound-that-is-unknown` | `reads` |
@@ -1674,6 +1734,7 @@ a button that leads nowhere.
 | says the bound after the number | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
 | says the bound after the number | `figure/a-value-hidden-later-takes-them-away` | `readings` |
 | says the bound after the number | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says the bound after the number | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | says the bound after the number | `figure/a-page-in-de` | `reads` |
 | says the bound after the number | `figure/a-page-in-ja` | `reads` |
 | says the bound after the number | `figure/from-right-to-left` | `reads` |
@@ -1696,6 +1757,7 @@ a button that leads nowhere.
 | takes no basis | `figure/a-row-with-a-basis-beside-a-link` | `reads` |
 | takes no basis | `figure/a-value-hidden-later-takes-them-away` | `readings` |
 | takes no basis | `figure/a-forecast-with-its-other-settings` | `reads` |
+| takes no basis | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | takes no basis | `figure/a-page-in-de` | `reads` |
 | takes no basis | `figure/a-page-in-ja` | `reads` |
 | takes no basis | `figure/from-right-to-left` | `reads` |
@@ -1718,6 +1780,7 @@ a button that leads nowhere.
 | puts the basis before the number | `figure/a-row-with-a-basis-beside-a-link` | `reads` |
 | puts the basis before the number | `figure/a-value-hidden-later-takes-them-away` | `readings` |
 | puts the basis before the number | `figure/a-forecast-with-its-other-settings` | `reads` |
+| puts the basis before the number | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | puts the basis before the number | `figure/a-page-in-de` | `reads` |
 | puts the basis before the number | `figure/a-page-in-ja` | `reads` |
 | puts the basis before the number | `figure/from-right-to-left` | `reads` |
@@ -1765,6 +1828,7 @@ a button that leads nowhere.
 | takes no span | `figure/a-value-hidden-later-takes-them-away` | `readings` |
 | takes no span | `figure/a-missing-value-keeps-span-and-age` | `reads` |
 | takes no span | `figure/a-forecast-with-its-other-settings` | `reads` |
+| takes no span | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | takes no span | `figure/a-page-in-de` | `reads` |
 | takes no span | `figure/a-page-in-ja` | `reads` |
 | takes no span | `figure/from-right-to-left` | `reads` |
@@ -1794,6 +1858,7 @@ a button that leads nowhere.
 | says a span as a time ahead | `figure/a-value-hidden-later-takes-them-away` | `readings` |
 | says a span as a time ahead | `figure/a-missing-value-keeps-span-and-age` | `reads` |
 | says a span as a time ahead | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says a span as a time ahead | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | says a span as a time ahead | `figure/a-page-in-de` | `reads` |
 | says a span as a time ahead | `figure/a-page-in-ja` | `reads` |
 | says a span as a time ahead | `figure/from-right-to-left` | `reads` |
@@ -1819,6 +1884,7 @@ a button that leads nowhere.
 | takes no moment of the count | `figure/as-of-fresh` | `reads` |
 | takes no moment of the count | `figure/as-of-old` | `reads` |
 | takes no moment of the count | `figure/as-of-very-old-says-the-day` | `reads` |
+| takes no moment of the count | `figure/as-of-an-age-is-cut-not-rounded` | `reads` |
 | takes no moment of the count | `figure/as-of-under-a-minute-ahead-is-now` | `reads` |
 | takes no moment of the count | `figure/as-of-more-than-a-minute-ahead` | `reads` |
 | takes no moment of the count | `figure/as-of-without-a-zone` | `reads` |
@@ -1878,11 +1944,14 @@ a button that leads nowhere.
 | takes no forecast | `figure/likely-outside-the-range` | `reads` |
 | takes no forecast | `figure/a-range-that-starts-after-its-end` | `reads` |
 | takes no forecast | `figure/a-likely-day-that-cannot-be-read` | `reads` |
-| takes no forecast | `figure/a-forecast-without-a-likely-day` | `reads` |
 | takes no forecast | `figure/a-forecast-without-the-day-it-was-made` | `reads` |
 | takes no forecast | `figure/a-forecast-with-its-other-settings` | `reads` |
-| takes no forecast | `figure/a-value-beside-a-forecast-counts` | `warnedTimes` |
-| takes no forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
+| takes no forecast | `figure/a-value-beside-a-forecast-counts` | `warned` |
+| takes no forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warned` |
+| takes no forecast | `figure/a-text-as-end-beside-a-forecast-counts` | `warned` |
+| takes no forecast | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
+| takes no forecast | `figure/a-forecast-set-later-on-a-row` | `readings` |
+| takes no forecast | `figure/a-forecast-of-moments-in-all-four-fields` | `reads` |
 | takes no forecast | `figure/a-forecast-that-opens` | `nameParts` `afterLink` |
 | takes no forecast | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
 | takes no forecast | `figure/a-near-hour-is-the-readers` | `reads` |
@@ -1900,6 +1969,8 @@ a button that leads nowhere.
 | says today and tomorrow | `figure/likely-outside-the-range` | `reads` |
 | says today and tomorrow | `figure/a-range-that-starts-after-its-end` | `reads` |
 | says today and tomorrow | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says today and tomorrow | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
+| says today and tomorrow | `figure/a-forecast-set-later-on-a-row` | `readings` |
 | says today and tomorrow | `figure/a-forecast-that-opens` | `afterLink` |
 | says today and tomorrow | `figure/a-near-hour-is-the-readers` | `reads` `noText` |
 | says today and tomorrow | `figure/a-day-is-the-same-day-in-every-zone` | `reads` |
@@ -1909,6 +1980,7 @@ a button that leads nowhere.
 | writes a near moment as its day | `figure/a-near-hour-is-the-readers` | `reads` |
 | writes a later moment to the hour | `figure/a-later-moment-is-written-as-its-day` | `reads` |
 | writes a later moment to the hour | `figure/a-past-moment` | `reads` |
+| writes a later moment to the hour | `figure/a-forecast-of-moments-in-all-four-fields` | `reads` |
 | writes a later moment to the hour | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
 | cuts the hour instead of rounding it | `figure/a-near-moment-is-rounded-to-the-nearest-hour` | `reads` |
 | writes a near moment to the hour beside a wide range | `figure/a-range-wider-than-a-day` | `reads` |
@@ -1926,6 +1998,9 @@ a button that leads nowhere.
 | drops the range | `figure/likely-outside-the-range` | `reads` |
 | drops the range | `figure/a-range-that-starts-after-its-end` | `reads` |
 | drops the range | `figure/a-forecast-with-its-other-settings` | `reads` |
+| drops the range | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
+| drops the range | `figure/a-forecast-set-later-on-a-row` | `readings` |
+| drops the range | `figure/a-forecast-of-moments-in-all-four-fields` | `reads` |
 | drops the range | `figure/a-forecast-that-opens` | `afterLink` |
 | leaves out a range with one end | `figure/a-forecast-with-a-from-alone` | `reads` |
 | leaves out a range with one end | `figure/a-forecast-with-a-to-alone` | `reads` |
@@ -1946,16 +2021,18 @@ a button that leads nowhere.
 | leaves out the day a forecast was made | `figure/likely-outside-the-range` | `reads` |
 | leaves out the day a forecast was made | `figure/a-range-that-starts-after-its-end` | `reads` |
 | leaves out the day a forecast was made | `figure/a-forecast-with-its-other-settings` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
+| leaves out the day a forecast was made | `figure/a-forecast-set-later-on-a-row` | `readings` |
+| leaves out the day a forecast was made | `figure/a-forecast-of-moments-in-all-four-fields` | `reads` |
 | leaves out the day a forecast was made | `figure/a-forecast-that-opens` | `afterLink` |
 | leaves out the day a forecast was made | `figure/a-moment-near-midnight-takes-the-readers-day` | `reads` |
 | leaves out the day a forecast was made | `figure/a-near-hour-is-the-readers` | `reads` |
 | leaves out the day a forecast was made | `figure/a-day-is-the-same-day-in-every-zone` | `reads` |
 | lets a forecast count over the value | `figure/a-value-beside-a-forecast-counts` | `reads` |
 | lets a forecast count over the value | `figure/a-number-as-end-beside-a-forecast-counts` | `reads` |
-| does not tell of a value beside a forecast | `figure/a-value-beside-a-forecast-counts` | `warnedTimes` |
-| does not tell of a value beside a forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
-| tells twice of a value beside a forecast | `figure/a-value-beside-a-forecast-counts` | `warnedTimes` |
-| tells twice of a value beside a forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
+| does not tell of a value beside a forecast | `figure/a-value-beside-a-forecast-counts` | `warned` |
+| does not tell of a value beside a forecast | `figure/a-number-as-end-beside-a-forecast-counts` | `warned` |
+| does not tell of a value beside a forecast | `figure/a-text-as-end-beside-a-forecast-counts` | `warned` |
 | says nothing of a forecast without a likely day | `figure/a-likely-day-that-cannot-be-read` | `reads` |
 | says nothing of a forecast without a likely day | `figure/a-forecast-without-a-likely-day` | `reads` |
 | says nothing of a forecast without the day it was made | `figure/a-forecast-without-the-day-it-was-made` | `reads` |
@@ -1963,7 +2040,7 @@ a button that leads nowhere.
 | says the settings of a hidden value | `figure/a-value-hidden-later-takes-them-away` | `reads` `sameAsWithout` |
 | says the settings of a hidden value | `figure/a-hidden-forecast-says-nothing-of-itself` | `reads` `sameAsWithout` |
 | keeps the settings of a hidden value in a tip | `figure/a-hidden-value-says-none-of-them` | `sameAsWithout` `nowhere` |
-| keeps the settings of a hidden value in a tip | `figure/a-value-hidden-later-takes-them-away` | `sameAsWithout` |
+| keeps the settings of a hidden value in a tip | `figure/a-value-hidden-later-takes-them-away` | `sameAsWithout` `nowhere` |
 | says the bound of a missing value | `figure/a-missing-value-keeps-span-and-age` | `reads` |
 | says the bound of a missing value | `figure/an-empty-value-has-no-bound-and-no-basis` | `reads` |
 | says the bound of a missing value | `figure/a-likely-day-that-cannot-be-read` | `reads` |
@@ -1979,7 +2056,11 @@ a button that leads nowhere.
 | takes no settings on a row | `figure/a-row-with-a-span-alone` | `reads` |
 | takes no settings on a row | `figure/a-row-with-a-basis-beside-a-link` | `reads` |
 | takes no settings on a row | `figure/a-row-whose-end-is-below-zero-and-has-a-part` | `reads` |
-| takes no settings on a row | `figure/a-number-as-end-beside-a-forecast-counts` | `warnedTimes` |
+| takes no settings on a row | `figure/a-number-as-end-beside-a-forecast-counts` | `warned` |
+| takes no settings on a row | `figure/a-text-as-end-beside-a-forecast-counts` | `warned` |
+| takes no settings on a row | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
+| takes no settings on a row | `figure/a-forecast-set-later-on-a-row` | `readings` |
+| takes no settings on a row | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
 | calls a figure estimated where nothing is given | `figure/a-tile-without-a-moment-of-its-own-says-none` | `reads` |
 | calls a figure estimated where nothing is given | `figure/nothing-given-adds-nothing` | `reads` |
 | calls a figure estimated where nothing is given | `figure/nothing-given-on-a-row-adds-nothing` | `reads` |
@@ -1988,12 +2069,15 @@ a button that leads nowhere.
 | calls a figure estimated where nothing is given | `figure/a-span-set-later-changed-and-taken-away` | `readings` `reads` |
 | calls a figure estimated where nothing is given | `figure/a-moment-set-later-changed-and-taken-away` | `readings` `reads` |
 | calls a figure estimated where nothing is given | `figure/a-forecast-set-later-changed-and-taken-away` | `readings` `reads` |
+| calls a figure estimated where nothing is given | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` `reads` |
 | keeps a setting that is taken away | `figure/a-bound-set-later-changed-and-taken-away` | `reads` |
 | keeps a setting that is taken away | `figure/a-basis-set-later-changed-and-taken-away` | `reads` |
 | keeps a setting that is taken away | `figure/a-span-set-later-changed-and-taken-away` | `reads` |
 | keeps a setting that is taken away | `figure/a-moment-set-later-changed-and-taken-away` | `reads` |
 | keeps a setting that is taken away | `figure/full-set-later-changed-and-taken-away` | `reads` |
 | keeps a setting that is taken away | `figure/a-forecast-set-later-changed-and-taken-away` | `reads` |
+| keeps a setting that is taken away | `figure/a-forecast-set-later-on-a-row` | `reads` |
+| keeps a setting that is taken away | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` `reads` |
 | keeps its English words on every page | `figure/a-page-in-de` | `reads` |
 | keeps its English words on every page | `figure/a-page-in-ja` | `reads` |
 | writes days and ages in English on every page | `figure/a-page-in-de` | `reads` |
@@ -2032,11 +2116,8 @@ a button that leads nowhere.
 | puts the note before what it adds | `figure/at-320-pixels` | `reads` |
 | adds its words to a row without an end | `figure/a-row-without-an-end` | `sameAsWithout` |
 | tells of every forecast | `figure/a-forecast-of-a-day` | `warnedTimes` |
+| tells of every forecast | `figure/a-forecast-on-a-row-without-an-end` | `warned` |
 | gives a forecast no link | `figure/a-forecast-that-opens` | `nameParts` `afterLink` |
-
-The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, `more/<name>` for
-`record-list/more/<name>`, `current/<name>` for `record-list/current/<name>`, and `figure/<name>` for
-`record-list/figure/<name>`.
 | counts the current rows of the whole page | `current/each-list-has-its-own-current-row` | `warned` |
 | keeps one current row on a page | `current/two-current-rows-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
 | keeps one current row on a page | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
@@ -2048,18 +2129,30 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 | counts no current row that is in a group | `current/two-current-rows-in-one-group-are-both-shown` | `warned` |
 | loses the focus when a group draws again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` |
 | loses the focus when a group draws again | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` |
+| loses the focus when a group draws again | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `focusOn` |
+| loses the focus when a group draws again | `list/a-group-heading-set-while-hidden-stays-unsaid` | `focusOn` |
+| loses the focus when a group draws again | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `focusOn` |
 | loses the focus when a group draws again | `list/a-group-heading-hidden-and-then-shown-again` | `focusOn` |
 | loses the focus when a group draws again | `list/a-group-heading-set-twice` | `focusOn` |
 | gives the focus to the group when it draws again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` |
 | gives the focus to the group when it draws again | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` |
+| gives the focus to the group when it draws again | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `focusOn` |
+| gives the focus to the group when it draws again | `list/a-group-heading-set-while-hidden-stays-unsaid` | `focusOn` |
+| gives the focus to the group when it draws again | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `focusOn` |
 | gives the focus to the group when it draws again | `list/a-group-heading-hidden-and-then-shown-again` | `focusOn` |
 | gives the focus to the group when it draws again | `list/a-group-heading-set-twice` | `focusOn` |
 | draws the rows of a group anew | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusOn` `nodesKept` |
 | draws the rows of a group anew | `list/a-group-heading-hidden-later-goes-at-once` | `focusOn` `nodesKept` |
+| draws the rows of a group anew | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `focusOn` `nodesKept` |
+| draws the rows of a group anew | `list/a-group-heading-set-while-hidden-stays-unsaid` | `focusOn` `nodesKept` |
+| draws the rows of a group anew | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `focusOn` `nodesKept` |
 | draws the rows of a group anew | `list/a-group-heading-hidden-and-then-shown-again` | `focusOn` `nodesKept` |
 | draws the rows of a group anew | `list/a-group-heading-set-twice` | `focusOn` `nodesKept` |
 | announces that a group was drawn again | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `said` |
 | announces that a group was drawn again | `list/a-group-heading-hidden-later-goes-at-once` | `said` |
+| announces that a group was drawn again | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `said` |
+| announces that a group was drawn again | `list/a-group-heading-set-while-hidden-stays-unsaid` | `said` |
+| announces that a group was drawn again | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `said` |
 | announces that a group was drawn again | `list/a-group-heading-hidden-and-then-shown-again` | `said` |
 | builds the page's field anew over a redraw | `a-field-given-again-keeps-what-was-typed` | `typed` `elementFocused` `elementsKept` |
 | builds the page's field anew over a redraw | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `typed` `elementFocused` `elementsKept` |
@@ -2078,11 +2171,54 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 | lets no field of the page keep the focus | `a-field-given-another-place-moves-and-keeps-what-was-typed` | `elementFocusedBefore` `elementFocused` |
 | lets no row of a group keep the focus | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` | `focusBefore` `focusOn` |
 | lets no row of a group keep the focus | `list/a-group-heading-hidden-later-goes-at-once` | `focusBefore` `focusOn` |
+| lets no row of a group keep the focus | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `focusBefore` `focusOn` |
+| lets no row of a group keep the focus | `list/a-group-heading-set-while-hidden-stays-unsaid` | `focusBefore` `focusOn` |
+| lets no row of a group keep the focus | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `focusBefore` `focusOn` |
 | lets no row of a group keep the focus | `list/a-group-heading-hidden-and-then-shown-again` | `focusBefore` `focusOn` |
 | lets no row of a group keep the focus | `list/a-group-heading-set-twice` | `focusBefore` `focusOn` |
+| keeps a group heading hidden once it was | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `headingName` `groupName` `saysHidden` |
 | keeps a group heading hidden once it was | `list/a-group-heading-hidden-and-then-shown-again` | `headingName` `groupName` `saysHidden` |
 | shows a group heading that is hidden from the start | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `noText` `notTold` `nowhere` `saysHidden` |
 | shows a group heading that is hidden from the start | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `noText` `notTold` `nowhere` `saysHidden` |
+| keeps the old heading of a hidden group as its name | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `notTold` `nowhere` `groupNamedAsHeading` |
+| keeps the old heading of a hidden group as its name | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `notTold` `nowhere` `groupNamedAsHeading` |
+| keeps the old heading of a hidden group as its name | `list/a-group-heading-hidden-later-goes-at-once` | `notTold` `nowhere` `groupNamedAsHeading` |
+| keeps the old heading of a hidden group as its name | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `notTold` `nowhere` `groupNamedAsHeading` |
+| keeps the old heading of a hidden group as its name | `list/a-group-heading-set-while-hidden-stays-unsaid` | `notTold` `nowhere` `groupNamedAsHeading` |
+| keeps the old heading of a hidden group in a tooltip until the redraw | `list/a-group-heading-hidden-later-goes-at-once` | `nowhere` |
+| keeps the old heading of a hidden group in a tooltip until the redraw | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `nowhere` |
+| keeps the old heading of a hidden group in a tooltip until the redraw | `list/a-group-heading-set-while-hidden-stays-unsaid` | `nowhere` |
+| takes the added words of a hidden value away only with the redraw | `figure/a-value-hidden-later-takes-them-away` | `sameAsWithout` |
+| writes a new heading into a hidden group | `list/a-group-heading-set-while-hidden-stays-unsaid` | `noText` `notTold` `nowhere` |
+| drops a heading set while the group is hidden | `list/a-group-heading-set-while-hidden-is-shown-afterwards` | `headingName` `groupName` |
+| writes a hidden group heading at level two | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `headingLevel` |
+| writes a hidden group heading at level two | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `headingLevel` |
+| writes a hidden group heading at level two | `list/a-group-heading-hidden-later-goes-at-once` | `headingLevel` |
+| writes a hidden group heading at level two | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `headingLevel` |
+| leaves out the last row of a group where nothing was cut | `list/a-group-with-every-record` | `recordsShown` `recordsTold` |
+| leaves out the last row of a group where nothing was cut | `list/a-group-heading-hidden-from-the-start-by-a-reason` | `recordsShown` |
+| leaves out the last row of a group where nothing was cut | `list/a-group-heading-hidden-from-the-start-by-hidden-true` | `recordsShown` |
+| leaves out the last row of a group where nothing was cut | `list/a-group-heading-hidden-later-goes-at-once` | `recordsShown` |
+| leaves out the last row of a group where nothing was cut | `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` | `recordsShown` |
+| calls an unreadable likely day missing | `figure/a-likely-day-that-cannot-be-read` | `reads` |
+| calls a likely day that is not given unreadable | `figure/a-forecast-without-a-likely-day` | `reads` |
+| leaves the year out of an old day of another year | `figure/as-of-very-old-says-the-day` | `reads` |
+| takes a forecast on a row only beside an end | `figure/a-forecast-on-a-row-without-an-end` | `reads` |
+| takes a forecast on a row only beside an end | `figure/a-forecast-set-later-on-a-row` | `readings` |
+| lets a forecast stand in place of a text at the end | `figure/a-text-as-end-beside-a-forecast-counts` | `reads` |
+| reads the settings of a row only when it connects | `figure/a-forecast-set-later-on-a-row` | `readings` |
+| reads the settings of a row only when it connects | `figure/a-rows-settings-set-later-changed-and-taken-away` | `readings` |
+| rounds an age to the nearest unit | `figure/as-of-an-age-is-cut-not-rounded` | `reads` |
+| takes a moment only for the likely day | `figure/a-forecast-of-moments-in-all-four-fields` | `reads` |
+| does nothing on a press when the count cannot be read | `more/a-count-that-cannot-be-read` | `events` `eventDetails` |
+| says a warning beside a partial count | `figure/all-together-without-a-link` | `reads` `tells` |
+| says a warning beside a partial count | `figure/a-missing-value-keeps-span-and-age` | `reads` |
+| says a warning beside a partial count | `figure/a-forecast-with-its-other-settings` | `reads` |
+| says a warning beside a partial count | `figure/a-page-in-de` | `reads` |
+| says a warning beside a partial count | `figure/a-page-in-ja` | `reads` |
+| says a warning beside a partial count | `figure/from-right-to-left` | `reads` |
+| says a warning beside a partial count | `figure/at-320-pixels` | `reads` |
+| says the tone word twice beside the value | `figure/all-together-with-a-link` | `reads` |
 
 ## Not graded
 
@@ -2124,7 +2260,7 @@ so a driver that replaced a row here would be grading its own code.
 Of what a figure stands on (RL-18): whether the part's words mean the right thing, and on a page that is not English
 whether the words for a span could be read as a time from now, is for a person to read. That a tile which names no basis
 is found is the work of a check of the page, not of the part. No case asks whether the developer is told of a word, a span
-or a moment that cannot be read; a row with a `forecast` and no `end`; a forecast beside `as-of`; a likely moment that
+or a moment that cannot be read; the other settings beside a forecast on a row without `end`; a forecast beside `as-of`; a likely moment that
 is past by less than two days; what is written after a page with a near moment has been left open; a number as `end`
 written with grouping or an exponent; or a zone name of the part's own, as the tile takes none.
 
@@ -2144,7 +2280,7 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RL-8 | one button, named with the numbers, only when something was cut, outside the list | `more/named-with-the-number-and-the-list` `more/named-without-a-list` `more/nothing-cut` |
 | RL-8 | once pressed, the button may say in other words that the records are on their way | Not graded: it permits |
 | RL-8 | a count that cannot be read is said as unknown, and the button stays | `more/a-count-that-cannot-be-read` |
-| RL-9 | a press sends `record-more` | `more/named-with-the-number-and-the-list` |
+| RL-9 | a press sends `record-more` | `more/named-with-the-number-and-the-list` `more/a-count-that-cannot-be-read` |
 | RL-9 | the host shows the cut records and moves the focus; the opened state is not saved | Not graded: the page’s duty |
 | RL-10 | the lines of `notes`, each its own, after `note` and before the state word, in order, as text | `more-note-lines-in-order` `yes-no-and-zero-note-lines` `note-line-written-as-text` |
 | RL-10 | null and empty draw nothing; what is no text, finite number or boolean is said to be unreadable | `empty-note-lines-draw-nothing` `unreadable-note-line-is-said` `a-number-that-is-not-finite-is-said` |
@@ -2185,8 +2321,8 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RL-16, RV-18 | a link or a button of the page in the note is the page's very element, also after a redraw | `tile/a-link-in-the-note-is-pressed-as-itself` `tile/a-button-in-an-element-without-a-box-gets-its-press` `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` |
 | RV-4 | a hidden value gives no partial count, also one that was in sight before | `tile/a-value-hidden-later` |
 | RV-16 | a refused link and a hidden title of a row take effect at once | `current/a-link-refused-later-leaves-the-mark-on-the-row` `current/a-title-hidden-later-leaves-the-mark-on-the-row` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` |
-| RV-16 | a group draws again in place, says nothing, and the focus stays on the same row’s link; a hidden heading is gone at once | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` `list/a-group-heading-hidden-later-goes-at-once` |
-| RV-1, RV-16 | a heading hidden from the start, in both forms; shown again once nothing hides it; the last of several changes counts | `list/a-group-heading-hidden-from-the-start-by-a-reason` `list/a-group-heading-hidden-from-the-start-by-hidden-true` `list/a-group-heading-hidden-and-then-shown-again` `list/a-group-heading-set-twice` |
+| RV-16 | a group draws again in place, says nothing, and the focus stays on the same row’s link; a hidden heading is gone at once | `list/a-group-drawn-anew-keeps-the-focus-on-its-row` `list/a-group-heading-hidden-later-goes-at-once` `list/a-group-heading-hidden-later-by-hidden-true-goes-at-once` |
+| RV-1, RV-16 | a heading hidden from the start, in both forms; shown again once nothing hides it; the last of several changes counts | `list/a-group-heading-hidden-from-the-start-by-a-reason` `list/a-group-heading-hidden-from-the-start-by-hidden-true` `list/a-group-heading-hidden-and-then-shown-again` `list/a-group-heading-set-twice` `list/a-group-heading-set-while-hidden-stays-unsaid` `list/a-group-heading-set-while-hidden-is-shown-afterwards` |
 | RL-16 | a hidden or refused value leaves the note element | `tile/an-element-that-leaves-the-note-stays-in-the-document` `tile/a-hidden-value-leaves-the-note-element` `tile/a-refused-value-link-leaves-a-link-in-the-note` `tile/a-link-in-the-note-where-the-value-opens-nothing` |
 | RL-15 | the part sends no event of its own | Not graded: that no event is sent under any name cannot be observed |
 | RL-17 | the current row is told so on the title's link, and never on the action's | `current/a-current-row-is-marked-on-its-link` `current/the-action-link-is-not-marked` |
@@ -2211,11 +2347,12 @@ written with grouping or an exponent; or a zone name of the part's own, as the t
 | RL-4 | state words of the page, as `state` or an element in that slot, keep the tone beside a hidden title; other words of the page don't, nor does an element that says nothing | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` `only-words-of-a-state-element-keep-the-tone` |
 | RL-18 | a tile, and a row whose `end` is a number, say the bound before the number and the basis after it; unknown words are said to be unreadable | `figure/bound-at-least` `figure/bound-at-most` `figure/basis-estimated` `figure/basis-assumed` `figure/basis-median` `figure/basis-mean` `figure/a-bound-that-is-unknown` `figure/a-basis-that-is-unknown` `figure/a-row-with-a-bound-alone` `figure/a-row-with-a-basis-beside-a-link` `figure/a-row-whose-end-is-below-zero-and-has-a-part` |
 | RL-18 | `over` is a length of one whole unit or two days; what is neither is said to be unreadable | `figure/over-one-hour` `figure/over-hours` `figure/over-one-day` `figure/over-days` `figure/over-one-week` `figure/over-weeks` `figure/over-one-month` `figure/over-months` `figure/over-one-year` `figure/over-years` `figure/over-two-days` `figure/over-the-same-day-twice` `figure/over-the-turn-of-a-year` `figure/over-a-mix-is-unreadable` `figure/over-zero-is-unreadable` `figure/over-a-negative-length-is-unreadable` `figure/over-a-start-after-its-end-is-unreadable` `figure/over-a-day-that-does-not-exist-is-unreadable` `figure/a-row-with-a-span-alone` |
-| RL-18 | `as-of` is the age of the count, in full with `full`; a set’s Data State adds none to a tile | `figure/as-of-fresh` `figure/as-of-old` `figure/as-of-very-old-says-the-day` `figure/as-of-under-a-minute-ahead-is-now` `figure/as-of-more-than-a-minute-ahead` `figure/as-of-without-a-zone` `figure/as-of-a-day-alone` `figure/as-of-a-day-that-does-not-exist` `figure/as-of-empty` `figure/as-of-counts-on` `figure/as-of-ahead-gets-known-by-itself` `figure/as-of-in-full` `figure/full-on-another-day-says-the-day` `figure/full-without-as-of-adds-nothing` `figure/full-with-a-moment-that-tells-nothing` `figure/a-tile-without-a-moment-of-its-own-says-none` `figure/a-tile-with-a-moment-of-its-own-says-its-own` `figure/full-set-later-changed-and-taken-away` |
-| RL-18 | a forecast: the likely day as the value, then the range and when it was made; near and far moments, the reader’s zone, never today or tomorrow | `figure/a-moment-set-later-changed-and-taken-away` `figure/a-forecast-set-later-changed-and-taken-away` `figure/a-forecast-of-a-day` `figure/a-forecast-without-from-and-to` `figure/a-forecast-with-a-from-alone` `figure/a-forecast-with-a-to-alone` `figure/a-moment-less-than-two-days-away` `figure/a-near-moment-is-rounded-to-the-nearest-hour` `figure/a-later-moment-is-written-as-its-day` `figure/a-past-moment` `figure/a-range-on-one-day` `figure/a-range-wider-than-a-day` `figure/likely-outside-the-range` `figure/a-range-that-starts-after-its-end` `figure/a-likely-day-that-cannot-be-read` `figure/a-forecast-without-a-likely-day` `figure/a-forecast-without-the-day-it-was-made` `figure/a-forecast-with-its-other-settings` `figure/a-forecast-that-opens` `figure/a-moment-near-midnight-takes-the-readers-day` `figure/a-near-hour-is-the-readers` `figure/a-day-is-the-same-day-in-every-zone` |
-| RL-18 | `value`, and a number as `end`, count beside `forecast`, and the developer is told | `figure/a-value-beside-a-forecast-counts` `figure/a-number-as-end-beside-a-forecast-counts` |
+| RL-18 | `as-of` is the age of the count, in full with `full`; a set’s Data State adds none to a tile | `figure/as-of-fresh` `figure/as-of-old` `figure/as-of-very-old-says-the-day` `figure/as-of-an-age-is-cut-not-rounded` `figure/as-of-under-a-minute-ahead-is-now` `figure/as-of-more-than-a-minute-ahead` `figure/as-of-without-a-zone` `figure/as-of-a-day-alone` `figure/as-of-a-day-that-does-not-exist` `figure/as-of-empty` `figure/as-of-counts-on` `figure/as-of-ahead-gets-known-by-itself` `figure/as-of-in-full` `figure/full-on-another-day-says-the-day` `figure/full-without-as-of-adds-nothing` `figure/full-with-a-moment-that-tells-nothing` `figure/a-tile-without-a-moment-of-its-own-says-none` `figure/a-tile-with-a-moment-of-its-own-says-its-own` `figure/full-set-later-changed-and-taken-away` |
+| RL-18 | a forecast: the likely day as the value, then the range and when it was made; near and far moments, the reader’s zone, never today or tomorrow | `figure/a-moment-set-later-changed-and-taken-away` `figure/a-forecast-set-later-changed-and-taken-away` `figure/a-forecast-of-a-day` `figure/a-forecast-without-from-and-to` `figure/a-forecast-with-a-from-alone` `figure/a-forecast-with-a-to-alone` `figure/a-moment-less-than-two-days-away` `figure/a-near-moment-is-rounded-to-the-nearest-hour` `figure/a-later-moment-is-written-as-its-day` `figure/a-past-moment` `figure/a-range-on-one-day` `figure/a-range-wider-than-a-day` `figure/likely-outside-the-range` `figure/a-range-that-starts-after-its-end` `figure/a-likely-day-that-cannot-be-read` `figure/a-forecast-without-a-likely-day` `figure/a-forecast-without-the-day-it-was-made` `figure/a-forecast-with-its-other-settings` `figure/a-forecast-that-opens` `figure/a-moment-near-midnight-takes-the-readers-day` `figure/a-near-hour-is-the-readers` `figure/a-day-is-the-same-day-in-every-zone` `figure/a-forecast-of-moments-in-all-four-fields` |
+| RL-18 | `value`, and `end`, count beside `forecast`, and the developer is told | `figure/a-value-beside-a-forecast-counts` `figure/a-number-as-end-beside-a-forecast-counts` `figure/a-text-as-end-beside-a-forecast-counts` |
+| RL-18 | on a row without `end` a forecast stands in its place, also when set later | `figure/a-forecast-on-a-row-without-an-end` `figure/a-forecast-set-later-on-a-row` |
 | RL-18 | the order: number with bound, basis, partial count, span, range, age or day of the forecast, note; only bound and basis in the link and its name | `figure/all-together-without-a-link` `figure/all-together-with-a-link` `figure/a-bound-alone-in-the-name` `figure/a-basis-alone-in-the-name` `figure/a-span-alone-stands-outside-the-link` `figure/an-age-alone-stands-outside-the-link` `figure/a-row-with-all-of-them` `figure/a-forecast-with-its-other-settings` `figure/a-forecast-that-opens` |
-| RL-18 | without a setting nothing is added; each is followed when set, changed and taken away | `figure/nothing-given-adds-nothing` `figure/nothing-given-on-a-row-adds-nothing` `figure/a-bound-set-later-changed-and-taken-away` `figure/a-basis-set-later-changed-and-taken-away` `figure/a-span-set-later-changed-and-taken-away` `figure/a-moment-set-later-changed-and-taken-away` `figure/full-set-later-changed-and-taken-away` `figure/a-forecast-set-later-changed-and-taken-away` |
+| RL-18 | without a setting nothing is added; each is followed when set, changed and taken away | `figure/nothing-given-adds-nothing` `figure/nothing-given-on-a-row-adds-nothing` `figure/a-bound-set-later-changed-and-taken-away` `figure/a-basis-set-later-changed-and-taken-away` `figure/a-span-set-later-changed-and-taken-away` `figure/a-moment-set-later-changed-and-taken-away` `figure/full-set-later-changed-and-taken-away` `figure/a-forecast-set-later-changed-and-taken-away` `figure/a-rows-settings-set-later-changed-and-taken-away` |
 | RL-18 | nothing is added to a row whose `end` is a text or an element, or that has none, or that is in a story | `figure/a-row-whose-end-is-a-text` `figure/a-row-whose-end-is-an-element` `figure/a-row-without-an-end` `figure/a-row-in-a-story` |
 | RL-18 | with a hidden value none is said anywhere; with a missing or unreadable one no bound and no basis, and `over` and `as-of` stay | `figure/a-hidden-value-says-none-of-them` `figure/a-value-hidden-later-takes-them-away` `figure/a-hidden-forecast-says-nothing-of-itself` `figure/a-missing-value-keeps-span-and-age` `figure/an-empty-value-has-no-bound-and-no-basis` `figure/a-likely-day-that-cannot-be-read` `figure/a-forecast-without-a-likely-day` |
 | RL-18 | the part’s words and the platform’s forms follow the page’s language; right to left and 320 pixels show all, and the number is not the smaller one | `figure/a-page-in-de` `figure/a-page-in-ja` `figure/from-right-to-left` `figure/at-320-pixels` |

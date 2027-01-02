@@ -142,13 +142,16 @@ const recordVectors = [
     listOf(['Zed clinic', 'Alpha ward', 'Zed clinic', 'Beta ward'])),
   full('a-group-cut-by-a-limit', 'group', { heading: 'Open tasks', 'heading-level': '2', count: '12', shown: '2' }, twoRows, {
     headingName: 'Open tasks', groupName: 'Open tasks', headingLevel: 2, rowsToldAs: 'list', recordsShown: ['Zed clinic', 'Alpha ward'],
-    countShown: '2 of 12',
+    recordsTold: ['Zed clinic', 'Alpha ward'], countShown: '2 of 12',
   }),
   full('a-group-with-every-record', 'group', { heading: 'Open tasks', count: '2', shown: '2' }, twoRows, {
     headingName: 'Open tasks', groupName: 'Open tasks', headingLevel: 3, rowsToldAs: 'list', countShown: '2',
+    recordsShown: ['Zed clinic', 'Alpha ward'], recordsTold: ['Zed clinic', 'Alpha ward'],
   }),
-  ...([['by-a-reason', { reason: 'hidden' }], ['by-hidden-true', { hidden: true }]] as const).map(([how, absence]) => full(
-    `a-group-heading-hidden-from-the-start-${how}`, 'group', { heading: 'Open tasks', count: '2', shown: '2' }, twoRows, {
+  ...([['by-a-reason', { reason: 'hidden' }, {}, 3], ['by-hidden-true', { hidden: true }, { 'heading-level': '4' }, 4]] as const)
+    .map(([how, absence, level, headingLevel]) => full(
+    `a-group-heading-hidden-from-the-start-${how}`, 'group', { heading: 'Open tasks', count: '2', shown: '2', ...level }, twoRows, {
+      headingLevel,
       noText: ['Open tasks'], notTold: ['Open tasks'], nowhere: ['Open tasks'], saysHidden: true, groupNamedAsHeading: true, rowsToldAs: 'list',
       countShown: '2', recordsShown: ['Zed clinic', 'Alpha ward'],
     }, { absence },
@@ -171,8 +174,9 @@ const recordVectors = [
   more('named-without-a-list', { count: '3' }, { buttonCount: 1, nameHolds: ['3'], nameLacks: ['undefined', 'null'] }),
   more('nothing-cut', { count: '0', of: 'Open' }, { buttonCount: 0 }),
   more('a-count-that-cannot-be-read', { count: 'several', of: 'Open' }, {
-    buttonCount: 1, nameHolds: ['Open'], nameLacks: ['NaN', '0'],
-  }),
+    buttonCount: 1, nameHolds: ['Open'], nameLacks: ['NaN', '0'], buttonOutsideList: true, events: ['record-more'],
+    eventDetails: [null],
+  }, true),
 ];
 
 const nothingThere = { emptyTimes: 1, saysNothingThere: true };
@@ -688,7 +692,8 @@ const figureVectors = [
   // The moment of the count.
   ageOf('as-of-fresh', fourAgo, aged(4, 'minute')),
   ageOf('as-of-old', '2026-12-29T12:00:00Z', aged(3, 'day')),
-  ageOf('as-of-very-old-says-the-day', '2026-11-01T12:00:00Z', ownWords('as-of', { day: '2026-11-01' })),
+  ageOf('as-of-very-old-says-the-day', '2026-11-01T12:00:00Z', ownWords('as-of', { day: '2026-11-01', year: true })),
+  ageOf('as-of-an-age-is-cut-not-rounded', '2027-01-01T10:01:00Z', aged(1, 'hour')),
   ageOf('as-of-under-a-minute-ahead-is-now', '2027-01-01T12:01:00Z', agedNow),
   ageOf('as-of-more-than-a-minute-ahead', '2027-01-01T12:01:01Z', unreadable('as-of')),
   ageOf('as-of-without-a-zone', '2027-01-01T11:00:00', unreadable('as-of')),
@@ -808,6 +813,7 @@ const figureVectors = [
       words('Open'), atLeast, words('7731'), estimated, span(14, 'day'), aged(4, 'minute'), words('Since Monday'),
     ] }],
     reads: [words('Open'), ownWords('hidden'), words('Since Monday')], sameAsWithout: true, noText: ['7731'],
+    nowhere: ['7731'],
   }, [readNow, set({ properties: { absence: { reason: 'hidden' } } })]),
   figure('a-hidden-forecast-says-nothing-of-itself', {
     tile: { label: 'Done' }, properties: { forecast: ahead, absence: { reason: 'hidden' } },
@@ -844,8 +850,8 @@ const figureVectors = [
   forecast('a-range-that-starts-after-its-end', { likely: '2027-01-15', from: '2027-01-19', to: '2027-01-12', made: '2027-01-01' },
     [onDay('2027-01-15'), between('2027-01-19', '2027-01-12'), madeOn('2027-01-01')]),
   forecast('a-likely-day-that-cannot-be-read', { likely: 'soon', made: '2027-01-01' },
-    [ownWords('no-figure')], { tile: { label: 'Done', bound: 'at-least', basis: 'estimated' } }),
-  forecast('a-forecast-without-a-likely-day', { made: '2027-01-01' }, [ownWords('no-figure')]),
+    [unreadable('likely')], { tile: { label: 'Done', bound: 'at-least', basis: 'estimated' } }),
+  forecast('a-forecast-without-a-likely-day', { made: '2027-01-01' }, [ownWords('missing')]),
   forecast('a-forecast-without-the-day-it-was-made', { likely: '2027-01-15' },
     [onDay('2027-01-15'), unreadable('made')]),
   forecast('a-forecast-with-its-other-settings', ahead, [
@@ -856,11 +862,32 @@ const figureVectors = [
     properties: { forecast: ahead, coverage },
   }),
   forecast('a-value-beside-a-forecast-counts', ahead, [words('29')], { tile: { label: 'Done', value: '29' } }, {
-    warnedTimes: 1,
+    warned: true,
   }),
   figure('a-number-as-end-beside-a-forecast-counts', { row: row29, properties: { forecast: ahead } }, {
-    reads: [words(rowTitle), words('29')], warnedTimes: 1,
+    reads: [words(rowTitle), words('29')], warned: true,
   }),
+  figure('a-text-as-end-beside-a-forecast-counts', { row: { title: rowTitle, end: '3 days' }, properties: { forecast: ahead } }, {
+    reads: [words(rowTitle), words('3 days')], warned: true,
+  }),
+  figure('a-forecast-on-a-row-without-an-end', {
+    row: { title: rowTitle, note: 'In checkout', state: 'New', action: 'Review', 'action-href': '/reviews/7' },
+    properties: { forecast: ahead },
+  }, {
+    reads: [words(rowTitle), words('In checkout'), words('New'), ...forecastRead, words('Review')], warned: false,
+  }),
+  later('a-forecast-set-later-on-a-row', [words(rowTitle)],
+    { properties: { forecast: ahead } }, [words(rowTitle), ...forecastRead],
+    { properties: { forecast: { ...ahead, likely: '2027-01-18' } } },
+    [words(rowTitle), onDay('2027-01-18'), between('2027-01-12', '2027-01-19'), madeOn('2027-01-01')],
+    { properties: { forecast: null } }, { row: { title: rowTitle } }),
+  later('a-rows-settings-set-later-changed-and-taken-away', [words(rowTitle), words('29')],
+    { attributes: { bound: 'at-least', basis: 'estimated' } }, [words(rowTitle), atLeast, words('29'), estimated],
+    { attributes: { bound: 'at-most', basis: null, over: 'P14D' } }, [words(rowTitle), atMost, words('29'), span(14, 'day')],
+    { attributes: { bound: null, over: null } }, { row: row29 }),
+  forecast('a-forecast-of-moments-in-all-four-fields', {
+    likely: '2027-01-15T09:00:00Z', from: '2027-01-12T09:00:00Z', to: '2027-01-19T09:00:00Z', made: '2026-12-27T09:00:00Z',
+  }, [onDay('2027-01-15'), between('2027-01-12', '2027-01-19'), madeOn('2026-12-27')]),
 
   figure('a-forecast-that-opens', { tile: { label: 'Done', href: '/tasks/done' }, properties: { forecast: ahead } }, {
     nameParts: [words('Done'), onDay('2027-01-15')], afterLink: forecastRead.slice(1),
@@ -951,8 +978,21 @@ const groupVectors = [
   groupSetLater('a-group-heading-hidden-later-goes-at-once', [{ properties: { absence: { reason: 'hidden' } } }], {
     headingNameBefore: 'Open tasks', noText: ['Open tasks'], notTold: ['Open tasks'], nowhere: ['Open tasks'], saysHidden: true,
     groupNamedAsHeading: true, recordsShown: ['Zed clinic', 'Alpha ward'], said: [],
-    ...staysOnTheRow,
+    ...staysOnTheRow, headingLevel: 3,
   }),
+  groupSetLater('a-group-heading-hidden-later-by-hidden-true-goes-at-once', [{ properties: { absence: { hidden: true } } }], {
+    headingNameBefore: 'Open tasks', headingLevel: 3, noText: ['Open tasks'], notTold: ['Open tasks'], nowhere: ['Open tasks'],
+    saysHidden: true, groupNamedAsHeading: true, recordsShown: ['Zed clinic', 'Alpha ward'], said: [], ...staysOnTheRow,
+  }),
+  groupSetLater('a-group-heading-set-while-hidden-stays-unsaid', [
+    { properties: { absence: { reason: 'hidden' } } }, { attributes: { heading: 'Late tasks' } },
+  ], {
+    noText: ['Open tasks', 'Late tasks'], notTold: ['Open tasks', 'Late tasks'], nowhere: ['Open tasks', 'Late tasks'],
+    saysHidden: true, groupNamedAsHeading: true, ...staysOnTheRow, said: [],
+  }),
+  groupSetLater('a-group-heading-set-while-hidden-is-shown-afterwards', [
+    { properties: { absence: { reason: 'hidden' } } }, { attributes: { heading: 'Late tasks' } }, { properties: { absence: null } },
+  ], { headingName: 'Late tasks', groupName: 'Late tasks', saysHidden: false, ...staysOnTheRow, said: [] }),
   groupSetLater('a-group-heading-hidden-and-then-shown-again', [
     { properties: { absence: { hidden: true } } }, { properties: { absence: null } },
   ], { headingName: 'Open tasks', groupName: 'Open tasks', saysHidden: false, ...staysOnTheRow, said: [] }),
