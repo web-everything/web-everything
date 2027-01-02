@@ -574,6 +574,16 @@ describe('speculateRedTeam + finishSpeculativeRedTeam', () => {
     expect(rows.every((r) => r.score === null && r.criteriaEvaluated === 0)).toBe(true);
   });
 
+  it('a thrown-away pass keeps its finding text, in the row and in what the run records, also when the row fails', async () => {
+    const { io, rows } = seatsIo();
+    const pass = await speculateRedTeam({ pr: 5, repo: REPO, lanePath: '/lane', read: read(), env: {}, resume: false }, io);
+    const text = [expect.objectContaining({ summary: pass.findings[0].summary, category: pass.findings[0].category })];
+    expect(recordDiscardedRedTeam({ pr: 5, repo: REPO, pass, reason: 'parked' }, io).findings).toEqual(text);
+    expect(rows[0].discardedFindings).toEqual(text);
+    io.append = () => { throw new Error('disk full'); };
+    expect(recordDiscardedRedTeam({ pr: 5, repo: REPO, pass, reason: 'parked' }, io)).toMatchObject({ status: 'error', findings: text });
+  });
+
   it('the read fingerprint changes with the head, the diff, the title, the body or the file list', () => {
     const base = redTeamReadFingerprint(read());
     expect(redTeamReadFingerprint(read())).toBe(base);
