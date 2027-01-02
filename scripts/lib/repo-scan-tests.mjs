@@ -88,6 +88,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/lib/could-let-somebody-in.mjs','scripts/lib/__tests__/could-let-somebody-in.test.mjs'],
   },
   {
+    test: 'scripts/lib/__tests__/undeclared-names.test.mjs', scope: 'files',
+    why: 'no script uses a name it neither declares nor imports; each file is judged on its own, so the changed files are enough',
+    matches: (f) => /^scripts\/.*\.(?:mjs|cjs|js)$/.test(f) && !skipped(f),
+    inputs: ['scripts/lib/undeclared-names.mjs', 'scripts/lib/__tests__/undeclared-names.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/__tests__/planner-fact-cache-ttl.test.mjs', scope: 'files',
     why: 'pins review daemon cache construction using build-time source text in a temporary fixture',
     matches: (f) => f === 'skills-src/conveyor/review-daemon.mjs',

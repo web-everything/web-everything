@@ -294,13 +294,19 @@ describe('the locked build, run with a stand-in for docker', () => {
   // It writes down each call, takes what is piped in, and prints made-up private text on both streams.
   const DOCKER = `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
 const argv = process.argv.slice(2);
 if (process.env.NEVER_READS && argv.includes('-i')) process.exit(125);
 let piped = '';
-if (argv.includes('-i')) piped = readFileSync(0).toString('latin1');
+let files = [];
+if (argv.includes('-i')) {
+  const input = readFileSync(0);
+  piped = input.toString('latin1');
+  files = spawnSync('tar', ['-tf', '-'], { input, encoding: 'utf8' }).stdout.split('\\n').filter(Boolean);
+}
 const has = text => piped.includes(text);
 appendFileSync(process.env.CALLS, JSON.stringify({
-  argv, git: has('made-up-git-config'), source: has('made-up-page'), manifest: has('made-up-manifest'),
+  argv, files, git: has('made-up-git-config'), source: has('made-up-page'), manifest: has('made-up-manifest'),
   untracked: has('made-up-local'),
 }) + '\\n');
 if (argv[0] === 'run') {
@@ -365,6 +371,27 @@ if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
   it('gives the package fetch the package files only', () => {
     const { calls } = run();
     expect(calls.slice(0, 2).map(call => [call.manifest, call.source])).toEqual([[true, false], [true, false]]);
+  });
+
+  it('pipes exactly the package and lock files before the one step that has the network', () => {
+    for (const tree of ['web-everything', 'frontierui']) {
+      mkdirSync(join(dir, tree), { recursive: true });
+      writeFileSync(join(dir, tree, 'package-lock.json'), 'made-up-manifest');
+    }
+    const { exit, said, calls } = run();
+    expect(exit, said).toBe(0);
+    const networked = calls.findIndex(call => after(call.argv, '--network')[0] === 'bridge');
+    expect(calls.slice(0, networked).map(call => call.files.sort()))
+      .toEqual(Array(2).fill(['package-lock.json', 'package.json']));
+  });
+
+  it('starts nothing when a tracked name has a backslash', () => {
+    mkdirSync(join(dir, 'frontierui'), { recursive: true });
+    writeFileSync(join(dir, 'frontierui', 'made\\nup'), 'made-up-code');
+    const { exit, said, calls } = run();
+    expect(exit).toBe(2);
+    expect(said).toContain('has a backslash in its name');
+    expect(calls).toEqual([]);
   });
 
   it.each(['web-everything', 'frontierui'])('starts nothing when git cannot list the files of %s', broken => {
@@ -659,6 +686,17 @@ console.log(isWholePng(Buffer.from(process.argv[2], 'base64')));
       expect(done.status, done.stdout).toBe(0);
       expect(readFileSync(join(dir, 'ws', to, SHOT))).toEqual(PNG);
     });
+
+  it('takes the page list of its own checkout, not the one of the folder it copies into', () => {
+    const into = workspace();
+    mkdirSync(join(dir, 'ws/web-everything/tests/visual'), { recursive: true });
+    writeFileSync(join(dir, 'ws/web-everything/tests/visual/pages.json'), JSON.stringify({ pages: [{ name: 'made-up' }] }));
+    const own = into('web-everything/tests/shots');
+    expect(own.status, own.stdout).toBe(0);
+    writeFileSync(join(dir, 'ws/locked-out/made-up-chromium-linux.png'), PNG);
+    expect(into('web-everything/tests/shots').status).toBe(1);
+    expect(existsSync(join(dir, 'ws/web-everything/tests/shots/made-up-chromium-linux.png'))).toBe(false);
+  });
 
   it.each([
     ['the parent folder', 'web-everything/tests/visual', '../../elsewhere', 'web-everything/tests/visual/shots'],

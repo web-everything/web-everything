@@ -124,7 +124,10 @@ const there = path => {
   }
 };
 
-/** The files git tracks in `source` that are in its folder now. Throws when git gives no list, or one with node_modules. */
+/**
+ * The files git tracks in `source` that are in its folder now. Throws when git gives no list, one with node_modules, or
+ * one with a backslash in a name.
+ */
 export function trackedFiles(source) {
   const listed = spawnSync('git', ['ls-files', '-z'], {
     cwd: source, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
@@ -133,6 +136,8 @@ export function trackedFiles(source) {
   if (!files.length) throw new Error('git gave no list of tracked files');
   // The sources come in after the packages: such a file would lie over what the lock file installed.
   if (files.some(file => file.split('/').some(part => part.toLowerCase() === 'node_modules'))) throw new Error('a tracked file lies in node_modules');
+  // Some tars read a backslash in a listed name as the start of an escape, and would pack another file than the one named.
+  if (files.some(file => file.includes('\\'))) throw new Error('a tracked file has a backslash in its name');
   return files.filter(file => there(join(source, file)));
 }
 
@@ -213,7 +218,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, say 
   try {
     for (const source of sources) tracked.set(source, trackedFiles(source));
   } catch {
-    say('locked build: could not start (git could not list the tracked files of both repositories, or one lies in node_modules)');
+    say('locked build: could not start (git could not list the tracked files of both repositories, or one lies in node_modules or has a backslash in its name)');
     return 2;
   }
   const run = randomUUID();
