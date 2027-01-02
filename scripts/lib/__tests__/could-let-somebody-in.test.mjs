@@ -437,6 +437,7 @@ describe('Plateau files that are off the list', () => {
 
   // Real guard paths reported in the review, independent of the retention list.
   const guardPaths = [
+    'scripts/live-policy.test.mjs',
     data('stored-requests.test.ts'), data('site-stream.test.ts'), data('text-only.test.ts'), data('dom-links.test.ts'),
     data('things-store.ts'), 'src/return-to.test.ts', 'src/telemetry/telemetry-api.test.ts',
     types('brief/reports.test.ts'), types('brief/reports-findings.test.ts'), types('reviews/open.test.ts'),
@@ -465,6 +466,7 @@ describe('Plateau files that are off the list', () => {
   );
 
   it.each([
+    'scripts/live-policy.test.mjs',
     data('figures.ts'), data('format.ts'), data('things-store.ts'), data('live/index.ts'), data('stored-requests.test.ts'), data('site-stream.test.ts'), data('unsent.test.ts'),
     'src/return-to.test.ts', 'src/diagnostics/transport.test.ts', 'src/mock-server/server.test.ts',
     // they guard what may be shown, what a route tells and how older pages write markup
@@ -498,7 +500,7 @@ describe('Plateau files that are off the list', () => {
     'src/plateau/delivery-dated.test.ts', types('plan/plan.test.ts'), data('words.test.ts'),
     // in scripts/
     'scripts/live-figures-accepted.json',
-    ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-policy', 'live-usage-page']
+    ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-usage-page']
       .map(name => `scripts/${name}.test.mjs`),
     // known names that hold a word and show pages only
     data('role-words.ts'), data('whole-session.ts'), types('capacity/roles.ts'), types('context/session.test.ts'),
