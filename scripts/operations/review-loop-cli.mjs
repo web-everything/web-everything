@@ -64,7 +64,7 @@ import { fileURLToPath } from 'node:url';
 import {
   cwdFlagValue, driveRun, hasJsonFlag, outcomePayload, parseOperationArgv, renderOutcome, runOperationCli,
 } from './cli-adapter.mjs';
-import { startRun, runStatus, rewindRunToStep } from './engine.mjs';
+import { startRun, runStatus, rewindRunToStep, sanitizeRunFindings } from './engine.mjs';
 import { createFileRunStore, newRunId, newReviewRunId } from './run-store.mjs';
 import { REPO_ROOT as SCAFFOLD_ROOT } from './scaffold-io.mjs';
 import { resolveOperation, createCliJudgeFactory } from './operation-bindings.mjs';
@@ -1535,6 +1535,7 @@ async function driveReviewRound({
     if (run.op !== declaration.name) {
       return { code: 2, lines: [`error: run ${run.id} is a \`${run.op}\` run, not \`${declaration.name}\``], run: null, stopped: 'refused' };
     }
+    run = sanitizeRunFindings(run, { registry });
   }
   if (parsed.control.resume && reviewRunEvidence(run)?.ciHeldRecordRetry) {
     const { ciHeldRecordRetryMax } = redTeamOnSkipSettings({ log: advisoryLog }).value;
@@ -1559,7 +1560,7 @@ async function driveReviewRound({
     let rewound = null;
     let persistSpent = null;
     try {
-      const parked = resumedId ? store.read(resumedId) : null;
+      const parked = resumedId ? sanitizeRunFindings(store.read(resumedId), { registry }) : null;
       // A run parked on a confirm, or one an earlier resume rewound and never finished (it died or threw part-way).
       // "Unfinished" = the earlier resume never got through `advise` (the same test `reviewRunEvidence` applies).
       const unfinishedResume = Boolean(parked?.resumeOf) && !parked.stepTimings?.find((t) => t.step === 'advise')?.finishedAt;

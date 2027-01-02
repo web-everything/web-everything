@@ -3,7 +3,7 @@ import { afterAll, describe, it, expect } from 'vitest';
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { advance, advanceWhileRunning, rewindRunToStep, runStatus, startRun } from '../engine.mjs';
+import { advance, advanceWhileRunning, rewindRunToStep, runStatus, sanitizeRunFindings, startRun } from '../engine.mjs';
 import { buildOutcome } from '../call-log.mjs';
 import { outcomePayload, renderOutcome } from '../cli-adapter.mjs';
 import { applyPendingEffects } from '../effect-executor.mjs';
@@ -17,6 +17,7 @@ import { requireAllProperties, stripNulls } from '../../lib/codex-judge-spawn.mj
 import { buildLetInReport, readReviewRecords, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
 import { newRunRecord } from '../run-record.mjs';
 import { createReviewPrSinks } from '../review-pr-io.mjs';
+import { runReviewLoopOnce } from '../review-loop-cli.mjs';
 
 const MARKER = 'MARKED-WAY-7731';
 const HEAD = 'c'.repeat(40);
@@ -61,6 +62,17 @@ async function drive(securityAnswer, labels = ['review:pending'], stopAt = null)
   return { run, effects, requests, registry, status: runStatus(run, { registry }) };
 }
 const without = ({ letIn: _letIn, ...rest }) => rest;
+
+function legacyAnswer(run, way = MARKER) {
+  const saved = structuredClone(run);
+  delete saved.private;
+  saved.findings.judgeSecurity.letIn = { answer: 'no', way };
+  for (const value of [saved.findings.reduce, saved.findings.referralVerdict, saved.verdict]) {
+    delete value.letIn.wayNamed;
+    value.letIn.way = way;
+  }
+  return saved;
+}
 
 describe('reading the answer', () => {
   it.each([
@@ -171,6 +183,64 @@ describe('nothing depends on the answer', () => {
   it('drops the kept-apart words when the run goes back before the seat', async () => {
     const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } }, ['review:pending'], 'confirm');
     expect(rewindRunToStep(run, { registry, step: 'judgeSecurity' }).private).toEqual({});
+  });
+
+  it.each(['mandatoryReferrals', 'reduce'])('keeps a legacy saved answer private when resuming at %s', async (step) => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }, ['review:pending'], 'confirm');
+    const saved = legacyAnswer(run);
+    const before = JSON.stringify(saved);
+    let resumed = rewindRunToStep(saved, { registry, step });
+    const store = createMemoryRunStore();
+    const sinks = Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => ({ ok: true })]));
+    resumed = advanceWhileRunning(resumed, { registry });
+    while (runStatus(resumed, { registry }) === 'awaiting-effect') {
+      ({ run: resumed } = await applyPendingEffects(resumed, { store, sinks }));
+      resumed = advanceWhileRunning(resumed, { registry });
+    }
+    expect(runStatus(resumed, { registry })).toBe('awaiting-confirm');
+    const outcome = { run: resumed, stopped: 'confirm', applied: [] };
+    expect(JSON.stringify(outcomePayload(outcome))).not.toContain(MARKER);
+    expect(JSON.stringify(renderOutcome({ outcome, json: true }))).not.toContain(MARKER);
+    expect(JSON.stringify(buildOutcome({ stopped: 'confirm', verdict: resumed.verdict, pending: resumed.pending }))).not.toContain(MARKER);
+    expect(resumed.private.judgeSecurity).toEqual({ letIn: { answer: 'no', way: MARKER } });
+    expect(resumed.verdict.letIn).toMatchObject({ answer: 'no', wayNamed: true });
+    expect(resumed.effects.some(e => e.type === REVIEW_EFFECTS.LET_IN_LABEL)).toBe(true);
+    expect(JSON.stringify(saved)).toBe(before);
+  });
+
+  it.each(['confirm', 'complete', 'parked'])('sanitizes a legacy CLI resume (%s)', async (at) => {
+    const parked = at === 'parked';
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } }, ['review:pending'], parked ? 'confirm' : at);
+    const store = createMemoryRunStore();
+    store.write(legacyAnswer(run));
+    const out = await runReviewLoopOnce({
+      declaration: registry.get(REVIEW_PR_OP), registry,
+      argv: [...(parked ? ['--pr=1', '--repo=web-everything/web-everything'] : [`--resume=${run.id}`]), '--json'], store,
+      sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => ({ ok: true })])),
+      makeJudge: () => async () => { throw new Error('must reuse saved seats'); },
+      findResumableRun: () => run.id,
+      autoConfirm: () => null, findFiledPrevention: () => null, findFiledRoundCards: () => null,
+      findHeldRoundFindings: () => [], advisorySettings: () => ({ value: { mode: 'off' } }),
+      readAcceptancePr: () => ({ headRefOid: HEAD, comments: [], labels: ['review:pending'] }),
+      appendLearning: () => ({ path: 'fixture-queued-accept.md' }),
+    });
+    expect(out.stopped).toBe(parked ? 'confirm' : at);
+    expect(out.code).toBe(0);
+    expect(out.lines.join('\n')).not.toContain(MARKER);
+    expect(out.run.private.judgeSecurity.letIn.way).toBe(MARKER);
+    expect(out.run.verdict.letIn).toEqual(run.verdict.letIn);
+    expect(sanitizeRunFindings(out.run, { registry })).toBe(out.run);
+    if (parked) expect(out.run.resumeOf.verdict.letIn).toEqual(run.verdict.letIn);
+  });
+
+  it('migrates a blank legacy way without inventing a named way or changing metadata', async () => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: '' } });
+    const saved = legacyAnswer(run, ' \n ');
+    const migrated = advance(saved, { registry });
+    expect(migrated.verdict.letIn).toEqual(run.verdict.letIn);
+    expect(migrated.findings.reduce.letIn).toEqual(run.findings.reduce.letIn);
+    expect(migrated.private.judgeSecurity.letIn.way).toBe(' \n ');
+    expect(rewindRunToStep(saved, { registry, step: 'judgeSecurity' }).private).toEqual({});
   });
 });
 

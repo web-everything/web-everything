@@ -1,7 +1,7 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { followUpOnly, holdsNoWayIn, missingTestOnly, rawCouldBeSecurity, securityMark, redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
-import { LET_IN_FINGERPRINT, readLetIn, withLetInQuestion, withoutWay } from '../lib/let-in-answer.mjs';
+import { LET_IN_FINGERPRINT, readLetIn, withLetInQuestion, withoutWay, withoutLetInWay } from '../lib/let-in-answer.mjs';
 import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { resolveCodexAdvisorySeat, resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
@@ -2935,6 +2935,7 @@ export function reviewPrOperation({
     // not to the per-lens calls, where it would flatten every seat to `needs-human` and destroy the per-lens
     // table the write-up renders.
     reduce: compute({
+      sanitize: withoutLetInWay,
       reads: [
         'findings.read', 'findings.judge', 'input.lens',
         // `review.seatsByTouchSet` — only when the seat is declared (a step may only name a leaf that exists).
@@ -3318,6 +3319,7 @@ export function reviewPrOperation({
       },
     }),
     referralVerdict: compute({
+      sanitize: withoutLetInWay,
       reads: ['findings.reduce', 'findings.mandatoryReferrals'],
       fn: (view) => {
         const basis = view.findings.reduce;

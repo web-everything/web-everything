@@ -42,6 +42,12 @@ export function withoutWay({ way, ...read }) {
   return { ...read, ...(String(way ?? '').trim() ? { wayNamed: true } : {}) };
 }
 
+/** Migrate a saved reducer/verdict without changing its decision or answer metadata. */
+export function withoutLetInWay(value) {
+  return value?.letIn && Object.hasOwn(value.letIn, 'way')
+    ? { ...value, letIn: withoutWay(value.letIn) } : value;
+}
+
 /** What a seat's answer says. Never throws; what cannot be read is `none` with the reason. */
 export function readLetIn(seatAnswer) {
   const raw = seatAnswer?.letIn;

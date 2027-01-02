@@ -103,13 +103,18 @@ function seal(step) {
  * @param {object} spec
  * @param {string[]} [spec.reads] - dotted paths this step may see (`input.pr`, `findings.diff`, `verdict`).
  * @param {(view: object) => *} spec.fn - the pure function. It is given no io handles, ever.
+ * @param {(value: *) => *} [spec.sanitize] - public representation, also applied to saved findings on resume.
+ *   Return the same value when already sanitized; never mutate the supplied value.
  * @returns {object} a frozen `compute` step.
  */
-export function compute({ reads, fn } = {}) {
+export function compute({ reads, fn, sanitize } = {}) {
   if (typeof fn !== 'function') {
     throw new TypeError('operations: `compute` step needs an `fn` function');
   }
-  return seal({ kind: 'compute', reads: normalizeReads(reads, 'compute'), fn });
+  if (sanitize !== undefined && typeof sanitize !== 'function') {
+    throw new TypeError('operations: `compute` step `sanitize` must be a function');
+  }
+  return seal({ kind: 'compute', reads: normalizeReads(reads, 'compute'), fn, ...(sanitize ? { sanitize } : {}) });
 }
 
 /**
