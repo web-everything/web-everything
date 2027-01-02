@@ -3,7 +3,7 @@
  * @description Asks origin itself what it holds, from an empty folder in which no setting of a lane or clone takes part.
  *   A tracking ref only says what origin held at the last fetch: a branch can have been rewritten since.
  */
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, opendirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -46,6 +46,10 @@ export function isolatedOrigin(originUrl, probeDir, run = ask) {
 export function fetchOriginBranches(folder, { originUrl, objects, branches }) {
   const at = isolatedOrigin(originUrl, folder);
   if (!at) throw new Error('origin has no address that can be asked');
+  return fetchBranches(folder, at, { objects, branches });
+}
+
+function fetchBranches(folder, at, { objects, branches }) {
   const options = { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: at.env };
   readGit(['init', '--quiet', '--bare'], { ...options, timeout: ASK_MS });
   writeFileSync(join(folder, 'objects', 'info', 'alternates'), `${realpathSync(objects)}\n`);
@@ -56,9 +60,35 @@ export function fetchOriginBranches(folder, { originUrl, objects, branches }) {
   return at.env;
 }
 
-/** A local origin must be outside the clone, including its Git common directory. Unreadable identity keeps the clone. */
+/** Local proof requires a standalone store: shared stores and any object links keep the clone. Inspect fanout,
+ *  pack and info entries without following links or reading alternates; unknown layouts or excessive work also keep it. */
+export function standaloneObjects(common) {
+  const objects = join(common, 'objects');
+  if (!lstatSync(objects).isDirectory()) return false;
+  const pending = [{ path: objects, depth: 0 }];
+  let entries = 0;
+  while (pending.length) {
+    const { path, depth } = pending.pop();
+    const dir = opendirSync(path);
+    try {
+      let entry;
+      while ((entry = dir.readSync()) !== null) {
+        if (++entries > 1_000_000 || entry.isSymbolicLink()) return false;
+        if (path === join(objects, 'info') && entry.name === 'alternates') return false;
+        if (entry.isDirectory()) {
+          if (depth >= 1 || pending.length >= 1024) return false;
+          pending.push({ path: join(path, entry.name), depth: depth + 1 });
+        } else if (!entry.isFile()) return false;
+      }
+    } finally { dir.closeSync(); }
+  }
+  return true;
+}
+
+/** Returns the exact Git directory to fetch from for a local origin, or its remote address. Unknown identity or
+ *  object independence keeps the clone. Never approve a parent repository discovered above the supplied address. */
 function independentLocalOrigin(dir, address, env) {
-  if (!isAbsolute(address) && /^[^/]*:/.test(address) && !address.startsWith('file:')) return true;
+  if (!isAbsolute(address) && /^[^/]*:/.test(address) && !address.startsWith('file:')) return address;
   try {
     const clone = realpathSync(dir);
     const insideClone = (path) => {
@@ -77,7 +107,9 @@ function independentLocalOrigin(dir, address, env) {
     const ownCommon = ask(['rev-parse', '--path-format=absolute', '--git-common-dir'], dir, { env });
     if (!common || !ownCommon) return false;
     const originCommon = realpathSync(common);
-    return !insideClone(originCommon) && originCommon !== realpathSync(ownCommon);
+    if (insideClone(originCommon) || originCommon === realpathSync(ownCommon)) return false;
+    if (originCommon !== origin && originCommon !== realpathSync(join(origin, '.git'))) return false;
+    return standaloneObjects(originCommon) ? originCommon : false;
   } catch { return false; }
 }
 
@@ -93,11 +125,16 @@ export function trackedBranchOnOrigin(dir, branch) {
   try {
     const originUrl = /^[^/]*:/.test(address) || isAbsolute(address) ? address : resolve(dir, address);
     const at = isolatedOrigin(originUrl, folder);
-    if (!at || !independentLocalOrigin(dir, at.effectiveOrigin, at.env)) {
+    const remote = at && independentLocalOrigin(dir, at.effectiveOrigin, at.env);
+    if (!remote) {
       throw new Error(`origin could not be asked for ${branch} independently of this clone; the clone stays`);
     }
+    // Local identity was checked after alias expansion. Do not let a second rewrite or Git's .git suffix lookup
+    // choose another repository at fetch time: use the verified common directory with account rewrites disabled.
+    const local = isAbsolute(remote);
+    const proof = local ? { remote, env: { ...at.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } } : at;
     let isolated;
-    try { isolated = fetchOriginBranches(folder, { originUrl, objects: resolve(dir, objects), branches: [branch] }); }
+    try { isolated = fetchBranches(folder, proof, { objects: resolve(dir, objects), branches: [branch] }); }
     catch { throw new Error(`origin could not be asked for ${branch}; the clone stays`); }
     if (ask(['merge-base', '--is-ancestor', tracked, `refs/heads/${branch}`], folder, { env: isolated }) === null) {
       throw new Error(`origin's ${branch} no longer holds what this clone remembers of it; the clone stays`);

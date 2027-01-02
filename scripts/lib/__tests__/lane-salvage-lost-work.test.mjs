@@ -4,7 +4,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-const fault = vi.hoisted(() => ({ exec: null, lockTimeoutMs: null, lockWaits: [] }));
+const fault = vi.hoisted(() => ({ exec: null, openDir: null, lockTimeoutMs: null, lockWaits: [] }));
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal();
+  const opendirSync = (path) => fault.openDir ? fault.openDir(real.opendirSync, path) : real.opendirSync(path);
+  return { ...real, opendirSync, default: { ...real, opendirSync } };
+});
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal();
   const execFileSync = (file, args, opts) => (fault.exec ? fault.exec(real.execFileSync, file, args, opts) : real.execFileSync(file, args, opts));
@@ -69,7 +74,7 @@ beforeEach(() => {
   git(lane, 'add', '.'); git(lane, 'commit', '-qm', 'base'); git(lane, 'push', '-q', 'origin', 'main');
 });
 afterEach(() => {
-  fault.exec = null; fault.lockTimeoutMs = null; fault.lockWaits = [];
+  fault.exec = null; fault.openDir = null; fault.lockTimeoutMs = null; fault.lockWaits = [];
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -746,6 +751,11 @@ describe('a copied nested repository with a linked store', () => {
 });
 
 describe('the sweep asks origin itself before a clone goes', () => {
+  beforeEach(() => {
+    // These made-up clones have no borrowers; do not inspect the host's process table.
+    fault.exec = (real, file, args, opts) => file === 'lsof' ? '' : real(file, args, opts);
+  });
+
   it('fetchOriginBranches leaves the borrowed repository unchanged', () => {
     const borrowed = join(root, 'borrowed');
     git(root, 'clone', '-q', '--no-hardlinks', origin, borrowed);
@@ -777,6 +787,7 @@ describe('the sweep asks origin itself before a clone goes', () => {
     git(dir, 'config', 'remote.origin.url', address);
     const fetches = [];
     fault.exec = (real, file, args, opts) => {
+      if (file === 'lsof') return '';
       if (args.includes('fetch')) {
         fetches.push(args);
         // Refuse this inert address without invoking any transport.
@@ -837,6 +848,52 @@ describe('the sweep asks origin itself before a clone goes', () => {
       git(root, 'clone', '-q', '--bare', dir, nested);
       return nested;
     }],
+    ['a bare shared copy outside the clone', (dir) => {
+      const copy = join(root, 'shared.git');
+      git(root, 'clone', '-q', '--bare', '--shared', dir, copy);
+      return copy;
+    }],
+    ['an indirect relative alternates chain', (dir) => {
+      const first = join(root, 'first.git');
+      const second = join(root, 'second.git');
+      git(root, 'clone', '-q', '--bare', '--shared', dir, first);
+      git(root, 'clone', '-q', '--bare', '--shared', first, second);
+      writeFileSync(join(second, 'objects', 'info', 'alternates'), '../../first.git/objects\n');
+      return second;
+    }],
+    ['a linked objects folder outside the clone', (dir) => {
+      const copy = join(root, 'linked-objects.git');
+      git(root, 'clone', '-q', '--bare', '--no-local', dir, copy);
+      renameSync(join(copy, 'objects'), join(root, 'unused-objects'));
+      symlinkSync(join(dir, '.git', 'objects'), join(copy, 'objects'));
+      return copy;
+    }],
+    ['a plain folder beside a .git link to the clone', (dir) => {
+      const parent = join(root, 'parent');
+      git(root, 'init', '-q', parent);
+      const plain = join(parent, 'foo');
+      mkdirSync(plain);
+      symlinkSync(dir, `${plain}.git`);
+      return plain;
+    }],
+    ...['pack folder', 'loose folder', 'loose object', 'pack file'].map((part) => [
+      `a linked ${part} outside the clone`, (dir) => {
+        const copy = join(root, 'linked-part.git');
+        if (part.startsWith('pack')) git(dir, 'repack', '-adq');
+        git(root, 'clone', '-q', '--bare', '--no-hardlinks', dir, copy);
+        let partPath;
+        if (part.startsWith('loose')) {
+          const sha = git(dir, 'rev-parse', 'HEAD');
+          partPath = join('objects', sha.slice(0, 2), ...(part === 'loose object' ? [sha.slice(2)] : []));
+        } else {
+          const pack = readdirSync(join(dir, '.git', 'objects', 'pack')).find((name) => name.endsWith('.pack'));
+          partPath = join('objects', 'pack', ...(part === 'pack file' ? [pack] : []));
+        }
+        renameSync(join(copy, partPath), join(root, 'unused-part'));
+        symlinkSync(join(dir, '.git', partPath), join(copy, partPath));
+        return copy;
+      },
+    ]),
     ['a linked worktree outside the clone', (dir) => {
       const worktree = join(root, 'linked');
       git(dir, 'worktree', 'add', '-q', '--detach', worktree, 'main');
@@ -864,6 +921,7 @@ describe('the sweep asks origin itself before a clone goes', () => {
   it.each(['empty', 'failed'])('keeps a clone when the local origin Git common directory read is %s', (answer) => {
     const { dir } = strayClone();
     fault.exec = (real, file, args, opts) => {
+      if (file === 'lsof') return '';
       if (file === 'git' && args.includes('--git-common-dir')) {
         if (answer === 'failed') throw new Error('unreadable Git common directory');
         return '';
@@ -875,6 +933,57 @@ describe('the sweep asks origin itself before a clone goes', () => {
     expect(row.done).toBeUndefined();
     expect(existsSync(dir)).toBe(true);
     expect(rows()).toEqual([]);
+  });
+
+  it('keeps a stray linked worktree whose origin is its outside common repository', () => {
+    const dir = join(pool, 'stray');
+    mkdirSync(pool);
+    git(lane, 'worktree', 'add', '-q', '--detach', dir, 'main');
+    git(lane, 'config', 'remote.origin.url', lane);
+    const [row] = sweep().actions;
+    expect(row.done).toBeUndefined();
+    expect(row.error).toMatch(/independently of this clone/);
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(['unreadable', 'too many entries', 'too many folders'])(
+    'keeps the clone when its local origin object inspection is %s', (mode) => {
+      const { dir } = strayClone();
+      let closed = false;
+      fault.openDir = (real, path) => {
+        if (path !== join(origin, 'objects')) return real(path);
+        if (mode === 'unreadable') throw new Error('objects unreadable');
+        let count = 0;
+        return {
+          readSync: () => ({ name: String(count++), isSymbolicLink: () => false,
+            isDirectory: () => mode === 'too many folders', isFile: () => true }),
+          closeSync: () => { closed = true; },
+        };
+      };
+      const [row] = sweep().actions;
+      expect(row.done).toBeUndefined();
+      expect(row.error).toMatch(/independently of this clone/);
+      expect(existsSync(dir)).toBe(true);
+      expect(rows()).toEqual([]);
+      if (mode !== 'unreadable') expect(closed).toBe(true);
+    });
+
+  it.each(['bare', 'working tree'])('removes a clone proved by a full independent %s copy and fetches the verified Git directory', (kind) => {
+    const { dir, sha } = strayClone();
+    const copy = join(root, 'full-copy.git');
+    git(root, 'clone', '-q', ...(kind === 'bare' ? ['--bare'] : []), '--no-local', dir, copy);
+    git(dir, 'config', 'remote.origin.url', copy);
+    const fetched = [];
+    fault.exec = (real, file, args, opts) => {
+      if (file === 'lsof') return '';
+      if (args.includes('fetch')) fetched.push(args[args.indexOf('--', args.indexOf('fetch')) + 1]);
+      return real(file, args, opts);
+    };
+    expect(sweep().actions[0]).toMatchObject({ done: true });
+    expect(fetched).toEqual([kind === 'bare' ? copy : join(copy, '.git')]);
+    expect(existsSync(dir)).toBe(false);
+    expect(git(copy, 'cat-file', '-t', sha)).toBe('commit');
   });
 
   it('keeps a clone that remembers a main origin has written anew since', () => {
