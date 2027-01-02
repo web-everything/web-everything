@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { generateWrapper, TARGETS } from '../../gen-wrapper/genWrapper.mjs';
 import { parseIncumbent, normalizeToCem, emitWeBlock, ingest } from '../ingestComponent.mjs';
 
 /**
@@ -115,5 +116,37 @@ describe('ingest — the full round-trip chain', () => {
     expect(surface.name).toBe('Button');
     expect(cem.tagName).toBe('we-button');
     expect(block.id).toBe('button');
+  });
+});
+
+describe('two names that become one', () => {
+  it.each([
+    ["'foo-bar'?: string;\n fooBar?: string[];", 'foo-bar', 'fooBar'],
+    ["foo_bar?: string;\n fooBar?: string;", 'foo_bar', 'fooBar'],
+    ["onValueChange?: () => void;\n 'onValue-change'?: () => void;", 'onValueChange', 'onValue-change'],
+    ["leftIcon?: React.ReactNode;\n 'left-icon'?: React.ReactNode;", 'leftIcon', 'left-icon'],
+  ])('are refused with both named: %s', (members, first, second) => {
+    expect(() => ingest(`interface FieldProps {\n ${members}\n }`)).toThrow(`"${first}" and "${second}"`);
+  });
+});
+
+describe('a property name in quotes', () => {
+  const source = `interface FieldProps {
+    'aria-label'?: string;
+    "data-kind"?: string;
+    'onValueChange'?: (value: string) => void;
+    'className'?: string;
+  }`;
+  const { surface, cem } = ingest(source);
+
+  it('is the text between the quotes', () => {
+    expect(surface.props.map((p) => p.name)).toEqual(['aria-label', 'data-kind']);
+    expect(cem.attributes.map((a) => [a.name, a.fieldName])).toEqual([['aria-label', 'ariaLabel'], ['data-kind', 'dataKind']]);
+    expect(surface.events.map((e) => e.name)).toEqual(['value-change']);
+    expect(surface.dropped.map((d) => d.name)).toEqual(['className']);
+  });
+
+  it.each(TARGETS)('gives a declaration that the generator writes (%s)', (target) => {
+    expect(generateWrapper(cem, target)).toContain('ariaLabel');
   });
 });
