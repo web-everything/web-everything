@@ -68,5 +68,12 @@
       "adoption": "The visible words name the button; where only an icon shows, aria-label or else label names it",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-label"
     }
-  }
+  },
+  "examples": [
+    {"id": "save-changes", "title": "Save changes", "shows": "An action with its name in words.", "view": {"part": "button", "set": {"label": "Save changes"}}},
+    {"id": "open-order", "title": "Go to order 1042", "shows": "With an address it is a link.", "view": {"part": "button", "set": {"label": "Open order 1042", "href": "#order-1042"}}},
+    {"id": "follow-switch", "title": "Follow an order", "shows": "A switch that is on; press it to turn it off.", "view": {"part": "button", "set": {"label": "Follow order", "pressed": "true"}}},
+    {"id": "icon-only", "title": "Delete a note", "shows": "Only the mark is seen; the words are its name.", "view": {"part": "button", "set": {"label": "Delete note", "icon": "✕", "variant": "icon"}}},
+    {"id": "not-yet", "title": "Send before the form is filled", "shows": "An action that can't be taken yet.", "state": "disabled", "view": {"part": "button", "set": {"label": "Send order", "disabled": true}}}
+  ]
 }

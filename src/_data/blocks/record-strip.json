@@ -43,5 +43,11 @@
       "usage": "The name stands for the picture; a tone is never colour alone",
       "reference": "https://www.w3.org/TR/WCAG22/"
     }
-  }
+  },
+  "examples": [
+    {"id": "two-weeks-of-deliveries", "title": "Deliveries over two weeks", "shows": "One cell a day with a tone; the strip's name says what the cells say.", "view": {"element": "div", "in": {"": [{"element": "p", "in": {"": ["North Pier Hotel, last twelve deliveries"]}}, {"part": "record-strip", "set": {"label": "Deliveries to North Pier Hotel", "labels": ["18 Jan", "19 Jan", "20 Jan", "21 Jan", "22 Jan", "23 Jan", "25 Jan", "26 Jan", "27 Jan", "28 Jan", "29 Jan", "30 Jan"], "texts": ["on time", "on time", "on time", "late", "on time", "on time", "not delivered", "on time", "on time", "on time", "late", "on time"], "tones": ["success", "success", "success", "warning", "success", "success", "error", "success", "success", "success", "warning", "success"]}}]}}},
+    {"id": "shade-by-number", "title": "Orders a day", "shows": "Equal cells shaded by their number; an unknown day stays apart from a zero.", "view": {"element": "div", "in": {"": [{"element": "p", "in": {"": ["Web orders this week"]}}, {"part": "record-strip", "set": {"label": "Web orders this week", "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "values": [14, 9, null, 22, 31, 48, 0], "absences": [null, null, {"reason": "unknown"}]}}]}}},
+    {"id": "shares-of-a-night", "title": "How the night was spent", "shows": "Cells as wide as their share of the whole.", "view": {"element": "div", "in": {"": [{"element": "p", "in": {"": ["Mixing, proving, baking and packing, in minutes"]}}, {"part": "record-strip", "set": {"label": "Night of 3 February", "shape": "share", "labels": ["Mixing", "Proving", "Baking", "Packing"], "tones": ["neutral", "info", "warning", "success"], "sizes": [55, 150, 110, 45]}}]}}},
+    {"id": "not-run", "title": "A check that hasn't run", "shows": "With no cell the part says so in the page's words.", "state": "empty", "view": {"part": "record-strip", "set": {"label": "Cold room night check", "empty": "Not checked yet"}}}
+  ]
 }

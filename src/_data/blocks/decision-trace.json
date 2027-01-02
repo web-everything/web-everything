@@ -3,7 +3,7 @@
   "name": "Decision Trace",
   "status": "active",
   "type": "Module",
-  "summary": "Shows why a decision by rules came out as it did: each criterion with what was given, the limit and the outcome, then the result and its reasons.",
+  "summary": "Shows why a decision by rules came out as it did: the criteria with what was given, the limit and the outcome, then the result, with its reasons where they are given. It can show only the criteria that decided.",
   "implementsIntent": "decision-trace",
   "exports": [
     "renderDecisionTrace",

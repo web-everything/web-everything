@@ -49,5 +49,6 @@
       "usage": "Native-first over a `<input type=\"radio\">` group sharing a `name`: the group is one Tab stop, arrow keys move selection (and focus) among mutually-exclusive choices.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/radio/"
     }
-  }
+  },
+  "implementedBy": "@frontierui/blocks/radio/index.ts"
 }

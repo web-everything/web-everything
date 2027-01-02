@@ -60,5 +60,9 @@
       "usage": "A non-interactive `role=\"tooltip\"` surface revealed on hover or keyboard focus and wired as the trigger’s `aria-describedby`, dismissible with Escape.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/"
     }
-  }
+  },
+  "examples": [
+    {"id": "about-a-link", "title": "A few words about a link", "shows": "Rest the pointer on the link or go to it with the Tab key; Escape puts the words away.", "view": {"element": "p", "in": {"": [{"element": "a", "id": "allergens", "set": {"href": "#allergens"}, "in": {"": ["Allergens"]}}, {"part": "we-tooltip", "set": {"for": "allergens"}, "in": {"": ["What is in each bread and cake, checked on 1 February"]}}]}}},
+    {"id": "other-sides", "title": "On another side", "shows": "The words open below or beside their control, and turn over when there is no room.", "view": {"arrange": "cluster", "set": {"gap": "lg"}, "in": {"": [{"element": "span", "in": {"": [{"element": "a", "id": "print-round", "set": {"href": "#print"}, "in": {"": ["Print the round"]}}, {"part": "we-tooltip", "set": {"for": "print-round", "placement": "bottom"}, "in": {"": ["One page for each driver"]}}]}}, {"element": "span", "in": {"": [{"element": "a", "id": "standing-orders", "set": {"href": "#standing"}, "in": {"": ["Standing orders"]}}, {"part": "we-tooltip", "set": {"for": "standing-orders", "placement": "end"}, "in": {"": ["Orders that repeat each week"]}}]}}]}}}
+  ]
 }

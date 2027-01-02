@@ -49,5 +49,9 @@
       "usage": "The trail’s final, current location carries `aria-current=\"page\"`.",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-current"
     }
-  }
+  },
+  "examples": [
+    {"id": "one-order", "title": "Where order 1042 is filed", "shows": "The way from the top to the page you are on, which is no link.", "view": {"part": "breadcrumb", "set": {"items": [{"label": "Orders", "href": "#orders"}, {"label": "February", "href": "#orders-february"}, {"label": "Order 1042"}]}}},
+    {"id": "long-trail", "title": "A deep page in the recipe book", "shows": "A longer trail with longer names; see how it fits a phone.", "view": {"part": "breadcrumb", "set": {"label": "Recipe book", "items": [{"label": "Harbour Lane Bakery", "href": "#home"}, {"label": "Recipe book", "href": "#recipes"}, {"label": "Sourdough and rye", "href": "#sourdough-rye"}, {"label": "Seeded rye with caraway", "href": "#seeded-rye"}, {"label": "Changes for the winter flour"}]}}}
+  ]
 }

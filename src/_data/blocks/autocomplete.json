@@ -62,5 +62,11 @@
       "usage": "A text input told as a combobox with a list, whether it is open and which suggestion is current, while the focus stays on the input. APG recognizes other popup types (grid, tree, dialog); this block has the listbox only.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/"
     }
-  }
+  },
+  "examples": [
+    {"id": "find-customer", "title": "Find a customer", "shows": "Start in the field to see the page's suggestions; typed text is kept as it is.", "view": {"part": "autocomplete", "set": {"label": "Customer", "name": "customer", "help": "Pick one, or type a new name.", "suggestions": [{"id": "north-pier", "label": "North Pier Hotel", "note": "Side door, Quay Street"}, {"id": "tidewater", "label": "Tidewater Café", "note": "Last order 1 February"}, {"id": "gull-street", "label": "Gull Street School", "note": "Weekdays only"}, {"id": "ferry-kiosk", "label": "The Ferry Kiosk", "note": "Pays at the counter"}, {"id": "lindqvist", "label": "Lindqvist Books"}]}}},
+    {"id": "grouped-products", "title": "Add a product to an order", "shows": "Suggestions in named groups, with one that can't be picked today.", "view": {"part": "autocomplete", "set": {"label": "Product", "placeholder": "Bread or cake", "mark-first": true, "suggestions": [{"id": "sourdough", "label": "Sourdough loaf", "group": "Bread"}, {"id": "rye", "label": "Seeded rye loaf", "group": "Bread"}, {"id": "bun", "label": "Cardamom bun", "group": "Sweet"}, {"id": "cake", "label": "Almond cake", "group": "Sweet", "note": "Sold out on 3 February", "disabled": true}]}}},
+    {"id": "unknown-supplier", "title": "A supplier that isn't on file", "shows": "An error in the page's words under what was typed.", "state": "error", "view": {"part": "autocomplete", "set": {"label": "Supplier", "value": "Millstone and Son", "error": "No supplier has this name. Pick one from the list.", "suggestions": [{"id": "millstone", "label": "Millstone & Daughter"}]}}},
+    {"id": "closed-order", "title": "The customer of a sent order", "shows": "A field that can't be changed.", "state": "disabled", "view": {"part": "autocomplete", "set": {"label": "Customer", "value": "North Pier Hotel", "disabled": true, "help": "The order has left the bakery."}}}
+  ]
 }

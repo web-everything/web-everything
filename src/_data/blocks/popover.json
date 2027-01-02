@@ -31,5 +31,9 @@
   ],
   "events": [
     { "name": "open-change", "class": "CustomEvent", "description": "The panel was opened or closed by the reader; `detail.open` is the new state and `detail.reason` is `button`, `escape`, `outside`, `focus`, `link` or `close`. It can't be stopped." }
+  ],
+  "examples": [
+    {"id": "delivery-note", "title": "Notes for the driver", "shows": "Press the button: a small panel opens beside it, and the page stays in reach.", "view": {"part": "popover", "set": {"label": "Notes for the driver"}, "in": {"button": [{"element": "button", "in": {"": ["Delivery notes"]}}], "": [{"element": "p", "in": {"": ["Ring twice at the side door. Mira Okafor signs for the crates."]}}, {"element": "p", "in": {"": [{"element": "a", "set": {"href": "#pier-hotel"}, "in": {"": ["North Pier Hotel"]}}]}}]}}},
+    {"id": "always-a-sheet", "title": "Allergens, as a sheet", "shows": "The form for a narrow window: the panel stands at the bottom, with its name as heading.", "view": {"part": "popover", "set": {"label": "Allergens in the seeded rye", "narrow-below": 100000}, "in": {"button": [{"element": "button", "in": {"": ["Allergens"]}}], "": [{"element": "ul", "in": {"": [{"element": "li", "in": {"": ["Rye and wheat"]}}, {"element": "li", "in": {"": ["Sesame"]}}, {"element": "li", "in": {"": ["May hold traces of nuts"]}}]}}]}}}
   ]
 }

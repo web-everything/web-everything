@@ -46,5 +46,10 @@
       "usage": "The words are the platform's own relative time in the reader's language.",
       "reference": "https://tc39.es/ecma402/#relativetimeformat-objects"
     }
-  }
+  },
+  "examples": [
+    {"id": "order-received", "title": "When the order came in", "shows": "How long ago, in the middle of a sentence of the page.", "view": {"element": "p", "in": {"": ["Order 1043 came in ", {"part": "we-relative-time", "set": {"datetime": "2027-02-03T08:56:00Z", "from": "2027-02-03T09:00:00Z", "zone": "Europe/Dublin"}}, "."]}}},
+    {"id": "with-the-exact-time", "title": "Last changes to the menu", "shows": "The exact time is seen beside the words, with the day when it isn't today.", "view": {"element": "ul", "in": {"": [{"element": "li", "in": {"": ["Prices changed ", {"part": "we-relative-time", "set": {"datetime": "2027-02-03T07:10:00Z", "from": "2027-02-03T09:00:00Z", "zone": "Europe/Dublin", "full": true}}]}}, {"element": "li", "in": {"": ["Rhubarb tart added ", {"part": "we-relative-time", "set": {"datetime": "2027-02-01T15:30:00Z", "from": "2027-02-03T09:00:00Z", "zone": "Europe/Dublin", "full": true}}]}}, {"element": "li", "in": {"": ["Winter menu opened ", {"part": "we-relative-time", "set": {"datetime": "2026-11-30T09:00:00Z", "from": "2027-02-03T09:00:00Z", "zone": "Europe/Dublin", "full": true}}]}}]}}},
+    {"id": "time-left", "title": "How long until pickup", "shows": "The length alone, for the middle of a sentence.", "view": {"element": "p", "in": {"": ["Your cake can be picked up in ", {"part": "we-relative-time", "set": {"datetime": "2027-02-03T12:00:00Z", "from": "2027-02-03T09:00:00Z", "length": true}}, "."]}}}
+  ]
 }

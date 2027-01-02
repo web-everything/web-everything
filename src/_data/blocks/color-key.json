@@ -37,5 +37,10 @@
       "usage": "The signs differ by more than colour, and the entries are a named list whose words are told",
       "reference": "https://www.w3.org/TR/WCAG22/"
     }
-  }
+  },
+  "examples": [
+    {"id": "sales-by-product", "title": "Key to the sales picture", "shows": "One sign and name for each series, with its figure; each leads to its figures.", "view": {"part": "color-key", "set": {"label": "Loaves sold on 3 February", "labels": ["Sourdough", "Seeded rye", "Soft rolls", "Cardamom buns"], "series": [1, 2, 3, 4], "values": [86, 42, 168, 90], "links": ["#sourdough", "#rye", "#rolls", "#buns"]}}},
+    {"id": "order-states", "title": "Orders by how they stand", "shows": "Signs with a shape of their own, so the colour is not the only difference.", "view": {"part": "color-key", "set": {"label": "Orders for 3 February", "labels": ["Packed", "Baking", "Late", "Not paid"], "marks": ["glyph", "glyph", "glyph", "glyph"], "tones": ["success", "info", "warning", "error"], "values": [14, 6, 2, 1]}}},
+    {"id": "lines-and-gaps", "title": "Takings against the plan", "shows": "A measured line, a planned one and a stretch that is not known.", "view": {"part": "color-key", "set": {"label": "What the lines mean", "labels": ["Takings", "Plan", "Till was offline"], "marks": ["line", "dashed", "gap"], "absences": [null, null, {"reason": "unknown"}]}}}
+  ]
 }

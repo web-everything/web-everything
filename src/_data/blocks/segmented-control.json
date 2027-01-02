@@ -3,7 +3,7 @@
   "name": "Segmented Control",
   "status": "draft",
   "type": "Component",
-  "summary": "A row of adjacent buttons for one choice out of a few, such as day, week or month. All choices are in sight, and a choice takes effect at once.",
+  "summary": "A row of adjacent buttons for one choice out of a few, such as day, week or month. A choice takes effect at once; where the room is too small the row wraps or scrolls.",
   "implementsIntent": "selection",
   "composesIntents": [
     "selection",
@@ -111,5 +111,10 @@
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/radio/"
     }
   },
-  "isConcept": true
+  "isConcept": true,
+  "examples": [
+    {"id": "span-of-the-figures", "title": "Day, week or month", "shows": "All choices in sight; one is on.", "view": {"part": "we-segmented-control", "set": {"label": "Show sales by", "name": "span", "value": "week"}, "in": {"": [{"part": "we-segment", "set": {"value": "day"}, "in": {"": ["Day"]}}, {"part": "we-segment", "set": {"value": "week"}, "in": {"": ["Week"]}}, {"part": "we-segment", "set": {"value": "month"}, "in": {"": ["Month"]}}]}}},
+    {"id": "one-full", "title": "Pickup or delivery", "shows": "The name is only told to assistive technology, and one choice is passed over.", "view": {"part": "we-segmented-control", "set": {"label": "How you get your order", "label-hidden": true, "name": "way", "value": "pickup"}, "in": {"": [{"part": "we-segment", "set": {"value": "pickup"}, "in": {"": ["Pick up"]}}, {"part": "we-segment", "set": {"value": "delivery"}, "in": {"": ["Delivery"]}}, {"part": "we-segment", "set": {"value": "post", "disabled": true}, "in": {"": ["By post"]}}]}}},
+    {"id": "locked", "title": "A choice that is settled", "shows": "Turned off: nothing can be chosen and nothing is sent.", "state": "disabled", "view": {"part": "we-segmented-control", "set": {"label": "Slicing", "name": "slicing", "value": "thick", "disabled": true}, "in": {"": [{"part": "we-segment", "set": {"value": "whole"}, "in": {"": ["Whole"]}}, {"part": "we-segment", "set": {"value": "thin"}, "in": {"": ["Thin slices"]}}, {"part": "we-segment", "set": {"value": "thick"}, "in": {"": ["Thick slices"]}}]}}}
+  ]
 }

@@ -55,5 +55,11 @@
       "usage": "In a narrow box the words of a row stand over its band and nothing scrolls sideways",
       "reference": "https://www.w3.org/TR/WCAG22/"
     }
-  }
+  },
+  "examples": [
+    {"id": "time-to-the-door", "title": "Minutes to each customer", "shows": "Low, middle and high on one scale, with one mark for all rows.", "view": {"part": "record-range", "set": {"label": "Delivery time in January", "unit": "min", "min": "0", "max": "60", "mark": "30", "mark-label": "Promised", "low-label": "quickest", "middle-label": "usual", "high-label": "slowest", "labels": ["North Pier Hotel", "Tidewater Café", "Gull Street School", "The Ferry Kiosk", "Lindqvist Books"], "lows": [8, 12, 18, 22, 6], "middles": [12, 17, 26, 34, 9], "highs": [21, 28, 44, 58, 15], "tones": [null, null, "warning", "error", "success"], "notes": [null, null, null, "waits for the ferry to unload", null], "links": ["#north-pier", "#tidewater", "#gull-street", "#ferry-kiosk", "#lindqvist"]}}},
+    {"id": "likely-arrival", "title": "When the new equipment arrives", "shows": "Ranges of days; an end that isn't known is said in words.", "view": {"part": "record-range", "set": {"label": "Expected delivery of equipment", "kind": "date", "zone": "Europe/Dublin", "low-label": "earliest", "middle-label": "likely", "high-label": "latest", "labels": ["Deck oven", "Dough divider", "Delivery crates"], "lows": ["2027-02-12", "2027-02-18", "2027-02-08"], "middles": ["2027-02-15", "2027-02-26", "2027-02-09"], "highs": ["2027-02-19", null, "2027-02-11"], "absences": [null, [null, null, {"reason": "unknown", "text": "the maker gives no date"}], null]}}},
+    {"id": "proof-times", "title": "How long each dough proves", "shows": "Times in hours and minutes on a scale that isn't even, so that short and long both show.", "view": {"part": "record-range", "set": {"label": "Proving time", "duration": "two", "scale": "log", "low-label": "warm day", "high-label": "cold night", "labels": ["Soft rolls", "Focaccia", "Cardamom buns", "Sourdough loaf"], "lows": [2700, 5400, 3600, 28800], "highs": [4500, 9000, 7200, 64800]}}},
+    {"id": "no-timings", "title": "Nothing timed", "shows": "With no record the part says so in the page's words.", "state": "empty", "view": {"part": "record-range", "set": {"label": "Delivery time at the summer stall", "labels": [], "lows": [], "highs": [], "empty": "No delivery has been timed yet"}}}
+  ]
 }

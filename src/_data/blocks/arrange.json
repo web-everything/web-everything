@@ -29,5 +29,6 @@
       "usage": "The role and its settings stand as `data-` attributes on a plain element.",
       "reference": "https://html.spec.whatwg.org/multipage/dom.html#embedding-custom-non-visible-data-with-the-data-*-attributes"
     }
-  }
+  },
+  "implementedBy": "@frontierui/blocks/arrange/arrange.css"
 }

@@ -63,5 +63,12 @@
       "usage": "The line is part of the description of what it speaks of.",
       "reference": "https://www.w3.org/TR/wai-aria-1.2/#aria-describedby"
     }
-  }
+  },
+  "examples": [
+    {"id": "sales-age", "title": "How old the sales figure is", "shows": "One line under a figure that says its age, with the exact time beside it.", "view": {"arrange": "stack", "set": {"gap": "xs"}, "in": {"": [{"element": "div", "id": "takings", "in": {"": [{"element": "strong", "in": {"": ["$1,284"]}}, " taken at the counter today"]}, "set": {"role": "group", "aria-label": "Counter takings"}}, {"part": "data-state", "set": {"as-of": "2027-02-03T09:00:00-05:00", "from": "2027-02-03T09:20:00-05:00", "full": true, "for": "takings"}}]}}},
+    {"id": "some-tills", "title": "Figures from two tills of three", "shows": "It says how much of the data was used, and why the rest is missing.", "view": {"part": "data-state", "set": {"state": "part", "used": 2, "of": 3, "what": "tills", "why": "The market stall has not sent its sales yet.", "tone": "warning"}}},
+    {"id": "late-figures", "title": "Stock counts that are late", "shows": "Past its limit the line says late.", "view": {"part": "data-state", "set": {"as-of": "2027-02-02T06:00:00-05:00", "from": "2027-02-03T09:20:00-05:00", "late-after": 43200, "very-late-after": 86400}}},
+    {"id": "reading-orders", "title": "Orders still being read", "shows": "The line while the data is on its way.", "state": "loading", "view": {"part": "data-state", "set": {"state": "reading"}}},
+    {"id": "till-unread", "title": "The till could not be read", "shows": "A failure in the page's own sentence.", "state": "error", "view": {"part": "data-state", "set": {"state": "unread", "tone": "error", "why": "The till did not answer at 09:15."}}}
+  ]
 }

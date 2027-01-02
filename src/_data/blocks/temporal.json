@@ -59,5 +59,11 @@
       "usage": "The abstract date/time core: native-first over `<input type=\"date|time|datetime-local\">`, falling back to a `role=\"dialog\"` + `role=\"grid\"` calendar with the APG date-picker keyboard model.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/examples/datepicker-dialog/"
     }
-  }
+  },
+  "examples": [
+    {"id": "delivery-day", "title": "Choose the delivery day", "shows": "The platform's own date field with its name, help and allowed days.", "view": {"part": "we-date-picker", "set": {"label": "Delivery day", "name": "day", "value": "2027-02-05", "min": "2027-02-04", "max": "2027-03-31", "help": "Order by 14:00 for the next day.", "required": true}}},
+    {"id": "time-and-both", "title": "A time, and a day with a time", "shows": "The same field for a time alone and for a day with its time.", "view": {"arrange": "stack", "set": {"gap": "md"}, "in": {"": [{"part": "we-time-picker", "set": {"label": "Pickup time", "name": "pickup", "value": "07:30", "min": "07:00", "max": "16:00", "step": 900}}, {"part": "we-datetime-picker", "set": {"label": "Cake wanted by", "name": "wanted", "value": "2027-02-13T11:00"}}]}}},
+    {"id": "closed-day", "title": "A day we're closed", "shows": "What is wrong, in the page's words.", "state": "error", "view": {"part": "we-date-picker", "set": {"label": "Delivery day", "name": "day", "value": "2027-02-07", "error": "We don't deliver on Sundays."}}},
+    {"id": "already-baking", "title": "Too late to change", "shows": "Turned off: it takes no focus and is not sent.", "state": "disabled", "view": {"part": "we-date-picker", "set": {"label": "Delivery day", "name": "day", "value": "2027-02-04", "disabled": true, "help": "The order is already in the ovens."}}}
+  ]
 }

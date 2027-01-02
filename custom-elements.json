@@ -331,7 +331,7 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/arrange/index.ts",
+      "path": "@frontierui/blocks/arrange/arrange.css",
       "declarations": [
         {
           "kind": "class",
@@ -438,7 +438,7 @@
           "name": "Arrange",
           "declaration": {
             "name": "Arrange",
-            "module": "@frontierui/blocks/arrange/index.ts"
+            "module": "@frontierui/blocks/arrange/arrange.css"
           }
         }
       ]
@@ -490,7 +490,7 @@
         {
           "kind": "class",
           "name": "DefaultAuditProvider",
-          "description": "The history of a thing that can't be changed afterwards: who did what, when, and what it was before and after. Entries are only added; where they are kept can be exchanged.",
+          "description": "The history of a thing that can't be changed afterwards: who did what and when, and what it was before and after where that is given. Entries are only added; where they are kept can be exchanged.",
           "x-webeverything": {
             "webStandards": {
               "headingElements": {
@@ -3483,7 +3483,7 @@
         {
           "kind": "class",
           "name": "renderDecisionTrace",
-          "description": "Shows why a decision by rules came out as it did: each criterion with what was given, the limit and the outcome, then the result and its reasons.",
+          "description": "Shows why a decision by rules came out as it did: the criteria with what was given, the limit and the outcome, then the result, with its reasons where they are given. It can show only the criteria that decided.",
           "x-webeverything": {
             "implementsIntent": "decision-trace",
             "webStandards": {
@@ -5945,7 +5945,7 @@
         {
           "kind": "class",
           "name": "MasterDetailBehavior",
-          "description": "A list with the detail of the chosen record beside it; where there is little room the detail comes in a drawer or a sheet. It says when nothing is chosen and when the detail is still loading.",
+          "description": "A list with the detail of the chosen record beside it. It fills the place that the page gives for the detail, and says when nothing is chosen or the detail is still loading. A drawer or a sheet is the detail panel's.",
           "x-webeverything": {
             "implementsIntent": "master-detail",
             "composesIntents": [
@@ -7497,7 +7497,7 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/radio-group/index.ts",
+      "path": "@frontierui/blocks/radio/index.ts",
       "declarations": [
         {
           "kind": "class",
@@ -7659,7 +7659,7 @@
           "name": "RadioGroupElement",
           "declaration": {
             "name": "RadioGroupElement",
-            "module": "@frontierui/blocks/radio-group/index.ts"
+            "module": "@frontierui/blocks/radio/index.ts"
           }
         }
       ]
@@ -11907,7 +11907,7 @@
         {
           "kind": "class",
           "name": "SegmentedControlElement",
-          "description": "A row of adjacent buttons for one choice out of a few, such as day, week or month. All choices are in sight, and a choice takes effect at once.",
+          "description": "A row of adjacent buttons for one choice out of a few, such as day, week or month. A choice takes effect at once; where the room is too small the row wraps or scrolls.",
           "customElement": true,
           "tagName": "we-segmented-control",
           "attributes": [

@@ -37,5 +37,10 @@
       "usage": "Name, value, range and value text",
       "reference": "https://www.w3.org/TR/wai-aria-1.2/#meter"
     }
-  }
+  },
+  "examples": [
+    {"id": "oven-load", "title": "How full the morning bake is", "shows": "A reading in a range, said by the page beside it, with the limit marked and named.", "view": {"arrange": "stack", "set": {"gap": "xs"}, "in": {"": [{"part": "meter", "set": {"label": "Oven space booked for 4 February", "value": 84, "max": 120, "valuetext": "84 of 120 trays", "limit": 100, "limit-text": "Above 100 trays a second baker is needed.", "said-beside": "oven-load-words"}}, {"element": "p", "id": "oven-load-words", "in": {"": ["84 of 120 trays are booked."]}}]}}},
+    {"id": "flour-left", "title": "Flour left in the store", "shows": "A low reading, with the page's words beside the bar.", "view": {"arrange": "stack", "set": {"gap": "xs"}, "in": {"": [{"part": "meter", "set": {"label": "Wheat flour", "value": 60, "max": 500, "valuetext": "60 kg of 500 kg", "said-beside": "flour-left-words"}}, {"element": "p", "id": "flour-left-words", "in": {"": ["60 kg of 500 kg left. Order before Friday."]}}]}}},
+    {"id": "no-reading", "title": "The cold store sent no reading", "shows": "A missing value is said in words and not drawn as zero.", "state": "error", "view": {"part": "meter", "set": {"label": "Cold store shelf space", "max": 40}}}
+  ]
 }
