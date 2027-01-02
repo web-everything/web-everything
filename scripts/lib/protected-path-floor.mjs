@@ -411,6 +411,8 @@ export const GUARD_FLOOR = Object.freeze([...new Set(['scripts/**/*file-locks*',
   'scripts/lib/local-date.mjs', 'scripts/lib/constellation-repos.mjs',
   'scripts/lib/authorized-push.mjs', 'scripts/lib/review-hold-model.mjs', 'scripts/lib/strict-utc-timestamp.mjs',
   'scripts/lib/lane-lease.mjs', 'scripts/readiness/scope-lease*',
+  // The merge gate starts it around a merge call: it keeps the call's time limit and ends what the call started.
+  'scripts/lib/run-in-group.mjs',
   'scripts/**/*slot*', 'scripts/*slot*', 'scripts/**/*lock-reaper*', 'scripts/*lock-reaper*', 'scripts/**/*lane-pool*', 'scripts/*lane-pool*',
   'scripts/**/*merge*', 'scripts/*merge*', 'scripts/**/*drain*', 'scripts/*drain*', 'scripts/**/*mq*', 'scripts/*mq*',
   // Claims and mutexes are locks too (PR #6381 red team: the fix dispatch claim store).

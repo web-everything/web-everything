@@ -15,6 +15,8 @@ import { enqueuePr, requestOperatorQueueEntry } from '../merge-queue-enqueue.mjs
 import { mergePr, MERGE_OWNER_CALL_LIMIT_MS } from '../pr-merge-gate.mjs';
 import { enqueuePrestage } from '../drain-prestage.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
+import { matchesSome } from '../audit-path.mjs';
+import { GUARD_FLOOR } from '../protected-path-floor.mjs';
 
 const HEAD = 'a'.repeat(40);
 let dir;
@@ -559,11 +561,52 @@ describe('every merge call asks first', () => {
     expect(limits(owner(['other'], { WE_MERGE_BREAK_GLASS: '1' }).env, 'by-hand')).toEqual([undefined, undefined]);
   });
 
+  it('a queue call the command was asked about has its 60 s limit when no other is given', () => {
+    const f = forge(), seen = [];
+    const exec = (cmd, args, options) => {
+      if (args.some(a => a.includes('enqueuePullRequest'))) seen.push([options.timeout, options.killSignal]);
+      return f.exec(cmd, args);
+    };
+    expect(f.enqueue({ exec, env: owner(['drain']).env })).toMatchObject({ ok: true });
+    expect(seen).toEqual([[60_000, 'SIGKILL']]);
+  });
+
+  it('every script the merge gate starts itself is on the guard list', () => {
+    const started = ['../pr-merge-gate.mjs', '../merge-owner-check.mjs'].flatMap((file) => [
+      ...readFileSync(new URL(file, import.meta.url), 'utf8')
+        .matchAll(/join\(dirname\(fileURLToPath\(import\.meta\.url\)\), '([\w./-]+\.mjs)'\)/g),
+    ].map(([, name]) => `scripts/lib/${name}`));
+    expect(started).toContain('scripts/lib/run-in-group.mjs');
+    expect(started.filter(path => !matchesSome(path, GUARD_FLOOR))).toEqual([]);
+  });
+
   it('a call with a limit that ends in time gives its output and its error text as before', () => {
     const node = (code) => execMergeCall(process.execPath, ['-e', code], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 });
     expect(node('process.stdout.write("made up")')).toBe('made up');
     expect(() => node('process.stderr.write("made up refusal"); process.exit(3)')).toThrow(expect.objectContaining({ status: 3, stderr: 'made up refusal' }));
   });
+
+  it('execMergeCall enforces its deadline and terminates descendants', async () => {
+    const pidFile = join(dir, `descendant-${++seq}`);
+    const descendant = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 15_000,
+      postlude: `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));` });
+    const wrapper = `require('child_process').spawnSync(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore', timeout: 16_000 });`;
+    const started = performance.now();
+    let pid;
+    try {
+      expect(() => execMergeCall(process.execPath, ['-e', wrapper], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 1500,
+      })).toThrow(expect.objectContaining({ status: 124 }));
+      expect(performance.now() - started).toBeLessThan(5000);
+      pid = Number(readFileSync(pidFile, 'utf8'));
+      expect(pid).toBeGreaterThan(1);
+      await vi.waitFor(() => {
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      }, { timeout: 2000, interval: 25 });
+    } finally {
+      if (pid > 1) try { process.kill(pid, 'SIGTERM'); } catch { /* already reaped */ }
+    }
+  }, 10_000);
 
   it('the drain\'s own direct merge is held with the override variable set too', () => {
     const o = owner(['other'], { WE_MERGE_BREAK_GLASS: '1' }), exec = vi.fn();
