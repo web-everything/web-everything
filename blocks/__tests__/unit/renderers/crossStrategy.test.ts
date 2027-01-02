@@ -1030,7 +1030,7 @@ describe('both ways: the same meaning, or as it was with a word on it', () => {
   });
 
   it.each([
-    '{xs.map(x => <li>{/{/.test(x)}</li>)}', '<ul>{xs.map(x => <li>{/{/.test(x)}</li>)}</ul>', '<p>{/{/.test(x)}</p>', '<p>{"{"}</p>',
+    '<p>{/{/.test(x)}</p>', '<p>{"{"}</p>',
     '{f({}) && <p/>}', '<p>{{a: 1}.b}</p>', '{xs.map(x => `${x}`)}',
   ])('lower leaves %s as it is, and says so', (source) => {
     const out = lower(source);
@@ -1040,6 +1040,7 @@ describe('both ways: the same meaning, or as it was with a word on it', () => {
   });
 
   it.each([
+    ['{xs.map(x => <p>{/{/.test(x)}</p>)}', '{/{/.test(x)}'], ['<ul>{xs.map(x => <p>{/{/.test(x)}</p>)}</ul>', '{/{/.test(x)}'],
     ['{a && <p>{/{/.test(b)}</p>}', '{/{/.test(b)}'], ['{a ? <p>{/{/.test(b)}</p> : null}', '{/{/.test(b)}'],
     ['<Suspense>{use(r)}<p>{/{/.test(b)}</p></Suspense>', '{/{/.test(b)}'],
   ])('lower says which braces stay in what it converts: %s', (source, stays) => {
@@ -1133,15 +1134,128 @@ describe('sources that were converted wrongly without a word (card 8780)', () =>
 
   it.each([
     ['8780-W1', '{a ? <i/> : b ? <u/> : null}'],
-    ['8780-W2', '{a ? <i/> : <u/>} t {b ? <p/> : null}'],
-    ['8780-W3', '{a && <p>{b && <b>x</b>}</p>}'],
-    ['8780-W3', '{a && <p>{b && <b>{x}</b>}</p>}'],
+    ['8780-W4', '{(a ? b : c) && <b class={d}>x</b>}'],
+    ['8780-W4', '{(a ?? b) && <b class={d}>x</b>}'],
+    ['8780-W4', '{a?.b && <b class={d}>x</b>}'],
+    ['8780-W4', "{a === '?' && <b class={d}>x</b>}"],
     ['8780-W5', '{/x-?/.test(a) && <p>{b && <b c={d > 1}/>}</p>}'],
     ['8780-W6', '{f({a: 1})}'],
   ])('%s: %s stays as it is, with a word on it', (_, source) => {
     const out = lower(source);
     expect(out.code).toBe(source);
     expect(out.lossy).toBe(true);
+  });
+
+  const when = (cond: string, body: string) => `<template is="if" condition="${cond}">${body}</template>`;
+
+  it('8780-W2: a choice ends at its own brace, so the one after it is converted', () => {
+    const { code, diagnostics } = lower('{a ? <i/> : <u/>} t {b ? <p/> : null}');
+    expect(code).toBe(`{a ? <i/> : <u/>} t ${when('b', '<p/>')}`);
+    expect(diagnostics).toMatchObject([{ rule: 'expression-with-markup', fragment: '{a ? <i/> : <u/>}' }]);
+  });
+
+  it.each([
+    ['{a && <p>{b && <b>x</b>}</p>}', when('a', `<p>${when('b', '<b>x</b>')}</p>`)],
+    ['{a && <p>{b && <b>{x}</b>}</p>}', when('a', `<p>${when('b', '<b>{{ x }}</b>')}</p>`)],
+  ])('8780-W3: a condition in the element of another is converted too: %s', (source, expected) => {
+    const { code } = lower(source);
+    expect(code).toBe(expected);
+    expect(lift(code).code).toBe(source);
+  });
+
+  it('8780-W10: lower reads many conditions without an end in steady time', () => {
+    expectSteady((length) => '{a && <b>'.repeat(length / 9), 20_000, lower);
+  });
+
+  it.each(['Link', 'Input', 'Meta'])('a component <%s> is no element of HTML that has no end tag', (name) => {
+    const element = `<${name}>go</${name}>`;
+    expect(lower(`{items.map(i => ${element})}`)).toMatchObject({ code: `<template is="for-each" items="items" item="i">${element}</template>`, diagnostics: [] });
+    expect(lower(`{ok && ${element}}`)).toMatchObject({ code: when('ok', element), diagnostics: [] });
+  });
+
+  it.each(['INPUT', 'LINK', 'input'])('<%s> is the element of HTML without an end tag, so one with an end tag stays, with a word on it', (name) => {
+    for (const source of [`{xs.map(x => <${name} key={x.id}>go</${name}>)}`, `{ok && <${name}>go</${name}>}`]) {
+      const { code, lossy } = lower(source);
+      expect(code).toBe(source);
+      expect(lossy).toBe(true);
+    }
+  });
+
+  it('an element of HTML without an end tag is still one element', () => {
+    expect(lower('{ok && <br>}').code).toBe(when('ok', '<br>'));
+  });
+
+  it.each([
+    ['{a && <i/>}{b && <b>x</b>}', when('a', '<i/>') + when('b', '<b>x</b>')],
+    ['{a ? <i/> : null}{b ? <b>x</b> : null}', when('a', '<i/>') + when('b', '<b>x</b>')],
+    ['{a && <i/>}<u>{b && <b>x</b>}</u>', `${when('a', '<i/>')}<u>${when('b', '<b>x</b>')}</u>`],
+  ])('a condition ends at its own brace: %s', (source, expected) => {
+    expect(lower(source)).toMatchObject({ code: expected, diagnostics: [] });
+  });
+
+  it.each(["{a && <b>{'</b>'}</b>}", "{a ? <b>{'</b>'}</b> : null}", "{a && <b>{/* </b> */ c}</b>}"])('an end tag in JavaScript ends no condition: %s', (source) => {
+    const { code, lossy } = lower(source);
+    expect(code).toBe(source);
+    expect(lossy).toBe(true);
+  });
+
+  it.each(['icon={<b key={$x.id}/>}', 'title="a key={$x.id}"', "title='a key={$x.id}'", 'title={" key={$x.id}"}'])('only a key of the element itself is the key of a loop, not the one in %s', (attribute) => {
+    const source = `{xs.map($x => <li ${attribute}/>)}`;
+    const { code } = lower(source);
+    expect(code).toBe(`<template is="for-each" items="xs" item="$x"><li ${attribute}/></template>`);
+    expect(lift(code).code).toBe(source);
+    const keyed = lower(`{xs.map($x => <li ${attribute} key={$x.id}/>)}`).code;
+    expect(keyed).toBe(`<template is="for-each" items="xs" item="$x" key="id"><li ${attribute}/></template>`);
+  });
+
+  it('a key after a spread stays on the element, with a word on it; one before it does not', () => {
+    const after = '{xs.map(x => <li {...props} key={x.id}/>)}';
+    const out = lower(after);
+    expect(out).toMatchObject({ lossy: true, diagnostics: [{ rule: 'key-after-spread', fragment: 'key={x.id}' }] });
+    expect(lift(out.code).code).toBe(after);
+    const before = '{xs.map(x => <li key={x.id} {...props}/>)}';
+    expect(lower(before)).toMatchObject({ code: '<template is="for-each" items="xs" item="x" key="id"><li {...props}/></template>', diagnostics: [] });
+    expect(lift(lower(before).code).code).toBe(before);
+  });
+
+  it('lower reads many loops in braces that stay in steady time', () => {
+    expectSteady((length) => `{f(<div>${'{a.map(x => <b>'.repeat(length / 20)}${'</b>)}'.repeat(length / 20)}</div>)}`, 20_000, lower);
+  });
+
+  it('an end tag of <Suspense> in an attribute ends no resource', () => {
+    const source = '<Suspense>{use(a)}<b title="</Suspense>"/></Suspense>';
+    const { code } = lower(source);
+    expect(code).toBe('<template is="resource" from="a"><b title="</Suspense>"/></template>');
+    expect(lift(code).code).toBe(source);
+  });
+
+  it('with an end tag of <Suspense> in JavaScript there is no resource, with a word on it', () => {
+    const out = lower("<Suspense>{use(a)}<b>{'</Suspense>'}</b></Suspense>");
+    expect(out.code).not.toContain('<template');
+    expect(out.diagnostics.map(({ rule }) => rule)).toContain('suspense-not-read');
+  });
+
+  it.each(['\n', '\r\n'])('a string that a backslash takes to the next line (%j) is one string', (end) => {
+    for (const quote of ["'", '"']) {
+      const source = `<p>{${quote}a\\${end}xx } {{x}}${quote}}</p>`;
+      expect(lift(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'interpolation-in-code' }] });
+    }
+  });
+
+  it.each(['<p title=" onClick={go}"/>', "<p title=' onClick={go}'/>", '<p title={" onClick={go}"}/>'])('a text that looks like a handler is none: %s', (source) => {
+    expect(lower(source)).toMatchObject({ code: source, diagnostics: [] });
+  });
+
+  it('a handler in a string of JavaScript stays', () => {
+    const source = "<p>{'<b onClick={go}>x</b>'}</p>";
+    expect(lower(source)).toMatchObject({ code: source, lossy: true });
+  });
+
+  it('a handler of an element in the braces of an attribute stays, with a word on it', () => {
+    const source = '<p icon={<b onClick={go}/>} onClick={go}/>';
+    expect(lower(source)).toMatchObject({
+      code: '<p icon={<b onClick={go}/>} on:click="go($event)"/>', diagnostics: [{ rule: 'inline-closure-handler', fragment: 'onClick={' }],
+    });
   });
 
   it('8780-W6: an object in the braces of an attribute stays as it is', () => {
@@ -1212,6 +1326,28 @@ describe('sources that were converted wrongly without a word (card 8780)', () =>
   it.each([101, 2400])('leaves the source with %i loops in one another, with a word on it', (levels) => {
     const source = `<b onClick={go}>z</b>${deep(levels)}`;
     expect(lower(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'nested-too-deep' }] });
+  });
+
+  const conditions = (levels: number) => `${'{a && <p>'.repeat(levels)}x${'</p>}'.repeat(levels)}`;
+  const choices = (levels: number) => `${'{a ? <p>'.repeat(levels)}x${'</p> : null}'.repeat(levels)}`;
+
+  it('converts 100 conditions in one another', () => {
+    const { code, diagnostics } = lower(conditions(100));
+    expect(code.match(/<template is="if"/g)).toHaveLength(100);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it.each([101, 3_000])('leaves the source with %i conditions in one another, with a word on it', (levels) => {
+    for (const source of [conditions(levels), choices(levels)]) {
+      expect(lower(source)).toEqual({ code: source, lossy: true, diagnostics: [{ rule: 'nested-too-deep', message: expect.stringContaining('100'), fragment: source.slice(0, 80) }] });
+    }
+  });
+
+  it.each([1, 99, 102, 150, 1_000])('says that a handler in %i attributes in one another stays', (levels) => {
+    const source = `${'<p a={'.repeat(levels)}<b onClick={go}/>${'}/>'.repeat(levels)}`;
+    const { code, diagnostics } = lower(source);
+    expect(code).toBe(source);
+    expect(diagnostics).toMatchObject([{ rule: levels < 100 ? 'inline-closure-handler' : 'nested-too-deep', fragment: 'onClick={' }]);
   });
 
   it('reads elements nested in attributes without running out of stack', () => {
