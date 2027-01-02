@@ -37,8 +37,8 @@ function resultsOf(sample: Sample) {
 describe('record plan on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordPlanSuite)).not.toThrow();
-    expect(cases).toHaveLength(191);
-    expect(samples).toHaveLength(293);
+    expect(cases).toHaveLength(192);
+    expect(samples).toHaveLength(296);
   });
 
   it('every text that must be nowhere and names something hidden stands in the inputs of its case', () => {

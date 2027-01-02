@@ -31,7 +31,7 @@ const lines = contract
 describe('a record list row, a tile that opens and an empty list on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(303);
+    expect(cases).toHaveLength(305);
     // Each stands in the table of the rules.
     const rows = contract.split('\n').filter((line) => /^\| R[LVS]-\d/.test(line)).map((line) => line.split('|')[3]).join('\n');
     expect(cases.map((v) => short(v.id)).filter((id) => !rows.includes(`\`${id}\``))).toEqual([]);

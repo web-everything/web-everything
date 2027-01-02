@@ -1878,6 +1878,8 @@
           "kind": "class",
           "name": "CodeViewElement",
           "description": "Shows source code with its syntax in colour and a control to copy it. It can point at some of the lines and step through them.",
+          "customElement": true,
+          "tagName": "we-code-view",
           "attributes": [
             {
               "name": "language",
@@ -4221,7 +4223,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "Gets or sets the current selection; setting updates the form value and re-emits the public `change` event.",
+              "description": "Gets or sets the current selection; setting updates the form value.",
               "attribute": "value",
               "x-webeverything": {
                 "changedByUse": true
@@ -12754,6 +12756,58 @@
           "kind": "class",
           "name": "TabGroupBehavior",
           "description": "Accessible tab interface component built on View (ViewBehavior for panel switching), providing tab triggers, panels, and ARIA semantics.",
+          "x-webeverything": {
+            "implementsIntent": "navigation",
+            "traits": [
+              {
+                "name": "withCloseableTabs",
+                "description": "Adds close buttons to tabs for dismissible panels; closing sends a `tab-close` event (`TabCloseEvent`, provider `customEvents:tab-close`, with `panel` and `trigger`) that bubbles and can be cancelled",
+                "intentDimension": null
+              },
+              {
+                "name": "withReorderableTabs",
+                "description": "Enables drag-to-reorder for tab triggers",
+                "intentDimension": null
+              },
+              {
+                "name": "withOverflowTabs",
+                "description": "Handles tab overflow via scrolling or dropdown menu when tabs exceed available width",
+                "intentDimension": null
+              },
+              {
+                "name": "withLazyTabs",
+                "description": "Renders panel content only on first activation for performance",
+                "intentDimension": null
+              }
+            ],
+            "webStandards": {
+              "invokerCommands": {
+                "usage": "Tab triggers use commandfor/command pattern",
+                "command": "--tab-show",
+                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Invoker_Commands_API"
+              },
+              "exclusiveGroups": {
+                "usage": "Panels share name attribute for mutual exclusivity",
+                "reference": "https://developer.mozilla.org/en-US/blog/html-details-exclusive-accordions/"
+              },
+              "ariaTabsPattern": {
+                "usage": "Full WAI-ARIA Tabs Pattern compliance",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/tabs/"
+              },
+              "openUITabs": {
+                "status": "Following Open UI research for future native alignment",
+                "reference": "https://open-ui.org/components/tabs.research/"
+              }
+            },
+            "blockType": "Component",
+            "status": "active"
+          }
+        },
+        {
+          "kind": "class",
+          "name": "TabsElement",
+          "customElement": true,
+          "tagName": "we-tabs",
           "attributes": [
             {
               "name": "name",
@@ -12824,53 +12878,7 @@
               },
               "description": "Sent before the reader's choice changes the shown panel, with `from`, `to` and `trigger`; bubbles and can be cancelled."
             }
-          ],
-          "x-webeverything": {
-            "implementsIntent": "navigation",
-            "traits": [
-              {
-                "name": "withCloseableTabs",
-                "description": "Adds close buttons to tabs for dismissible panels; closing sends a `tab-close` event (`TabCloseEvent`, provider `customEvents:tab-close`, with `panel` and `trigger`) that bubbles and can be cancelled",
-                "intentDimension": null
-              },
-              {
-                "name": "withReorderableTabs",
-                "description": "Enables drag-to-reorder for tab triggers",
-                "intentDimension": null
-              },
-              {
-                "name": "withOverflowTabs",
-                "description": "Handles tab overflow via scrolling or dropdown menu when tabs exceed available width",
-                "intentDimension": null
-              },
-              {
-                "name": "withLazyTabs",
-                "description": "Renders panel content only on first activation for performance",
-                "intentDimension": null
-              }
-            ],
-            "webStandards": {
-              "invokerCommands": {
-                "usage": "Tab triggers use commandfor/command pattern",
-                "command": "--tab-show",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Invoker_Commands_API"
-              },
-              "exclusiveGroups": {
-                "usage": "Panels share name attribute for mutual exclusivity",
-                "reference": "https://developer.mozilla.org/en-US/blog/html-details-exclusive-accordions/"
-              },
-              "ariaTabsPattern": {
-                "usage": "Full WAI-ARIA Tabs Pattern compliance",
-                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/tabs/"
-              },
-              "openUITabs": {
-                "status": "Following Open UI research for future native alignment",
-                "reference": "https://open-ui.org/components/tabs.research/"
-              }
-            },
-            "blockType": "Component",
-            "status": "active"
-          }
+          ]
         }
       ],
       "exports": [

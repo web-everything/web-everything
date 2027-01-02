@@ -69,6 +69,7 @@ export const samples = [
   'says nothing of a closed control until it is pressed',
   'counts a click twice on a plain button',
   'sets the property pressed only after it has told the page',
+  'sets the property open only after it has told the page',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -116,6 +117,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   const told: Record<string, unknown>[] = [];
   const stateWhenTold: (boolean | null)[] = [];
   const propertyWhenTold: (boolean | null)[] = [];
+  const openWhenTold: (boolean | null)[] = [];
   /** The addresses that presses tried to open. */
   const followed: string[] = [];
 
@@ -161,11 +163,12 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
   };
 
-  /** `held`: what the property gives to the listener, where that is not what it gives now. */
-  const tell = (detail: Record<string, unknown>, state: boolean | null, held = property()): void => {
+  /** `held`, `shows`: what the properties give to the listener, where that is not what they give now. */
+  const tell = (detail: Record<string, unknown>, state: boolean | null, held = property(), shows = open): void => {
     told.push(detail);
     stateWhenTold.push(state);
     propertyWhenTold.push(held);
+    openWhenTold.push(shows);
   };
 
   const activate = (how: 'click' | 'Enter' | 'Space'): void => {
@@ -186,10 +189,12 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     everPressed = true;
     if (open !== null) {
       if (open && fault === 'opens but never closes') return;
+      const was = open;
       open = !open;
       attributes = { ...attributes, open: String(open) };
       if (fault === 'hides the element it names') touched = true;
-      tell(fault === 'sends an event that can be cancelled when it shows or hides' ? { open, cancelable: true } : { open }, open);
+      tell(fault === 'sends an event that can be cancelled when it shows or hides' ? { open, cancelable: true } : { open }, open,
+        property(), fault === 'sets the property open only after it has told the page' ? was : open);
     } else if (pressed !== null && kind() === 'button') {
       if (how === 'Space' && fault === 'does not turn a switch over with Space') return;
       if (pressed && fault === 'turns a switch on but never off') return;
@@ -298,6 +303,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       case 'pressedState': return element ? pressed : null;
       case 'pressedProperty': return property();
       case 'propertyWhenTold': return propertyWhenTold;
+      case 'openWhenTold': return openWhenTold;
       case 'expandedState':
         return element && !(open === false && !everPressed && fault === 'says nothing of a closed control until it is pressed')
           ? open : null;

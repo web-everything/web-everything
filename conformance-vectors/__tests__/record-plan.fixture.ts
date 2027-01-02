@@ -110,6 +110,8 @@ export const samples = [
   'trusts a link object with a script address', 'trusts a link object with a user name',
   'trusts a link object with a password alone', 'keeps a piece two pixels wide with no room for it',
   'drops the pieces that find no room', 'lists a step without a key as open by its place',
+  'widens the track to give every piece two pixels', 'widens the track and cuts off what leaves the part',
+  'takes a key of zero for no key',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -380,6 +382,7 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     || (texted(r) && !is('gives no button for the texts alone'));
   const ownKey = (place: number): unknown => {
     const key = keys?.[place];
+    if (key === 0 && is('takes a key of zero for no key')) return null;
     return given(key) && keys!.filter((other) => other === key).length === 1 ? key : null;
   };
   const isOpen = (r: Row) => {
@@ -970,7 +973,10 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     barsAsToneless: !is('fills the bar with the tone'),
     tonesMarked: tones,
     toldApart,
-    sideways: narrow && is('scrolls sideways when narrow'),
+    sideways: (narrow && is('scrolls sideways when narrow'))
+      || (crowded.size > 0 && is('widens the track to give every piece two pixels')),
+    tracksInBox: !(crowded.size > 0 && (is('widens the track to give every piece two pixels')
+      || is('widens the track and cuts off what leaves the part'))),
     wordsWhole: !(narrow && is('cuts words short when narrow')),
     namesAbove: !(narrow && is('puts the name beside the bar')),
     wordsBelow: !(narrow && is('draws the words beside the bar')),
@@ -1005,7 +1011,7 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
     needLook,
     lookSigned: needLook.map((found) => (found ? !is('shows the look by colour alone') : null)),
     openedRead: [...state.opened, ...(is('lists a step without a key as open by its place') ? state.keyless : [])]
-      .map(String).sort(),
+      .sort(),
     pageList: [...state.pageList],
     openedIsPageList: state.isPageList,
     events: state.events,

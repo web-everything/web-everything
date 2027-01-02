@@ -834,10 +834,22 @@ which it has no line.
 | gives the name to a late answer and keeps the objects | `bh-11/a-late-answer-leaves-the-name-with-the-class` | `made` `calls` |
 | asks only for what is in the page when the loader is given | `bh-11/asked-when-the-first-element-comes` | `asked` `made` `calls` |
 | gives what was loaded only to the elements that were there when it asked | `bh-11/an-element-that-comes-while-it-loads` | `made` `calls` |
+| makes one object for all elements of a name | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `made` `calls` |
+| misses what was there before the definition | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `asked` `made` `calls` |
+| misses what comes after the definition | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `made` `calls` |
+| gives no element in the first call | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `calls` |
+| gives no name | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `calls` |
+| connects before it tells the first value | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `calls` |
+| tells no first value | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `calls` |
+| tells the value as the old one at the start | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `calls` |
+| does its work at the next frame | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `asked` `made` `calls` |
+| makes objects only at the next frame | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `made` `calls` |
+| refuses a class where a loader stands | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `threw` `made` `calls` |
+| gives up a name when a late load fails though a class has taken its place | `bh-11/a-late-failure-leaves-the-name-with-the-class` | `made` `calls` |
 
 ## Running them
 
-`__tests__/behaviours.vectors.test.ts` runs the cases on a small model and on each faulty sample. The model has two
+`__tests__/behaviours.vectors.test.ts` runs the cases on a small model and on each faulty sample. The model has three
 right builds: one that does its work when the script waits, one that does it at every change, and one that tells a
 change made while an element is away only when the element is back. All three pass.
 
@@ -850,9 +862,9 @@ change made while an element is away only when the element is back. All three pa
 | BH-3 | `bh-3/while-disconnected` `bh-2/element-first` `bh-6/a-change-tells-old-and-new` `bh-6/changed-while-away` | what an object reads inside its constructor |
 | BH-4 | `bh-4/in-out-in-and-out-again` `bh-4/out-and-back-in-one-go` `bh-4/an-element-that-never-comes-into-the-page` `bh-4/a-container-out-and-back` | |
 | BH-5 | `bh-5/kept-after-out-and-in` `bh-5/kept-after-a-move` `bh-5/kept-after-move-before` `bh-5/removed-and-set-again` `bh-5/removed-and-set-again-in-one-go` | |
-| BH-6 | `bh-6/a-change-tells-old-and-new` `bh-6/several-changes-in-one-go` `bh-6/changed-while-away` `bh-6/two-changes-while-away-in-one-go` `bh-6/an-empty-value-is-a-value` | the same value written again: no behaviour may rely on it |
+| BH-6 | `bh-6/a-change-tells-old-and-new` `bh-6/several-changes-in-one-go` `bh-6/changed-while-away` `bh-6/two-changes-while-away-in-one-go` `bh-6/an-empty-value-is-a-value` | the same value written again: no behaviour may rely on it; whether changes made while away, with waits between them, may be told as one call |
 | BH-7 | `bh-7/removed-then-silence` `bh-7/removed-while-away` `bh-5/removed-and-set-again-in-one-go` | |
 | BH-8 | `bh-8/a-removal-after-one-wait` `bh-11/starts-before-the-next-frame` `bh-2/element-first` `bh-2/definition-first` `bh-6/a-change-tells-old-and-new` `bh-3/while-disconnected` | how long a load takes |
 | BH-9 | `bh-9/a-constructor-throws-on-the-first-pass` `bh-9/a-constructor-throws-in-an-element-that-comes` `bh-9/a-constructor-that-threw-is-not-tried-again` `bh-9/the-first-value-call-throws` `bh-9/a-later-value-call-throws` `bh-9/connected-throws` `bh-9/disconnected-throws` `bh-9/disconnected-throws-at-a-removal` `bh-9/removes-its-own-attribute` `bh-9/adds-another-attribute` `bh-9/removes-a-neighbour-that-is-on` `bh-9/removes-an-attribute-that-stands-before-it` `bh-9/takes-its-element-out` | |
 | BH-10 | `bh-10/a-name-with-neither-hyphen-nor-colon` `bh-10/a-capital-letter` `bh-10/an-empty-name` `bh-10/the-same-name-twice` `bh-10/the-same-class-twice` `bh-10/a-name-with-a-colon` `bh-10/a-class-takes-the-place-of-a-loader` `bh-11/a-late-answer-leaves-the-name-with-the-class` | the SHOULD on hyphens: it is advice to whoever picks a name |
-| BH-11 | `bh-11/asked-only-for-a-name-in-the-page` `bh-11/once-for-three-elements` `bh-11/starts-before-the-next-frame` `bh-11/an-element-that-comes-after-the-load` `bh-11/a-failed-load-is-told-once` `bh-11/a-class-given-while-the-loader-waits` `bh-11/a-late-answer-leaves-the-name-with-the-class` `bh-11/asked-when-the-first-element-comes` `bh-11/an-element-that-comes-while-it-loads` | |
+| BH-11 | `bh-11/asked-only-for-a-name-in-the-page` `bh-11/once-for-three-elements` `bh-11/starts-before-the-next-frame` `bh-11/an-element-that-comes-after-the-load` `bh-11/a-failed-load-is-told-once` `bh-11/a-class-given-while-the-loader-waits` `bh-11/a-late-answer-leaves-the-name-with-the-class` `bh-11/asked-when-the-first-element-comes` `bh-11/an-element-that-comes-while-it-loads` `bh-11/a-late-failure-leaves-the-name-with-the-class` | whether the developer is told of a failed load once a class has taken the loader's place |

@@ -138,6 +138,11 @@ const deep: Step[] = [
 /** The tree of `tree` given anew, in another order. */
 const anew = (order: number[], of: Step[]) => ({ do: 'set', properties: lists(order.map((i) => of[i]!)) });
 const flat: [number, null][] = [[0, null], [0, null], [0, null]];
+/** Two steps keyed by numbers, the first of them by 0. */
+const zeroKeyed: Step[] = [
+  { label: 'Sign', key: 0, start: on(2), end: on(3), done: 'Signed by two' },
+  { label: 'Pour', key: 1, start: on(3), end: on(4) },
+];
 /** Eight steps, each with a link, more than a low window holds. */
 const long: Step[] = Array.from({ length: 8 }, (_, i) => node(`s${i}`, `Stage ${i + 1}`, i + 1, i + 2, { link: `/stages/${i}` }));
 /** A hidden step with one step inside, hidden in one of the two ways. */
@@ -378,6 +383,14 @@ const opening = [
   ], {
     before: { doneSaid: ['Signed by two', null], openedRead: [] }, doneSaid: [null, null], buttonStates: ['closed', null],
     openedRead: [], events: [],
+  }),
+  // RV-16: the number 0 is a key like any other.
+  vector('open/a-step-keyed-zero', [
+    render(zeroKeyed), press(0), read('openedRead', 'events', 'doneSaid'), anew([1, 0], zeroKeyed),
+  ], {
+    before: { openedRead: [0], events: [[0, true]], doneSaid: ['Signed by two', null] },
+    openedRead: [0], events: [[0, true]], doneSaid: [null, 'Signed by two'], buttonStates: [null, 'open'],
+    rowLabels: ['Pour', 'Sign'],
   }),
   vector('open/a-step-without-a-key-closes-at-new-lists', [
     render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two' }]),
@@ -682,8 +695,9 @@ const actions = [
     doing([act('write', 'PT1H')]),
   ], { rowPlaces: [1], leftOut: { outside: 1 }, actionPieces: [[1, WRITE, 0, 1]], legendKinds: [WRITE] }),
   // PL-17: 200 pieces of 2 pixels need more than any track in a box 320 wide has.
+  // PL-9: the track does not grow to hold them.
   acting('more-pieces-than-the-track-has-room-for', [doing(many.map((entry) => act(entry.kind, 'PT1H')))], {
-    pieceCounts: [[0, 200]], piecesInside: true,
+    pieceCounts: [[0, 200]], piecesInside: true, sideways: false, tracksInBox: true,
   }, { width: 320, kinds: many }),
 ];
 
