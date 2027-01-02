@@ -491,6 +491,11 @@ describe('antigravityJudgeSpawn — exercised over an injected spawn (real temp 
 
   it('writes one usage record per launch, also for a failed one, and a failing record changes nothing', async () => {
     const recordUsage = vi.fn();
+    const silent = vi.fn();
+    await antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, recordUsage: silent, firstOutputMs: 10, timeoutMs: 0,
+      readHold: () => null, saveHold: () => {}, persistTranscript: () => null,
+      spawnFn: () => ({ stdout: { on: () => {} }, stderr: { on: () => {} }, stdin: { on: () => {}, end: () => {} }, on: () => {}, kill: () => {} }) }).catch(() => {});
+    expect(silent.mock.calls[0][0]).toMatchObject({ timedOut: true, exit: null });
     const judge = (spawnFn, record) => antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn, recordUsage: record });
     const ok = await judge(fakeSpawn({ stdout: resultJsonl(OK_RESULT) }).fn, recordUsage);
     expect(recordUsage).toHaveBeenCalledOnce();

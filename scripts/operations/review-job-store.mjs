@@ -55,9 +55,12 @@ const isRead = r => unowned(r) && isText(r.runId);
 const isPass = r => unowned(r) && isText(r.status);
 const isLoop = r => unowned(r) && (isText(r.runId) || isObject(r.findings));
 /** The red team's admission carries the pid of the job that queued it, and which PR it was queued for. */
-const isAdmission = r => !Object.hasOwn(r, 'slug') && r.schema === 1 && Object.hasOwn(r, 'prior')
+// The runner's decoder asks the same of it (`drain-red-team-evidence.mjs#decodeRecoveryAdmission`), and the file is
+// named for the PR it was queued for.
+const isAdmission = (r, slug) => !Object.hasOwn(r, 'slug') && r.schema === 1 && Object.hasOwn(r, 'prior')
   && Number.isInteger(r.pid) && r.pid > 0 && r.queued?.status === 'queued' && r.queued.pid === r.pid
-  && isText(r.queued.repo) && Number.isInteger(Number(r.queued.pr)) && Number(r.queued.pr) > 0;
+  && isText(r.queued.repo) && Number.isSafeInteger(Number(r.queued.pr)) && Number(r.queued.pr) > 0
+  && /^[a-f0-9]{40}$/i.test(r.queued.head ?? '') && Number(parseSessionSlug(slug)?.id) === Number(r.queued.pr);
 // A longer ending stands before a shorter one it ends with.
 const HELPER_SHAPES = [
   ['.red-team.loop.json.admission.json', isAdmission],
@@ -71,7 +74,11 @@ function isReviewSlug(slug) {
   if (parsed?.kind !== 'review') return false;
   try { return reviewSessionSlug(parsed.id, parsed.repo) === slug; } catch { return false; }
 }
-const helperShape = name => HELPER_SHAPES.find(([end]) => name.endsWith(end) && isReviewSlug(name.slice(0, -end.length)))?.[1];
+/** The shape the file's ending names, and the review slug before that ending. */
+const helperShape = name => {
+  const hit = HELPER_SHAPES.find(([end]) => name.endsWith(end) && isReviewSlug(name.slice(0, -end.length)));
+  return hit && { fits: r => hit[1](r, name.slice(0, -hit[0].length)), admission: hit[1] === isAdmission };
+};
 function isGone(path) {
   try { lstatSync(path); return false; } catch (error) { return error?.code === 'ENOENT'; }
 }
@@ -96,7 +103,7 @@ export function classifyReviewJobFile(name, { dir = reviewJobsDir(), readText = 
   }
   if (!isObject(record)) return { kind: 'damaged' };
   if (record.slug === slug && Number.isInteger(record.pid) && record.pid > 0) return { kind: 'job', record };
-  if (shape?.(record)) return { kind: 'helper', record, admission: shape === isAdmission };
+  if (shape?.fits(record)) return { kind: 'helper', record, admission: shape.admission };
   return { kind: 'damaged' };
 }
 

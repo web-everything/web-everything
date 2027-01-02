@@ -70,6 +70,11 @@ const LOOKALIKES = [
   ['review-7.red-team.loop.json', JSON.stringify({ pid: LIVE, findings: {} })],
   ['review-7.red-team.loop.json.admission.json', '{}'],
   ['review-7.red-team.loop.json.admission.json', JSON.stringify({ ...admission(LIVE), pid: DEAD })],
+  // An admission the runner would refuse, or one that names another PR than its file.
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify({ ...admission(LIVE), queued: { status: 'queued', pid: LIVE, repo: REPO, pr: 7 } })],
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify({ ...admission(LIVE), queued: { status: 'queued', pid: LIVE, repo: REPO, pr: 7, head: 'main' } })],
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify(admission(LIVE, Number.MAX_SAFE_INTEGER + 2))],
+  ['review-7.red-team.loop.json.admission.json', JSON.stringify(admission(LIVE, 8))],
   ['review-7.spec-red-team.read.json', '{"status":"speculated"}'], ['review-7.spec-seats.pass.json', '{}'],
   ['review-7.spec-seats.pass.json', JSON.stringify({ ...PASS, slug: 'review-7' })],
   ['review-pa-7.spec-seats.pass.json', '{'], ['review-zz-7.spec-seats.pass.json', JSON.stringify(PASS)],
@@ -173,8 +178,8 @@ describe('the helper files of a running review', () => {
 
 describe('both layouts while the change lands', () => {
   it('a review running with its files in the old place is still listed, once, by all three readers', async () => {
-    for (const slug of ['review-7', 'review-pa-338', 'review-fui-12']) {
-      for (const [name, value] of oldLayout(slug)) put(dir, name, value);
+    for (const [slug, pr] of [['review-7', 7], ['review-pa-338', 338], ['review-fui-12', 12]]) {
+      for (const [name, value] of oldLayout(slug, pr)) put(dir, name, value);
     }
     put(dir, 'review-7.json', job('review-7', LIVE));
     for (const [name, value] of oldLayout('review-8', 8)) put(side, name, value);
