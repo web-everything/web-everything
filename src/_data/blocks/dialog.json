@@ -128,7 +128,7 @@
     }
   ],
   "examples": [
-    {"id": "cancel-order", "title": "Cancel an order?", "shows": "A question that holds the reader until it is answered, with the answers at the end.", "opener": "Cancel order 1042", "view": {"part": "dialog", "set": {"label": "Cancel order 1042?"}, "in": {"": [{"element": "p", "in": {"": ["North Pier Hotel expects 48 rolls and 12 loaves on 3 February. They are told by message."]}}], "actions": [{"part": "button", "set": {"label": "Keep the order"}}, {"part": "button", "set": {"label": "Cancel the order"}}]}}},
-    {"id": "read-and-close", "title": "What is in the weekly box", "shows": "Something to read, closed with Close, Escape or a press beside it.", "opener": "What is in this week's box", "view": {"part": "dialog", "set": {"label": "In this week's box"}, "in": {"": [{"element": "ul", "in": {"": [{"element": "li", "in": {"": ["One sourdough loaf"]}}, {"element": "li", "in": {"": ["One seeded rye loaf"]}}, {"element": "li", "in": {"": ["Four cardamom buns"]}}]}}]}}}
+    {"id": "cancel-order", "title": "Cancel an order?", "shows": "A question that holds the reader until it is answered, with the answers at the end.", "view": {"part": "dialog", "set": {"open": true, "label": "Cancel order 1042?"}, "in": {"": [{"element": "p", "in": {"": ["North Pier Hotel expects 48 rolls and 12 loaves on 3 February. They are told by message."]}}], "actions": [{"part": "button", "set": {"label": "Keep the order"}}, {"part": "button", "set": {"label": "Cancel the order"}}]}}},
+    {"id": "read-and-close", "title": "What is in the weekly box", "shows": "Something to read, closed with Close, Escape or a press beside it.", "view": {"part": "dialog", "set": {"open": true, "label": "In this week's box"}, "in": {"": [{"element": "ul", "in": {"": [{"element": "li", "in": {"": ["One sourdough loaf"]}}, {"element": "li", "in": {"": ["One seeded rye loaf"]}}, {"element": "li", "in": {"": ["Four cardamom buns"]}}]}}]}}}
   ]
 }
