@@ -745,6 +745,89 @@ describe('a copied nested repository with a linked store', () => {
 });
 
 describe('the sweep asks origin itself before a clone goes', () => {
+  it.each([
+    ['.', () => '.'],
+    ['a relative path back to itself', () => '../stray'],
+    ['its absolute path', (dir) => dir],
+    ['its Git directory', (dir) => join(dir, '.git')],
+    ['a file URL', (dir) => pathToFileURL(dir).href],
+    ['a symlink outside the clone', (dir) => {
+      const alias = join(root, 'origin-alias');
+      symlinkSync(dir, alias);
+      return alias;
+    }],
+    ['a percent-encoded file URL through a symlink', (dir) => {
+      const alias = join(root, 'origin alias');
+      symlinkSync(dir, alias);
+      return pathToFileURL(alias).href;
+    }],
+    ['a file URL with a literal fragment', (dir) => {
+      const alias = `${origin}#self`;
+      symlinkSync(dir, alias);
+      return `file://${alias}`;
+    }],
+    ['a file URL with a literal query', (dir) => {
+      const alias = `${origin}?self`;
+      symlinkSync(dir, alias);
+      return `file://${alias}`;
+    }],
+    ['a file URL with a literal trailing space', (dir) => {
+      const alias = `${origin} `;
+      symlinkSync(dir, alias);
+      return `file://${alias}`;
+    }],
+    ['a file URL with a symlink before dot-dot', (dir) => {
+      const child = join(dir, 'child');
+      mkdirSync(child);
+      symlinkSync(child, join(root, 'url-parent'));
+      symlinkSync(dir, join(dir, 'origin.git'));
+      return `file://${root}/url-parent/../origin.git`;
+    }],
+    ['a repository inside the clone', (dir) => {
+      const nested = join(dir, 'nested.git');
+      git(root, 'clone', '-q', '--bare', dir, nested);
+      return nested;
+    }],
+    ['a linked worktree outside the clone', (dir) => {
+      const worktree = join(root, 'linked');
+      git(dir, 'worktree', 'add', '-q', '--detach', worktree, 'main');
+      return worktree;
+    }],
+  ])('keeps a stray clone whose origin is itself via %s', (_name, address) => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    writeFileSync(join(dir, 'a.txt'), 'once on main\n');
+    git(dir, 'commit', '-qam', 'once on main');
+    git(dir, 'push', '-q', 'origin', 'main');
+    const sha = git(dir, 'rev-parse', 'HEAD');
+    git(lane, 'commit', '-q', '--allow-empty', '-m', 'instead');
+    git(lane, 'push', '-q', '--force', 'origin', 'main');
+    git(dir, 'config', 'remote.origin.url', address(dir));
+
+    const [row] = sweep().actions;
+    expect(row.done).toBeUndefined();
+    expect(row.error).toMatch(/origin could not be asked.*independently of this clone/);
+    expect(existsSync(dir)).toBe(true);
+    expect(git(dir, 'cat-file', '-t', sha)).toBe('commit');
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(['empty', 'failed'])('keeps a clone when the local origin Git common directory read is %s', (answer) => {
+    const { dir } = strayClone();
+    fault.exec = (real, file, args, opts) => {
+      if (file === 'git' && args.includes('--git-common-dir')) {
+        if (answer === 'failed') throw new Error('unreadable Git common directory');
+        return '';
+      }
+      return real(file, args, opts);
+    };
+    const [row] = sweep().actions;
+    expect(row.error).toMatch(/origin could not be asked.*independently of this clone/);
+    expect(row.done).toBeUndefined();
+    expect(existsSync(dir)).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
   it('keeps a clone that remembers a main origin has written anew since', () => {
     const dir = join(pool, 'stray');
     clone(dir);
@@ -768,8 +851,14 @@ describe('the sweep asks origin itself before a clone goes', () => {
     expect(rows()).toEqual([]);
   });
 
-  it('removes a clone that is only behind, and leaves no folder of its own behind', () => {
+  it.each(['a local path', 'a file URL', 'a symlink to origin'])('removes a clone that is only behind %s, and leaves no folder of its own behind', (address) => {
     const { dir, sha } = strayClone();
+    if (address === 'a file URL') git(dir, 'config', 'remote.origin.url', pathToFileURL(origin).href);
+    if (address === 'a symlink to origin') {
+      const alias = join(root, 'origin-alias');
+      symlinkSync(origin, alias);
+      git(dir, 'config', 'remote.origin.url', alias);
+    }
     git(lane, 'commit', '-q', '--allow-empty', '-m', 'forward'); git(lane, 'push', '-q', 'origin', 'main');
     const proofs = () => readdirSync(tmpdir()).filter((name) => name.startsWith('lane-origin-proof-'));
     const before = proofs();

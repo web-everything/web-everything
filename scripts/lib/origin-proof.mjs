@@ -5,7 +5,8 @@
  */
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { boundedGitCommand, BOUNDED_GIT_GRACE_MS } from './git-bounded.mjs';
 import { laneGitHardeningEnv, scrubGitRepoEnv } from './lane-git-hardening.mjs';
 import { execRead, readGit } from './proc-read.mjs';
@@ -37,7 +38,7 @@ export function isolatedOrigin(originUrl, probeDir, run = ask) {
     env[`GIT_CONFIG_VALUE_${i}`] = 'always';
     env.GIT_CONFIG_COUNT = String(i + 1);
   }
-  return { remote, env };
+  return { remote, env, effectiveOrigin };
 }
 
 /** Make `folder` an empty repository that borrows the objects in `objects` and holds the history of origin's `branches`.
@@ -54,6 +55,31 @@ export function fetchOriginBranches(folder, { originUrl, objects, branches }) {
   return at.env;
 }
 
+/** A local origin must be outside the clone, including its Git common directory. Unreadable identity keeps the clone. */
+function independentLocalOrigin(dir, address, env) {
+  if (!isAbsolute(address) && /^[^/]*:/.test(address) && !address.startsWith('file:')) return true;
+  try {
+    const clone = realpathSync(dir);
+    const insideClone = (path) => {
+      const rel = relative(clone, path);
+      return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+    };
+    let path = address;
+    if (address.startsWith('file:')) {
+      path = fileURLToPath(address);
+      // Git treats these as filesystem paths: URL normalization must not make us check a different repository.
+      if (pathToFileURL(path).href !== address) return false;
+    }
+    const origin = realpathSync(resolve(path));
+    if (insideClone(origin)) return false;
+    const common = ask(['rev-parse', '--path-format=absolute', '--git-common-dir'], origin, { env });
+    const ownCommon = ask(['rev-parse', '--path-format=absolute', '--git-common-dir'], dir, { env });
+    if (!common || !ownCommon) return false;
+    const originCommon = realpathSync(common);
+    return !insideClone(originCommon) && originCommon !== realpathSync(ownCommon);
+  } catch { return false; }
+}
+
 /** The commit that the clone at `dir` remembers as origin's `branch`, when origin's present `branch` still holds it: what
  *  that commit reaches is then not lost with the clone. Throws when origin cannot be asked, or no longer holds it. */
 export function trackedBranchOnOrigin(dir, branch) {
@@ -65,6 +91,10 @@ export function trackedBranchOnOrigin(dir, branch) {
   const folder = mkdtempSync(join(tmpdir(), 'lane-origin-proof-'));
   try {
     const originUrl = /^[^/]*:/.test(address) || isAbsolute(address) ? address : resolve(dir, address);
+    const at = isolatedOrigin(originUrl, folder);
+    if (!at || !independentLocalOrigin(dir, at.effectiveOrigin, at.env)) {
+      throw new Error(`origin could not be asked for ${branch} independently of this clone; the clone stays`);
+    }
     let isolated;
     try { isolated = fetchOriginBranches(folder, { originUrl, objects: resolve(dir, objects), branches: [branch] }); }
     catch { throw new Error(`origin could not be asked for ${branch}; the clone stays`); }
