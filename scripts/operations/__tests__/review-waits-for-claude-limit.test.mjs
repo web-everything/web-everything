@@ -848,6 +848,35 @@ describe('after the one try, and around a hold that changes', () => {
     expect(hold.gate()).toBeNull();
   });
 
+  it('keeps a sound next try when only the refusal time cannot be cut back', () => {
+    const nextAt = NOW + 2 * HOUR;
+    const hold = unwritable({ account: 'account-a', since: NOW - 2 * HOUR, refusedAt: NOW + 10 * HOUR, tries: 3, nextAt, until: null }, NOW - 2 * HOUR);
+    expect(hold.gate()).toMatchObject({ wait: { retryAt: new Date(nextAt).toISOString() } });
+  });
+
+  it('decides on the hold as it is after the account was told, not as it was before', () => {
+    const old = { account: 'account-a', since: NOW - 2 * HOUR, refusedAt: NOW - 2 * HOUR, tries: 1, nextAt: NOW + HOUR, until: null };
+    put(old);
+    let told = false;
+    const hold = createClaudeLimitHold({ now: () => NOW, publish: null, log: () => {},
+      account: () => { if (!told) { told = true; put({ ...old, refusedAt: NOW }); } return 'account-a'; } });
+    expect(hold.waitAfterAnswer({ askedAt: NOW - 60_000, startedAs: 'account-a' })).not.toBeNull();
+  });
+
+  it('holds when the file turns unreadable while an ended hold is being removed', () => {
+    put({ account: 'account-a', since: NOW - 2 * HOUR, refusedAt: NOW - 2 * HOUR, tries: 1, nextAt: NOW - HOUR, until: NOW - HOUR });
+    mkdirSync(`${claudeHoldPath()}.lock`, { recursive: true });
+    let written = false;
+    const corrupt = () => {
+      writeFileSync(claudeHoldPath(), '{');
+      utimesSync(claudeHoldPath(), (NOW - 1000) / 1000, (NOW - 1000) / 1000);
+    };
+    const hold = createClaudeLimitHold({ account: () => 'account-a', publish: null, log: () => {},
+      lockOptions: { timeoutMs: 30, pollMs: 5, staleMs: 10 * HOUR },
+      now: () => { if (!written) { written = true; corrupt(); } return NOW; } });
+    expect(hold.gate()).toMatchObject({ wait: { retryAt: new Date(NOW - 1000 + HOUR).toISOString() } });
+  });
+
   it('does not move back a refusal written shortly after an early clock reading', () => {
     const fresh = { account: 'account-a', since: NOW, refusedAt: NOW + 5000, tries: 1, nextAt: NOW + HOUR, until: null };
     put(fresh);

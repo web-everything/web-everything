@@ -45,7 +45,7 @@ export const HOME_REASONS = Object.freeze({
   'check-ok': 'checked',
   opened: 'opened', parked: 'opened', 'merged-git-fallback': 'opened', enqueued: 'opened', 'labelled-on-green': 'opened',
   // a guard answered — fix the request or the lane
-  'bad-delegation': 'refused', 'bad-park': 'refused', 'bad-ref': 'refused', 'empty-body': 'refused', 'closing-keyword-body': 'refused', 'live-body-unconfirmed': 'refused', 'locus-prefix': 'refused',
+  'bad-delegation': 'refused', 'bad-label': 'refused', 'bad-park': 'refused', 'bad-ref': 'refused', 'empty-body': 'refused', 'closing-keyword-body': 'refused', 'live-body-unconfirmed': 'refused', 'locus-prefix': 'refused',
   'no-ref': 'refused', 'no-such-src': 'refused', 'pr-head-mismatch': 'refused', behind: 'refused', conflict: 'refused',
   'check-red': 'refused',
   'canonical-audit-missing': 'refused', 'canonical-audit-weakened': 'refused',

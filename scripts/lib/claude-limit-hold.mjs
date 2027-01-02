@@ -133,6 +133,11 @@ export function createClaudeLimitHold({
     writeJsonAtomic(path, state);
     return out;
   });
+  /** The stored state, read under the lock so that a write in hand is seen; without it where it cannot be taken. */
+  const read = () => {
+    try { return locked(() => readState(path)); }
+    catch { return readState(path); }
+  };
 
   /** An unreadable file that is still inside its hour, as a hold. */
   const heldBroken = (state) => {
@@ -149,8 +154,8 @@ export function createClaudeLimitHold({
     try { update((fresh) => { fresh.hold = clampedHold(fresh.hold, now()); }); }
     catch (error) {
       log(`claude limit hold: a time too far ahead could not be cut back (${codeOf(error)})`);
-      // A sound reset time bounds the wait by itself and stays.
-      if (hold.until !== null && hold.until === state.hold.until) return { ...state, hold };
+      // A sound deadline (the reset time, else the next try) bounds the wait by itself and stays.
+      if ((hold.until ?? hold.nextAt) === (state.hold.until ?? state.hold.nextAt)) return { ...state, hold };
       // Otherwise the wait is counted from the file's own time, like an unreadable one.
       let changedAt;
       try { changedAt = statSync(path).mtimeMs; } catch { return empty(); }
@@ -165,7 +170,7 @@ export function createClaudeLimitHold({
 
   /** The state as it counts now. A broken file is a hold with an end; past the end it is written anew. */
   const load = () => {
-    const state = readState(path);
+    const state = read();
     if (!state.broken) return clampStored(state);
     if (inItsHour(state)) return heldBroken(state);
     let outcome = 'written anew';
@@ -185,28 +190,37 @@ export function createClaudeLimitHold({
     return empty();
   };
 
-  /** An ended hold and its heads are removed. Gives back what is stored then: a newer hold stays. */
-  const retire = () => {
+  /** The state with an ended hold and its heads removed: what is stored then, so a newer hold stays. */
+  const settled = () => {
+    const state = load();
+    if (!hasEnded(state.hold, now())) return state;
     try {
       return update((fresh) => {
         if (hasEnded(fresh.hold, now())) {
           fresh.hold = null;
           fresh.heads = {};
         }
-        return fresh.hold;
+        return { hold: fresh.hold, heads: fresh.heads };
       });
     } catch (error) {
       log(`claude limit hold: the ended hold could not be removed (${codeOf(error)})`);
-      return readState(path).hold;
+      // Read as any other time: a file that cannot be read by now holds, and says that it is unreadable.
+      return load();
     }
   };
 
-  /** The hold in force. Its end time is looked at first: the account is asked only about a hold still running. */
-  const standing = (state) => {
-    let { hold } = state;
-    if (hold && hasEnded(hold, now())) hold = retire();
-    if (!hold || hasEnded(hold, now())) return null;
-    return claudeHoldStands(hold, now(), account()) ? hold : null;
+  /**
+   * The one way a decision reads the hold. Its end time is looked at first: the account is asked only about a hold still
+   * running. Asking takes time, so what is stored is read again after it, and that is what is decided on.
+   */
+  const current = () => {
+    const first = settled();
+    if (!first.hold || hasEnded(first.hold, now())) return { state: first, hold: null };
+    // An unreadable file holds whoever is signed in: there is nothing to ask, and one line says it.
+    if (first.broken) return { state: first, hold: first.hold };
+    const who = account();
+    const state = settled();
+    return { state, hold: state.hold && !hasEnded(state.hold, now()) && claudeHoldStands(state.hold, now(), who) ? state.hold : null };
   };
 
   /** One more failed start of this head for this cause; at the third, one alert. */
@@ -238,8 +252,7 @@ export function createClaudeLimitHold({
     /** `null`, `{attempt:true}` for the one caller that takes this pause's try, else `{wait}`. */
     gate({ peek = false } = {}) {
       try {
-        const state = load();
-        const hold = standing(state);
+        const { hold } = current();
         if (!hold) return null;
         if (!peek && hold.until === null && now() >= hold.nextAt) {
           try {
@@ -258,7 +271,7 @@ export function createClaudeLimitHold({
             return { wait: { provider: 'claude', ...describeHold({ ...hold, nextAt: end }) } };
           }
           // Another caller took it.
-          return { wait: { provider: 'claude', ...describeHold(readState(path).hold ?? hold) } };
+          return { wait: { provider: 'claude', ...describeHold(load().hold ?? hold) } };
         }
         return { wait: { provider: 'claude', ...describeHold(hold) } };
       } catch (error) {
@@ -316,8 +329,7 @@ export function createClaudeLimitHold({
      */
     waitAfterAnswer({ askedAt, startedAs }) {
       try {
-        const state = load();
-        const hold = standing(state);
+        const { state, hold } = current();
         if (!hold) return null;
         const speaksFor = !state.broken && askedAt > (hold.refusedAt ?? hold.since)
           && (!startedAs || hold.account === null || hold.account === startedAs);
@@ -337,7 +349,7 @@ export function createClaudeLimitHold({
     /** A required Claude seat answered. It ends the hold of its own account, asked after its last refusal; no other. */
     answered({ askedAt, startedAs }) {
       try {
-        if (!readState(path).hold) return;
+        if (!read().hold) return;
         const who = startedAs === undefined ? account() : startedAs;
         update((fresh) => {
           const { hold } = fresh;
@@ -352,13 +364,17 @@ export function createClaudeLimitHold({
     /** Asked before a review is dispatched: a head already stopped by the standing hold gets no job and no label. */
     blockedStart({ repo, pr, head }) {
       try {
-        const state = load();
+        const stoppedHere = (state) => {
+          const entry = state.heads[keyOf(repo, pr)];
+          return !!head && entry?.head === head && entry.since === state.hold?.since;
+        };
+        const seen = load();
         // A broken file cannot say which heads were stopped: every head waits for the short time it holds.
+        if (seen.broken) return describeHold(seen.hold);
+        if (!stoppedHere(seen)) return null;
+        const { state, hold } = current();
         if (state.broken) return describeHold(state.hold);
-        const entry = state.heads[keyOf(repo, pr)];
-        if (!head || entry?.head !== head || entry.since !== state.hold?.since) return null;
-        const hold = standing(state);
-        if (!hold || (hold.until === null && now() >= hold.nextAt)) return null;
+        if (!hold || !stoppedHere(state) || (hold.until === null && now() >= hold.nextAt)) return null;
         this.held({ repo, pr, head });
         return describeHold(hold);
       } catch (error) {

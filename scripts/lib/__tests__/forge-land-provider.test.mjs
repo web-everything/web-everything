@@ -99,6 +99,19 @@ describe('the gh adapter', () => {
     } finally { run.mockRestore(); }
   });
 
+  it('tells gh the bound repository, read at each call, and nothing when there is none', () => {
+    const run = vi.spyOn(ghThrottle, 'runGhSync').mockReturnValue('[]');
+    try {
+      let bound = null;
+      const provider = createGhLandProvider({ cwd: '/fixture', repo: () => bound });
+      provider.removeLabel(7, 'one');
+      bound = 'made-up/repo';
+      provider.removeLabel(7, 'two');
+      expect(run.mock.calls[0][1]).not.toHaveProperty('env');
+      expect(run.mock.calls[1][1].env.GH_REPO).toBe('made-up/repo');
+    } finally { run.mockRestore(); }
+  });
+
   it('shells the exact argv GH_ARGV builds for each named op', () => {
     const seen = [];
     const p = createGhLandProvider({ cwd: '/repo', exec: (args) => { seen.push(args); return '[]'; } });

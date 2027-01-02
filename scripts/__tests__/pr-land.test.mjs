@@ -1068,7 +1068,7 @@ describe('pr-land contract guards (source-level, mirrors gated-push-wiring)', ()
   // isolation, not that pr-land.mjs actually calls them.
   it('#3585: every runCli gh call site is wired to the forge port, not a bare literal', () => {
     expect(src).not.toMatch(/execFileSync\('gh'/); // no bare gh exec left in this file at all
-    expect(src).toMatch(/const forge = createGhLandProvider\(\{ cwd: REPO \}\)/);
+    expect(src).toMatch(/const forge = createGhLandProvider\(\{ cwd: REPO, repo: \(\) => \(inLane\(\) \? slugRead\?\.slug : null\) \}\)/);
     expect(src).toMatch(/forge\.listOpenByHead\(REF\)/);
     expect(src).toMatch(/forge\.create\(createParams\)/);
     expect(src).toMatch(/forge\.viewPr\(prNum, 'body'\)/);

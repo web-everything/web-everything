@@ -219,6 +219,7 @@ import { writeAllSync } from './lib/write-all-sync.mjs';
 // call. See `we:backlog/3631-migrate-remaining-gh-cli-call-sites-to-the-gh-throttle-wrapp.md` for the tracked
 // item this is one slice of.
 import { execFileSyncThrottled } from './lib/gh-throttle.mjs';
+import { repoKeyForSlug, repoSlugFromRemote } from './lib/constellation-repos.mjs';
 import { refreshMergeGateAfterRestamp } from './lib/merge-gate-refresh.mjs';
 // #4317 — the approval-time prevention filer no longer shells `file-item` INLINE (in whatever checkout is
 // reviewing the PR, routinely a read-only daemon clone that never commits or pushes — see
@@ -261,6 +262,13 @@ export function observedReviewLabels(labels) {
     reviewing: hasReviewLabel(labels, 'review-status:reviewing'),
     accepted: hasReviewLabel(labels, REVIEW_LABELS.accepted),
   };
+}
+
+/** The GitHub repository the process's checkout points at, or null. */
+export function defaultReadCheckoutRepo({ exec = execFileSync, cwd = process.cwd() } = {}) {
+  try {
+    return repoSlugFromRemote(String(exec('git', ['remote', 'get-url', 'origin'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })));
+  } catch { return null; }
 }
 
 /**
@@ -1291,6 +1299,8 @@ export function runReviewLabelCli({
   // PR #5758 — the read-time verified standing-ruling scope, so the red-team ruling check credits an automatic round
   // grant exactly as the gate does. Unreadable = no automatic grant credit (the operator grants still count).
   readGrantScope = standingRulingScope,
+  // Which repository the process is standing in; the CLI hands over the real read.
+  readCheckoutRepo = null,
 } = {}) {
   // Shadows the module-level `fail` so EVERY refusal inside this function goes to the
   // injected emitter too. Without this the guards print past an in-process caller's collector (#3061); the
@@ -1472,6 +1482,18 @@ export function runReviewLabelCli({
     }
     if (!REPO_RE.test(repo)) {
       fail('invalid --repo — expected <owner/name>');
+    }
+  }
+
+  // The acceptance stamps the diff that was judged, read from the process's own checkout. From a checkout of another
+  // of our repositories that read finds nothing and the verdict would be recorded without its mark: refused before any
+  // write. Where the folder does not say which repository it is, a diff that cannot be read is said out loud below.
+  if (readCheckoutRepo && (to === 'accepted' || to === 'clear-human')) {
+    const named = repoKeyForSlug(repo);
+    const here = named ? readCheckoutRepo() : null;
+    const standing = here ? repoKeyForSlug(here) : null;
+    if (standing && standing !== named) {
+      fail(`--to=${to} must be run from a checkout of ${repo} (this one is ${here}); nothing was changed`);
     }
   }
 
@@ -1844,6 +1866,7 @@ export function runReviewLabelCli({
       diffScored = !!net?.scored;
       reviewedDiff = diffScored ? net.text : '';
     } catch { reviewedDiff = ''; /* miss → no marker → SHA-identity fallback (the stricter path) */ }
+    if (!diffScored) writeAllSync(2, `review-set-label: the diff of #${pr} could not be read in this folder — the verdict will carry no reviewed-diff mark. Run it from a checkout of ${repo}.\n`);
   }
   // A pinned accept FAILS CLOSED, unlike the fail-soft stamp above: it exists to accept exactly the compared diff, so an
   // unscored basis or a different net diff is a refusal (no label, no comment), never a fall-back to an unpinned accept.
@@ -3108,6 +3131,7 @@ if (IS_CLI) {
     // `runReviewLabelCli` has to name the capability in its own source. See `allowClearHuman` on that function
     // for exactly how far that goes (not far — it is not a barrier).
     allowClearHuman: true,
+    readCheckoutRepo: defaultReadCheckoutRepo,
   });
 }
 
