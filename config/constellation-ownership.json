@@ -326,13 +326,6 @@
       "override": true
     },
     {
-      "glob": "scripts/auth-capture/**",
-      "destination": "plateau",
-      "note": "S4 dashboards, generators, usage views and development tools.",
-      "original": "standard-def",
-      "override": true
-    },
-    {
       "glob": "scripts/probes/**",
       "destination": "plateau",
       "note": "S4 dashboards, generators, usage views and development tools.",
