@@ -369,9 +369,12 @@ export function createReviewOwnershipReader({ exec = execFileSync, env = process
 }
 
 /** The live clearance still owes its pass; this job's own reviewing label is not a hold. */
-function operatorClearanceStands({ witness, live, pr, head, ownsLabel }) {
+function operatorClearanceStands({ witness, live, pr, head, ownsLabel, read }) {
   if (live?.headSha !== head) return false;
   const loopPayload = clearedNewestReview(witness, head);
+  // The review that will be run has to be the one proven here, verdict and findings both.
+  const identity = review => JSON.stringify([review?.verdict, review?.findings]);
+  if (identity(loopPayload) !== identity(read)) return false;
   const stands = labels => operatorClearanceOwesRedTeam({ loopPayload, comments: live.comments, reviews: live.reviews, labels, pr, head });
   // Ask who owns the reviewing label only when that label is all that stands between the clearance and its pass.
   return stands(live.labels) || stands(withoutOwnReviewingLabel(live.labels, true)) && ownsLabel() === true;
@@ -686,7 +689,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
             // Same claim as the writer CAS: a withdrawal, hold or new state arriving during fetch admits nothing.
             const live = readRedTeamAcceptEvidence(key), fresh = readWitness(key);
             // The stored evidence must still be the captured one: a newer review, even unposted, admits nothing.
-            if (!operatorClearanceStands({ witness, live, pr: key.pr, head,
+            if (!operatorClearanceStands({ witness, live, pr: key.pr, head, read: input.loopPayload,
               ownsLabel: () => soleReviewingLabelOwner({ slug: planReviewDispatch(key).sessionSlug, pr: key.pr, repo: key.repo }, ownershipIo) })
               || clearedPassStateRefusal(fresh, head) !== null || typeof witness?.evidenceSha256 !== 'string'
               || fresh.evidenceSha256 !== witness.evidenceSha256 || fresh.rawWriter.sha256 !== witness.rawWriter.sha256) {
@@ -1948,7 +1951,7 @@ function runReviewArc({
           const key = { repo: planned.repo, pr: planned.pr, head };
           const witness = io.readSourceRedTeamWitness(key);
           if (operatorClearanceStands({ witness, live: io.readRedTeamAcceptEvidence({ repo: planned.repo, pr: planned.pr }),
-            pr: Number(planned.pr), head, ownsLabel: () => soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io) })
+            pr: Number(planned.pr), head, read: loopPayload, ownsLabel: () => soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io) })
             && clearedPassStateRefusal(witness, head) === null) {
             const { trustedAcceptHead: _trusted, ...rest } = loopPayload;
             loopPayload = { ...rest, operatorClearedHead: head };
