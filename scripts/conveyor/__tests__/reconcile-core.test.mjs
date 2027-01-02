@@ -4596,6 +4596,15 @@ describe('queued PR blocked by a cancelled newest-suite check (#4651)', () => {
       timeoutRetry: { ...retry, cap: BLOCKED_CANCELLED_RERUN_CAP } })]);
   });
 
+  it('keeps a smaller cap that the evidence brings, and takes no larger one', () => {
+    const once = { ...retry, cancelledShard: true, cap: 1 };
+    expect(plan({ timeoutRetry: once }).dispatch).toEqual([expect.objectContaining({ variant: 'blocked-cancelled', timeoutRetry: once })]);
+    const spent = plan({ timeoutRetry: once, timeoutRetryBudget: { confirmed: 1 } });
+    expect(spent.dispatch).toEqual([]);
+    expect(spent.notes).toContainEqual(expect.objectContaining({ kind: 'blocked-cancelled-rerun-exhausted', attempts: 1, cap: 1 }));
+    expect(plan({ timeoutRetry: { ...retry, cap: 6 } }).dispatch[0].timeoutRetry.cap).toBe(BLOCKED_CANCELLED_RERUN_CAP);
+  });
+
   it('counts confirmed and rejected attempts toward the cap and surfaces exhaustion', () => {
     const result = plan({ timeoutRetryBudget: { confirmed: 1, rejected: 1 } });
     expect(result.dispatch).toEqual([]);

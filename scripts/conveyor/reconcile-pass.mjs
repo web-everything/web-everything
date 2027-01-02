@@ -71,7 +71,7 @@ import { isGhDeferred } from '../lib/gh-deferred.mjs';
 import { readTimeoutBudget } from './timeout-retry-state.mjs';
 import { resolveTimeoutEvidenceConcurrency, runTimeoutEvidencePool } from './timeout-evidence-pool.mjs';
 import { EVIDENCE_READ_BACKOFF_MS, isEvidenceReadTimeout, syncSleep } from './evidence-read-retry.mjs';
-import { isInfraCancelledOnlyRun, isInfraCancelledJob, isAggregateGateFailure, classifyInfraCancelled, resolveInfraCancelledMode, DEFAULT_INFRA_CANCELLED_MAX_RERUNS, authoritativeCheckRuns } from './infra-cancelled.mjs';
+import { isInfraCancelledOnlyRun, isInfraCancelledJob, isHungJob, isAggregateGateFailure, classifyInfraCancelled, resolveInfraCancelledMode, DEFAULT_INFRA_CANCELLED_MAX_RERUNS, authoritativeCheckRuns } from './infra-cancelled.mjs';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { createRequire } from 'node:module';
@@ -2379,7 +2379,11 @@ function readTimeoutEvidenceOnce(pr, { repo, exec = execFileSyncThrottled, ts, r
           || run.repository.full_name !== repo || job.run_attempt !== run.run_attempt) throw new Error('wrong-run-head-attempt');
       // Outage fix: a cancelled / startup_failure / no-runner job has NO log, so the read below 404'd and the PR
       // was refused forever. Classify first; never read a log that cannot exist.
-      const cancelledShard = /^(?:test|soak)-shard(?:\s|$)/.test(job.name ?? '') && String(job.conclusion).toLowerCase() === 'cancelled';
+      // A cancelled test shard, and any job cancelled after a long run whose every step is known not to have failed, is
+      // repeated once for the head: a hang comes back, and then the head goes to ci-heal. Any other job keeps its log read.
+      const cancelledShard = String(job.conclusion).toLowerCase() === 'cancelled'
+        && (/^(?:test|soak)-shard(?:\s|$)/.test(job.name ?? '') || (isHungJob(job) && job.steps?.length > 0
+          && job.steps.every((s) => ['success', 'skipped', 'neutral', 'cancelled'].includes(s?.conclusion))));
       const infra = cancelledShard || isInfraCancelledJob(job);
       const log = infra ? '' : readLog(job);
       // The shared transport makes escape-coded whole-job logs newly readable. Without failed-step

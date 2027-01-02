@@ -3283,23 +3283,25 @@ export function planReconcile({
     }
     if (blockedCancelledRepairOwed) {
       const budget = pr.timeoutRetryBudget;
+      // A job cancelled after a long run brings its own, smaller number of repeats.
+      const cap = Math.min(BLOCKED_CANCELLED_RERUN_CAP, pr.timeoutRetry?.cap ?? BLOCKED_CANCELLED_RERUN_CAP);
       if (rerunInFlight(pr, { budget, requiredChecks, now })) {
         refuse('ci-timeout-rerun-in-flight', { ...withPhase,
           why: `PR #${prNumber}: GitHub holds it BLOCKED on a cancelled required check; a re-run was already requested and its result is not observed yet` });
         continue;
       }
       const spent = budget?.confirmed === undefined ? undefined : budget.confirmed + (budget.rejected ?? 0);
-      if (spent !== undefined && spent < BLOCKED_CANCELLED_RERUN_CAP) {
+      if (spent !== undefined && spent < cap) {
         dispatch.push({ ...base, ...withPhase, kind: 'ci-timeout-rerun', variant: 'blocked-cancelled',
-          timeoutRetry: { ...pr.timeoutRetry, cap: BLOCKED_CANCELLED_RERUN_CAP },
+          timeoutRetry: { ...pr.timeoutRetry, cap },
           why: `GitHub holds this queued PR BLOCKED on a required check whose newest run on head \`${String(pr.headRefOid).slice(0, 8)}\` is CANCELLED`
-            + ` (no newer run in flight) — mechanical re-run ${spent + 1}/${BLOCKED_CANCELLED_RERUN_CAP}, no heal budget` });
+            + ` (no newer run in flight) — mechanical re-run ${spent + 1}/${cap}, no heal budget` });
         continue;
       }
       if (spent !== undefined) {
-        const text = `PR #${prNumber}: GitHub still holds it BLOCKED on a cancelled required check after ${spent}/${BLOCKED_CANCELLED_RERUN_CAP} re-runs on this head — a person must look`;
-        refuse('cap-exhausted', { ...withPhase, attempts: spent, cap: BLOCKED_CANCELLED_RERUN_CAP, why: text });
-        notes.push({ kind: 'blocked-cancelled-rerun-exhausted', prNumber, attempts: spent, cap: BLOCKED_CANCELLED_RERUN_CAP, text });
+        const text = `PR #${prNumber}: GitHub still holds it BLOCKED on a cancelled required check after ${spent}/${cap} re-runs on this head — a person must look`;
+        refuse('cap-exhausted', { ...withPhase, attempts: spent, cap, why: text });
+        notes.push({ kind: 'blocked-cancelled-rerun-exhausted', prNumber, attempts: spent, cap, text });
         continue;
       }
     }
