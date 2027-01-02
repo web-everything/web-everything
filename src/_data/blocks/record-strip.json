@@ -14,7 +14,7 @@
   "dependsOn": [],
   "attributes": [
     { "name": "label", "type": "string", "description": "What the strip shows; the name starts with it." },
-    { "name": "shape", "type": "'equal' | 'share'", "description": "equal (the default) or share." },
+    { "name": "shape", "type": "'equal' | 'share'", "default": "equal", "description": "equal (the default) or share." },
     { "name": "summary", "type": "string", "description": "Words that stand in the name in place of the list of cells." },
     { "name": "whole", "type": "string", "description": "For shares: the size that the full width stands for, when larger than the sum." },
     { "name": "max-cells", "type": "string", "description": "For equal cells: how many of the last cells are shown. 14 when not given." },

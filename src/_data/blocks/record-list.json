@@ -47,7 +47,7 @@
     { "name": "goes-on", "on": ["we-record-row"], "type": "boolean", "description": "In a story only. In place of until: it still goes on." },
     { "name": "who", "on": ["we-record-row"], "type": "string", "description": "In a story only. Whose entry it is, said before the title." },
     { "name": "heading", "on": ["we-record-group"], "type": "string", "description": "On we-record-group. The name of the group." },
-    { "name": "heading-level", "on": ["we-record-group"], "type": "number", "description": "On we-record-group. 2 to 6, default 3." },
+    { "name": "heading-level", "on": ["we-record-group"], "type": "number", "default": 3, "description": "On we-record-group. 2 to 6, default 3." },
     { "name": "count", "on": ["we-record-group", "we-record-more"], "type": "number", "description": "On group: records in the group. On more: records the limit cut." },
     { "name": "shown", "on": ["we-record-group"], "type": "number", "description": "On we-record-group. Records shown when a limit cut the group." },
     { "name": "value", "on": ["we-record-tile"], "type": "string", "description": "On we-record-tile. The count, as written by the host." },

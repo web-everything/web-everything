@@ -21,7 +21,7 @@
   "dependsOn": [],
   "attributes": [
     { "name": "title", "on": ["we-card"], "type": "string", "description": "On we-card. The text of the heading." },
-    { "name": "heading-level", "on": ["we-card"], "type": "number", "description": "On we-card. 2 to 6, default 3." }
+    { "name": "heading-level", "on": ["we-card"], "type": "number", "default": 3, "description": "On we-card. 2 to 6, default 3." }
   ],
   "slots": [
     { "name": "", "on": ["we-card", "we-section-card"], "description": "The body." }

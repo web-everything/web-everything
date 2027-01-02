@@ -10,7 +10,7 @@
     { "name": "key", "type": "string", "description": "The same for a line that the page builds anew, so that it takes over what the last one had said." },
     { "name": "wait", "type": "'idle'", "description": "With idle, the words are said when the reader has rested for a second, and after 30 seconds all the same." },
     { "name": "keep-room", "type": "boolean", "description": "The line keeps its room while it has no text." },
-    { "name": "tone", "type": "string", "description": "neutral, info, success, warning or error: the shared sign of that tone is drawn beside the words. Any other word gives no tone and one warning." }
+    { "name": "tone", "type": "'neutral' | 'info' | 'success' | 'warning' | 'error'", "description": "neutral, info, success, warning or error: the shared sign of that tone is drawn beside the words. Any other word gives no tone and one warning." }
   ],
   "properties": [
     { "name": "text", "type": "string", "description": "The words seen, as the attribute text." },

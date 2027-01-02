@@ -14,7 +14,7 @@
   "dependsOn": [],
   "attributes": [
     { "name": "label", "type": "string", "description": "The name of the figure. Required." },
-    { "name": "kind", "type": "'number' | 'date' | 'time'", "description": "number (default), date or time." },
+    { "name": "kind", "type": "'number' | 'date' | 'time'", "default": "number", "description": "number (default), date or time." },
     { "name": "unit", "type": "string", "description": "The unit written after numbers." },
     { "name": "duration", "type": "'largest' | 'two' | 'clock'", "description": "Values are seconds, written as largest, two or clock." },
     { "name": "zone", "type": "string", "description": "The IANA time zone of dates and times. Without it the reader's zone." },

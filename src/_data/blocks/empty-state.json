@@ -8,7 +8,7 @@
     { "name": "label", "type": "string", "description": "What is meant, such as Orders. It is the heading; without it, or with only blanks or characters that nobody can see, there is none, and the developer is told unless aria-labelledby leads to an element with words." },
     { "name": "aria-labelledby", "type": "string", "description": "Without label, ids of elements in the part's own tree; when one has words, the developer is not told of the missing label." },
     { "name": "text", "type": "string", "description": "The page's own sentence, shown as text beside the part's words for the reason." },
-    { "name": "heading-level", "type": "number", "description": "2 to 6, default 3." },
+    { "name": "heading-level", "type": "number", "default": 3, "description": "2 to 6, default 3." },
     { "name": "none-label", "type": "string", "description": "The page's own words in place of the part's words for the reason none. Empty, or only blanks or characters that nobody can see, the part's own words are used; the same holds for each of these words." },
     { "name": "no-match-label", "type": "string", "description": "The page's own words for the reason no-match." },
     { "name": "part-label", "type": "string", "description": "The page's own words for the reason part." },

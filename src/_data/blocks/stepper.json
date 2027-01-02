@@ -18,7 +18,7 @@
   "dependsOn": [],
   "attributes": [
     { "name": "label", "type": "string", "description": "The name of the group that the part is." },
-    { "name": "progression", "type": "'locked' | 'free'", "description": "`locked`, the default: on from a step only when it is all right. `free`: any step at any time." }
+    { "name": "progression", "type": "'locked' | 'free'", "default": "locked", "description": "`locked`, the default: on from a step only when it is all right. `free`: any step at any time." }
   ],
   "properties": [
     { "name": "step", "type": "number", "changedByUse": true, "reflects": false, "description": "Reads and sets the current step, counted from 1. Setting it follows the same rule as the buttons; a number that is no step does nothing and warns." }

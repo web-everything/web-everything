@@ -15,7 +15,7 @@
   "relatedProject": "webblocks",
   "dependsOn": [],
   "attributes": [
-    { "name": "tone", "type": "'neutral' | 'info' | 'success' | 'warning' | 'error'", "description": "neutral (default), info, success, warning or error." },
+    { "name": "tone", "type": "'neutral' | 'info' | 'success' | 'warning' | 'error'", "default": "neutral", "description": "neutral (default), info, success, warning or error." },
     { "name": "icon", "type": "string", "description": "A short mark before the label, written as text." }
   ],
   "slots": [

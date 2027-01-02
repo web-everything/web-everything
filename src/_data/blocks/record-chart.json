@@ -14,7 +14,7 @@
   "dependsOn": [],
   "attributes": [
     { "name": "label", "type": "string", "description": "The name of the chart. Required." },
-    { "name": "form", "type": "'bars' | 'columns' | 'line' | 'parts'", "description": "bars (default), columns, line or parts." },
+    { "name": "form", "type": "'bars' | 'columns' | 'line' | 'parts'", "default": "bars", "description": "bars (default), columns, line or parts." },
     { "name": "unit", "type": "string", "description": "The unit written after numbers." },
     { "name": "duration", "type": "'largest' | 'two' | 'clock'", "description": "Values are seconds, written as largest, two or clock." },
     { "name": "empty", "type": "string", "description": "What to say when there is no record. Without it the part uses its own words." },
