@@ -1304,8 +1304,8 @@ export function revalidateForMerge(freshPr, { requiredCheck = 'test', allowPendi
 
 /**
  * Right before a DIRECT merge of a request that owes its review after it: the request is read again and its kind judged
- * again. Only the same head, still kind A and with no hold label goes on; a read that fails is a refusal. `paths` and
- * `complete` are the file list judged for that head. IO is injected (`read` → `readRequestFacts`).
+ * again. Only the same head, still kind A, with no hold label and with the owed label on it goes on; a read that fails is
+ * a refusal. `paths` and `complete` are the file list judged for that head. IO is injected (`read` → `readRequestFacts`).
  * @returns {{ok:boolean, reason?:string}}
  */
 export function revalidateOwedReview({ read, headSha, repo, paths, complete, allowPendingReview = false } = {}) {
@@ -1316,9 +1316,10 @@ export function revalidateOwedReview({ read, headSha, repo, paths, complete, all
   const verdict = changeKind({ ...facts, repo, paths, complete });
   if (verdict.kind !== 'A') return refuse(`no longer kind A right before the merge: ${verdict.reason}`);
   // `changeKind` answered A, so every label name is readable.
-  const held = facts.labels.map((l) => String(l?.name ?? l).toLowerCase())
-    .find((name) => isReviewHoldLabel(name) && !(allowPendingReview && name === REVIEW_LABELS.pending));
-  return held ? refuse(`the label ${held} was found right before the merge`) : { ok: true };
+  const names = facts.labels.map((l) => String(l?.name ?? l).toLowerCase());
+  const held = names.find((name) => isReviewHoldLabel(name) && !(allowPendingReview && name === REVIEW_LABELS.pending));
+  if (held) return refuse(`the label ${held} was found right before the merge`);
+  return names.includes(REVIEW_OWED_LABEL) ? { ok: true } : refuse(`the label ${REVIEW_OWED_LABEL} is not on the request right before the merge`);
 }
 
 /**
@@ -6743,11 +6744,17 @@ async function runPass(argv, { env, stdout, exit }) {
   // `review:human` (human-only, never waivable — #2285) and `review:changes` (reviewer rejected). A blunt gate
   // that refused all three under the override would strand the very PR the operator invoked the flag to land;
   // one that relaxed all three would let an un-reviewed gate-self edit merge — both are wrong.
-  // With `mergeGate.reviewAfterMerge` on, a pass that runs no escalation (bare sweep, pass-wide relief) still runs the
-  // pass below over each request it would merge, writing nothing: what the gate would hold is held, and an owed review
-  // is known before the merge.
-  const reviewAfterMerge = loadReviewAfterMerge({ env });
-  const owedOnly = !REVIEW_ESCALATION && reviewAfterMerge.value === 'on';
+  // With `mergeGate.reviewAfterMerge` on for a repository, a pass that runs no escalation (bare sweep, pass-wide relief)
+  // still runs the pass below over each of its requests it would merge, writing nothing: what the gate would hold is held,
+  // and an owed review is known before the merge.
+  // The setting has a value per repository: each request is judged with its own repository's.
+  const reviewAfterMergeModes = new Map();
+  const reviewAfterMergeOf = (repo) => {
+    const slug = repo || localSlug;
+    if (!reviewAfterMergeModes.has(slug)) reviewAfterMergeModes.set(slug, loadReviewAfterMerge({ env, forRepo: slug }).value);
+    return reviewAfterMergeModes.get(slug);
+  };
+  const owedOnly = !REVIEW_ESCALATION && verdicts.some((v) => reviewAfterMergeOf(v.repo) === 'on');
   if (!REVIEW_ESCALATION) {
     const allowPending = !!label; // `--label ... --no-review-escalation`: explicit operator override, honor review:pending
     for (const v of verdicts) {
@@ -6853,7 +6860,7 @@ async function runPass(argv, { env, stdout, exit }) {
       // (fixture #103). It still never merges: `toMerge` filters on `decision === 'merge'`, which a held PR is
       // not, and decideReviewGate never returns `merge` for it (an uncleared, non-accepted review label always
       // parks). Accepted PRs with a failed merge-gate may also enter solely to restore a proven workflow hold.
-      if (owedOnly && v.decision !== 'merge') continue;
+      if (owedOnly && (v.decision !== 'merge' || reviewAfterMergeOf(v.repo) !== 'on')) continue;
       if (v.decision !== 'merge' && !v.reviewHeld && !v.workflowHoldRepark) continue;
       const candidateDryRun = DRY_RUN || v.prestagePendingCi;
       // An `owedOnly` pass judges and holds, and writes nothing. Its holds never reach the park writes further down.
@@ -6949,7 +6956,7 @@ async function runPass(argv, { env, stdout, exit }) {
       if (v.prestagePendingCi) v.prestageHumanBasisFiles = humanBasisFiles;
       // Which kind of change is this (we:scripts/lib/change-kind.mjs)? After every hold above, so none is dropped.
       const judged = judgeChange({
-        mode: reviewAfterMerge.value, score, num: v.num,
+        mode: reviewAfterMergeOf(v.repo), score, num: v.num,
         readFacts: () => {
           const slug = v.repo || localSlug;
           // Pinned and `--no-renames`, so both names of a rename are in it. No clone, no list.
@@ -8137,7 +8144,7 @@ async function runPass(argv, { env, stdout, exit }) {
             continue;
           }
           // Carried on the candidate, which is all the land block below is given.
-          if (carrierToo) c.owedCarrier = carrierToo;
+          c.owedPeers = otherHalves;
           // A direct merge waits for the red team like the queue. Asked inside the land lock, which is given only the candidate.
           c.redTeamHold = (headSha) => directMergeRedTeamGate({ c, halves: otherHalves, headSha, localSlug, enqueues: mergeStrategy.enqueues, env });
           const preread = fetchPrComments(c.repo, c.num);
@@ -8196,9 +8203,10 @@ async function runPass(argv, { env, stdout, exit }) {
             // xym8nt4 — re-check group ownership under the mutex: a group may have claimed this PR since the pre-pass hold.
             const groupHeld = cardGrouping.holdFor(c);
             if (groupHeld) return { skipped: 'card-group-hold', reason: groupHeld.reason };
-            // A direct merge is judged once more for an owed review; a WE carrier with its impl half, so a couple is held whole.
-            for (const x of mergeStrategy.enqueues(c.repo) ? [] : [c, c.owedCarrier]) {
-              if (x?.reviewOwedAfterMerge !== true || mergeStrategy.enqueues(x.repo)) continue;
+            // A direct merge is judged once more for an owed review, and so is every request of its couple that is not
+            // merged yet, so a couple is held whole.
+            for (const x of [c, ...(c.owedPeers ?? [])]) {
+              if (x.reviewOwedAfterMerge !== true || mergeStrategy.enqueues(x.repo)) continue;
               const again = revalidateOwedReview({ ...x.reviewOwedFacts,
                 headSha: x === c ? traceHeadSha : x.listedHeadSha || x.headSha,
                 allowPendingReview: (escalationRelief.prs || []).includes(Number(x.num)) || (!!escalationRelief.passWide && !!label),
@@ -8227,7 +8235,10 @@ async function runPass(argv, { env, stdout, exit }) {
             process.stderr.write(`  ⏸ ${repoTag(c.repo)}${c.num} held: ${why} — retried next pass\n`);
             const cc = remaining.find((x) => sameCand(x, c)); if (cc) { cc.decision = 'skip'; cc.reason = why; }
             noteSplit(why);
-            if (carrierToo) holdCouple(carrierToo, 'carrier', `its impl half ${repoTag(c.repo)}${c.num} was held with it (${why})`);
+            if (landLock.result.skipped === 'owed-review-recheck') {
+              // One refusal of the last look holds every request that was to land with this one.
+              for (const x of otherHalves) holdCouple(x, x === carrierToo ? 'carrier' : 'impl', `held with ${repoTag(c.repo)}${c.num} (${why})`);
+            } else if (carrierToo) holdCouple(carrierToo, 'carrier', `its impl half ${repoTag(c.repo)}${c.num} was held with it (${why})`);
             continue;
           }
           if (landLock.contended && !AS_JSON) process.stderr.write(`  ⚠ merge-write mutex not acquired (held by ${landLock.heldBy || '?'}) — merged under the per-PR idempotency guard instead (#2683)\n`);

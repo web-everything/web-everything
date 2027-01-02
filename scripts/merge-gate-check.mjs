@@ -695,7 +695,7 @@ async function main() {
   const setting = loadMergeGateHoldSetting({ key: 'prEventCandidacyHoldsPass' });
   const redTeamInQueue = loadRedTeamInQueue();
   process.stderr.write(`merge-gate · mergeGate.redTeamInQueue=${redTeamInQueue.value} (source: ${redTeamInQueue.source})\n`);
-  const reviewAfterMerge = loadReviewAfterMerge();
+  const reviewAfterMerge = loadReviewAfterMerge({ forRepo: repo });
   process.stderr.write(`merge-gate · mergeGate.reviewAfterMerge=${reviewAfterMerge.value} (source: ${reviewAfterMerge.source})\n`);
   const prs = factsOf.map((facts) => deferCandidacyHoldsOnPrEvent(
     evaluatePrGates(facts, { policy, blockOnCodeQL, mergeEvent, redTeamInQueue, reviewAfterMerge }), { mergeEvent, setting }));

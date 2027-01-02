@@ -676,6 +676,37 @@ describe('a failed read is said without the error text', () => {
   });
 });
 
+describe('the last read of a request that merges without evidence because it is kind A', () => {
+  const plain = [{ filename: 'README.md' }];
+  // What the request record holds at the first read and, from the second read on, later. The head never moves.
+  const ask = ({ later = {}, unreadable = false } = {}) => {
+    let reads = 0;
+    const record = { user: { type: OUR_ACCOUNTS[0].type, id: OUR_ACCOUNTS[0].id }, head: { sha, repo: { full_name: WE } },
+      base: { repo: { full_name: WE } }, body: 'A change.', changed_files: 1, labels: [{ name: 'review:accepted' }] };
+    const gh = (args) => {
+      if (args[0] === 'pr') return JSON.stringify({ headRefOid: sha, labels: [{ name: 'ready-to-merge' }], reviews: [] });
+      if (args.includes('--slurp')) return JSON.stringify([plain]);
+      reads += 1;
+      if (reads > 1 && unreadable) throw new Error('no');
+      return JSON.stringify(reads > 1 ? { ...record, ...later } : record);
+    };
+    const hold = (o) => directMergeRedTeamHold({ ...o, gh, readSafety: () => ({ value: { waitForRedTeamBeforeEnqueue: true } }),
+      readEvidence: () => NONE, readStanding: () => null, log: () => {} });
+    return directMergeRedTeamGate({ c: { num: 7, repo: WE }, headSha: sha, localSlug: WE, enqueues: () => false, env: {}, hold });
+  };
+
+  it('merges when it still reads the same', () => expect(ask()).toBeNull());
+
+  it.each([
+    ['a label says it could let somebody in', { later: { labels: [{ name: 'could-let-somebody-in' }] } }, 'a review says it could let somebody in'],
+    ['its text says so', { later: { body: SENSITIVE } }, 'the request says it could let somebody in'],
+    ['its author is not ours', { later: { user: { type: 'User', id: 1 } } }, 'author is not one of our accounts'],
+    ['it cannot be read', { unreadable: true }, 'request facts unreadable'],
+  ])('is held when %s between the two reads', (_, change, words) => {
+    expect(ask(change)).toMatchObject({ skipped: 'red-team-pending', reason: expect.stringContaining(`no longer kind A right before the merge: ${words}`) });
+  });
+});
+
 describe('a repository behind the merge queue', () => {
   it('holds a queued candidate when its direct peer lacks clearance', () => {
     const c = { num: 42, repo: FUI };

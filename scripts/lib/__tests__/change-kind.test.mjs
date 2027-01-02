@@ -208,6 +208,50 @@ describe('the setting', () => {
   it('this repository is on report', () => {
     expect(loadReviewAfterMerge({ env: {} })).toEqual({ value: 'report', source: 'repo' });
   });
+
+  it('the settings file turns plateau-app on, by key or slug, and no other repository', () => {
+    const of = (forRepo, env = {}) => loadReviewAfterMerge({ env, forRepo }).value;
+    expect(['plateau-app', 'plateauapp/plateau-app', 'PlateauApp/Plateau-App'].map((name) => of(name))).toEqual(['on', 'on', 'on']);
+    expect([WE, 'we', 'frontier-ui/frontierui', 'longshore'].map((name) => of(name))).toEqual(['report', 'report', 'report', 'report']);
+    expect([null, '', 'somebody/plateau-app', 'plateau'].map((name) => of(name))).toEqual(['off', 'off', 'off', 'off']);
+    expect(of('plateau-app', { MERGE_GATE_REVIEW_AFTER_MERGE: 'report' })).toBe('report');
+    expect(of('plateau-app', { MERGE_GATE_REVIEW_AFTER_MERGE: 'off' })).toBe('off');
+    expect(of('plateau-app', { MERGE_GATE_REVIEW_AFTER_MERGE: 'on' })).toBe('off');
+  });
+
+  it('a repository own value stands before the general one of its layer, and a later layer overrides', () => {
+    const of = (layers, forRepo = 'plateau-app') => resolveReviewAfterMerge({ ...layers, forRepo }).value;
+    const own = (value) => ({ 'plateau-app': value });
+    expect(of({ repo: 'report', repoByRepo: own('on') })).toBe('on');
+    expect(of({ repo: 'report', repoByRepo: own('on') }, 'we')).toBe('report');
+    expect(of({ repo: 'on', repoByRepo: own('off') })).toBe('off');
+    expect(of({ platformByRepo: own('off'), repoByRepo: own('on') })).toBe('on');
+    expect(of({ platformByRepo: own('on'), repo: 'report' })).toBe('report');
+    expect(of({ platformByRepo: own('on') })).toBe('on');
+  });
+
+  it('a bad entry is off for its repository; a block or a name that belongs to none is off for all', () => {
+    const of = (repoByRepo, forRepo) => resolveReviewAfterMerge({ repo: 'report', repoByRepo, forRepo }).value;
+    for (const bad of ['yes', null, true, {}, ['on']]) {
+      expect(of({ 'plateau-app': bad }, 'plateau-app'), JSON.stringify(bad)).toBe('off');
+      expect(of({ 'plateau-app': bad }, 'we'), JSON.stringify(bad)).toBe('report');
+    }
+    // One repository written twice, as its key and as its slug.
+    expect(of({ 'plateau-app': 'on', 'plateauapp/plateau-app': 'on' }, 'plateau-app')).toBe('off');
+    expect(of({ 'Plateau-App': 'on' }, 'plateau-app')).toBe('off');
+    for (const block of [null, 'on', [], 7, { plateau: 'on' }, { 'plateau-app': 'on', plateau: 'on' }]) {
+      expect([of(block, 'plateau-app'), of(block, 'we')], JSON.stringify(block)).toEqual(['off', 'off']);
+    }
+  });
+
+  it('on real files: a repository written twice gives off', () => {
+    const load = (repoByRepo) => loadReviewAfterMerge({ env: {}, forRepo: 'plateau-app', readFile: () => `{"mergeGate":{"reviewAfterMergeByRepo":${repoByRepo}}}`,
+      readDeclared: () => ({ settings: {}, errors: [] }) }).value;
+    expect(load('{"plateau-app":"on"}')).toBe('on');
+    expect(load('{"plateau-app":"off","plateau-app":"on"}')).toBe('off');
+    const twoFiles = { settings: { mergeGate: { reviewAfterMergeByRepo: { 'plateau-app': 'on' } } }, errors: [], duplicates: [{ path: 'mergeGate.reviewAfterMergeByRepo.plateau-app' }] };
+    expect(loadReviewAfterMerge({ env: {}, forRepo: 'plateau-app', readDeclared: () => twoFiles }).value).toBe('off');
+  });
 });
 
 // A made-up PR whose only escalation reason is its size.
@@ -312,7 +356,7 @@ describe('the merge gate', async () => {
 
   it('the command line passes the resolved setting in', () => {
     const text = readFileSync(new URL('../../merge-gate-check.mjs', import.meta.url), 'utf8');
-    expect(text).toContain('const reviewAfterMerge = loadReviewAfterMerge();');
+    expect(text).toContain('const reviewAfterMerge = loadReviewAfterMerge({ forRepo: repo });');
     expect(text).toContain('redTeamInQueue, reviewAfterMerge })');
   });
 

@@ -35,7 +35,7 @@ describe('sensitive classifiers', () => {
   it.each(['scripts/lib/__tests__/github-app-identity.test.mjs', 'scripts/lib/github-app-token.test.mjs', 'bin/gh-shim/readme.md', 'scripts/conveyor/health-smells/gh-shim-lane-path.mjs', 'scripts/conveyor/soak/gh-shim-probe.mjs', 'scripts/rulesets/__tests__/rule.test.mjs', '.env.example', '.env.sample', '.env.template'])('%s is excluded', (file) => expect(hits(file)).toEqual([]));
   it('retains the existing permission detector', () => expect(hits('scripts/example.mjs', '@@ -1 +1 @@\n-sandbox_mode = "read-only"\n+sandbox_mode = "workspace-write"')).toContainEqual(expect.objectContaining({ category: 'permission' })));
   it('asks for a person on any change to the merge gate settings', () => {
-    for (const hunks of ['', null, '@@ -1 +1 @@\n+"reviewAfterMerge": "on"']) {
+    for (const hunks of ['', null, '@@ -1 +1 @@\n+"reviewAfterMerge": "on"', '@@ -1 +1 @@\n+"reviewAfterMergeByRepo": { "plateau-app": "on" }']) {
       expect(hits('scripts/settings/merge-gate.json', hunks, ['workflow'])[0]?.kind).toBe('human-surface-setting');
     }
   });
