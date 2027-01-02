@@ -4348,6 +4348,58 @@ test.describe('a view that is taken out of the document', () => {
   }
 
   /**
+   * /app/y, with a leave guard, is being drawn over /app/x: a component of the old page navigates as it goes, and runs
+   * `after` once that call has returned. The guard of /app/y moves the view, runs `within`, and says no.
+   */
+  const refusedWhileDrawn = async (page: Page, within: string, after: string) => {
+    await open(page);
+    await page.evaluate((code) => {
+      let once = true;
+      (window as any).after = (0, eval)(`(() => { ${code} })`);
+      customElements.define('goes-on', class extends HTMLElement {
+        disconnectedCallback() {
+          if (!once) return;
+          once = false;
+          (window as any).navigation.navigate('/app/a').committed.catch(() => {});
+          (window as any).after();
+        }
+      });
+    }, after);
+    await add(page, '<template route="/app/x"><h1>x</h1><goes-on></goes-on></template><template route="/app/y" route:guard-leave="leave"><h1>y</h1></template>');
+    await go(page, '/app/x');
+    await page.evaluate(() => { (window as any).t.events.length = 0; });
+    await set(page, 'leave', `() => {
+      if (t.done) return true;
+      t.done = true;
+      const view = document.querySelector('route-view');
+      ${within};
+      return false;
+    }`);
+    await start(page, '/app/y');
+  };
+  const moved = 'document.body.append(view)';
+  const cancelled = "navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true }); navigation.navigate('/app/b').committed.catch(() => {})";
+  const downloaded = "document.body.appendChild(Object.assign(document.createElement('a'), { href: '/app/file', download: 'x.txt' })).click()";
+
+  for (const [what, step] of [['a step that a listener cancels', cancelled], ['a download', downloaded]]) {
+    test(`a page whose drawing a no has interrupted is drawn to the end, also after another address was written: ${what}`, async ({ page }) => {
+      await refusedWhileDrawn(page, `view.remove(); history.pushState(null, '', '/app/b'); ${moved}; ${step}`, '');
+      await shows(page, 'y');
+      await settled(page);
+      expect([await views(page), await path(page)]).toEqual([['y'], '/app/b']);
+      expect(await changes(page)).toEqual(['y']);
+    });
+
+    test(`a page that a no has kept is still drawn when ${what} follows before it is`, async ({ page }) => {
+      await refusedWhileDrawn(page, moved, step);
+      await shows(page, 'y');
+      await settled(page);
+      expect([await views(page), await path(page)]).toEqual([['y'], '/app/y']);
+      expect(await changes(page)).toEqual(['y']);
+    });
+  }
+
+  /**
    * /app/leave is shown, and a visit to /app/asked has failed. The leave guard then takes the view out, writes `address`,
    * puts it back, starts a step that a listener cancels, runs `more`, and answers `says`.
    */

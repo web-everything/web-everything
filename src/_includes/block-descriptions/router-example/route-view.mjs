@@ -93,9 +93,13 @@ export class RouteViewElement extends HTMLElement {
   /** Draws the page of the present address. */
   #load() {
     const { signal } = this.#off;
+    // A page that a no has kept is drawn to the end, whatever the address says by now.
+    const keeps = this.#owed ? this.#where.keeps : undefined;
+    const href = keeps ?? location.href;
     // A first load gives no navigate event. It runs the same steps, once the page's own scripts have run.
     const first = new AbortController();
-    const event = { destination: entryOf(location) ?? { url: location.href }, navigationType: 'push', signal: AbortSignal.any([signal, first.signal]), first };
+    const destination = entryOf({ href }) ?? { url: href, getState: () => (keeps ? this.#shown?.state : undefined) };
+    const event = { destination, navigationType: 'push', signal: AbortSignal.any([signal, first.signal]), first };
     this.#latest = event;
     const start = () => {
       if (this.#latest !== event) return;
@@ -103,10 +107,10 @@ export class RouteViewElement extends HTMLElement {
       // Put back, the person stays in place. If it was moved while a visit was under way, that visit goes on to its place.
       // Either way it is a restart of that visit, as long as nothing was drawn.
       // One that has failed is over, and one that belongs to another history entry is another visit.
-      const same = this.#where?.href === location.href;
+      const same = this.#where?.href === href;
       const again = same && !this.#where.failed && this.#where.entry === navigation.currentEntry;
       const visit = again ? this.#where.visit : new Visit();
-      const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn };
+      const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn, keeps };
       if (same) visit.count = this.#where.visit.count + 1; // a new visit to the same address counts on: a page that puts the view back each time comes to an end
       if (again && to) to.target.navigationType = this.#where.type; // a guard hears of the same kind of step as before
       if (!to) this.#clear();
@@ -139,7 +143,7 @@ export class RouteViewElement extends HTMLElement {
       this.#restart = this.route = null;
       this.#nodes.splice(0).forEach((node) => node.remove());
       this.#gone = true;
-      if (this.#where) this.#where.drawing = false;
+      if (this.#where) Object.assign(this.#where, { drawing: false, keeps: undefined }); // put back later, it draws the present address
     });
   }
 
@@ -271,6 +275,7 @@ export class RouteViewElement extends HTMLElement {
       if (isNo(answer)) {
         asking.no = true;
         if (ended) ended.failed = true;
+        if (ended?.drawing) ended.keeps = ended.href;
       }
       return answer;
     } finally { // also when the guard throws
@@ -279,17 +284,18 @@ export class RouteViewElement extends HTMLElement {
       // As long as a step goes on, that one counts. A no to this very step ends it only after this.
       if (first && this.isConnected && (event.signal.aborted ? this.#latest.signal?.aborted : asking.no)) {
         const [now, shown] = [new URL(location.href), !asking.no && this.#shown?.target.url];
-        // Owed is a visit that neither failed nor was ended by a no, a page that was moved before all of it was drawn, and
-        // that of an address that has changed while the view was out, unless it is the one shown.
-        const owed = (this.#where && (!this.#where.failed || this.#where.drawing))
-          || (shown && !samePage(now, asking.here) && !samePage(now, shown));
-        // The guard's last step brings no page if it was cancelled or leads to none, and #recover loads none after a visit that is over.
-        const nothing = asking.away && (asking.none || this.#newest.defaultPrevented) && (!this.#where || this.#where.failed);
+        // Owed is also the page of an address that has changed while the view was out, unless it is the one shown.
+        const owed = this.#owed || (shown && !samePage(now, asking.here) && !samePage(now, shown));
+        // The guard's last step brings no page if it was cancelled or leads to none, and #recover loads only what a visit owes.
+        const nothing = asking.away && (asking.none || this.#newest.defaultPrevented) && !this.#owed;
         if (!owed) this.#stay();
         else if (asking.moved || nothing) this.#load();
       }
     }
   }
+
+  /** The last visit still owes its page: it has neither failed nor met a no, or its page went before all of it was drawn. */
+  get #owed() { return !!this.#where && (!this.#where.failed || this.#where.drawing); }
 
   /**
    * After a step that came to nothing. The visit that it has ended still owes the page of the present address, and so does a
@@ -299,7 +305,7 @@ export class RouteViewElement extends HTMLElement {
     const latest = this.#latest;
     if (!latest.signal?.aborted) return; // nothing was ended
     queueMicrotask(() => {
-      if (this.#newest === step && this.#latest === latest && this.isConnected && (this.#gone || (this.#where && !this.#where.failed))) this.#load();
+      if (this.#newest === step && this.#latest === latest && this.isConnected && (this.#gone || this.#owed)) this.#load();
     });
   }
 
