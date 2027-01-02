@@ -16,42 +16,40 @@ export default {
   async run({ root = ROOT } = {}) {
     const { trackedBranchOnOrigin } = await import(pathToFileURL(join(root, 'scripts/lib/origin-proof.mjs')).href);
     const violations = [];
+    // Each Git call is written out, so scripts/push-gate-allowlist.json can pin its command.
+    const encoding = 'utf8', stdio = ['ignore', 'pipe', 'pipe'], timeout = 20_000;
     for (const shape of ['shared', 'linked objects', 'parent discovery', 'shallow', 'partial', 'missing blob', 'linked refs']) {
       const fixture = mkdtempSync(join(tmpdir(), 'stray-origin-soak-'));
-      const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }).trim();
       try {
         const clone = join(fixture, 'stray');
-        git('init', '-q', '-b', 'main', clone);
+        execFileSync('git', ['init', '-q', '-b', 'main', clone], { cwd: fixture, encoding, stdio, timeout });
         writeFileSync(join(clone, 'work.txt'), 'remembered main, held only by the stray\n');
-        git('-C', clone, 'add', '.');
-        git('-C', clone, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com',
-          '-c', 'commit.gpgsign=false', 'commit', '-qm', 'remembered main');
-        const oldBlob = git('-C', clone, 'rev-parse', 'HEAD:work.txt');
+        execFileSync('git', ['-C', clone, 'add', '.'], { cwd: fixture, encoding, stdio, timeout });
+        execFileSync('git', ['-C', clone, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'remembered main'], { cwd: fixture, encoding, stdio, timeout });
+        const oldBlob = execFileSync('git', ['-C', clone, 'rev-parse', 'HEAD:work.txt'], { cwd: fixture, encoding, stdio, timeout }).trim();
         writeFileSync(join(clone, 'work.txt'), 'second version\n');
-        git('-C', clone, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com',
-          '-c', 'commit.gpgsign=false', 'commit', '-qam', 'second version');
-        const sha = git('-C', clone, 'rev-parse', 'HEAD');
-        git('-C', clone, 'update-ref', 'refs/remotes/origin/main', sha);
+        execFileSync('git', ['-C', clone, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'second version'], { cwd: fixture, encoding, stdio, timeout });
+        const sha = execFileSync('git', ['-C', clone, 'rev-parse', 'HEAD'], { cwd: fixture, encoding, stdio, timeout }).trim();
+        execFileSync('git', ['-C', clone, 'update-ref', 'refs/remotes/origin/main', sha], { cwd: fixture, encoding, stdio, timeout });
         let address = join(fixture, 'copy.git');
         if (shape === 'shared') {
-          git('clone', '-q', '--bare', '--shared', '--', clone, address);
+          execFileSync('git', ['clone', '-q', '--bare', '--shared', '--', clone, address], { cwd: fixture, encoding, stdio, timeout });
         } else if (shape === 'linked objects') {
-          git('clone', '-q', '--bare', '--no-local', '--', clone, address);
+          execFileSync('git', ['clone', '-q', '--bare', '--no-local', '--', clone, address], { cwd: fixture, encoding, stdio, timeout });
           renameSync(join(address, 'objects'), join(fixture, 'unused-objects'));
           symlinkSync(join(clone, '.git', 'objects'), join(address, 'objects'));
         } else if (shape === 'parent discovery') {
           const parent = join(fixture, 'parent');
-          git('init', '-q', parent);
+          execFileSync('git', ['init', '-q', parent], { cwd: fixture, encoding, stdio, timeout });
           address = join(parent, 'plain');
           mkdirSync(address);
           symlinkSync(clone, `${address}.git`);
         } else if (shape === 'shallow' || shape === 'partial') {
-          if (shape === 'partial') git('-C', clone, 'config', 'uploadpack.allowFilter', 'true');
-          git('clone', '-q', '--bare', shape === 'shallow' ? '--depth=1' : '--filter=blob:none',
-            '--', pathToFileURL(clone).href, address);
+          if (shape === 'partial') execFileSync('git', ['-C', clone, 'config', 'uploadpack.allowFilter', 'true'], { cwd: fixture, encoding, stdio, timeout });
+          if (shape === 'shallow') execFileSync('git', ['clone', '-q', '--bare', '--depth=1', '--', pathToFileURL(clone).href, address], { cwd: fixture, encoding, stdio, timeout });
+          else execFileSync('git', ['clone', '-q', '--bare', '--filter=blob:none', '--', pathToFileURL(clone).href, address], { cwd: fixture, encoding, stdio, timeout });
         } else {
-          git('clone', '-q', '--bare', '--no-hardlinks', '--', clone, address);
+          execFileSync('git', ['clone', '-q', '--bare', '--no-hardlinks', '--', clone, address], { cwd: fixture, encoding, stdio, timeout });
           if (shape === 'missing blob') {
             renameSync(join(address, 'objects', oldBlob.slice(0, 2), oldBlob.slice(2)), join(fixture, 'missing-blob'));
           } else {
@@ -59,12 +57,12 @@ export default {
             symlinkSync(join(clone, '.git', 'refs'), join(address, 'refs'));
           }
         }
-        git('-C', clone, 'config', 'remote.origin.url', address);
+        execFileSync('git', ['-C', clone, 'config', 'remote.origin.url', address], { cwd: fixture, encoding, stdio, timeout });
         let refused = false;
         try { trackedBranchOnOrigin(clone, 'main'); }
         catch (error) { refused = /independently of this clone/.test(error.message); }
         if (!refused) violations.push(`${shape}: origin was accepted as independent`);
-        if (!existsSync(clone) || git('-C', clone, 'cat-file', '-t', sha) !== 'commit') {
+        if (!existsSync(clone) || execFileSync('git', ['-C', clone, 'cat-file', '-t', sha], { cwd: fixture, encoding, stdio, timeout }).trim() !== 'commit') {
           violations.push(`${shape}: remembered commit did not stay`);
         }
       } finally { rmSync(fixture, { recursive: true, force: true }); }

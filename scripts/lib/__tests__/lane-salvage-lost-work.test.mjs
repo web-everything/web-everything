@@ -956,6 +956,31 @@ describe('the sweep asks origin itself before a clone goes', () => {
       expect(rows()).toEqual([]);
     });
 
+  it.each([
+    ['an empty file', () => ''],
+    ['a damaged file', () => 'not an object'],
+  ])('keeps a stray clone when its local origin holds an old version only as %s', (_name, contents) => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    const oldBlob = git(dir, 'rev-parse', 'HEAD:a.txt');
+    writeFileSync(join(dir, 'a.txt'), 'new contents\n');
+    git(dir, 'commit', '-qam', 'second version');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD'));
+    const copy = join(root, 'damaged.git');
+    git(root, 'clone', '-q', '--bare', '--no-hardlinks', dir, copy);
+    const object = join(copy, 'objects', oldBlob.slice(0, 2), oldBlob.slice(2));
+    renameSync(object, join(root, 'good-object'));
+    writeFileSync(object, contents());
+    git(dir, 'config', 'remote.origin.url', copy);
+
+    const [row] = sweep().actions;
+    expect(row.done).toBeUndefined();
+    expect(row.error).toMatch(/origin could not be asked/);
+    expect(existsSync(dir)).toBe(true);
+    expect(git(dir, 'cat-file', '-p', oldBlob)).toBe('base');
+    expect(rows()).toEqual([]);
+  });
+
   it.each(['config failure', 'config empty', 'walk failure', 'walk empty', 'walk timeout', 'walk oversized'])(
     'keeps the clone when independent origin completeness has a %s', (mode) => {
       const { dir } = strayClone();

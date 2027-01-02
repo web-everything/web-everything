@@ -81,13 +81,15 @@ export function scanGitRemoteOptionSeparators(docs) {
           while (index < args.length && (globalOption(args[index]) || ts.isSpreadElement(args[index]))) {
             index += globalValueOptions.has(literal(args[index])) ? 2 : 1;
           }
-          if (commands.has(literal(args[index] ?? node))) {
+          const command = literal(args[index] ?? node);
+          if (commands.has(command)) {
             index++;
             while (index < args.length) {
               const text = literal(args[index]);
               if (text === '--') break;
               if (option(args[index])) {
-                index += valueOptions.has(text) ? 2 : 1;
+                // `fetch -u` is a flag of its own; in clone and ls-remote -u names the upload-pack program.
+                index += valueOptions.has(text) && !(text === '-u' && command === 'fetch') ? 2 : 1;
                 continue;
               }
               // Option lists may be assembled separately; the address must still follow a literal separator.

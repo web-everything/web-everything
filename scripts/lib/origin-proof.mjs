@@ -49,10 +49,11 @@ export function fetchOriginBranches(folder, { originUrl, objects, branches }) {
   return fetchBranches(folder, at, { objects, branches });
 }
 
+/** Without `objects` nothing is borrowed: origin has to send, and Git to check, every object of the history. */
 function fetchBranches(folder, at, { objects, branches }) {
   const options = { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: at.env };
   readGit(['init', '--quiet', '--bare'], { ...options, timeout: ASK_MS });
-  writeFileSync(join(folder, 'objects', 'info', 'alternates'), `${realpathSync(objects)}\n`);
+  if (objects) writeFileSync(join(folder, 'objects', 'info', 'alternates'), `${realpathSync(objects)}\n`);
   // Unpacking duplicate loose objects freshens their mtimes in alternates. Keep the received pack here instead.
   const fetch = boundedGitCommand(['-c', 'protocol.ext.allow=never', '-c', 'fetch.unpackLimit=1', 'fetch', '--upload-pack=git-upload-pack', '--no-recurse-submodules', '--quiet', '--no-tags', '--', at.remote,
     ...branches.map((branch) => `+refs/heads/${branch}:refs/heads/${branch}`)], FETCH_MS);
@@ -174,7 +175,9 @@ export function trackedBranchOnOrigin(dir, branch) {
     const local = isAbsolute(remote);
     const proof = local ? { remote, env: { ...at.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } } : at;
     let isolated;
-    try { isolated = fetchBranches(folder, proof, { objects: resolve(dir, objects), branches: [branch] }); }
+    // The walk over a local origin proves that each object is there, not that it can be read: an empty or damaged
+    // file passes it. So a local origin sends the whole history, and this clone's own objects fill no gap.
+    try { isolated = fetchBranches(folder, proof, { objects: local ? null : resolve(dir, objects), branches: [branch] }); }
     catch { throw new Error(`origin could not be asked for ${branch}; the clone stays`); }
     if (ask(['merge-base', '--is-ancestor', tracked, `refs/heads/${branch}`], folder, { env: isolated }) === null) {
       throw new Error(`origin's ${branch} no longer holds what this clone remembers of it; the clone stays`);

@@ -80,6 +80,11 @@ describe('computed Git transport addresses require an option separator', () => {
     expect(scan(`readGit(['${command}', '${flag}', value, '--', remote])`)).toEqual([]);
   });
 
+  it('checks the address right after fetch -u, which takes no value', () => {
+    expect(scan("readGit(['fetch', '-u', remote])")).toHaveLength(1);
+    expect(scan("readGit(['fetch', '-u', '--', remote])")).toEqual([]);
+  });
+
   it('allows separators, option values, literal remotes and computed refspecs after a literal remote', () => {
     for (const source of [
       "readGit(['fetch', '--upload-pack', pack, '--', remote, ...refs])",
