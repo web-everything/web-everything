@@ -184,6 +184,8 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
       env: { PATH: '/bin', HOME: '/home/test', URGENT_KEY: urgentKeyPath('/home/test'), NODE_OPTIONS: urgentKeyPath('/home/test'), WE_INTEGRATION_GROUP: 'scan-chain' } });
     expect((await urgentVerify({ sha }, d)).ok).toBe(true);
     expect(spawnSync).toHaveBeenCalledWith('sh', ['scripts/ci/fetch-main-history.sh'], expect.objectContaining({ cwd: '/repo' }));
+    // The fetch is told that its whole group is supervised here; no other command is.
+    expect(spawnSync.mock.calls.filter(([, , o]) => o.env.MAIN_FETCH_SUPERVISED === '1').map(([cmd]) => cmd)).toEqual(['sh']);
     const heavy = spawnSync.mock.calls.filter(([, args]) => args[0].endsWith('scripts/readiness/heavy-admission.mjs'));
     expect(heavy).toHaveLength(24);
     expect(heavy.slice(0, 3).map(([, a, o]) => [a.slice(5), o.cwd])).toEqual([

@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import yaml from 'js-yaml';
 
@@ -12,7 +12,7 @@ const script = fileURLToPath(new URL('../fetch-main-history.sh', import.meta.url
 const fetchArgs = '-c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin +refs/heads/main:refs/remotes/origin/main';
 
 // Execute the production shell, replacing only git and sleep. No network or Git writes.
-function runFetch(failures, cache = undefined) {
+function runFetch(failures, cache = undefined, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-history-'));
   try {
     writeFileSync(join(dir, 'git'), `#!/bin/sh
@@ -35,7 +35,7 @@ fi
     const result = spawnSync('sh', [script], {
       cwd: dir, encoding: 'utf8', timeout: 5_000, maxBuffer: 64 * 1024,
       env: {
-        ...env, PATH: `${dir}:${process.env.PATH}`,
+        ...env, ...extra, PATH: `${dir}:${process.env.PATH}`,
         FETCH_TEST_CALLS: join(dir, 'calls'), FETCH_TEST_COUNT: join(dir, 'count'),
         FETCH_TEST_SLEEPS: join(dir, 'sleeps'), FETCH_TEST_FAILURES: String(failures),
       },
@@ -43,7 +43,7 @@ fi
     if (result.error) throw result.error;
     return {
       ...result,
-      calls: readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n'),
+      calls: existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : [],
       sleeps: readFileSync(join(dir, 'sleeps'), 'utf8').trim().split('\n').filter(Boolean),
     };
   } finally {
@@ -76,6 +76,86 @@ describe('CI main history fetch transport recovery', () => {
     expect(result.stderr).toContain('failed after 3 attempts; refusing unavailable history');
   });
 
+  // With 100s for everything, a second attempt fits only when the first one's limit is counted as a short one.
+  const noTimeLeft = (limits) => {
+    const result = runFetch(10, undefined, { MAIN_FETCH_BUDGET_SECONDS: '100', ...limits });
+    expect(result.status, result.stderr).toBe(128);
+    return { calls: result.calls.length, refused: result.stderr.includes('no time left for another attempt') };
+  };
+
+  it.each(['5', '08', '009', '0000000000008'])('reads an attempt limit written as %s in decimal', (limit) => {
+    expect(noTimeLeft({ MAIN_FETCH_TIMEOUT_SECONDS: limit })).toEqual({ calls: 3, refused: false });
+  });
+
+  it.each(['100', '0000000000100', '0', '000'])('reads a deadline written as %s in decimal', (budget) => {
+    // The default attempt limit of 240s has no room for a second attempt in any of these.
+    expect(noTimeLeft({ MAIN_FETCH_BUDGET_SECONDS: budget })).toEqual({ calls: 1, refused: true });
+  });
+
+  it('takes an empty value as the default', () => {
+    // The default deadline of 520s has no room for a second attempt of 600s.
+    expect(noTimeLeft({ MAIN_FETCH_BUDGET_SECONDS: '', MAIN_FETCH_TIMEOUT_SECONDS: '600' }))
+      .toEqual({ calls: 1, refused: true });
+    expect(runFetch(10, undefined, { MAIN_FETCH_TIMEOUT_SECONDS: '' }).calls).toHaveLength(3);
+  });
+
+  // The message names the setting, never its value.
+  const unread = ['abc', '0.5', '.5', '1.5s', '2m', '+240', '1e3', '-5', ' 5', '1.2.3', '99999999999999999999',
+    '"made up value with blanks"', 'made_up_lowercase=value', 'made-up first line\nmade-up second line', '"made up cut'];
+  it.each([
+    ...[...unread, '0', '000'].map((value) => ['MAIN_FETCH_TIMEOUT_SECONDS', value]),
+    ...unread.map((value) => ['MAIN_FETCH_BUDGET_SECONDS', value]),
+  ])('refuses before any git call when %s is %j', (name, value) => {
+    const result = runFetch(0, undefined, { [name]: value });
+    expect(result.status).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.stderr).toMatch(new RegExp(`^ci: ${name} [^\\n]*refusing to fetch\\n$`));
+    for (const line of value.split('\n').filter((each) => /[a-z]{3}/.test(each))) expect(result.stderr).not.toContain(line);
+  });
+
+  // A supervised run whose `ps` is made up. The process it names does not exist, so the real `kill` fails for it.
+  const ABSENT = '99999999';
+  const supervised = (ps) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-ps-'));
+    try {
+      const calls = join(dir, 'calls');
+      writeFileSync(join(dir, 'git'), '#!/bin/sh\necho call >> "$FETCH_TEST_CALLS"\nexit 128\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'ps'), `#!/bin/sh\n${ps}\n`, { mode: 0o755 });
+      const env = { PATH: `${dir}:${process.env.PATH}`, FETCH_TEST_CALLS: calls, FETCH_TEST_PS: join(dir, 'ps-calls'),
+        MAIN_FETCH_SUPERVISED: '1' };
+      // exec keeps the process number, so the made-up ps can name the script.
+      const result = spawnSync('sh', ['-c', 'FETCH_TEST_SELF=$$ exec sh "$0"', script],
+        { cwd: dir, env, encoding: 'utf8', timeout: 5_000 });
+      return { status: result.status, stderr: result.stderr,
+        attempts: readFileSync(calls, 'utf8').trim().split('\n').length };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const self = 'echo "$FETCH_TEST_SELF $FETCH_TEST_SELF"';
+  const member = `echo "${ABSENT} $FETCH_TEST_SELF"`;
+
+  it.each([
+    ['ps fails', 'exit 1'],
+    ['ps answers nothing', 'exit 0'],
+    ['kill fails for a process that stays in the list', `${self}\n${member}`],
+    ['ps fails when asked again about a failed kill',
+      `if [ -f "$FETCH_TEST_PS" ]; then exit 1; fi\n: > "$FETCH_TEST_PS"\n${self}\n${member}`],
+  ])('makes no other attempt in supervised mode when %s', (_name, ps) => {
+    const result = supervised(ps);
+    expect(result.status, result.stderr).toBe(128);
+    expect(result.attempts).toBe(1);
+    expect(result.stderr).toContain('cannot end what the attempt left running');
+  });
+
+  it('goes on when the process that kill failed for is gone', () => {
+    // It is in the list every first time and gone every second time.
+    const result = supervised(`${self}
+if [ -f "$FETCH_TEST_PS" ]; then rm "$FETCH_TEST_PS"; else : > "$FETCH_TEST_PS"; ${member}; fi`);
+    expect(result.status, result.stderr).toBe(128);
+    expect(result.attempts).toBe(3);
+    expect(result.stderr).not.toContain('cannot end');
+  });
+
   it('wires every CI history fetch to the bounded helper before dependency installation', () => {
     for (const name of ['ci.yml', 'test-selection-measure.yml']) {
       const raw = readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), 'utf8');
@@ -85,7 +165,8 @@ describe('CI main history fetch transport recovery', () => {
         for (const [index, step] of job.steps.entries()) {
           if (step.name !== 'Fetch main history (blobless)' && step.name !== 'Is this a card-only PR?') continue;
           expect(step.run).toContain('sh scripts/ci/fetch-main-history.sh');
-          expect(step['timeout-minutes']).toBe(9);
+          // The card-only step has git commands of its own around the fetch, so it has a minute more.
+          expect(step['timeout-minutes']).toBe(step.name === 'Is this a card-only PR?' ? 10 : 9);
           expect(step['continue-on-error']).toBeUndefined();
           expect(job.steps.slice(0, index).some((s) => s.name === 'Install')).toBe(false);
           if (step.name === 'Is this a card-only PR?') {
@@ -192,6 +273,83 @@ describe('CI main history fetch stall recovery', () => {
   it.skipIf(!hasTimeout)('ends a silent TLS handshake, and retries', async () => {
     expectRetried(await runStalled('https', () => {}, { MAIN_FETCH_TIMEOUT_SECONDS: '2' }));
   }, 15_000);
+
+  // A supervisor that ends the whole process group has to reach the fetch too.
+  it.skipIf(!hasTimeout)('leaves the fetch in the caller\'s process group when the caller supervises it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-group-'));
+    const pidFile = join(dir, 'pid');
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    let git;
+    try {
+      writeFileSync(join(dir, 'git'), '#!/bin/sh\necho $$ > "$FETCH_TEST_PID"\nexec /bin/sleep 20\n', { mode: 0o755 });
+      const env = { PATH: `${dir}:${process.env.PATH}`, FETCH_TEST_PID: pidFile, MAIN_FETCH_SUPERVISED: '1' };
+      const child = spawn('sh', [script], { cwd: dir, env, detached: true, stdio: 'ignore' });
+      const ended = new Promise((resolve) => child.on('close', resolve));
+      for (let i = 0; i < 500 && !(git > 0); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (existsSync(pidFile)) git = Number(readFileSync(pidFile, 'utf8'));
+      }
+      expect(git).toBeGreaterThan(0);
+      process.kill(-child.pid, 'SIGKILL');
+      await ended;
+      for (let i = 0; i < 200 && alive(git); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(alive(git)).toBe(false);
+    } finally {
+      if (git > 0 && alive(git)) process.kill(git, 'SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  // The fake git starts a child that outlives it, and records which earlier children are still running.
+  it.skipIf(!hasTimeout).each([
+    ['runs past its limit', 'wait', false],
+    ['fails by itself', 'exit 128', false],
+    ['leaves a helper that forks while the processes are listed', 'exit 128', true],
+  ])('ends what is left of a supervised attempt that %s before the next one starts', async (_, ending, forks) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-leftover-'));
+    const pids = join(dir, 'pids'), seen = join(dir, 'seen');
+    const running = (pid) => /^[^Z\s]/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
+    const started = () => (existsSync(pids) ? readFileSync(pids, 'utf8').split('\n').filter(Boolean).map(Number) : []);
+    try {
+      writeFileSync(join(dir, 'git'), `#!/bin/sh
+if [ -f "$FETCH_TEST_PIDS" ]; then
+  while read -r pid; do
+    case $(ps -o stat= -p "$pid") in ''|Z*) echo gone ;; *) echo running ;; esac >> "$FETCH_TEST_SEEN"
+  done < "$FETCH_TEST_PIDS"
+fi
+/bin/sleep 20 >/dev/null 2>&1 &
+echo $! >> "$FETCH_TEST_PIDS"
+${ending}
+`, { mode: 0o755 });
+      writeFileSync(join(dir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const ps = execFileSync('sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).trim();
+      // The first list is taken; only then the new helper starts, so the list doesn't hold it.
+      if (forks) writeFileSync(join(dir, 'ps'), `#!/bin/sh
+case "$*" in *-A*) ;; *) exec ${ps} "$@" ;; esac
+if [ -f "$FETCH_TEST_PIDS.forked" ]; then exec ${ps} "$@"; fi
+${ps} "$@" > "$FETCH_TEST_PIDS.forked" &
+inner=$!
+wait "$inner"
+/bin/sleep 20 >/dev/null 2>&1 &
+echo $! >> "$FETCH_TEST_PIDS"
+grep -v "^ *$inner " "$FETCH_TEST_PIDS.forked"
+`, { mode: 0o755 });
+      const env = { PATH: `${dir}:${process.env.PATH}`, FETCH_TEST_PIDS: pids, FETCH_TEST_SEEN: seen,
+        MAIN_FETCH_SUPERVISED: '1', MAIN_FETCH_TIMEOUT_SECONDS: '1' };
+      const child = spawn('sh', [script], { cwd: dir, env, detached: true, stdio: 'ignore' });
+      const guard = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 10_000);
+      const [status] = await new Promise((resolve) => child.on('close', (...end) => resolve(end)));
+      clearTimeout(guard);
+      expect(status).toBe(ending === 'wait' ? 124 : 128);
+      expect(started()).toHaveLength(forks ? 4 : 3);
+      // The second attempt looks at what the first one left, the third at what both left.
+      expect(readFileSync(seen, 'utf8')).toBe('gone\n'.repeat(forks ? 5 : 3));
+      expect(started().filter(running)).toEqual([]);
+    } finally {
+      for (const pid of started().filter(running)) process.kill(pid, 'SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('passes the default stall limits and still fetches where timeout is missing', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-no-timeout-'));

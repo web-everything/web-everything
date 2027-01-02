@@ -70,6 +70,15 @@ describe('the time limits around the main history fetch', () => {
     expect(all.flatMap(problems)).toEqual([]);
   });
 
+  it('leaves the card-only step room for its own git commands around the fetch', () => {
+    const step = yaml.load(readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')).jobs.changes.steps
+      .find((each) => each.id === 'detect');
+    // The inline 240s fetch is the merge-queue branch, which does not run the script.
+    const own = [...step.run.matchAll(/timeout (\d+) git diff/g)].reduce((sum, match) => sum + Number(match[1]), 0);
+    expect(own).toBeGreaterThan(0);
+    expect(step['timeout-minutes'] * 60).toBeGreaterThanOrEqual(budget + own);
+  });
+
   it.each([
     ['no step limit', {}, 'has no timeout-minutes'],
     ['a step limit of four minutes', { 'timeout-minutes': 4 }, "below the script's"],
