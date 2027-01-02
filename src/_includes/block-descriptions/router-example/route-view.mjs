@@ -408,6 +408,7 @@ export class RouteViewElement extends HTMLElement {
     if (stands() && !place && !where.stays && (where.goes || target.hash)) this.#toStart(event, target.url, moves);
     if (!stands()) { failed(); return; } // the page is gone again, but its error still counts
     now.starting = now.drawn = true; // if a listener moves the view, that is a restart of this visit
+    now.keeps = undefined; // it is drawn: from here on a move draws the page of the present address
     this.#send('route-change', { from, to: target, matched });
     // An old place comes after route-change: what the page draws then is there. Not if a listener has navigated on.
     if (place && this.isConnected && !event.signal.aborted) { scrollTo({ left: place[0], top: place[1], behavior: 'instant' }); this.#moved = false; }
