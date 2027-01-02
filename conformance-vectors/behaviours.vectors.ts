@@ -41,8 +41,12 @@ const disconnected = (reads: string[] | null) => ['disconnected', reads];
 const start = (element: string, name: string, value: string) => [
   changed(null, value, at(element, name, value)), connected(at(element, name, value))];
 
-const vector = (id: string, steps: ConformanceStep[], expected: Record<string, unknown>): ConformanceVector => (
-  { id: `behaviours/${id}`, contract, steps, expect: expected, observeVia: Object.keys(expected) });
+const vector = (id: string, steps: ConformanceStep[], expected: Record<string, unknown>): ConformanceVector => {
+  const keys = Object.keys(expected);
+  // Every key is a map or a list, so it is compared by what it holds.
+  const matchers = Object.fromEntries(keys.map((key) => [key, 'deep-equal' as const]));
+  return { id: `behaviours/${id}`, contract, steps, expect: { ...expected, matchers }, observeVia: keys };
+};
 
 const A = { A: {} };
 const AB = { A: {}, B: {} };
