@@ -27,6 +27,12 @@
 <script type="module">
   const find = document.querySelector('#find');
   let latest = 0;
+  // The address of a web page of this site, with no user name or password in it; else null.
+  const pageHere = (address) => {
+    const to = new URL(address, document.baseURI); // an address that can't be read throws here
+    const fits = ['http:', 'https:'].includes(to.protocol) && !to.username && !to.password && to.origin === location.origin;
+    return fits ? to.href : null;
+  };
   find.addEventListener('input', async () => {
     const asked = ++latest;
     const words = find.value;
@@ -34,10 +40,11 @@
     let status = '';
     try {
       const results = await search(words); // the page's own function
-      suggestions = results.map(({ url, title, summary }) => { // a wrong answer throws here
+      suggestions = results.flatMap(({ url, title, summary }) => { // a wrong answer throws here
         if (![url, title].every((t) => typeof t === 'string' && t)) throw new Error('A result without address or title');
-        new URL(url, document.baseURI); // an address that can't be read throws here, not when it is picked
-        return { id: url, label: title, note: typeof summary === 'string' ? summary : undefined };
+        const id = pageHere(url);
+        if (!id) return []; // not offered
+        return [{ id, label: title, note: typeof summary === 'string' ? summary : undefined }];
       });
       if (!suggestions.length) status = 'Nothing found';
     } catch {
@@ -49,8 +56,8 @@
     else find.removeAttribute('status'); // the field says the count again
   });
   find.addEventListener('suggestion-pick', (event) => {
-    const to = new URL(event.detail.id, location.href);
-    if (to.origin === location.origin) location.assign(to); // only pages of this site
+    const to = pageHere(event.detail.id); // looked at again: an event need not come from the list above
+    if (to) location.assign(to);
   });
 </script>
 {% endhighlight %}

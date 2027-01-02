@@ -100,6 +100,11 @@ const redraw = (id: string, nextKeys: string[], nextLabels: string[], expect: Re
     { do: 'set', properties: { keys: nextKeys, labels: nextLabels, links: nextKeys.map((key) => `/${key}`) } },
   ], { before: { rowLabels: ['Build', 'Deploy'], focusOn: 1 }, ...expect });
 
+/** One step whose link object is resolved and complete, with an address that RV-6 refuses. */
+const resolvedButRefused = (id: string, href: string) => plan(`reading/${id}`, [
+  { label: 'Seven', link: { kind: 'address', state: 'resolved', href, origin: 'https://other.example' }, start: on(2), end: on(3) },
+], { linkTargets: [], tabStops: [], originsShown: [null], refusedSaid: [true], rowLabels: ['Seven'] });
+
 /** Three weeks with a step of one hour, on a narrow box. */
 const narrow = (width: number) => plan(`narrow/three-weeks-at-${width}`, [
   { label: 'Prepare everything that the release needs', start: on(1), end: on(15), work: 'PT20H' },
@@ -368,26 +373,29 @@ const opening = [
   vector('open/a-step-without-a-key', [
     render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two' }, { label: 'Pour', start: on(3), end: on(4) }]),
     press(0),
-    read('doneSaid'),
+    read('doneSaid', 'openedRead'),
     press(0),
   ], {
-    before: { doneSaid: ['Signed by two', null] }, doneSaid: [null, null], buttonStates: ['closed', null], openedRead: [],
-    events: [],
+    before: { doneSaid: ['Signed by two', null], openedRead: [] }, doneSaid: [null, null], buttonStates: ['closed', null],
+    openedRead: [], events: [],
   }),
   vector('open/a-step-without-a-key-closes-at-new-lists', [
     render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two' }]),
     press(0),
-    read('doneSaid'),
+    read('doneSaid', 'openedRead'),
     { do: 'set', properties: { labels: ['Seal'] } },
-  ], { before: { doneSaid: ['Signed by two'] }, doneSaid: [null], rowLabels: ['Seal'], buttonStates: ['closed'] }),
+  ], {
+    before: { doneSaid: ['Signed by two'], openedRead: [] }, doneSaid: [null], rowLabels: ['Seal'], buttonStates: ['closed'],
+    openedRead: [],
+  }),
   vector('open/a-step-without-a-key-stays-open-at-new-actions', [
     render([{ label: 'Sign', start: on(2), end: on(3), done: 'Signed by two' }]),
     press(0),
-    read('doneSaid', 'buttonStates'),
+    read('doneSaid', 'buttonStates', 'openedRead'),
     { do: 'set', properties: { actions: [[{ kind: 'sign', time: 'PT1H' }]], kinds: [{ kind: 'sign', label: 'Signs' }] } },
   ], {
-    before: { doneSaid: ['Signed by two'], buttonStates: ['open'] },
-    actionsSaid: [[['Signs', 60, false, null, null]]], doneSaid: ['Signed by two'], buttonStates: ['open'],
+    before: { doneSaid: ['Signed by two'], buttonStates: ['open'], openedRead: [] },
+    actionsSaid: [[['Signs', 60, false, null, null]]], doneSaid: ['Signed by two'], buttonStates: ['open'], openedRead: [],
   }),
   ...([
     ['actions', { actions: [[{ kind: 'sign', time: 'PT2H' }]] }, [['Signs', 120, false, null, null]]],
@@ -397,11 +405,11 @@ const opening = [
       kinds: [{ kind: 'sign', label: 'Signs' }],
     }),
     press(0),
-    read('doneSaid', 'buttonStates'),
+    read('doneSaid', 'buttonStates', 'openedRead'),
     { do: 'set', properties },
   ], {
-    before: { doneSaid: ['Signed by two'], buttonStates: ['open'] },
-    actionsSaid: [actionsSaid], doneSaid: ['Signed by two'], buttonStates: ['open'],
+    before: { doneSaid: ['Signed by two'], buttonStates: ['open'], openedRead: [] },
+    actionsSaid: [actionsSaid], doneSaid: ['Signed by two'], buttonStates: ['open'], openedRead: [],
   })),
   vector('open/tab-reaches-links-and-buttons-in-order', [
     render([
@@ -468,6 +476,7 @@ const acting = (id: string, steps: Step[], expect: Record<string, unknown>, extr
   plan(`actions/${id}`, steps, expect, { kinds, ...extra });
 
 const nine = Array.from({ length: 9 }, (_, i) => ({ kind: `w${i + 1}`, label: `Kind of work ${i + 1}` }));
+const many = Array.from({ length: 200 }, (_, i) => ({ kind: `m${i + 1}`, label: `Kind ${i + 1}` }));
 /** A kind that is hidden, in one of the two ways, beside one that is not. */
 const hiddenKind = (id: string, absence: unknown) => acting(id, [doing([act('zk-clinic', 'PT1H'), act('write', 'PT2H')])], {
   actionsSaid: [[said('other', 60), said(WRITE, 120)]], legendKinds: [WRITE], actionPieces: [[0, WRITE, 0, 1]],
@@ -672,6 +681,10 @@ const actions = [
     { key: 'z', label: 'Later', start: on(12), end: on(13), actions: [act('hour', 'PT10H')] },
     doing([act('write', 'PT1H')]),
   ], { rowPlaces: [1], leftOut: { outside: 1 }, actionPieces: [[1, WRITE, 0, 1]], legendKinds: [WRITE] }),
+  // PL-17: 200 pieces of 2 pixels need more than any track in a box 320 wide has.
+  acting('more-pieces-than-the-track-has-room-for', [doing(many.map((entry) => act(entry.kind, 'PT1H')))], {
+    pieceCounts: [[0, 200]], piecesInside: true,
+  }, { width: 320, kinds: many }),
 ];
 
 export const recordPlanSuite: ConformanceVectorSuite = {
@@ -992,6 +1005,10 @@ export const recordPlanSuite: ConformanceVectorSuite = {
       linkTargets: ['https://other.example/7'], tabStops: [0], originsShown: ['https://other.example', null, null, null, null],
       refusedSaid: [false, true, false, false, true], rowLabels: ['Seven', 'Refused', 'Absent', 'Lacking', 'Shapeless'],
     }),
+    // RV-6 holds for a resolved link object too, whatever origin it claims.
+    resolvedButRefused('a-link-object-with-a-script-address', 'javascript:void(0)'),
+    resolvedButRefused('a-link-object-with-a-user-name', ['https://', 'someone', '@other.example/7'].join('')),
+    resolvedButRefused('a-link-object-with-a-password-alone', ['https://', ':secret', '@other.example/7'].join('')),
     plan('reading/a-hidden-name', [{ ...two[0], label: 'Zed clinic', absence: hidden, link: '/visits/zed-5521', tone: 'error' }, two[1]!], {
       rowLabels: [null, 'Deploy'], reasonsSaid: ['hidden'], nowhere: ['Zed clinic', 'zed-5521', 'error'], linkTargets: [],
       tonesMarked: [null, null], times: [[at(2), at(4)], [at(6), at(7)]],

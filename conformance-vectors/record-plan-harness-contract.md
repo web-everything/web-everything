@@ -159,7 +159,8 @@ of another step is the name as written, or, where it is said to be missing, the 
 | `actionPieces` | per piece, `[step, kind, place of its start, place of its end]`, step by step and from the start of the track. `kind` is the label of the legend entry whose colour and second sign the piece shows (a narrow piece has its colour alone), or `unknown` for the piece of unknown time, whose end is `null`. A place is a share of the track; one within 0.01 of the expected one is returned as that one. In a step whose pieces fill the track, add to that 0.01 the length of 2 CSS pixels for each piece that is widened to be seen, and the length of the piece of unknown time |
 | `actionsBelow` | whether in every step that has both, the bar of actions stands below the bars of times |
 | `actionsThinner` | whether every bar of actions is less high than the planned bar |
-| `piecesSeen` | whether every piece is at least 2 CSS pixels wide |
+| `piecesSeen` | whether every piece is at least 2 CSS pixels wide. The pieces of a step whose track has no room for that, as their number times 2 is more than the width of the track in CSS pixels, are not asked |
+| `pieceCounts` | per step with a bar of actions, `[step, number of its pieces that are drawn with a width above nothing]`, however narrow |
 | `piecesInside` | whether every piece lies wholly inside its track |
 | `actionMarks` | how many marks of days, hours, now, earliest or latest stand on bars of actions |
 | `actionBarHidden` | whether assistive technology gets nothing from the bars of actions |
@@ -239,11 +240,13 @@ pass every case for which it has no line.
 | keeps steps outside the window | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | keeps steps outside the window | `reading/names-for-styling` | `piecesHeld` `markPlaces` |
 | keeps steps outside the window | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `rowPlaces` `leftOut` |
+| keeps steps outside the window | `actions/a-left-out-step-does-not-count` | `rowPlaces` `leftOut` `actionPieces` `legendKinds` |
 | says nothing of steps it left out | `text/an-empty-plan-says-so-and-keeps-the-counts` | `leftOut` |
 | says nothing of steps it left out | `text/steps-outside-the-window-are-counted` | `leftOut` |
 | says nothing of steps it left out | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | says nothing of steps it left out | `reading/names-for-styling` | `piecesHeld` |
 | says nothing of steps it left out | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `leftOut` |
+| says nothing of steps it left out | `actions/a-left-out-step-does-not-count` | `leftOut` |
 | shows only the count of the host | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | counts only the steps that every list has | `text/more-names-than-times` | `rowPlaces` `rowLabels` `times` |
 | counts only the steps that every list has | `text/more-planned-starts-than-names` | `rowPlaces` `rowLabels` `times` |
@@ -270,6 +273,7 @@ pass every case for which it has no line.
 | draws each step on its own scale | `inside/one-level` | `planBars` |
 | draws each step on its own scale | `inside/scale-opening-moves-no-bar` | `before` `planBars` |
 | draws each step on its own scale | `inside/scale-an-inner-time-stretches-the-window` | `planBars` |
+| draws each step on its own scale | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `before` |
 | takes the window from the planned times only | `scale/a-window-not-given-comes-from-the-times` | `windowSaid` `planBars` |
 | stretches the window to now | `scale/now-does-not-stretch-the-window` | `windowSaid` `nowAt` `nowSaid` |
 | draws every day as 24 hours | `scale/a-day-of-23-hours` | `ticksWrong` |
@@ -279,6 +283,7 @@ pass every case for which it has no line.
 | writes no marks on the scale | `scale/marks-never-overlap` | `hasTicks` |
 | writes no marks on the scale | `open/the-scale-stays-in-sight` | `hasTicks` |
 | swaps the bounds of a backwards window | `scale/a-window-that-ends-before-it-starts` | `saysWindowFault` `drawing` `planBars` |
+| swaps the bounds of a backwards window | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `drawing` `planBars` |
 | hides the list when the window cannot be used | `scale/a-window-that-ends-before-it-starts` | `rowLabels` |
 | hides the list when the window cannot be used | `scale/a-bound-that-cannot-be-read` | `rowLabels` |
 | hides the list when the window cannot be used | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `actionPieces` |
@@ -288,6 +293,7 @@ pass every case for which it has no line.
 | does not say whose zone the times are in | `scale/an-unknown-zone-name` | `saysReaderZone` |
 | draws bars in a zone it does not know | `scale/an-unknown-zone-name` | `drawing` |
 | counts steps outside a window it cannot use | `scale/a-window-that-ends-before-it-starts` | `rowLabels` `countsSaid` |
+| counts steps outside a window it cannot use | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `actionPieces` `legendKinds` |
 | draws the work share as waiting | `work/a-share-of-the-bar` | `waiting` |
 | draws the work share as waiting | `work/no-work-at-all` | `waiting` |
 | draws the work share as waiting | `work/more-work-than-the-step-is-long` | `waiting` |
@@ -301,12 +307,14 @@ pass every case for which it has no line.
 | leaves waiting out of the words | `work/an-unknown-source-word` | `workSaid` |
 | leaves waiting out of the words | `work/what-it-waits-for` | `workSaid` |
 | leaves waiting out of the words | `work/a-narrow-bar-is-whole-and-the-words-tell-both` | `workSaid` |
+| leaves waiting out of the words | `actions/work-stays-apart` | `workSaid` |
 | keys the work without the waiting | `work/a-share-of-the-bar` | `keyNames` |
 | never says that hours are not shown | `work/a-share-of-the-bar` | `hourNotes` |
 | says a step that only waits has no work said | `work/no-work-at-all` | `workSaid` |
 | cuts work to the length of the step | `work/more-work-than-the-step-is-long` | `workSaid` |
 | reads minutes above 59 as unreadable | `work/minutes-alone` | `workSaid` `warned` |
 | reads any length it is given | `work/a-length-that-cannot-be-read` | `workSaid` `waiting` `warned` |
+| reads any length it is given | `actions/a-time-that-cannot-be-read` | `actionsSaid` `actionPieces` `warned` |
 | says nothing to the developer | `work/a-length-that-cannot-be-read` | `warned` |
 | says nothing to the developer | `work/an-unknown-source-word` | `warned` |
 | says nothing to the developer | `needs/a-step-that-is-not-in-the-list` | `warned` |
@@ -325,6 +333,15 @@ pass every case for which it has no line.
 | says nothing to the developer | `inside/parents-without-keys` | `warnings` |
 | says nothing to the developer | `inside/a-step-that-needs-the-step-it-stands-in` | `warned` |
 | says nothing to the developer | `inside/an-outer-step-that-needs-its-inner-one` | `warned` |
+| says nothing to the developer | `actions/own-signs-that-cannot-be-used` | `warned` |
+| says nothing to the developer | `actions/two-entries-of-one-kind` | `warned` |
+| says nothing to the developer | `actions/a-kind-without-a-label` | `warned` |
+| says nothing to the developer | `actions/a-kind-label-hidden-by-reason` | `warned` |
+| says nothing to the developer | `actions/a-kind-label-with-hidden-true` | `warned` |
+| says nothing to the developer | `actions/actions-without-kinds` | `warned` |
+| says nothing to the developer | `actions/an-unknown-source-word` | `warned` |
+| says nothing to the developer | `actions/a-time-that-cannot-be-read` | `warned` |
+| says nothing to the developer | `actions/an-entry-that-is-not-a-list` | `warned` |
 | leaves out where the hours come from | `work/each-source-of-the-hours` | `sourceSaid` |
 | leaves out where the hours come from | `inside/estimate-alone` | `sourceSaid` |
 | says estimated for every source | `work/each-source-of-the-hours` | `sourceSaid` |
@@ -373,6 +390,7 @@ pass every case for which it has no line.
 | announces a moved now | `now/moved-later-nothing-is-said-aloud` | `announced` |
 | keeps the old now | `now/moved-later-nothing-is-said-aloud` | `nowAt` |
 | keeps the old now | `inside/a-step-running-past-its-end-needs-a-look` | `needLook` `lookSigned` |
+| keeps the old now | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `drawing` `planBars` |
 | ignores a value it cannot read | `now/a-value-that-cannot-be-read` | `saysUnreadable` |
 | ignores a value it cannot read | `latest/a-value-that-cannot-be-read` | `saysUnreadable` |
 | says the difference the wrong way round | `real/earlier-on-time-and-later` | `endDiff` |
@@ -429,6 +447,7 @@ pass every case for which it has no line.
 | puts each mark on the first step only | `now/moved-later-nothing-is-said-aloud` | `before` `nowAt` |
 | puts each mark on the first step only | `latest/room-to-spare` | `latestAt` |
 | puts each mark on the first step only | `latest/earliest-and-latest` | `earliestAt` |
+| puts each mark on the first step only | `actions/work-and-waiting` | `nowAt` `latestAt` |
 | writes the word at every step | `now/inside-the-window` | `scaleWords` |
 | writes the word at every step | `latest/room-to-spare` | `scaleWords` |
 | writes the word at every step | `latest/earliest-and-latest` | `scaleWords` |
@@ -456,6 +475,7 @@ pass every case for which it has no line.
 | scrolls sideways when narrow | `narrow/three-weeks-at-320` | `sideways` |
 | scrolls sideways when narrow | `narrow/three-weeks-at-360` | `sideways` |
 | scrolls sideways when narrow | `inside/narrow-three-levels-at-320` | `sideways` |
+| scrolls sideways when narrow | `actions/a-long-wait-beside-minutes-at-360` | `sideways` |
 | cuts words short when narrow | `narrow/three-weeks-at-320` | `wordsWhole` |
 | cuts words short when narrow | `narrow/three-weeks-at-360` | `wordsWhole` |
 | cuts words short when narrow | `inside/narrow-three-levels-at-320` | `wordsWhole` |
@@ -472,23 +492,36 @@ pass every case for which it has no line.
 | takes the tab key to every step | `reading/only-links-take-the-tab-key` | `tabStops` |
 | takes the tab key to every step | `reading/refused-addresses` | `tabStops` |
 | takes the tab key to every step | `reading/link-objects` | `tabStops` |
+| takes the tab key to every step | `reading/a-link-object-with-a-script-address` | `tabStops` |
+| takes the tab key to every step | `reading/a-link-object-with-a-user-name` | `tabStops` |
+| takes the tab key to every step | `reading/a-link-object-with-a-password-alone` | `tabStops` |
 | takes the tab key to every step | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | leads away without showing where | `reading/only-links-take-the-tab-key` | `originsShown` |
 | leads away without showing where | `reading/link-objects` | `originsShown` |
 | links the value instead of the name | `reading/only-links-take-the-tab-key` | `linkNames` |
 | links a script address | `reading/refused-addresses` | `linkTargets` `tabStops` `refusedSaid` |
+| links a script address | `reading/a-link-object-with-a-script-address` | `linkTargets` `tabStops` `refusedSaid` |
 | links an address with a user name | `reading/refused-addresses` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
+| links an address with a user name | `reading/a-link-object-with-a-user-name` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
 | links an address with a password alone | `reading/refused-addresses` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
+| links an address with a password alone | `reading/a-link-object-with-a-password-alone` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
 | drops a refused link without a word | `reading/refused-addresses` | `refusedSaid` |
 | drops a refused link without a word | `reading/link-objects` | `refusedSaid` |
+| drops a refused link without a word | `reading/a-link-object-with-a-script-address` | `refusedSaid` |
+| drops a refused link without a word | `reading/a-link-object-with-a-user-name` | `refusedSaid` |
+| drops a refused link without a word | `reading/a-link-object-with-a-password-alone` | `refusedSaid` |
 | calls a link object without a link refused | `reading/link-objects` | `refusedSaid` |
 | takes every link object for no link | `reading/link-objects` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
+| takes every link object for no link | `reading/a-link-object-with-a-script-address` | `refusedSaid` |
+| takes every link object for no link | `reading/a-link-object-with-a-user-name` | `refusedSaid` |
+| takes every link object for no link | `reading/a-link-object-with-a-password-alone` | `refusedSaid` |
 | links a link object whatever its state | `reading/link-objects` | `linkTargets` `tabStops` `refusedSaid` |
 | keeps a hidden name in a tooltip | `needs/a-step-with-a-hidden-name` | `nowhere` |
 | keeps a hidden name in a tooltip | `reading/a-hidden-name` | `nowhere` |
 | keeps a hidden name in a tooltip | `reading/an-entry-with-hidden-true` | `nowhere` |
 | keeps a hidden name in a tooltip | `inside/an-outer-step-with-a-hidden-name` | `nowhere` |
 | keeps a hidden name in a tooltip | `inside/an-outer-step-with-hidden-true` | `nowhere` |
+| keeps a hidden name in a tooltip | `actions/a-hidden-name-keeps-its-actions` | `nowhere` |
 | links the address of a hidden name | `reading/a-hidden-name` | `nowhere` `linkTargets` |
 | links the address of a hidden name | `reading/an-entry-with-hidden-true` | `nowhere` `linkTargets` |
 | links the address of a hidden name | `inside/an-outer-step-with-a-hidden-name` | `nowhere` `linkTargets` |
@@ -515,6 +548,7 @@ pass every case for which it has no line.
 | flattens every step below the first level | `inside/done-counts-the-steps-directly-inside` | `before` `rowPlaces` `innerDone` |
 | flattens every step below the first level | `inside/a-look-from-two-levels-down` | `rowPlaces` `needLook` `lookSigned` |
 | flattens every step below the first level | `inside/narrow-three-levels-at-320` | `tree` |
+| flattens every step below the first level | `actions/sums-of-inner-steps-at-two-depths` | `rowPlaces` `actionsSaid` `innerSumsSaid` `actionPieces` |
 | puts inner steps in the order of the lists | `inside/an-inner-step-before-its-outer-one` | `rowPlaces` `rowLabels` `tree` |
 | sorts inner steps by their start | `inside/siblings-keep-the-given-order` | `rowLabels` |
 | sorts inner steps by their start | `inside/done-counts-the-steps-directly-inside` | `rowPlaces` |
@@ -637,10 +671,19 @@ pass every case for which it has no line.
 | ignores what the page sets as opened | `open/the-page-closes-around-the-focus` | `before` `focusOn` `focusIs` |
 | ignores what the page sets as opened | `open/tab-reaches-links-and-buttons-in-order` | `rowPlaces` `tabOrder` |
 | ignores what the page sets as opened | `open/markup-in-both-texts-stays-text` | `text` `doneSaid` `risksSaid` |
+| ignores what the page sets as opened | `actions/a-kind-without-a-label` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/a-kind-label-with-hidden-true` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/actions-without-kinds` | `actionsSaid` `buttonStates` |
+| ignores what the page sets as opened | `actions/markup-stays-text` | `text` |
+| ignores what the page sets as opened | `actions/a-time-that-cannot-be-read` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/words-in-place-of-the-length` | `actionsSaid` |
+| ignores what the page sets as opened | `actions/two-of-one-kind-in-one-step` | `actionsSaid` |
 | sends no event | `open/a-press-opens` | `events` `aroundEvents` |
 | sends no event | `open/a-second-press-closes` | `events` |
 | sends no event | `open/lists-set-anew-keep-it-open` | `events` |
 | sends no event | `open/what-done-means-and-the-risks` | `events` |
+| sends no event | `actions/closed-says-sums-and-open-one-by-one` | `events` |
 | sends an event when the page opens | `open/the-page-opens` | `events` |
 | sends an event when the page opens | `open/the-page-closes` | `events` |
 | sends an event when the page opens | `open/the-page-closes-around-the-focus` | `events` |
@@ -648,10 +691,12 @@ pass every case for which it has no line.
 | sends each press twice | `open/a-second-press-closes` | `events` |
 | sends each press twice | `open/lists-set-anew-keep-it-open` | `events` |
 | sends each press twice | `open/what-done-means-and-the-risks` | `events` |
+| sends each press twice | `actions/closed-says-sums-and-open-one-by-one` | `events` |
 | sends the old state with a press | `open/a-press-opens` | `events` `aroundEvents` |
 | sends the old state with a press | `open/a-second-press-closes` | `events` |
 | sends the old state with a press | `open/lists-set-anew-keep-it-open` | `events` |
 | sends the old state with a press | `open/what-done-means-and-the-risks` | `events` |
+| sends the old state with a press | `actions/closed-says-sums-and-open-one-by-one` | `events` |
 | sends an event that stays at the part | `open/a-press-opens` | `aroundEvents` |
 | sends an event for a step without a key | `open/a-step-without-a-key` | `events` |
 | changes the list of the page | `open/a-change-makes-a-new-list` | `pageList` `openedIsPageList` |
@@ -684,12 +729,17 @@ pass every case for which it has no line.
 | gives every button the same name | `inside/an-outer-step-with-hidden-true` | `buttonNames` |
 | gives every button the same name | `open/all-closed-at-first` | `buttonNames` |
 | gives every button the same name | `open/what-done-means-and-the-risks` | `before` |
+| gives every button the same name | `actions/a-button-from-two-actions` | `buttonNames` |
 | names the button by a hidden name | `inside/an-outer-step-with-a-hidden-name` | `buttonNames` `nowhere` |
 | names the button by a hidden name | `inside/an-outer-step-with-hidden-true` | `buttonNames` `nowhere` |
+| names the button by a hidden name | `actions/a-hidden-name-keeps-its-actions` | `nowhere` |
 | gives a button to every step | `reading/one-list-no-name-twice` | `tabStops` |
 | gives a button to every step | `reading/only-links-take-the-tab-key` | `tabStops` |
 | gives a button to every step | `reading/refused-addresses` | `tabStops` |
 | gives a button to every step | `reading/link-objects` | `tabStops` |
+| gives a button to every step | `reading/a-link-object-with-a-script-address` | `tabStops` |
+| gives a button to every step | `reading/a-link-object-with-a-user-name` | `tabStops` |
+| gives a button to every step | `reading/a-link-object-with-a-password-alone` | `tabStops` |
 | gives a button to every step | `inside/a-parent-key-that-two-steps-have` | `buttonNames` |
 | gives a button to every step | `inside/a-step-that-is-its-own-parent` | `buttonNames` |
 | gives a button to every step | `inside/a-circle-of-two-parents` | `buttonNames` |
@@ -781,40 +831,6 @@ pass every case for which it has no line.
 | takes the tab key to links only | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | takes the tab key into closed steps | `open/tab-reaches-links-and-buttons-in-order` | `tabOrder` |
 | moves the steps above when one opens | `open/a-press-on-a-later-step-moves-nothing-above-it` | `beforeStayed` |
-| keeps steps outside the window | `actions/a-left-out-step-does-not-count` | `rowPlaces` `leftOut` `actionPieces` `legendKinds` |
-| says nothing of steps it left out | `actions/a-left-out-step-does-not-count` | `leftOut` |
-| draws each step on its own scale | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `before` |
-| swaps the bounds of a backwards window | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `drawing` `planBars` |
-| counts steps outside a window it cannot use | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `actionPieces` `legendKinds` |
-| leaves waiting out of the words | `actions/work-stays-apart` | `workSaid` |
-| reads any length it is given | `actions/a-time-that-cannot-be-read` | `actionsSaid` `actionPieces` `warned` |
-| says nothing to the developer | `actions/own-signs-that-cannot-be-used` | `warned` |
-| says nothing to the developer | `actions/two-entries-of-one-kind` | `warned` |
-| says nothing to the developer | `actions/a-kind-without-a-label` | `warned` |
-| says nothing to the developer | `actions/a-kind-label-hidden-by-reason` | `warned` |
-| says nothing to the developer | `actions/a-kind-label-with-hidden-true` | `warned` |
-| says nothing to the developer | `actions/actions-without-kinds` | `warned` |
-| says nothing to the developer | `actions/an-unknown-source-word` | `warned` |
-| says nothing to the developer | `actions/a-time-that-cannot-be-read` | `warned` |
-| says nothing to the developer | `actions/an-entry-that-is-not-a-list` | `warned` |
-| keeps the old now | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `drawing` `planBars` |
-| puts each mark on the first step only | `actions/work-and-waiting` | `nowAt` `latestAt` |
-| scrolls sideways when narrow | `actions/a-long-wait-beside-minutes-at-360` | `sideways` |
-| keeps a hidden name in a tooltip | `actions/a-hidden-name-keeps-its-actions` | `nowhere` |
-| flattens every step below the first level | `actions/sums-of-inner-steps-at-two-depths` | `rowPlaces` `actionsSaid` `innerSumsSaid` `actionPieces` |
-| ignores what the page sets as opened | `actions/a-kind-without-a-label` | `actionsSaid` |
-| ignores what the page sets as opened | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` |
-| ignores what the page sets as opened | `actions/a-kind-label-with-hidden-true` | `actionsSaid` |
-| ignores what the page sets as opened | `actions/actions-without-kinds` | `actionsSaid` `buttonStates` |
-| ignores what the page sets as opened | `actions/markup-stays-text` | `text` |
-| ignores what the page sets as opened | `actions/a-time-that-cannot-be-read` | `actionsSaid` |
-| ignores what the page sets as opened | `actions/words-in-place-of-the-length` | `actionsSaid` |
-| ignores what the page sets as opened | `actions/two-of-one-kind-in-one-step` | `actionsSaid` |
-| sends no event | `actions/closed-says-sums-and-open-one-by-one` | `events` |
-| sends each press twice | `actions/closed-says-sums-and-open-one-by-one` | `events` |
-| sends the old state with a press | `actions/closed-says-sums-and-open-one-by-one` | `events` |
-| gives every button the same name | `actions/a-button-from-two-actions` | `buttonNames` |
-| names the button by a hidden name | `actions/a-hidden-name-keeps-its-actions` | `nowhere` |
 | says a kind it does not know by its word | `actions/a-kind-without-a-label` | `actionsSaid` `nowhere` |
 | says a kind it does not know by its word | `actions/a-kind-label-hidden-by-reason` | `actionsSaid` `nowhere` |
 | says a kind it does not know by its word | `actions/a-kind-label-with-hidden-true` | `actionsSaid` `nowhere` |
@@ -920,6 +936,7 @@ pass every case for which it has no line.
 | draws no bar of actions | `actions/own-actions-win-over-inner-ones` | `actionPieces` `legendKinds` |
 | draws no bar of actions | `actions/a-hidden-name-keeps-its-actions` | `actionPieces` |
 | draws no bar of actions | `actions/a-left-out-step-does-not-count` | `actionPieces` `legendKinds` |
+| draws no bar of actions | `actions/more-pieces-than-the-track-has-room-for` | `pieceCounts` |
 | says an action without a time as zero | `actions/actions-without-kinds` | `actionsSaid` |
 | says an action without a time as zero | `actions/no-time-on-work-and-on-waiting` | `actionsSaid` `actionPieces` `saysUnknownLength` `unknownLook` |
 | says an action without a time as zero | `actions/words-in-place-of-the-length` | `actionPieces` |
@@ -988,6 +1005,7 @@ pass every case for which it has no line.
 | drops the actions when the window cannot be used | `actions/a-window-that-cannot-be-used-keeps-the-actions` | `actionPieces` `legendKinds` |
 | draws a small piece too thin to see | `actions/a-long-wait-beside-minutes-at-360` | `piecesSeen` |
 | lets small pieces push past the track | `actions/a-long-wait-beside-minutes-at-360` | `piecesInside` |
+| lets small pieces push past the track | `actions/more-pieces-than-the-track-has-room-for` | `piecesInside` |
 | reads the bar of actions aloud | `actions/work-and-waiting` | `actionBarHidden` |
 | gives no sums to an outer step | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` `innerSumsSaid` `actionPieces` |
 | sums only the steps directly inside | `actions/sums-of-inner-steps-at-two-depths` | `before` `actionsSaid` `actionPieces` |
@@ -1016,6 +1034,16 @@ pass every case for which it has no line.
 | works out the work from the actions | `actions/work-stays-apart` | `workSaid` |
 | warns when work and actions differ | `actions/work-stays-apart` | `warned` |
 | leaves out the actions of a hidden name | `actions/a-hidden-name-keeps-its-actions` | `actionsSaid` `actionPieces` |
+| trusts a link object with a script address | `reading/a-link-object-with-a-script-address` | `linkTargets` `tabStops` `refusedSaid` |
+| trusts a link object with a user name | `reading/a-link-object-with-a-user-name` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
+| trusts a link object with a password alone | `reading/a-link-object-with-a-password-alone` | `linkTargets` `tabStops` `originsShown` `refusedSaid` |
+| keeps a piece two pixels wide with no room for it | `actions/more-pieces-than-the-track-has-room-for` | `piecesInside` |
+| drops the pieces that find no room | `actions/more-pieces-than-the-track-has-room-for` | `pieceCounts` |
+| lists a step without a key as open by its place | `open/a-step-without-a-key` | `before` |
+| lists a step without a key as open by its place | `open/a-step-without-a-key-closes-at-new-lists` | `before` |
+| lists a step without a key as open by its place | `open/a-step-without-a-key-stays-open-at-new-actions` | `before` `openedRead` |
+| lists a step without a key as open by its place | `open/a-step-without-a-key-stays-open-at-new-actions-alone` | `before` `openedRead` |
+| lists a step without a key as open by its place | `open/a-step-without-a-key-stays-open-at-new-kinds-alone` | `before` `openedRead` |
 
 The case names are short for `record-plan/<name>`.
 
@@ -1049,7 +1077,7 @@ report those cases as not run.
 | PL-5 | `now/*` | a mark exactly at a bound of the window |
 | PL-6 | `real/*` | a real end before its real start; a real start after now; `dropped` with a value that is not true or false |
 | PL-7 | `latest/*`, `inside/scale-the-last-planned-end-is-an-inner-one`, `inside/the-steps-in-a-dropped-step-are-dropped` | the sign of an `earliest` mark; rounding where the part writes to the minute |
-| PL-8 | `reading/*`, `open/tab-reaches-links-and-buttons-in-order`, `redraw/*`, `signs/a-tone-is-a-sign-at-the-name`, `signs/an-unknown-tone-word` | that nothing is found only by pointing: there is no list of what to point at; link objects, which the record table's suite holds |
+| PL-8 | `reading/*`, `open/tab-reaches-links-and-buttons-in-order`, `redraw/*`, `signs/a-tone-is-a-sign-at-the-name`, `signs/an-unknown-tone-word` | that nothing is found only by pointing: there is no list of what to point at; of link objects, one of the kind record, a resolved one without an address, a refused one without a reason and one of an unknown kind or state |
 | PL-9 | `narrow/*`, `inside/narrow-three-levels-at-320`, `work/a-narrow-bar-is-whole-and-the-words-tell-both` | a bar at the very end of the window that is under 2 pixels |
 | PL-10 | `inside/estimate-alone`, `inside/estimate-neither-time-nor-hours`, `inside/scale-an-outer-step-outside-the-window-stays`, `inside/scale-left-out-inner-steps-are-counted-once`, `real/not-planned`, `real/a-missing-planned-end`, `real/no-time-at-all`, `text/steps-outside-the-window-are-counted`, `text/the-counts-of-the-host-are-added`, `text/an-empty-plan-says-so-and-keeps-the-counts` | the part's own words without `empty` |
 | PL-11 | `inside/one-level`, `inside/three-levels`, `inside/an-inner-step-before-its-outer-one`, `inside/siblings-keep-the-given-order`, `inside/a-parent-that-is-not-in-the-list`, `inside/a-parent-key-that-two-steps-have`, `inside/a-step-that-is-its-own-parent`, `inside/a-circle-of-two-parents`, `inside/parents-without-keys`, `inside/the-steps-in-a-dropped-step-are-dropped` | a circle of more than two parents |
@@ -1058,14 +1086,14 @@ report those cases as not run.
 | PL-14 | `inside/done-counts-the-steps-directly-inside`, `inside/none-done`, `inside/all-done`, `inside/a-step-running-past-its-end-needs-a-look`, `inside/an-end-after-the-outer-end-needs-a-look`, `inside/a-warning-or-an-error-needs-a-look`, `inside/a-look-from-two-levels-down`, `inside/a-step-with-two-reasons-is-counted-once`, `inside/a-finished-plan-asks-for-no-look` | the exact words |
 | PL-15 | `actions/work-and-waiting`, `actions/two-kinds-of-waiting`, `actions/nine-kinds`, `actions/an-own-sign-on-work-and-on-waiting`, `actions/own-signs-that-cannot-be-used`, `actions/two-entries-of-one-kind`, `actions/a-kind-without-a-label`, `actions/a-kind-label-hidden-by-reason`, `actions/a-kind-label-with-hidden-true`, `actions/the-legend-takes-the-order-of-the-kinds`, `actions/own-actions-win-over-inner-ones`, `actions/markup-stays-text` | which of the colours a kind has, and that they start again above six; an own sign that is empty, blank, or the number of another kind (the Color Key's suite holds these) |
 | PL-16 | `actions/each-source`, `actions/an-unknown-source-word`, `actions/a-time-that-cannot-be-read`, `actions/no-time-on-work-and-on-waiting`, `actions/words-in-place-of-the-length`, `actions/words-without-a-time-make-a-sum-at-least`, `actions/a-time-of-nothing`, `actions/an-entry-that-is-not-a-list`, `actions/actions-without-kinds`, `actions/no-actions-says-nothing`, `actions/work-stays-apart`, `actions/a-hidden-name-keeps-its-actions`, `actions/a-button-from-two-actions` | an entry of the list that is not a record |
-| PL-17 | `actions/two-of-one-kind-in-one-step`, `actions/one-measure-and-opening-moves-nothing`, `actions/a-long-wait-beside-minutes-at-360`, `actions/unknown-pieces-are-alike`, `actions/a-window-that-cannot-be-used-keeps-the-actions`, `actions/sums-of-inner-steps-at-two-depths`, `actions/own-actions-win-over-inner-ones`, `actions/closed-says-sums-and-open-one-by-one`, `actions/a-left-out-step-does-not-count` | a plan in which no time is known at all |
+| PL-17 | `actions/two-of-one-kind-in-one-step`, `actions/one-measure-and-opening-moves-nothing`, `actions/a-long-wait-beside-minutes-at-360`, `actions/unknown-pieces-are-alike`, `actions/a-window-that-cannot-be-used-keeps-the-actions`, `actions/sums-of-inner-steps-at-two-depths`, `actions/own-actions-win-over-inner-ones`, `actions/closed-says-sums-and-open-one-by-one`, `actions/a-left-out-step-does-not-count`, `actions/more-pieces-than-the-track-has-room-for` | a plan in which no time is known at all; how wide each piece is where the track has no room for 2 pixels each |
 | RV-1 | `reading/a-hidden-name`, `reading/an-entry-with-hidden-true`, `needs/a-step-with-a-hidden-name` | a list of entries, which the lanes' suite holds |
 | RV-2 | `reading/a-hidden-name` | |
 | RV-3 | `real/a-real-time-that-cannot-be-read`, `now/a-value-that-cannot-be-read`, `latest/a-value-that-cannot-be-read` | a name or text of the wrong kind |
 | RV-5 | `signs/a-tone-is-a-sign-at-the-name`, `signs/an-unknown-tone-word` | |
-| RV-6 | `reading/only-links-take-the-tab-key`, `reading/refused-addresses`, `reading/link-objects` | a link object of kind `record` |
+| RV-6 | `reading/only-links-take-the-tab-key`, `reading/refused-addresses`, `reading/link-objects`, `reading/a-link-object-with-a-script-address`, `reading/a-link-object-with-a-user-name`, `reading/a-link-object-with-a-password-alone` | a link object of kind `record` |
 | RV-7 | `reading/only-links-take-the-tab-key`, `reading/link-objects` | the warning that a link object can carry; the origin of an object that leads to the page itself |
-| RV-8 | `reading/refused-addresses`, `reading/link-objects` | |
+| RV-8 | `reading/refused-addresses`, `reading/link-objects`, `reading/a-link-object-with-a-script-address`, `reading/a-link-object-with-a-user-name`, `reading/a-link-object-with-a-password-alone` | |
 | RV-10 | `text/host-text-is-never-markup` | the `empty` text as markup |
 | RV-12 | `scale/a-zone-not-given-is-the-readers`, `scale/an-unknown-zone-name` | |
 | RV-13 | `text/names-planned-times-and-zone` | |

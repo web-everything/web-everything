@@ -35,7 +35,10 @@ const rulesOf = (page: string, html: string) => [...html.matchAll(/<li id="[a-z]
     return { rule: found[1]!, page, text: text.replace(/\s+/g, ' ').trim() };
   });
 
-type Row = { rules: string[]; contract: string; cells: string[]; answered: boolean };
+/** `asides` are the places in `cells` of the columns that don't list cases. */
+type Row = { rules: string[]; contract: string; cells: string[]; answered: boolean; asides?: number[] };
+/** Heads of the columns that don't list cases. Any other column does. */
+const ASIDE_HEADS = ['Not graded', 'Why', 'What it asks', 'Faulty sample', 'Keys it breaks'];
 /** The rows of the tables from rule to case. `RC-2 to RC-4` stands for three rules. */
 const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatMap((line, at, all) => {
   if (!/^\|.*\|\s*$/.test(line)) return [];
@@ -52,7 +55,10 @@ const rowsOf = (contract: string, text: string): Row[] => text.split('\n').flatM
       if (!(length >= 1 && length <= 100)) throw new Error(`${contract}: ${range} is no run of rules`);
       return Array.from({ length }, (_, i) => `${code}-${Number(from) + i}`);
     });
-  return rules.length ? [{ rules, contract, cells, answered }] : [];
+  // A blank line can cut a table off its heads, so that a rule's row stands first: its first cell then lists cases.
+  const names = /\b[A-Z]{2}-\d/.test(all[top]!.split('|')[1]!) ? ['Cases', ...cells.slice(1).map(() => 'Not graded')] : heads;
+  const asides = cells.flatMap((_, i) => (ASIDE_HEADS.includes(names[i] ?? '') ? [i] : []));
+  return rules.length ? [{ rules, contract, cells, answered, ...(asides.length ? { asides } : {}) }] : [];
 });
 
 const rules = pages.flatMap((folder) => readdirSync(folder).filter((name) => name.endsWith('.njk') && statSync(join(folder, name)).isFile())
@@ -114,10 +120,12 @@ const OTHER_NAMES: Record<string, readonly string[]> = {
   tooltip: ['for', 'end'],
   'view-switcher': ['label', 'needed', 'open'],
 };
-/** The case names in the cells of a row: a case's id or the end of it, with `*` for any rest. */
-const namedIn = (cells: string[]) => cells.flatMap((cell) => [...cell.matchAll(/`([^`]+)`/g)].map((found) => found[1]!))
-  .filter((name) => /^[a-z0-9]+([-/][a-z0-9*]+)*$/.test(name));
-const isCase = (name: string, ids: Iterable<string>) => {
+/** A case's id or the end of it. One `*` may stand at the end, after `/` or `-`, for any rest. */
+const NAME = /^[a-z0-9]+(?:[-/][a-z0-9]+)*(?:[-/]\*)?$/;
+const ticked = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((found) => found[1]!);
+/** The case names in the cells of a row. */
+const namedIn = (cells: string[]) => cells.flatMap(ticked).filter((name) => NAME.test(name));
+const isCase =(name: string, ids: Iterable<string>) => {
   const end = new RegExp(`(^|/)${name.replaceAll('*', '.*')}$`);
   for (const id of ids) if (end.test(id)) return true;
   return false;
@@ -130,7 +138,10 @@ const idsFor = (contract: string, suites: ReadonlyMap<string, ReadonlySet<string
   });
 const unknownNames = (row: Row, suites: ReadonlyMap<string, ReadonlySet<string>>) => {
   const ids = idsFor(row.contract, suites);
-  return namedIn(row.cells).filter((name) => !isCase(name, ids) && !OTHER_NAMES[row.contract]?.includes(name));
+  // In a column that lists cases, a name of no known form is an error too, and is never passed over.
+  return row.cells.flatMap((cell, at) => ticked(cell).filter((name) => (NAME.test(name)
+    ? !isCase(name, ids) && !OTHER_NAMES[row.contract]?.includes(name)
+    : !row.asides?.includes(at))));
 };
 
 describe('the tables from rule to case', () => {
@@ -203,6 +214,23 @@ describe('the tables from rule to case', () => {
     expect(unknownNames(row, suites)).toEqual([]);
     expect(suites.get('breadcrumb')!.delete('breadcrumb/trail/a-script-address-is-refused')).toBe(true);
     expect(unknownNames(row, suites)).toContain('a-script-address-is-refused');
+  });
+
+  it('refuse a name in a case column that fits no form', async () => {
+    const suites = await cases();
+    const row = rows.find((one) => one.contract === 'breadcrumb' && one.rules.includes('BC-3'))!;
+    for (const name of ['a-script_address-is-refused', 'A-script', 'trail/*********z', 'trail/**', 'trail/*/a', 'a*']) {
+      const cells = row.cells.map((cell) => cell.replace('`a-script-address-is-refused`', `\`${name}\``));
+      expect(unknownNames({ ...row, cells }, suites), name).toContain(name);
+    }
+  });
+
+  it('ask the form of a name only in the columns that list cases', () => {
+    const suites = new Map([['x', new Set(['x/a'])]]);
+    const unknownIn = (table: string) => rowsOf('x', table).flatMap((row) => unknownNames(row, suites));
+    expect(unknownIn('| Rule | Cases | Not graded |\n|---|---|---|\n| ZZ-1 | `a` `b_c` | `Enter` |')).toEqual(['b_c']);
+    // Cut off from its heads: the first row of the rest still lists cases in its first cell only.
+    expect(unknownIn('| ZZ-1 | `a` `b_c` | `Enter` |\n| ZZ-2 | `a` | `End` |')).toEqual(['b_c']);
   });
 
   it('refuse a data- case name that no longer exists', async () => {
