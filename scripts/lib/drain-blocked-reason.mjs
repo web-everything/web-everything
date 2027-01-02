@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { readMainCiRuns } from './main-ci-reader.mjs';
 import { mainRedState } from '../conveyor/main-ci-red-core.mjs';
 import { readSharedFreeze } from './red-main-freeze-shared.mjs';
+import { readMergeGateVerdict } from './merge-gate-hold-class.mjs';
+import { acceptanceCoversHead, parseReviewedSha, hasReviewLabel, REVIEW_LABELS } from './review-escalation.mjs';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, openSync, closeSync, statSync, accessSync, constants, fsyncSync, futimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -174,12 +176,40 @@ function gateDisposition({ pr, requiredChecks, repo, headSha, ledgerPath, ledger
   return hold('re-run requested');
 }
 
+// The test-gaming gate holds for several findings. This is its whole reason when every one is a test removal.
+const TEST_REMOVAL = String.raw`(?:tests-removed: [^;]+ \(net \d+ test case\(s\) removed\)|test-file-removed: [^;]+ \(a test file was (?:deleted|renamed outside test discovery)\))`;
+const ONLY_TEST_REMOVALS_RE = new RegExp(`^test-gaming suspected: ${TEST_REMOVAL}(?:; ${TEST_REMOVAL})*$`);
+
+/**
+ * True only when the request is accepted at this head, the failed merge-gate is the one red required check, and its
+ * verdict, read for this head, blocks on the test-gaming gate alone, for test removals alone. No change by the author
+ * lifts that hold; a clearance of the head does. Anything unread or unrecognised is false.
+ */
+function onlyTestRemovalHold({ pr, requiredChecks, repo, headSha, readComments, readVerdict }) {
+  try {
+    // The label alone does not say which head was reviewed: the recorded reviewed commit has to name this one.
+    if (!hasReviewLabel(pr.labels, REVIEW_LABELS.accepted)
+      || !acceptanceCoversHead({ acceptedSha: parseReviewedSha(readComments(pr.number, { repo })), headSha }).covers) return false;
+    const failed = describeBlockedChecks(pr, requiredChecks)?.failed ?? [];
+    if (failed.length !== 1 || !failed[0].startsWith('required check "merge-gate"')) return false;
+    const gate = latestCheckNamed(withRunIds(pr.statusCheckRollup), 'merge-gate');
+    const jobId = Number(/\/actions\/runs\/\d+\/job\/(\d+)/.exec(String(gate?.detailsUrl ?? gate?.details_url ?? ''))?.[1] ?? gate?.id);
+    if (!Number.isSafeInteger(jobId) || jobId <= 0) return false;
+    const verdict = readVerdict({ repo, jobId, prNumber: pr.number });
+    if (verdict?.error || verdict?.num !== pr.number || verdict.ok !== false
+      || String(verdict.head_sha).toLowerCase() !== headSha.toLowerCase() || !Array.isArray(verdict.results)) return false;
+    const blocking = verdict.results.filter(r => r?.status === 'hold' || r?.status === 'fail-closed');
+    return blocking.length > 0 && blocking.every(r => r.status === 'hold' && r.id === 'test-gaming'
+      && ONLY_TEST_REMOVALS_RE.test(String(r.reason)));
+  } catch { return false; }
+}
+
 /** CLI uses argv/body-file, never a shell. Persist only AFTER the sanctioned label writer succeeds.
  * An unreadable ledger refuses send-back; the drain still skips the red PR and logs the retry reason.
  */
 export function sendBackBlockedGate({ pr, headSha, requiredChecks, ledgerPath, repo, cwd, statLock = statSync, readComments = readCompletePrComments, readMain = readMainCiRuns, readFreeze = () => readSharedFreeze({ readsSource: 'api', slug: repo }), defaultBranch = 'main', exec = (command, args, options) => command === 'gh'
     ? spawnSync(process.execPath, [new URL('./gh-throttle.mjs', import.meta.url).pathname, ...args], options)
-    : spawnSync(command, args, options) } = {}) {
+    : spawnSync(command, args, options), readVerdict } = {}) {
   let temp, lockPath, lockFd, refusalPath;
   try {
     if (typeof repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(repo)
@@ -231,6 +261,14 @@ export function sendBackBlockedGate({ pr, headSha, requiredChecks, ledgerPath, r
     const disposition = gateDisposition({ pr, requiredChecks, repo, headSha, ledgerPath, ledgered: ledger[key]?.[headSha.toLowerCase()], readComments, readMain, readFreeze, defaultBranch, exec, cwd });
     if (disposition) return disposition;
     if (ledger[key]?.[headSha.toLowerCase()]) return { sent: false };
+    const verdictFromLog = args => readMergeGateVerdict({ ...args, cache: new Map(), runGh: (argv, limits) => {
+      const r = exec('gh', argv, { cwd, encoding: 'utf8', timeout: limits.timeout, maxBuffer: limits.maxBuffer });
+      if (r?.status !== 0) throw Error('merge-gate job unreadable');
+      return r.stdout;
+    } });
+    if (onlyTestRemovalHold({ pr, requiredChecks, repo, headSha, readComments, readVerdict: readVerdict ?? verdictFromLog })) {
+      return hold(`holds only for a test removal; not sent back — it needs a clearance of this head (review-set-label --to=clear-human --expect-head=${headSha.toLowerCase()})`);
+    }
     // Reserve a durable refusal before the external write, including crash/ledger-failure recovery.
     const marker = openSync(refusalPath, 'wx', 0o600);
     try { writeFileSync(marker, 'send-back may have succeeded; operator must reconcile the ledger before retrying\n'); fsyncSync(marker); }
