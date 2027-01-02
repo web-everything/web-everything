@@ -15,6 +15,13 @@ export function completedRedTeamSeat(row) {
   return row?.status === 'ok' && (row.seatStatus === undefined || row.seatStatus === 'ok');
 }
 
+const named = v => typeof v === 'string' && v.trim() !== '';
+
+/** Is this `ruledResult` as its writer stores it: the ruled result's id and the time of that result. PURE. */
+export const rulingIdentity = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && (named(v.id) || Number.isSafeInteger(v.id))
+  && (Number.isFinite(v.at) || (named(v.at) && Number.isFinite(Date.parse(v.at))));
+
 export const flatText = v => String(v ?? '').replace(/\s+/g, ' ').trim();
 const WITHHELD_TEXT = '[withheld: failed the secret scrub]';
 /** The text the comment renderer would publish for a model field: scrubbed, clipped to 600, one line. */

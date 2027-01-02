@@ -4,6 +4,7 @@ import { sealedFromStatus } from './red-team-sealed-status.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 import { citedGrantHeads } from '../conveyor/standing-ruling-mark.mjs';
 import { completedRedTeamSeat, isSecurityFinding, plainData, SECURITY_FINDING_CLASSES } from './red-team-shared.mjs';
+import { rulingIdentity } from './red-team-shared.mjs';
 export { completedRedTeamSeat, isSecurityFinding, SECURITY_FINDING_CLASSES };
 
 const unsafeList = list => {
@@ -31,7 +32,9 @@ export function storedRedTeamSecurity(status, rows) {
   try {
     if (!Array.isArray(rows) || !plainData(rows) || statusSecurityFinding(status)) return true;
     const own = rows.filter(r => r?.ruledResult == null);
-    return !own.some(completedRedTeamSeat) || own.some(r => unsafeList(r?.findings));
+    // Only a row that carries a whole ruling is left out of the security look (the rerun's own row among them).
+    return !own.some(completedRedTeamSeat)
+      || rows.some(r => !(r?.callId && rulingIdentity(r.ruledResult)) && unsafeList(r?.findings));
   } catch { return true; }
 }
 

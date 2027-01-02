@@ -2,7 +2,7 @@ import { FINDING_CLASSES, allClasses, classAction, readFindingClassPolicy } from
 import { breakKey, flatText, isRepoPath, sealedBreakKeys } from './red-team-shared.mjs';
 export { isRepoPath, sealedBreakKeys };
 import { readSealedStatus } from './red-team-sealed-status.mjs';
-import { answerCouldBeSecurity, publishableEvidence, recordedBreak } from './review-red-team-policy.mjs';
+import { answerCouldBeSecurity, contradictsRefutal, isListedReadPath, publishableEvidence, recordedBreak } from './review-red-team-policy.mjs';
 /**
  * @file scripts/lib/red-team-gate.mjs
  * @description CONFIRMED POST-ACCEPT RED-TEAM BREAKS GO BACK TO THE FIXER (card x1b8hlo, operator go 2026-10-10).
@@ -82,6 +82,10 @@ const WRITER_HEAD_LINE_RE = /^Advisory only: this comment changes no label itsel
 const WRITER_FILES_READ_RE = /^ {3}- Files read: (?!none$)[\w./@+-]+(?:, [\w./@+-]+)*$/;
 
 const filesReadOf = line => (WRITER_FILES_READ_RE.test(line) ? line.slice('   - Files read: '.length).split(', ') : null);
+/** A files-read line the writer would not write: neither `none` nor paths a stored row may name. */
+const badFilesRead = line => line.startsWith('   - Files read: ') && line !== '   - Files read: none'
+  && !filesReadOf(line)?.every(isListedReadPath);
+const REFUTED_RECHECK_LINE = '   - Re-check: ';
 
 /**
  * All sub-lines of a `not confirmed` finding, the only kind a "no" can rest on: its class with a basis, a "none" for
@@ -126,15 +130,14 @@ function writerShape(body) {
       continue;
     }
     const at = WRITER_SUB_ORDER.findIndex((re, i) => i >= next && re.test(line));
-    if (!count || at < 0) return null;
+    if (!count || at < 0 || badFilesRead(line)) return null;
     subLines?.push(line);
     next = at + 1;
   }
   const heading = count ? `${count} possible break(s), ${confirmed} confirmed by Claude's re-check` : 'no break found';
   if (lines[1] !== `### Post-accept red team — ${heading}`) return null;
-  // The writer can say "not confirmed" only with files read, and always emits that evidence for the finding, each a
-  // repository-relative path.
-  if (refuted.some(subs => !subs.some(line => filesReadOf(line)?.every(isRepoPath)))) return null;
+  // The writer can say "not confirmed" only with files read, and always emits that evidence for the finding.
+  if (refuted.some(subs => !subs.some(filesReadOf))) return null;
   const shape = { rev: marker[2], head, count, confirmed, refuted };
   if (!found) return lines.length === 6 && lines[5] === 'The red team tried to break this change and reported nothing.' ? shape : null;
   return count > 0 && lines.at(-2) === '' && lines.at(-1) === "A confirmed break is recorded as a miss for the accepting review and for the builder's model." ? shape : null;
@@ -145,29 +148,31 @@ export function isWriterRedTeamComment(body) {
   return writerShape(body) !== null;
 }
 
-/** A `not confirmed` finding that says something the writer never does: an unknown extra class, or no security beside
- *  files read that say security. */
-const contradictsItself = subs => subs.some(line => line.startsWith('   - Also class: ') && !REFUTED_ALSO_LINE_RE.test(line))
+/** A `not confirmed` finding that says something else beside it: an unknown extra class, a second check whose reason
+ *  is no refutation, or no security beside files read that say security. */
+const contradictsItself = subs => subs.some(line => (line.startsWith('   - Also class: ') && !REFUTED_ALSO_LINE_RE.test(line))
+  || (line.startsWith(REFUTED_RECHECK_LINE) && contradictsRefutal(line.slice(REFUTED_RECHECK_LINE.length))))
   || (subs.includes('   - Security: none') && answerCouldBeSecurity({ filesRead: subs.flatMap(line => filesReadOf(line) ?? []) }));
 
 const readShape = body => (String(body ?? '').length > COMMENT_LIMIT ? null : writerShape(body));
 
 /** Do the head line and the findings agree? The second check is named exactly when there are findings, and a ruled
- *  finding needs one that ran; with nothing confirmed the verdict is `accept`; no `not confirmed` finding contradicts
- *  itself. */
+ *  finding needs one that ran; a verdict is recorded, `accept` when nothing is confirmed; no `not confirmed` finding
+ *  contradicts itself. */
 const agreesWithItself = ({ head: [, , recheck, verdict], count, confirmed, refuted }) => (recheck !== undefined) === count > 0
   && ((confirmed === 0 && refuted.length === 0) || recheck === 'ok')
-  && (confirmed > 0 || verdict === 'accept')
+  && (confirmed > 0 ? verdict !== 'null' : verdict === 'accept')
   && !refuted.some(contradictsItself);
 
 /**
- * THE check of a posted red-team result, for the merge check and every carry reader: the writer's layout, and with
- * nothing confirmed it agrees with itself too (a confirmed break holds by itself). The head line is not compared with
- * the marker: a carried result still shows the head it was read on. PURE.
+ * THE check of a posted red-team result, for every reader that counts one as finished: the writer's layout (heading,
+ * list and closing line), and a head line that agrees with it, whatever the findings. It never decides whether there is
+ * a break: a confirmed finding in the list holds, sound comment or not. The head line is not compared with the marker:
+ * a carried result still shows the head it was read on. PURE.
  */
 export function isSoundRedTeamComment(body) {
   const shape = readShape(body);
-  return shape !== null && (shape.confirmed > 0 || agreesWithItself(shape));
+  return shape !== null && agreesWithItself(shape);
 }
 
 /**
@@ -254,9 +259,9 @@ export function parseRedTeamComment(body) {
   const policyClear = !findings.length && !shapedLines.length && /^[0-9a-f]{40}$/.test(parsed.rev) && lines.length === 2
     && lines[0] === redTeamMarker(parsed.pr, parsed.rev) && isPolicyClearLine(lines[1]);
   Object.defineProperty(parsed, 'policyClear', { value: policyClear, enumerable: false });
-  // A list of findings with nothing confirmed is a clean reading only when the comment is sound: nothing else shows
-  // that the list is whole. An empty list has its closing sentence for that, and a confirmed break holds by itself.
-  const damaged = findings.length > 0 && !findings.some(f => f.confirmed) && !isSoundRedTeamComment(text);
+  // Apart from the policy-clear record, a comment is a finished result only when it is sound. Its findings are read
+  // either way.
+  const damaged = !policyClear && !isSoundRedTeamComment(text);
   Object.defineProperty(parsed, 'damaged', { value: damaged, enumerable: false });
   return parsed;
 }

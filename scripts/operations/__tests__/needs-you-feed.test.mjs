@@ -405,7 +405,7 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
   const bare = ({ command, pick, ...rest }) => rest; // reclassified items drop the approve/merge instruction
   const gateComments = ({ pr = 5768, rev = head, outcome = GATE_OUTCOMES.NOTHING_TO_SEND, broken = false, impact = 'broken', count = 1, finding = {} } = {}) => {
     const body = renderRedTeamComment({ pr, rev, provider: 'codex', model: 'm', recheckStatus: 'ok',
-      foldedVerdict: broken ? 'changes' : 'accepted', findings: broken ? Array.from({ length: count }, (_, index) => ({ summary: 'confirmed break',
+      foldedVerdict: broken ? 'changes' : 'accept', findings: broken ? Array.from({ length: count }, (_, index) => ({ summary: 'confirmed break',
         category: 'edge-case', impactIfUnfixed: impact, file: 'scripts/x.mjs', line: 3 + index,
         confirmedByRecheck: true, recheckReason: 'real', ...finding })) : [] });
     return [

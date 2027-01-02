@@ -178,7 +178,7 @@ describe('verdict carry', () => {
     const gate = buildGateComment({ pr: 1, head: a, outcome: 'card-queued',
       plan: { sendBack: [], card: [{ index: 1 }], advisory: [{ index: 2 }] }, cardResult: { ok: true, session: 'red-team-card' } });
     const advisory = findings => renderRedTeamComment({ pr: 1, rev: a, provider: 'claude', model: 'test',
-      findings, recheckStatus: 'complete', foldedVerdict: 'accept' });
+      findings, recheckStatus: 'ok', foldedVerdict: 'accept' });
     const find = body => findCarriableVerdict({ comments: [accept, comment(body)], headSha: b, pr: 1 });
     for (const body of [gate, advisory([]), advisory([{ confirmedByRecheck: true, category: 'quality',
       impactIfUnfixed: 'degraded', summary: 'Cosmetic', failure_scenario: 'Visible text', recheckReason: 'Confirmed' }])]) {
