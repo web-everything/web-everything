@@ -45,32 +45,35 @@ function readKind({ slug, num, headSha, gh }) {
 
 /**
  * Why may this request not be merged directly on `headSha` yet? `null` = it may. Never throws.
- * @param {{slug:string, num:number, headSha:string, usesMergeQueue?:boolean, env?:object, gh?:Function,
+ * `labelsOnly` refreshes the head and labels after the gate has checked every member's evidence.
+ * @param {{slug:string, num:number, headSha:string, usesMergeQueue?:boolean, labelsOnly?:boolean, env?:object, gh?:Function,
  *   readEvidence?:Function, readStanding?:Function, readSafety?:Function, readPublication?:Function, log?:(line:string) => void}} o
  * @returns {string|null}
  */
-export function directMergeRedTeamHold({ slug, num, headSha, usesMergeQueue = false, env = process.env, gh = runGh,
+export function directMergeRedTeamHold({ slug, num, headSha, usesMergeQueue = false, labelsOnly = false, env = process.env, gh = runGh,
   readEvidence = readDrainRedTeamEvidence, readStanding = standingRulingScope, readSafety = readDrainQueueSafety,
   readPublication = readRedTeamPublicationHold,
   log = (line) => process.stderr.write(`${line}\n`) } = {}) {
   try {
-    // Waiting switched off, as for the queue: nothing is read.
-    if (!readSafety({ env }).value.waitForRedTeamBeforeEnqueue) return null;
+    // The wait switch never waives live labels or the queue's independent check-run authority.
+    const wait = !labelsOnly && readSafety({ env }).value.waitForRedTeamBeforeEnqueue;
     if (!headSha) return 'no pinned head to ask the red team about';
-    const kind = readKind({ slug, num, headSha, gh });
-    if (kind.head !== undefined && kind.head !== headSha) return 'the head changed or could not be read right before the merge';
     const live = JSON.parse(gh(['pr', 'view', String(num), '--repo', slug, '--json', 'headRefOid,labels,reviews']));
     if (live?.headRefOid !== headSha) return 'the head changed or could not be read right before the merge';
     if (!Array.isArray(live.labels) || live.labels.some((label) => typeof (label?.name ?? label) !== 'string'))
       return 'live labels could not be read right before the merge';
     const checkRunOnly = readRedTeamGateSource({ env, log }).value.source === 'check-run';
+    // Check-run owns the initial pending decision; the queue's final refresh still honors live pending labels.
     const labelHold = sendBackReason(live.labels)
-      ?? (checkRunOnly && usesMergeQueue ? null : redTeamLabelHoldReason(live.labels));
+      ?? (checkRunOnly && usesMergeQueue && !labelsOnly ? null : redTeamLabelHoldReason(live.labels));
     // A passing result cannot cancel an explicit hold. Direct merges do not sync labels:
     // reconcile a stale pending label on this head, then the next pass asks again.
     if (labelHold) return `${labelHold}; reconcile the labels for this head before retrying`;
-    // The queue requires its check even for kind A; otherwise a direct peer could land alone.
-    if (kind.kind === 'A' && !(checkRunOnly && usesMergeQueue)) return null;
+    if (labelsOnly || (!wait && !(checkRunOnly && usesMergeQueue))) return null;
+    const kind = readKind({ slug, num, headSha, gh });
+    if (kind.head !== undefined && kind.head !== headSha) return 'the head changed or could not be read right before the merge';
+    // Every queue gate source requires evidence even for kind A; otherwise a direct peer could land alone.
+    if (kind.kind === 'A' && !usesMergeQueue) return null;
     let checkHold = null;
     if (checkRunOnly) {
       const unpublished = readPublication({ repo: slug, pr: num, head: headSha, env });
@@ -124,16 +127,20 @@ function handToReview({ slug, num, live, evidence, gh, log }) {
 /**
  * The drain's hook, inside its land lock: the request about to be merged and every unmerged other half of its couple
  * (`halves`), including queued peers. Mixed couples are checked in either entry order so neither member is
- * submitted with an uncleared peer. Queue-only requests keep their own admission gate.
+ * submitted with an uncleared peer. After all evidence reads, refresh every member's head and labels at admission.
+ * Queue-only requests keep their own admission gate.
  * @returns {{skipped:string, reason:string}|null}
  */
 export function directMergeRedTeamGate({ c, halves = [], headSha, localSlug, enqueues, env, hold = directMergeRedTeamHold }) {
   if (enqueues(c.repo) && halves.every((x) => enqueues(x.repo))) return null;
-  for (const x of [c, ...halves]) {
-    const slug = x.repo || localSlug;
-    const reason = hold({ slug, num: x.num, headSha: x === c ? headSha : x.listedHeadSha || x.headSha,
-      usesMergeQueue: enqueues(x.repo), env });
-    if (reason) return { skipped: DIRECT_MERGE_HOLD, reason: `${x.repo ? `${x.repo}#` : '#'}${x.num}: ${reason}` };
+  for (const labelsOnly of [false, true]) {
+    // Refresh the candidate last so no peer reads sit between its last label check and the merge.
+    for (const x of labelsOnly ? [...halves, c] : [c, ...halves]) {
+      const slug = x.repo || localSlug;
+      const reason = hold({ slug, num: x.num, headSha: x === c ? headSha : x.listedHeadSha || x.headSha,
+        usesMergeQueue: enqueues(x.repo), labelsOnly, env });
+      if (reason) return { skipped: DIRECT_MERGE_HOLD, reason: `${x.repo ? `${x.repo}#` : '#'}${x.num}: ${reason}` };
+    }
   }
   return null;
 }

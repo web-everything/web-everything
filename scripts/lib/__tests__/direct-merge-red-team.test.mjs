@@ -68,9 +68,10 @@ const notOwed = (pr) => [bot(`${redTeamMarker(pr, sha)}\nRed team not required o
 
 /** One drain pass with direct merges. `comments(num)` is each request's thread; `couple` adds an impl half (#42) ahead of its carrier (#43). */
 async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple = false, liveLabels,
-  mixed = false, wait = 'on', classificationFailure, files, changedFiles = 1, liveHead,
+  mixed = false, queued = false, wait = 'on', classificationFailure, files, changedFiles = 1, liveHead,
   gateSource = 'both', checks, standingReadFailure, standingNetReadFailure } = {}) {
   const merged = [], labelled = [], checkReads = [], standingReads = [], standingNetReads = [];
+  const labelReads = new Map();
   let readingStandingNet = false;
   stored.mixed = mixed;
   const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }),
@@ -132,14 +133,18 @@ async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple 
     const response = prestagePorts.gh(args, env, input);
     if ((liveLabels !== undefined || liveHead !== undefined) && args[0] === 'pr' && args[1] === 'view'
       && args.includes('headRefOid,labels,reviews')) {
-      return ok({ ...JSON.parse(response.stdout), ...(liveLabels !== undefined ? { labels: liveLabels } : {}),
-        ...(liveHead !== undefined ? { headRefOid: liveHead } : {}) });
+      const num = Number(args[2]);
+      labelReads.set(num, (labelReads.get(num) ?? 0) + 1);
+      const labels = typeof liveLabels === 'function' ? liveLabels(num, labelReads.get(num), labelReads) : liveLabels;
+      const head = typeof liveHead === 'function' ? liveHead(num, labelReads.get(num)) : liveHead;
+      return ok({ ...JSON.parse(response.stdout), ...(liveLabels !== undefined ? { labels } : {}),
+        ...(liveHead !== undefined ? { headRefOid: head } : {}) });
     }
     return response;
   } };
   let out;
   await createPrestageWorld((argv, options) => runInProcess(argv, { ...options, ports }))(async ({ pr, run, dir }) => {
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy: mixed ? 'github-merge-queue' : 'drain-direct' } }));
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy: mixed || queued ? 'github-merge-queue' : 'drain-direct' } }));
     pr.mergeStateStatus = 'CLEAN';
     const accepted = pr.comments;
     pr.comments = [...accepted, ...comments(42)];
@@ -315,15 +320,17 @@ describe('two requests held together', () => {
     ]));
   });
 
-  it('holds both halves when a kind-A queued carrier has no check', async () => {
-    const out = await pass({ couple: true, mixed: true, gateSource: 'check-run',
+  it.each(['both', 'check-run', 'drain-scan'])('holds both halves when a kind-A queued carrier has no evidence (%s)', async (gateSource) => {
+    const out = await pass({ couple: true, mixed: true, gateSource,
       body: (pr) => pr === 43 ? 'Update the readme.' : SENSITIVE,
       checks: (repo, pr, head) => pr === 43 ? [] : [check(repo, pr, head)],
       comments: (pr) => pr === 42 ? [result(pr, implSha)] : [] });
     expect(out.merged, out.stderr).toEqual([]);
     expect(out.report.enqueueOutcomes, out.stderr).toEqual(expect.arrayContaining([
-      expect.objectContaining({ num: 42, kind: 'red-team-pending', reason: expect.stringMatching(/#43: no red-team check.*kind A/) }),
+      expect.objectContaining({ num: 42, kind: 'red-team-pending', reason: expect.stringContaining('#43:') }),
     ]));
+    const reason = out.report.enqueueOutcomes.find((row) => row.num === 42).reason;
+    expect(reason).toMatch(gateSource === 'check-run' ? /#43: no red-team check.*kind A/ : /unknown\(missing\).*kind A/);
   });
 
   it('holds a direct half when its queued carrier lacks clearance', async () => {
@@ -364,15 +371,105 @@ describe('two requests held together', () => {
 });
 
 describe('the wait switch', () => {
-  it('reads no facts or evidence when disabled', () => {
-    const gh = vi.fn(() => { throw new Error('unexpected request read'); });
+  it('reads live labels but no classification or evidence when disabled', () => {
+    const gh = vi.fn(() => JSON.stringify({ headRefOid: sha, labels: ['ready-to-merge'] }));
     const readEvidence = vi.fn(() => { throw new Error('unexpected evidence read'); });
     const readStanding = vi.fn(() => { throw new Error('unexpected standing read'); });
     expect(directMergeRedTeamHold({ slug: WE, num: 42, headSha: sha,
       env: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'off' }, gh, readEvidence, readStanding })).toBeNull();
-    expect(gh).not.toHaveBeenCalled();
+    expect(gh).toHaveBeenCalledTimes(1);
+    expect(gh).toHaveBeenCalledWith(['pr', 'view', '42', '--repo', WE, '--json', 'headRefOid,labels,reviews']);
     expect(readEvidence).not.toHaveBeenCalled();
     expect(readStanding).not.toHaveBeenCalled();
+  });
+});
+
+describe('queue and direct admission parity', () => {
+  const sources = ['both', 'check-run', 'drain-scan'];
+  const cases = sources.flatMap((gateSource) => (gateSource === 'check-run' ? ['on', 'off'] : ['on']).flatMap((wait) =>
+    ['A', 'B'].flatMap((kind) => ['none', 'clear', 'break'].map((evidence) => ({ gateSource, wait, kind, evidence })))));
+  const enqueued = (out, num) => out.report.enqueueOutcomes.some((row) => row.num === num && row.outcome === 'enqueued');
+
+  it.each(cases)('keeps the direct peer behind queue admission: $gateSource / wait=$wait / $kind / $evidence', async ({ gateSource, wait, kind, evidence }) => {
+    const body = kind === 'A' ? 'Update the readme.' : SENSITIVE;
+    const comments = (pr, head = sha) => evidence === 'none' ? [] : [result(pr, head, evidence === 'break' ? BREAK : [])];
+    const checks = (repo, pr, head) => evidence === 'none' ? [] : [check(repo, pr, head)];
+    const queue = await pass({ queued: true, gateSource, wait, body, comments, checks });
+    const mixed = await pass({ couple: true, mixed: true, gateSource, wait,
+      body: (pr) => pr === 43 ? body : SENSITIVE,
+      comments: (pr) => pr === 42 ? [result(pr, implSha)] : comments(pr),
+      checks: (repo, pr, head) => pr === 42 ? [check(repo, pr, head)] : checks(repo, pr, head) });
+    // Pin the oracle too: otherwise an unexpectedly permissive queue would make parity vacuous.
+    expect(enqueued(queue, 42), queue.stderr).toBe(evidence === 'clear');
+    expect(mixed.merged, mixed.stderr).toEqual(enqueued(queue, 42) ? [42] : []);
+    expect(enqueued(mixed, 43), mixed.stderr).toBe(enqueued(queue, 42));
+  });
+
+  it.each(sources.flatMap((gateSource) => ['A', 'B'].map((kind) => ({ gateSource, kind }))))(
+    'retains red-team:blocked with waiting off: $gateSource / $kind', async ({ gateSource, kind }) => {
+      const options = { gateSource, wait: 'off', body: kind === 'A' ? 'Update the readme.' : SENSITIVE,
+        liveLabels: ['ready-to-merge', 'review:accepted', 'red-team:blocked'],
+        comments: (pr) => [result(pr)], checks: (...args) => [check(...args)] };
+      const queue = await pass({ ...options, queued: true });
+      const direct = await pass(options);
+      expect(enqueued(queue, 42), queue.stderr).toBe(false);
+      heldBy(direct, 'state is red-team:blocked');
+    });
+
+  it.each(sources.flatMap((gateSource) => ['review:changes', 'review:human'].map((label) => ({ gateSource, label }))))(
+    'refreshes labels after evidence: $gateSource / $label', async ({ gateSource, label }) => {
+      const options = { gateSource, comments: (pr) => [result(pr)], checks: (...args) => [check(...args)],
+        liveLabels: (_num, read) => ['ready-to-merge', 'review:accepted', ...(read >= 2 ? [label] : [])] };
+      const queue = await pass({ ...options, queued: true });
+      const direct = await pass(options);
+      expect(enqueued(queue, 42), queue.stderr).toBe(false);
+      expect(queue.report.enqueueOutcomes.some((row) => row.reason?.includes(label))).toBe(true);
+      heldBy(direct, `state is ${label}`);
+    });
+
+  it('refreshes the direct half after reading its queued peer', async () => {
+    const out = await pass({ couple: true, mixed: true,
+      comments: (pr) => [result(pr, pr === 42 ? implSha : sha)],
+      liveLabels: (num, _read, reads) => ['ready-to-merge', 'review:accepted',
+        ...(num === 42 && reads.has(43) ? ['review:changes'] : [])] });
+    expect(out.merged, out.stderr).toEqual([]);
+    expect(enqueued(out, 43), out.stderr).toBe(false);
+    expect(out.report.enqueueOutcomes.some((row) => row.reason?.includes('review:changes'))).toBe(true);
+  });
+
+  it.each(['A', 'B'])('retains a queued pending label at final admission (kind %s)', async (kind) => {
+    const labels = ['ready-to-merge', 'review:accepted', 'red-team:pending'];
+    const body = kind === 'A' ? 'Update the readme.' : SENSITIVE;
+    const options = { gateSource: 'check-run', checks: (...args) => [check(...args)] };
+    const queue = await pass({ ...options, queued: true, body, liveLabels: labels, comments: (pr) => [result(pr)] });
+    const mixed = await pass({ ...options, couple: true, mixed: true,
+      body: (pr) => pr === 43 ? body : SENSITIVE,
+      liveLabels: (pr) => pr === 43 ? labels : labels.slice(0, 2),
+      comments: (pr) => [result(pr, pr === 42 ? implSha : sha)] });
+    expect(enqueued(queue, 42), queue.stderr).toBe(false);
+    expect(queue.report.enqueueOutcomes.some((row) => row.reason?.includes('red-team:pending'))).toBe(true);
+    expect(mixed.merged, mixed.stderr).toEqual([]);
+    expect(enqueued(mixed, 43), mixed.stderr).toBe(false);
+  });
+
+  it.each([null, [{}]])('holds an unreadable final label response (%j)', async (labels) => {
+    heldBy(await pass({ comments: (pr) => [result(pr)],
+      liveLabels: (_num, read) => read === 1 ? ['ready-to-merge', 'review:accepted'] : labels }), 'live labels could not be read');
+  });
+
+  it('holds a head that moves at the final label refresh', async () => {
+    heldBy(await pass({ comments: (pr) => [result(pr)],
+      liveHead: (_num, read) => read === 1 ? sha : implSha }), 'the head changed');
+  });
+
+  it('holds a failed final label read without exposing its error text', async () => {
+    const out = await pass({ comments: (pr) => [result(pr)], liveLabels: (_num, read) => {
+      if (read > 1) throw new Error('private-final-label-read-diagnostic');
+      return ['ready-to-merge', 'review:accepted'];
+    } });
+    heldBy(out, 'evidence unreadable');
+    expect(out.stderr).not.toContain('private-final-label-read-diagnostic');
+    expect(out.report.enqueueOutcomes[0].reason).not.toContain('private-final-label-read-diagnostic');
   });
 });
 
