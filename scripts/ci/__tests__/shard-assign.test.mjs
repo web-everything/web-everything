@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appendFileSync, chmodSync, closeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import micromatch from 'micromatch';
@@ -76,10 +77,19 @@ describe('shard-assign — the groups CI runs hold every real test file exactly 
 
   it('unit: the covered groups and the group without coverage', async () => {
     const files = await listUnitTestFiles();
-    const { covered, nocov } = await classifyTests(files);
+    // Use the real config through this runner's TS loader. Starting a second runner here makes its
+    // CommonJS config loader probe host lane ancestors outside the hermetic checkout.
+    const { default: config } = await import('../../../vitest.config.ts');
+    const { covered, nocov } = await classifyTests(files, { include: config.test.coverage.include });
     const { unit } = loadTimings();
     once([...assignByTime(covered, unit, UNIT_COVERED_GROUPS), ...assignByTime(nocov, unit, 1)], files);
   }, 120_000);
+
+  it('soak: the config the shards run under discovers every assigned file', async () => {
+    // The runner hands the files to vitest as filters, so a file the config leaves out is silently not run.
+    const discovered = new Set(await listTestFiles(REPO_ROOT, 'vitest.soak.config.ts'));
+    expect(listAllSoakFiles().filter((file) => !discovered.has(file))).toEqual([]);
+  }, 30_000);
 
   it('soak: every group', () => {
     once(Array.from({ length: SOAK_GROUPS }, (_, i) => shardFiles({ shard: i + 1, total: SOAK_GROUPS })), listAllSoakFiles());
@@ -114,6 +124,45 @@ describe('shard-assign — a committed file is read at its own place only', () =
     });
     expect(() => readCommitted(checkout, 'ci/a.json', JSON.parse)).toThrow('must be a readable regular file');
     expect(readCommitted(checkout, 'ci/a.json', JSON.parse)).toBe('inside');
+  });
+
+  it('reads the new content when the file is replaced while it is read', () => {
+    writeFileSync(join(root, 'a.json'), '"old"');
+    const real = realpathSync.getMockImplementation();
+    realpathSync.mockImplementationOnce((path) => { // the old file is open now; a writer renames the new one over it
+      writeFileSync(join(root, 'a.json.pending'), '"new"');
+      renameSync(join(root, 'a.json.pending'), join(root, 'a.json'));
+      return real(path);
+    });
+    expect(readCommitted(root, 'a.json', JSON.parse)).toBe('new');
+  });
+
+  it('says so, after a few tries, when the file is replaced every time', () => {
+    writeFileSync(join(root, 'a.json'), '"old"');
+    const real = realpathSync.getMockImplementation();
+    let replaced = 0;
+    realpathSync.mockImplementation((path) => {
+      if (path === join(root, 'a.json')) {
+        writeFileSync(join(root, 'a.json.pending'), `"${replaced += 1}"`);
+        renameSync(join(root, 'a.json.pending'), path);
+      }
+      return real(path);
+    });
+    try {
+      expect(() => readCommitted(root, 'a.json', JSON.parse)).toThrow('a.json: was replaced while it was read');
+      expect(replaced).toBe(3);
+    } finally {
+      realpathSync.mockImplementation(real);
+    }
+  });
+
+  it.each(['../outside/a.json', 'ci/../../outside/a.json', 'absolute'])('reads nothing by a name that leaves the checkout: %s', (given) => {
+    const [checkout, outside] = [join(root, 'checkout'), join(root, 'outside')];
+    for (const folder of [checkout, outside]) mkdirSync(folder);
+    writeFileSync(join(outside, 'a.json'), '{}');
+    const name = given === 'absolute' ? join(outside, 'a.json') : given;
+    expect(() => readCommitted(checkout, name, JSON.parse)).toThrow('is not a file within the checkout');
+    expect(() => loadTimings(join(outside, 'a.json'), checkout)).toThrow('is not a file within the checkout');
   });
 });
 
@@ -306,8 +355,12 @@ function notRunProblems(files, run, entries, root = REPO_ROOT) {
 }
 
 /** A Playwright config's own testDir, testMatch and testIgnore; like Playwright, a glob may match at any depth. */
-async function browserTestFiles(files, configFile, root = REPO_ROOT) {
-  const { default: config } = await import(/* @vite-ignore */ join(root, configFile));
+async function browserTestFiles(files, configFile, root = REPO_ROOT, projectName = undefined) {
+  const { default: base } = await import(/* @vite-ignore */ join(root, configFile));
+  const project = projectName === undefined ? {} : base.projects?.find((each) => each.name === projectName);
+  if (!project) throw new Error(`${configFile}: no project named ${projectName}`);
+  // Like Playwright: a project's own testDir, testMatch and testIgnore replace the ones above it.
+  const config = { ...base, ...project };
   const dir = relative(root, resolve(root, dirname(configFile), config.testDir));
   const prefix = dir ? `${dir}/` : '';
   const anyDepth = (globs) => [globs ?? []].flat().map((glob) => (glob.startsWith('**/') ? glob : `**/${glob}`));
@@ -319,21 +372,27 @@ async function browserTestFiles(files, configFile, root = REPO_ROOT) {
 /** The browser specs CI runs: the content config, and of the main config only the interaction project. */
 async function ciBrowserTestFiles(files) {
   return [
-    ...(await browserTestFiles(files, 'playwright.config.ts')).filter((file) => file.startsWith('tests/interaction/')),
+    ...await browserTestFiles(files, 'playwright.config.ts', REPO_ROOT, 'interaction'),
     ...await browserTestFiles(files, 'tests/content/playwright.config.ts'),
   ];
 }
 
 // Keep the inventory's discoveries linked to CI execution, including both unit groups.
 // These are command contracts, not an interpreter for arbitrary shell or Actions expressions.
+// Array steps pin SHA-256 of the entire YAML-decoded run string, including whitespace and comments.
+// When changing a step, review its complete execution and retry paths before updating this literal.
 const CI_SUITE_STEPS = [
   { workflow: 'ci.yml', job: 'test-shard', step: 'covered', script: 'test:coverage:shard', array: true,
+    runHash: '0cab890a95f95d56eb473ae8798b69b2acade4c6f266bec7a156cdd5edc199b9',
     command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --coverage --coverage.reporter=json --coverage.thresholds.lines=0 --coverage.thresholds.functions=0 --coverage.thresholds.branches=0 --coverage.thresholds.statements=0' },
   { workflow: 'ci.yml', job: 'test-shard', step: 'nocov', script: 'test:unit', array: true,
+    runHash: 'fd4caf307a56b0911ec179bc8734a56e449e50c62003da099884a08730e687a6',
     command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run' },
   { workflow: 'ci.yml', job: 'integration-part', step: 'suite', script: 'test:integration:vitest', array: true,
+    runHash: '09381d4242a7810255a5e397c3a6feaeaa5c5c698a1fbac28acbf39e69809738',
     command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --config vitest.integration.config.ts' },
   { workflow: 'ci.yml', job: 'soak-shard', step: 'suite', script: 'test:soak:shard', array: true,
+    runHash: '5b2d634dff1d8a2d8d674dec4f9cfc28cfe8a259cf1a063ff59c6bd0a95e8047',
     command: 'node scripts/readiness/heavy-admission.mjs run -- node scripts/conveyor/soak/run-shard.mjs' },
   { workflow: 'ci.yml', job: 'smoke', step: 'Interaction lane', script: 'test:interaction',
     command: 'node scripts/readiness/heavy-admission.mjs run -- playwright test --project=interaction' },
@@ -356,11 +415,10 @@ function ciWorkflowProblems(workflows = ciWorkflows(), scripts = ciScripts()) {
   return CI_SUITE_STEPS.flatMap((suite) => {
     const job = workflows[suite.workflow]?.jobs?.[suite.job];
     const step = job?.steps?.find((step) => (step.id ?? step.name) === suite.step);
-    const run = step?.run?.trim() ?? '';
+    const run = typeof step?.run === 'string' ? step.run : '';
     const hasCommand = suite.array
-      ? run.split('\n').some((line) => line.trim().startsWith(`test_args=(npm run ${suite.script} -- `))
-        && /^\s*timeout --kill-after=30s [24]0m "\$\{test_args\[@\]\}"(?:\s|$)/m.test(run)
-      : run === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
+      ? createHash('sha256').update(run).digest('hex') === suite.runHash
+      : run.trim() === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
     return job && step && !disabled(job.if) && !disabled(step.if) && hasCommand
       && (!suite.script || scripts?.[suite.script] === suite.command) ? []
       : [`${suite.workflow}:${suite.job}:${suite.step}: inventory suite needs its enabled CI command; restore the step and package script or update suite accounting`];
@@ -661,6 +719,16 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
       expect(ciWorkflowProblems(ciWorkflows(), scripts)).toEqual([]);
     });
 
+    it.each(CI_SUITE_STEPS.filter((suite) => suite.array))('rejects argument-array replacement on its declaration line ($script)', (suite) => {
+      for (const suffix of ['; test_args=(true)', ' && unset test_args', '; true', ' && true', ' || true', '; (true)', ' other_args=(true)', ' > >(true)']) {
+        const workflows = ciWorkflows();
+        const step = workflows[suite.workflow].jobs[suite.job].steps.find((step) => (step.id ?? step.name) === suite.step);
+        step.run = step.run.replace(/^(\s*test_args=\(.*)$/m, (assignment) => `${assignment}${suffix}`);
+        expect(ciWorkflowProblems(workflows, scripts), suffix)
+          .toEqual(expect.arrayContaining([expect.stringContaining(`${suite.workflow}:${suite.job}:${suite.step}:`)]));
+      }
+    });
+
     it.each(CI_SUITE_STEPS)('refuses missing, disabled or replaced execution for $workflow:$job:$step', (suite) => {
       const original = ciWorkflows();
       const mutations = [
@@ -678,6 +746,23 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
       if (suite.array) mutations.push(['unexecuted argument array', (_workflows, _job, step) => {
         step.run = step.run.replace(/^\s*timeout --kill-after=30s [24]0m "\$\{test_args\[@\]\}".*$/m, 'true');
       }]);
+      if (suite.array) {
+        for (const line of [
+          'test_args=(true)',
+          'test_\\\nargs=(true)',
+          'exit 0',
+          'test_args+=(--passWithNoTests x)',
+          'unset test_args',
+          'read -r -a test_args <<< true',
+          'echo a\\\n#b; test_args=(true)',
+          'echo a\\\n#b; test_args+=(--passWithNoTests x)',
+          'echo a\\\n#b; unset test_args',
+        ]) {
+          mutations.push([`argument array changed by: ${line}`, (_workflows, _job, step) => {
+            step.run = step.run.replace(/^(\s*test_args=\(.*)$/m, (assignment) => `${assignment}\n${line}`);
+          }]);
+        }
+      }
       for (const [variant, mutate] of mutations) {
         const workflows = structuredClone(original);
         const job = workflows[suite.workflow].jobs[suite.job];
@@ -813,6 +898,21 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
       expect(error.message).toBe('package.json: cannot be parsed');
       expect(error.cause).toBeUndefined();
     }));
+  });
+
+  it('takes a named project by its own testDir, testMatch and testIgnore', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-project-'));
+    try {
+      writeFileSync(join(root, 'playwright.config.mjs'),
+        'export default { testDir: ".", testMatch: "**/*.spec.ts", testIgnore: "**/_site/**", projects: ['
+        + '{ name: "own", testDir: "specs", testMatch: "*.spec.ts", testIgnore: "skipped.spec.ts" }, { name: "plain" }] };\n');
+      const files = ['specs/run.spec.ts', 'specs/skipped.spec.ts', 'elsewhere/run.spec.ts'];
+      expect(await browserTestFiles(files, 'playwright.config.mjs', root, 'own')).toEqual(['specs/run.spec.ts']);
+      expect(await browserTestFiles(files, 'playwright.config.mjs', root, 'plain')).toEqual(files);
+      await expect(browserTestFiles(files, 'playwright.config.mjs', root, 'gone')).rejects.toThrow('no project named gone');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps of one folder only the files its config matches and does not ignore', async () => {
@@ -1156,6 +1256,11 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
 
 
 describe('integration timing persistence', () => {
+  it('refuses to format more than the reader takes', () => {
+    const unit = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`${'é'.repeat(100)}-${i}.test.mjs`, 1]));
+    expect(() => formatUpdatedTimings({}, 'unit', unit)).toThrow('more than the 1048576 bytes');
+  });
+
   it.each(['unit', 'soak', 'integration'])('updating %s round-trips all three sections', (suite) => {
     const dir = mkdtempSync(join(tmpdir(), 'timing-roundtrip-'));
     try {

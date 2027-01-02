@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { createReach, makeIsCovered, planeDirsFromInclude } from '../coverage-reach.mjs';
+import { spawnSync } from 'node:child_process';
+import { dirname, join, relative, sep } from 'node:path';
+import { classifyTests, createPathScan, createReach, makeIsCovered, planeDirsFromInclude, REPO_ROOT } from '../coverage-reach.mjs';
 
 function withRepo(files, fn) {
   const root = mkdtempSync(join(tmpdir(), 'cov-reach-'));
@@ -20,6 +21,45 @@ function withRepo(files, fn) {
 const isCovered = makeIsCovered(['blocks'], ['scripts/lib/tier.mjs']);
 
 describe('coverage-reach (card 12)', () => {
+  it('default CI coverage loading matches the imported config and explicit classification', async () => {
+    const { default: config } = await import('../../../vitest.config.ts');
+    const include = config.test.coverage.include;
+    const files = ['blocks/audit/contract.ts', '.gitignore'];
+    // A separate process owns the real Vite config loader and closes its contexts; the parent
+    // runner's hermetic fs hooks would otherwise reject CommonJS ancestor resolution probes.
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { classifyTests, loadCoverageInclude } from './scripts/ci/coverage-reach.mjs';
+      const include = await loadCoverageInclude();
+      const groups = await classifyTests(${JSON.stringify(files)});
+      console.log(JSON.stringify({ include, groups }));
+    `], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 });
+    expect(child.error, child.stderr).toBeUndefined();
+    expect(child.status, child.stdout + child.stderr).toBe(0);
+    const loaded = JSON.parse(child.stdout);
+    expect(include.length).toBeGreaterThan(0);
+    expect(loaded.include).toEqual(include);
+    const expected = await classifyTests(files, { include });
+    expect(expected.covered).toEqual(['blocks/audit/contract.ts']);
+    expect(expected.nocov).toEqual(['.gitignore']);
+    expect(await classifyTests(files, { include: [] })).toEqual({ covered: [], nocov: files });
+    expect(loaded.groups).toEqual(expected);
+  }, 40_000);
+
+  it('never probes outside the checkout while resolving literal, emitted or index candidates', () => {
+    withRepo({
+      'entry.mjs': "const paths = ['../outside', '../outside.js', '.', './plain.mjs'];",
+      'index.mjs': 'export const root = 1;',
+      'plain.mjs': 'export const plain = 1;',
+    }, (repoRoot) => {
+      const probe = vi.fn((path) => {
+        if (relative(repoRoot, path).split(sep)[0] === '..') throw new Error('outside checkout');
+        return existsSync(path);
+      });
+      expect(createPathScan({ repoRoot, exists: probe })('entry.mjs').deps).toEqual(['index.mjs', 'plain.mjs']);
+      expect(probe).toHaveBeenCalled();
+    });
+  });
+
   it('derives plane directories from coverage.include globs', () => {
     expect(planeDirsFromInclude(['scripts/lib/x.mjs', 'blocks/**/*.ts', 'guard/**/*.ts'])).toEqual(['blocks', 'guard']);
   });

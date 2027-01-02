@@ -20,7 +20,7 @@ export default {
     const head = 'a'.repeat(40), nowMs = Date.parse('2026-01-01T12:00:00Z');
     const attempt = { id: 1, name: 'CI', event: 'merge_group', status: 'in_progress', head_sha: 'd'.repeat(40),
       head_branch: `gh-readonly-queue/main/pr-7-${'c'.repeat(40)}`, created_at: '2026-01-01T10:00:00Z' };
-    const replay = (runAttempt, pullRequest) => {
+    const replay = (runAttempt, pullRequest, currentAttempt = runAttempt) => {
       let cancels = 0;
       cancelObsoleteQueueRuns({ repo: 'acme/web', nowMs, log: () => {},
         settings: { cancelObsoleteRuns: 'on', minAgeSeconds: 30, sources: {}, invalid: [] },
@@ -28,6 +28,7 @@ export default {
           if (args.includes('POST')) { cancels++; return ''; }
           if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest,
             object: { parents: { nodes: [{ oid: 'b'.repeat(40) }, { oid: head }] } } } } });
+          if (args[1] === 'repos/acme/web/actions/runs/1') return JSON.stringify({ ...attempt, run_attempt: currentAttempt });
           if (args.some(a => a.includes('status=in_progress'))) return JSON.stringify([{ workflow_runs: [{ ...attempt, run_attempt: runAttempt }] }]);
           if (args.some(a => a.includes('status=queued'))) return JSON.stringify([{ workflow_runs: [] }]);
           return '[[]]';
@@ -37,6 +38,7 @@ export default {
     const open = { state: 'OPEN', headRefOid: head, isInMergeQueue: false };
     const violations = [];
     if (replay(2, open) !== 0) violations.push('second-attempt-cancelled');
+    if (replay(undefined, open, 3) !== 0) violations.push('run-without-listed-attempt-cancelled');
     if (replay(1, open) !== 1) violations.push('first-attempt-on-a-gone-branch-kept');
     if (replay(2, { ...open, isInMergeQueue: true }) !== 1) violations.push('second-attempt-kept-after-requeue');
     return { violations };

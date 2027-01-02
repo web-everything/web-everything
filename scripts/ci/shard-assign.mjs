@@ -29,7 +29,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, realpathSync, mkdtempSync, symlinkSync, rmSync, openSync, fstatSync, lstatSync, readSync, closeSync, constants } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 
@@ -51,14 +51,14 @@ export function assertTimingKeys(timings) {
 /**
  * The text of the regular file at `path` of at most `limit` bytes, or undefined for anything else. A link at `path` is
  * not followed, and nothing is read unless `allowed` answers yes. It is given the stat of the opened file, so that it can
- * tell whether a path still leads to that file.
+ * tell whether a path still leads to that file, and the open descriptor.
  */
 export function readBounded(path, limit, read = readSync, allowed = () => true) {
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (stat.isFile() && stat.size <= limit && allowed(stat)) {
+    if (stat.isFile() && stat.size <= limit && allowed(stat, fd)) {
       // Read into a buffer of the size just checked, so a file that grows cannot make the read larger.
       const buffer = Buffer.alloc(stat.size);
       let length = 0;
@@ -84,17 +84,38 @@ function isAbsent(root, name) {
   return false;
 }
 
+/** A name that stands for a file below the folder it is joined to: not absolute, and not one that climbs out. */
+function assertWithin(name) {
+  if (isAbsolute(name) || normalize(name).split(sep)[0] === '..') {
+    throw new Error(`${name}: is not a file within the checkout`);
+  }
+}
+
+const READ_TRIES = 3;
+
 /** A committed file of the checkout, parsed; an error says which file, and which line if the parser gives one. */
 export function readCommitted(root, name, parse) {
+  assertWithin(name);
   const path = join(root, name);
-  // The file must stand at its own path in the checkout, and that path must lead to the file that was opened.
-  const inPlace = (opened) => {
+  // The file must stand at its own path in the checkout, and that path must lead to the file that was opened. These
+  // are separate lookups: folders that are swapped again and again during the check are not covered.
+  let replaced;
+  const inPlace = (opened, fd) => {
     if (realpathSync(path) !== join(realpathSync(root), name)) return false;
     const there = lstatSync(path);
-    return there.dev === opened.dev && there.ino === opened.ino;
+    if (there.dev === opened.dev && there.ino === opened.ino) return true;
+    replaced = fstatSync(fd).nlink === 0; // the opened file has no name left: another one was put in its place
+    return false;
   };
-  const text = readBounded(path, COMMITTED_LIMIT, readSync, inPlace);
+  // A writer that renames a new file over this one (a refresh, a checkout) is no fault: open and check again.
+  let text;
+  for (let tries = 0; tries < READ_TRIES; tries += 1) {
+    replaced = false;
+    text = readBounded(path, COMMITTED_LIMIT, readSync, inPlace);
+    if (!replaced) break;
+  }
   if (text === undefined) {
+    if (replaced) throw new Error(`${name}: was replaced while it was read`);
     throw new Error(`${name}: ${isAbsent(root, name)
       ? 'ENOENT, it is not there'
       : `must be a readable regular file of at most ${COMMITTED_LIMIT} bytes, not a link and not in a linked folder`}`);
@@ -108,6 +129,7 @@ export function readCommitted(root, name, parse) {
 /** `root` is the folder within which no link is taken; by default only the file itself is looked at. */
 export function loadTimings(file = TIMINGS_FILE, root = dirname(file)) {
   const name = relative(root, file);
+  assertWithin(name);
   if (isAbsent(root, name)) return { unit: {}, soak: {}, integration: {} };
   const parsed = readCommitted(root, name, JSON.parse);
   assertTimingKeys(parsed);
@@ -242,7 +264,12 @@ export function timingsFromReports(reports, repoRoot = REPO_ROOT) {
 export function formatUpdatedTimings(all, suite, timings) {
   const sorted = Object.fromEntries(Object.entries(timings).sort(([a], [b]) => (a < b ? -1 : 1)));
   assertTimingKeys({ ...all, [suite]: sorted });
-  return `${JSON.stringify({ _doc: 'Measured seconds per test file, used by scripts/ci/shard-assign.mjs to balance CI shards. The weekly ci-timings-refresh bot owns this file; PRs never edit it.', unit: {}, soak: {}, integration: {}, ...all, [suite]: sorted }, null, 1)}\n`;
+  const text = `${JSON.stringify({ _doc: 'Measured seconds per test file, used by scripts/ci/shard-assign.mjs to balance CI shards. The weekly ci-timings-refresh bot owns this file; PRs never edit it.', unit: {}, soak: {}, integration: {}, ...all, [suite]: sorted }, null, 1)}\n`;
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > COMMITTED_LIMIT) {
+    throw new Error(`the timings would be ${bytes} bytes, more than the ${COMMITTED_LIMIT} bytes that can be read back`);
+  }
+  return text;
 }
 
 /** Only the weekly bot workflow owns the persisted sharding measurements. */

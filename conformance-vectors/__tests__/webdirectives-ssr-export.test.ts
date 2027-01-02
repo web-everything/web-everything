@@ -31,6 +31,11 @@ describe('webdirectives-ssr.vectors.json (language-neutral export, #2354)', () =
     expect(() => requireTypeForms({ webdirectivesSsrSuite: suite, typeForms })).toThrow('webdirectives-ssr/x/odd (<template is="nope")');
   });
 
+  it('takes a suite that lists no refusals', () => {
+    const { refusals, ...suite } = webdirectivesSsrSuite;
+    expect(() => requireTypeForms({ webdirectivesSsrSuite: suite, typeForms })).not.toThrow();
+  });
+
   it('is valid JSON whose shape matches the TS suite (standard, contract, vectors)', () => {
     const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
     expect(parsed.standard).toBe(webdirectivesSsrSuite.standard);

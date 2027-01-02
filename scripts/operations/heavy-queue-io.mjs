@@ -99,8 +99,9 @@ function readRemoteFallbacks(lockRoot, nowMs) {
     for (const line of readTailBytes(join(lockRoot, 'remote-fallbacks.jsonl'), 1024 * 1024).split('\n')) {
       try {
         const row = JSON.parse(line), ts = Date.parse(row.ts);
+        if (!Number.isFinite(ts) || typeof row.reason !== 'string' || !row.reason) continue; // no record, no evidence
         if (ts < oldest) oldest = ts;
-        if (!Number.isFinite(ts) || ts < nowMs - 86400000 || ts > nowMs || typeof row.reason !== 'string' || !row.reason) continue;
+        if (ts < nowMs - 86400000 || ts > nowMs) continue;
         if (row.ending && row.ending !== 'local-fallback') continue; // killed, refused and errored runs did not go local
         byReason[row.reason] = (byReason[row.reason] ?? 0) + 1;
         total++;

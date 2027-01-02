@@ -12,7 +12,7 @@ import { readDeclaredSettings } from '../settings-files.mjs';
 
 const nowMs = Date.parse('2026-10-13T12:00:00Z');
 const branch = 'gh-readonly-queue/main/pr-42-abc';
-const run = (overrides = {}) => ({ id: 42, name: 'CI', event: 'merge_group', status: 'in_progress', head_branch: branch, head_sha: 'abc', created_at: new Date(nowMs - 60000).toISOString(), ...overrides });
+const run = (overrides = {}) => ({ id: 42, name: 'CI', event: 'merge_group', status: 'in_progress', run_attempt: 1, head_branch: branch, head_sha: 'abc', created_at: new Date(nowMs - 60000).toISOString(), ...overrides });
 const settings = { cancelObsoleteRuns: 'on', minAgeSeconds: 30, sources: { cancelObsoleteRuns: 'repo', minAgeSeconds: 'standard' }, invalid: [] };
 const plan = (runs, liveRefs = {}) => planObsoleteRunCancels({ runs, liveRefs, nowMs, settings });
 
@@ -72,20 +72,23 @@ describe('a requested second attempt', () => {
 describe('a requested second attempt, pull request facts', () => {
   const queueBranch = `gh-readonly-queue/main/pr-42-${'b'.repeat(40)}`;
   const rerun = run({ run_attempt: 2, head_branch: queueBranch });
-  const answer = ({ state = 'OPEN', head = 'head-1', inQueue = false, tested = 'head-1' } = {}) => JSON.stringify({ data: { repository: {
+  const [HEAD, NEW_HEAD] = ['1'.repeat(40), '2'.repeat(40)];
+  const answer = ({ state = 'OPEN', head = HEAD, inQueue = false, tested = HEAD } = {}) => JSON.stringify({ data: { repository: {
     pullRequest: { state, headRefOid: head, isInMergeQueue: inQueue }, object: { parents: { nodes: [{ oid: 'base' }, { oid: tested }] } },
   } } });
-  const drive = (graphql, runs = [rerun]) => {
+  const drive = (graphql, runs = [rerun], { current = id => runs.find(each => each.id === id), clock } = {}) => {
     const calls = [], logs = [];
     const exec = (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args.includes('POST')) return '';
       if (args.includes('graphql')) return graphql();
+      const one = /\/actions\/runs\/([0-9]+)$/.exec(args[1]);
+      if (one) return JSON.stringify(current(Number(one[1])));
       if (args.some(a => a.includes('status=in_progress'))) return JSON.stringify([{ workflow_runs: runs }]);
       if (args.some(a => a.includes('status=queued'))) return JSON.stringify([{ workflow_runs: [] }]);
       return '[[]]';
     };
-    const result = cancelObsoleteQueueRuns({ repo: 'owner/repo', exec, nowMs, settings, log: line => logs.push(line) });
+    const result = cancelObsoleteQueueRuns({ repo: 'owner/repo', exec, nowMs, settings, log: line => logs.push(line), ...(clock ? { clock } : {}) });
     return { result, logs, posts: calls.filter(c => c.includes('POST')), reads: calls.filter(c => c.includes('graphql')) };
   };
 
@@ -97,7 +100,7 @@ describe('a requested second attempt, pull request facts', () => {
     expect(result).toMatchObject({ considered: 1, cancelled: [], kept: 1 });
     expect(logs).toContain(`merge-queue: keeping second attempt of merge_group run 42 on ${queueBranch} (pull request open at the tested head)`);
   });
-  it.each([{ state: 'CLOSED' }, { head: 'head-2' }, { inQueue: true }])('cancels after reading %j', change => {
+  it.each([{ state: 'CLOSED' }, { head: NEW_HEAD }, { inQueue: true }])('cancels after reading %j', change => {
     expect(drive(() => answer(change)).posts).toHaveLength(1);
   });
   it.each([
@@ -110,6 +113,42 @@ describe('a requested second attempt, pull request facts', () => {
     expect(posts.map(c => c.at(-1))).toEqual(['repos/owner/repo/actions/runs/43/cancel']);
     expect(result).toMatchObject({ kept: 1 });
     expect(result.error).toBeUndefined();
+  });
+  it('reads commit ids without regard to letter case', () => {
+    expect(drive(() => answer({ head: 'A'.repeat(40), tested: 'a'.repeat(40) })).posts).toEqual([]);
+  });
+  it.each([
+    ['an unknown state', { state: 'DRAFT' }],
+    ['an empty head', { head: '' }],
+    ['a head that is no commit id', { head: 'head-1' }],
+    ['a tested head that is no commit id', { tested: true }],
+    ['a short tested head', { tested: 'abc' }],
+  ])('keeps the run for this round after %s', (_name, change) => {
+    expect(drive(() => answer(change)).posts).toEqual([]);
+  });
+  it.each([
+    ['a newer attempt', { run_attempt: 3 }],
+    ['a run that has ended', { status: 'completed' }],
+    ['no run', null],
+  ])('does not cancel when the check just before finds %s', (_name, change) => {
+    const { result, posts, logs } = drive(() => answer({ state: 'CLOSED' }), [rerun], { current: () => change && { ...rerun, ...change } });
+    expect(posts).toEqual([]);
+    expect(result).toMatchObject({ cancelled: [], failed: [] });
+    expect(logs.some(line => line.includes('not cancelled merge_group run 42'))).toBe(true);
+  });
+  const many = count => Array.from({ length: count }, (_, i) => ({ ...rerun, id: 100 + i }));
+  it('asks once for the same pull request and commit', () => {
+    const { reads, posts } = drive(() => answer({ state: 'CLOSED' }), many(3));
+    expect(reads).toHaveLength(1);
+    expect(posts).toHaveLength(3);
+  });
+  it('stops asking when the time for one sweep is used up, and keeps the rest', () => {
+    let now = 0;
+    const runs = many(5).map((each, i) => ({ ...each, head_sha: String(i).repeat(40) }));
+    const { reads, result, posts } = drive(() => { now += 25_000; throw new Error('timeout'); }, runs, { clock: () => now });
+    expect(reads).toHaveLength(3);
+    expect(posts).toEqual([]);
+    expect(result).toMatchObject({ kept: 5 });
   });
   it('keeps a run whose branch name holds no number, without asking', () => {
     const { reads, posts } = drive(() => answer(), [run({ run_attempt: 2 })]);
@@ -164,12 +203,14 @@ describe('obsolete run settings', () => {
   });
 });
 
-function io({ dryRun = false, failRead, failCancel = false, refs = [], resolved = settings, inProgress = [run()], queued = [], progressResponse } = {}) {
+function io({ dryRun = false, failRead, failCancel = false, refs = [], resolved = settings, inProgress = [run()], queued = [], progressResponse, current = id => [...inProgress, ...queued].find(each => each.id === id) ?? run({ id }) } = {}) {
   const calls = [], logs = [];
   const exec = (cmd, args) => {
     calls.push([cmd, ...args]);
     if (args.includes('POST')) { if (failCancel && args.at(-1).includes('/42/')) throw new Error('HTTP 409'); return ''; }
     if (args.some(a => a.includes(failRead || 'NEVER'))) throw new Error('read failed');
+    const one = /\/actions\/runs\/([0-9]+)$/.exec(args[1]);
+    if (one) return JSON.stringify(current(Number(one[1])));
     if (args.some(a => a.includes('status=in_progress'))) return progressResponse ?? JSON.stringify([{ workflow_runs: inProgress }]);
     if (args.some(a => a.includes('status=queued'))) return JSON.stringify([{ workflow_runs: queued }]);
     return typeof refs === 'string' ? refs : JSON.stringify([refs]);
@@ -179,13 +220,27 @@ function io({ dryRun = false, failRead, failCancel = false, refs = [], resolved 
 }
 
 describe('obsolete run IO', () => {
+  it('does not cancel a run listed without an attempt number', () => {
+    const listed = run();
+    delete listed.run_attempt;
+    const { calls, result, logs } = io({ inProgress: [listed], current: () => run({ run_attempt: 3 }) });
+    expect(calls.filter(c => c.includes('POST'))).toEqual([]);
+    expect(result.cancelled).toEqual([]);
+    expect(logs.some(line => line.includes('its attempt changed or could not be read'))).toBe(true);
+  });
+  it.each([null, 0, -1, 1.5, '1', true])('does not cancel a run listed with an invalid attempt number: %s', run_attempt => {
+    const { calls, result } = io({ inProgress: [run({ run_attempt })] });
+    expect(calls.filter(c => c.includes('POST'))).toEqual([]);
+    expect(result.cancelled).toEqual([]);
+  });
   it('reads both run statuses before paginated refs, then posts cancellation', () => {
     const { calls, result, logs } = io();
     expect(calls[0]).toContain('repos/owner/repo/actions/runs?event=merge_group&status=in_progress&per_page=100');
     expect(calls[1]).toContain('repos/owner/repo/actions/runs?event=merge_group&status=queued&per_page=100');
     expect(calls[2]).toContain('repos/owner/repo/git/matching-refs/heads/gh-readonly-queue/');
     expect(calls[2]).toContain('--paginate');
-    expect(calls[3]).toEqual(['gh', 'api', '-X', 'POST', 'repos/owner/repo/actions/runs/42/cancel']);
+    expect(calls[3]).toEqual(['gh', 'api', 'repos/owner/repo/actions/runs/42']);
+    expect(calls[4]).toEqual(['gh', 'api', '-X', 'POST', 'repos/owner/repo/actions/runs/42/cancel']);
     expect(result).toMatchObject({ considered: 1, cancelled: [{ id: 42 }], failed: [], kept: 0, dryRun: false });
     expect(logs).toContain(`✂ cancelled merge_group run 42 "CI" on ${branch} (ref-deleted)`);
     expect(logs).toContain(formatCancelObsoleteRunsSettings(settings));
@@ -245,7 +300,7 @@ describe('obsolete run CLI', () => {
     const fixture = run({ created_at: '2020-01-01T00:00:00Z' });
     const cli = fileURLToPath(new URL('../../merge-queue-cancel-obsolete.mjs', import.meta.url));
     try {
-      writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node\nconst { appendFileSync } = require('node:fs');\nconst args = process.argv.slice(2);\nappendFileSync(process.env.WE_OBSOLETE_TEST_CALLS, JSON.stringify(args) + '\\n');\nif (args.includes('POST')) process.exit(0);\nprocess.stdout.write(JSON.stringify(args.some(a => a.includes('status=in_progress')) ? [{ workflow_runs: ${JSON.stringify([fixture])} }] : args.some(a => a.includes('status=queued')) ? [{ workflow_runs: [] }] : [[]]));\n`, { mode: 0o755 });
+      writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node\nconst { appendFileSync } = require('node:fs');\nconst args = process.argv.slice(2);\nappendFileSync(process.env.WE_OBSOLETE_TEST_CALLS, JSON.stringify(args) + '\\n');\nif (args.includes('POST')) process.exit(0);\nif (args[1] === 'repos/owner/repo/actions/runs/42') { process.stdout.write(${JSON.stringify(JSON.stringify(fixture))}); process.exit(0); }\nprocess.stdout.write(JSON.stringify(args.some(a => a.includes('status=in_progress')) ? [{ workflow_runs: ${JSON.stringify([fixture])} }] : args.some(a => a.includes('status=queued')) ? [{ workflow_runs: [] }] : [[]]));\n`, { mode: 0o755 });
       const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, WE_UNDER_TEST: '1', WE_MERGE_QUEUE_CANCEL_OBSOLETE_RUNS: 'on', WE_MERGE_QUEUE_CANCEL_OBSOLETE_RUNS_MIN_AGE_SECONDS: '30', WE_OBSOLETE_TEST_CALLS: callsPath };
       const preview = execFileSync(process.execPath, [cli, '--repo=owner/repo'], { env, encoding: 'utf8' });
       expect(preview).toContain('would cancel merge_group run 42');

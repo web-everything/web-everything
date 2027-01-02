@@ -140,6 +140,21 @@ describe('remote fallback summary', () => {
       expect(assessHeavyQueue(collect()).remoteFallbacks).toEqual({total:0,byReason:{}});
     } finally {rmSync(root,{recursive:true,force:true});}
   });
+  it('takes no record with a bad field as proof of how far back the log goes', () => {
+    const root = mkdtempSync(join(process.env.TMPDIR,'fallback-start-'));
+    try {
+      const env = {WE_UNDER_TEST:'1',LANE_POOL_ROOT:root};
+      const lockRoot = admissionLockRoot(root,env), nowMs = Date.now();
+      mkdirSync(lockRoot,{recursive:true});
+      const old = new Date(nowMs-172800000).toISOString();
+      const rows = [{ts:old},{ts:old,reason:''},{ts:old,reason:7},{ts:new Date(nowMs-1).toISOString(),reason:'copy-failed'}];
+      writeFileSync(join(lockRoot,'remote-fallbacks.jsonl'), rows.map(row => JSON.stringify(row)).join('\n')+'\n');
+      const read = collectHeavyQueue({repo:root,env,now:()=>nowMs,readBaseline:null,
+        readAdmission:()=>({cap:1,heldCount:0,freeCount:1,held:[],waiting:[]})});
+      expect(assessHeavyQueue(read).remoteFallbacks).toEqual({total:1,byReason:{'copy-failed':1},
+        note:`the log starts at ${new Date(nowMs-1).toISOString()}, so these counts may cover less than 24 hours`});
+    } finally {rmSync(root,{recursive:true,force:true});}
+  });
   it('counts a row with an ending only when the run went local', () => {
     const root = mkdtempSync(join(process.env.TMPDIR,'fallback-endings-'));
     try {

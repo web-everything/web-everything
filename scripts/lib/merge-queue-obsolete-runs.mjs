@@ -71,27 +71,33 @@ const errorLine = error => String(error?.stderr || error?.message || error).trim
 const QUEUE_PR = /^gh-readonly-queue\/.+\/pr-([1-9][0-9]*)-[0-9a-f]{40}$/;
 const RERUN_FACTS_QUERY = 'query($owner:String!,$name:String!,$pr:Int!,$oid:GitObjectID!){repository(owner:$owner,name:$name){pullRequest(number:$pr){state headRefOid isInMergeQueue} object(oid:$oid){... on Commit{parents(first:2){nodes{oid}}}}}}';
 
+// All the fact reads of one sweep together get this long; a retry not asked about by then is kept for the next one.
+const RERUN_FACTS_BUDGET_MS = 60000;
+const PR_STATES = new Set(['OPEN', 'CLOSED', 'MERGED']);
+const commitId = value => (typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value) ? value.toLowerCase() : null);
+
 /** Null when the facts cannot be read. A closed or queued pull request needs no tested head. */
-function readPrRerunFacts({ api, repo, run }) {
-  const number = QUEUE_PR.exec(run.head_branch)?.[1];
-  if (!number) return null;
+function readPrRerunFacts({ api, repo, run, number }) {
   try {
     const [owner, name] = repo.split('/');
     const answer = JSON.parse(api(['graphql', '-f', `query=${RERUN_FACTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pr=${number}`, '-f', `oid=${run.head_sha}`]));
     const pr = answer?.data?.repository?.pullRequest;
-    if (answer?.errors?.length || typeof pr?.state !== 'string' || typeof pr.headRefOid !== 'string' || typeof pr.isInMergeQueue !== 'boolean') return null;
-    const testedHead = answer.data.repository.object?.parents?.nodes?.[1]?.oid;
-    if (pr.state === 'OPEN' && !pr.isInMergeQueue && !testedHead) return null;
-    return { state: pr.state, inQueue: pr.isInMergeQueue, head: pr.headRefOid, testedHead };
+    if (answer?.errors?.length || !PR_STATES.has(pr?.state) || typeof pr.isInMergeQueue !== 'boolean') return null;
+    const head = commitId(pr.headRefOid);
+    const parent = answer.data.repository.object?.parents?.nodes?.[1]?.oid;
+    const testedHead = commitId(parent);
+    if (!head || (parent && !testedHead) || (pr.state === 'OPEN' && !pr.isInMergeQueue && !testedHead)) return null;
+    return { state: pr.state, inQueue: pr.isInMergeQueue, head, testedHead };
   } catch { return null; }
 }
 
 /** Thin synchronous IO shell. All reads finish before the first cancellation; failures never escape. */
-export function cancelObsoleteQueueRuns({ repo, exec = execFileSync, nowMs = Date.now(), settings = resolveCancelObsoleteRunsSettings(), dryRun = false, log = process.stderr }) {
+export function cancelObsoleteQueueRuns({ repo, exec = execFileSync, nowMs = Date.now(), settings = resolveCancelObsoleteRunsSettings(), dryRun = false, log = process.stderr, clock = Date.now }) {
   const say = line => typeof log === 'function' ? log(line) : log.write(`${line}\n`);
   say(formatCancelObsoleteRunsSettings(settings));
   if (settings.cancelObsoleteRuns === 'off') { say('merge-queue: obsolete run cancellation is off'); return { off: true }; }
-  const api = args => exec('gh', ['api', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 32 * 1024 * 1024 });
+  const api = (args, timeout = 30000) => exec('gh', ['api', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 32 * 1024 * 1024 });
+  const attempts = new Map();
   let plan;
   try {
     // --slurp makes paginated JSON a single parseable array of pages, including empty refs.
@@ -110,21 +116,46 @@ export function cancelObsoleteQueueRuns({ repo, exec = execFileSync, nowMs = Dat
     if (refs.some(ref => typeof ref?.ref !== 'string' || !ref.ref.startsWith('refs/heads/gh-readonly-queue/') || typeof ref?.object?.sha !== 'string' || !ref.object.sha)) throw new Error('invalid queue ref');
     const liveRefs = new Map(refs.map(ref => [ref.ref.slice('refs/heads/'.length), ref.object.sha]));
     // A run can move from queued to in_progress between paginated reads; cancel each id only once.
+    const known = new Map();
+    let spentMs = 0;
+    const factsFor = run => {
+      const number = QUEUE_PR.exec(run.head_branch)?.[1];
+      if (!number) return null;
+      const key = `${number}:${run.head_sha}`;
+      const left = RERUN_FACTS_BUDGET_MS - spentMs;
+      if (!known.has(key) && left > 0) {
+        const started = clock();
+        known.set(key, readPrRerunFacts({ api: args => api(args, Math.min(left, 30000)), repo, run, number }));
+        spentMs += clock() - started;
+      }
+      return known.get(key) ?? null;
+    };
     const readRerunFacts = run => {
-      const facts = readPrRerunFacts({ api, repo, run });
+      const facts = factsFor(run);
       if (rerunStillWanted(facts)) say(`merge-queue: keeping second attempt of merge_group run ${run.id} on ${run.head_branch} (${facts ? 'pull request open at the tested head' : 'pull request facts unreadable, asked again next round'})`);
       return facts;
     };
+    for (const run of runs) attempts.set(run.id, run.run_attempt);
     plan = planObsoleteRunCancels({ runs: [...new Map(runs.map(run => [run.id, run])).values()], liveRefs, nowMs, settings, readRerunFacts });
   } catch (e) {
     const error = errorLine(e);
     say(`⚠ merge-queue: obsolete run read failed (${error}); no runs cancelled`);
     return { error };
   }
+  // The cancel endpoint takes the run id alone and so reaches whatever attempt is running by then.
+  const unchanged = id => {
+    const listed = attempts.get(id);
+    if (!Number.isInteger(listed) || listed < 1) return false;
+    try {
+      const now = JSON.parse(api([`repos/${repo}/actions/runs/${id}`]));
+      return now?.run_attempt === listed && typeof now.status === 'string' && now.status !== 'completed';
+    } catch { return false; }
+  };
   const cancelled = [], failed = [];
   for (const run of plan.cancel) {
     const detail = `merge_group run ${run.id} ${JSON.stringify(run.name)} on ${run.headBranch} (${run.reason})`;
     if (dryRun) { say(`✂ would cancel ${detail}`); continue; }
+    if (!unchanged(run.id)) { say(`merge-queue: not cancelled ${detail}: its attempt changed or could not be read`); continue; }
     try {
       api(['-X', 'POST', `repos/${repo}/actions/runs/${run.id}/cancel`]);
       cancelled.push(run);

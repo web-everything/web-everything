@@ -294,7 +294,7 @@ describe('R593 client and routing', () => {
       cwd = join(root, 'repo'); await fs.mkdir(cwd);
       await fs.writeFile(join(cwd, 'git.test.mjs'), "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['ls-files']);\n");
     });
-    const decide = (policy, runnerBundleOk) => decideRemote({ policy, loadPerCore: 4, cwd, argv: ['npx', 'vitest', 'run', 'git.test.mjs'], runnerBundleOk });
+    const decide = (policy, runnerBundleOk) => decideRemote({ policy, loadPerCore: 4, cwd, argv: ['npx', 'vitest', 'run', 'git.test.mjs'], runnerBundleOk, env: {} });
     it('git-bundle + capability keeps remote', () => expect(decide(mk('git-bundle'), true)).toMatchObject({ remote: true }));
     it('git-bundle without capability stays local', () => expect(decide(mk('git-bundle'), false)).toMatchObject({ remote: false, needsGit: true }));
     it('rsync stays local even with the capability', () => expect(decide(mk('rsync'), true)).toMatchObject({ remote: false, needsGit: true }));
@@ -989,6 +989,26 @@ describe('what the client prints and saves about a refusal or a warning', () => 
     expect(warningSink.mock.calls.length).toBe(onWarning.mock.calls.length);
     expect(sent.logged.join('')).toContain('remote-exec: onWarning callback failed (error); recording the warning');
     expect(transport.mock.calls.some(([call]) => call.file === 'ssh' && call.args.at(-1).split(' ').at(-1) === 'run')).toBe(true);
+  });
+
+  // The promise is the callback's own: after the call it is as it was before.
+  it.each([
+    ['no constructor of its own', () => {}],
+    ['a constructor of its own', promise => Object.defineProperty(promise, 'constructor', { configurable: true, enumerable: true, value: promise.constructor })],
+  ])('a promise of a subclass with %s is left unchanged', async (_form, prepare) => {
+    class Own extends Promise {}
+    const answers = [], before = [];
+    const onWarning = () => {
+      const promise = Own.resolve();
+      prepare(promise);
+      answers.push(promise);
+      before.push(Object.getOwnPropertyDescriptor(promise, 'constructor'));
+      return promise;
+    };
+    await warned('note.md', { warningSink: vi.fn(), onWarning });
+    expect(answers.length).toBeGreaterThan(0);
+    expect(answers.map(promise => Object.getOwnPropertyDescriptor(promise, 'constructor'))).toEqual(before);
+    for (const promise of answers) expect(promise.then(() => {})).toBeInstanceOf(Own);
   });
 
   it('a warning callback may return a value that is no promise', async () => {
