@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SEND_BACK_ANSWERS, SEND_BACK_CASES, VERDICTS, buildSubjectMandate, deriveVerdict, earnsRound, foldRedTeamVerdict, isListedPoint,
-  normalizeFinding, sendsBack,
+  normalizeFinding, normalizeFindings, sendsBack,
 } from '../jury-core.mjs';
 import { renderPanelComment } from '../review-render.mjs';
 import { splitListedPoints } from '../listed-points.mjs';
@@ -132,6 +132,21 @@ describe('which points send a change back', () => {
     const { disposition: _own, routedBlocker: _mark, ...routed } = written;
     expect(reduceReview({ findings: [routed] }).verdict).toBe(VERDICTS.ACCEPT);
     expect(panel(routed)).toEqual({ correctness: VERDICTS.ACCEPT });
+  });
+
+  it.each(['cosmetic', 'degraded'])('the drain normalization keeps a written blocker blocking at %s impact', (impactIfUnfixed) => {
+    const written = { ...listedPoint, impactIfUnfixed, worseThanBase: true, parallelizable: false,
+      disposition: 'blocker', routedBlocker: true };
+    // The drain shapes panel findings with normalizeFindings before deriving each lens verdict.
+    const findings = normalizeFindings(JSON.parse(JSON.stringify([written])));
+    expect(deriveVerdict({ findings })).toBe(VERDICTS.CHANGES);
+    expect(findings[0]).not.toHaveProperty('sendBackCase');
+    expect(deriveVerdict({ findings: normalizeFindings(findings) })).toBe(VERDICTS.CHANGES);
+
+    const { disposition: _declared, routedBlocker: _written, ...routed } = written;
+    const listed = normalizeFindings([routed]);
+    expect(deriveVerdict({ findings: listed })).toBe(VERDICTS.ACCEPT);
+    expect(deriveVerdict({ findings: normalizeFindings(JSON.parse(JSON.stringify(listed))) })).toBe(VERDICTS.ACCEPT);
   });
 
   // The point stands on the same unchanged code in both rounds.

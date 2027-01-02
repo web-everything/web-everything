@@ -416,25 +416,21 @@ function contradictsNoCase(raw) {
       || namesCaseOneOrTheTestRule(text));
 }
 
-/** Was this finding's `blocker` made by its three answers, and not written by the juror? PURE. */
-const isRoutedBlocker = (raw) => raw.routedBlocker === true && deriveFindingDisposition(raw) === DISPOSITIONS.BLOCKER;
-
 /** Are the finding's disposition and classes, where given, exactly words that may stand beside `none`? Any other
  *  spelling, type or word says no. PURE. */
 function hasOnlyHarmlessWords(raw) {
   const { disposition, findingClass, alsoClasses } = raw;
   const absent = (v) => v === undefined || v === null;
   const harmlessClass = (c) => FINDING_CLASSES.includes(c) && !SECURITY_CLASSES_OF_A_FINDING.includes(c);
-  return (absent(disposition) || disposition === DISPOSITIONS.CARVE_OUT || disposition === DISPOSITIONS.NIT
-      || (disposition === DISPOSITIONS.BLOCKER && isRoutedBlocker(raw)))
+  return (absent(disposition) || disposition === DISPOSITIONS.CARVE_OUT || disposition === DISPOSITIONS.NIT)
     && (absent(findingClass) || harmlessClass(findingClass))
     && (absent(alsoClasses) || (Array.isArray(alsoClasses) && alsoClasses.every(harmlessClass)));
 }
 
 /** The `sendBackCase` a finding keeps, or `undefined`. `none` is kept only beside `securityReachableToday` exactly
- *  `false`, with all three routing answers, a readable rating, only harmless words and nothing against it in the text. A
- *  `blocker` the juror wrote itself is not harmless; one that only the three answers make (`routedBlocker`, set by
- *  `normalizeFinding`) is, since they ask where a point can be repaired and `none` says that it does none of the cases.
+ *  `false`, with all three routing answers, a readable rating, only harmless words and nothing against it in the text.
+ *  A written `blocker` is never harmless. For a listed point whose three answers route to blocker,
+ *  `normalizeFinding` keeps those answers without adding that word, so subsequent reads need no trusted mark.
  *  Every dropped answer reads as missing. PURE. */
 function keptSendBackCase(raw) {
   const answer = raw.sendBackCase;
@@ -579,9 +575,11 @@ export function normalizeFinding(raw) {
   // since the disposition instructions are unconditional. Un-blocking must be EARNED by the three facts; nothing
   // else buys it. So the only self-declared word honoured without facts is `blocker`, which is the safe direction.
   const derived = deriveFindingDisposition(out);
+  // Keep the routing answers without manufacturing a written blocker on a listed point. An absent disposition
+  // still earns a round; only sendsBack's validated `none` exempts it. This survives repeated normalization and
+  // JSON persistence without trusting a reviewer-writable provenance flag (`routedBlocker`).
+  if (out.sendBackCase === 'none' && derived === DISPOSITIONS.BLOCKER) return out;
   if (derived === DISPOSITIONS.BLOCKER || declared === DISPOSITIONS.BLOCKER) out.disposition = DISPOSITIONS.BLOCKER;
-  // A finding is normalized more than once: the word stays told apart from a juror's own (`keptSendBackCase`).
-  if (out.sendBackCase === 'none' && derived === DISPOSITIONS.BLOCKER) out.routedBlocker = true;
   if (out.disposition === DISPOSITIONS.BLOCKER) return out;
   // `nit` is a FINER LABEL on something the routing ALREADY carved out — never a route to non-blocking on its own.
   if (derived === DISPOSITIONS.CARVE_OUT) out.disposition = declared === DISPOSITIONS.NIT ? DISPOSITIONS.NIT : derived;
@@ -602,8 +600,8 @@ export function normalizeFindings(rawList) {
 }
 
 /**
- * A reviewer's findings as they came, without the marks that only `normalizeFinding` sets: `routedBlocker` is never an
- * answer, so a written one is dropped. Every way in of a reviewer's answer asks this first. PURE.
+ * A reviewer's findings without legacy routing marks. `routedBlocker` is not an answer and is no longer
+ * produced or trusted by `normalizeFinding`; keep stripping it at existing ingestion boundaries. PURE.
  * @param {*} rawList
  * @returns {Array<*>}
  */

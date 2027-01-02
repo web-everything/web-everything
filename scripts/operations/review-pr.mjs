@@ -3735,7 +3735,7 @@ export function scopedRereviewFacts(read, reduce, final = reduce) {
       impactIfUnfixed: n.impactIfUnfixed, disposition: n.disposition, sendBackCase: n.sendBackCase, outcome: n.outcome,
       // `none` is only kept beside the answers it rests on.
       securityReachableToday: n.securityReachableToday,
-      introduced: n.introduced, worseThanBase: n.worseThanBase, parallelizable: n.parallelizable, routedBlocker: n.routedBlocker } : null;
+      introduced: n.introduced, worseThanBase: n.worseThanBase, parallelizable: n.parallelizable } : null;
   };
   // Whether a finding held the verdict is asked of it as written: the picked fields drop the text that can name a case.
   const admitted = (Array.isArray(reduce?.admittedFindings) ? reduce.admittedFindings : [])
