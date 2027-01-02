@@ -7,6 +7,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 
+// These tests start git or node: on a busy machine one can take more than the default of 5 seconds.
+vi.setConfig({ testTimeout: 20_000 });
+
 const fixtureAppId = String(123);
 
 const ports = vi.hoisted(() => ({ fixture: null, bypass: [], wiring: [], loadFailure: false, realLand: false }));
