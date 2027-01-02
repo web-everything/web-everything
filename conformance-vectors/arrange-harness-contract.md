@@ -119,7 +119,7 @@ order in which the page gave them, unless the row says otherwise.
 | `list` | whether the element is still told as a list |
 | `marks` | the list items that have their mark drawn |
 | `forms` | over the swept widths from narrow to wide, without repeats: `below` (each child in a line of its own), `beside` (all in one line), `mixed`. For a switcher the widths under the theme's size of the `threshold` step for that width are taken first and the others after them, each from narrow to wide: where the size is the same at every width, that is the order from narrow to wide |
-| `atTheEdge` | the form one pixel below the switching room, at it, and one pixel above |
+| `atTheEdge` | the form one pixel below the switching room, at it, and one pixel above. Switcher, one exception: where the theme's size of the `threshold` step is not more than the switching room at that width, but is more than the width one pixel above at that width, the third is the form at the narrowest swept width above the switching room that is at least the theme's size for that width, and nothing where there is none |
 | `oneWidthAlways` | whether at every swept width at which not every child is in a line of its own, all children are equally wide |
 | `fitsAsMany` | grid: at each swept width use the theme's minimum cell size resolved for that room width. Whether the first line, holding fewer than all children, has no room for one more such cell and its distance |
 | `neverNarrower` | grid: at each swept width use that room's minimum cell size. Whether no cell is narrower than that minimum when the room is at least that wide, and otherwise each cell is as wide as the room |

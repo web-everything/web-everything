@@ -888,6 +888,10 @@ const figureVectors = [
   forecast('a-forecast-of-moments-in-all-four-fields', {
     likely: '2027-01-15T09:00:00Z', from: '2027-01-12T09:00:00Z', to: '2027-01-19T09:00:00Z', made: '2026-12-27T09:00:00Z',
   }, [onDay('2027-01-15'), between('2027-01-12', '2027-01-19'), madeOn('2026-12-27')]),
+  // Each of the four moments falls on the next day where the reader is.
+  forecast('a-forecast-of-moments-takes-the-readers-days', {
+    likely: '2027-01-15T23:30:00Z', from: '2027-01-12T23:00:00Z', to: '2027-01-19T23:00:00Z', made: '2026-12-27T23:00:00Z',
+  }, [onDay('2027-01-16'), between('2027-01-13', '2027-01-20'), madeOn('2026-12-28')], { zone: 'Pacific/Auckland' }),
 
   figure('a-forecast-that-opens', { tile: { label: 'Done', href: '/tasks/done' }, properties: { forecast: ahead } }, {
     nameParts: [words('Done'), onDay('2027-01-15')], afterLink: forecastRead.slice(1),
@@ -989,6 +993,14 @@ const groupVectors = [
   ], {
     noText: ['Open tasks', 'Late tasks'], notTold: ['Open tasks', 'Late tasks'], nowhere: ['Open tasks', 'Late tasks'],
     saysHidden: true, groupNamedAsHeading: true, ...staysOnTheRow, said: [],
+  }),
+  groupSetLater('a-group-heading-set-twice-while-hidden-stays-unsaid', [
+    { properties: { absence: { reason: 'hidden' } } }, { attributes: { heading: 'Late tasks' } },
+    { attributes: { heading: 'Old tasks' } },
+  ], {
+    noText: ['Open tasks', 'Late tasks', 'Old tasks'], notTold: ['Open tasks', 'Late tasks', 'Old tasks'],
+    nowhere: ['Open tasks', 'Late tasks', 'Old tasks'], saysHidden: true, groupNamedAsHeading: true, ...staysOnTheRow,
+    said: [],
   }),
   groupSetLater('a-group-heading-set-while-hidden-is-shown-afterwards', [
     { properties: { absence: { reason: 'hidden' } } }, { attributes: { heading: 'Late tasks' } }, { properties: { absence: null } },

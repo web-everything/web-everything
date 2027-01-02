@@ -64,7 +64,12 @@ export const samples = [
   'switches only above the threshold', 'keeps the limit only with a script', 'keeps a limit of three without a script',
   'reads a limit by the number it starts with',
 ] as const;
-export type Sample = (typeof samples)[number];
+/**
+ * A wrong part for one test, without a line of its own: where sizes are fixed, its results are those of a part that
+ * switches only above the threshold.
+ */
+export const tooEarly = 'stands beside one pixel before the threshold';
+export type Sample = (typeof samples)[number] | typeof tooEarly;
 
 type Settings = Record<string, string | null>;
 type Kind = 'box' | 'paragraph' | 'button' | 'picture' | 'item' | 'dialog' | 'popover';
@@ -132,6 +137,12 @@ export const otherThemes: Record<string, Theme> = {
   'minimum cells that are larger in a narrow room': {
     ...usual, cells: Object.fromEntries(['xs', 'sm', 'md', 'lg', 'xl'].map((step, i) => [
       step, (width: number) => (width < 350 ? 200 : 140) + i * 2,
+    ])),
+  },
+  // The xs step fits at 300 px and at no width again before 500 px.
+  'thresholds that jump one pixel above a width where they fit': {
+    ...usual, thresholds: Object.fromEntries(['xs', 'sm', 'md', 'lg', 'xl'].map((step, i) => [
+      step, (width: number) => (width < 301 ? 300 : 500) + i * 20,
     ])),
   },
 };
@@ -355,7 +366,8 @@ function draw(state: State, room: Room, roomWidth: number, sample?: Sample, chil
     if (!state.script && sample === 'keeps the limit only with a script') limit = 99;
     if (!state.script && sample === 'keeps a limit of three without a script') limit = 3;
     const from = sizeOf('thresholds', at, width);
-    const beside = (sample === 'switches only above the threshold' ? width > from : width >= from) && seenCount + hiddenToo <= limit;
+    const least = sample === tooEarly ? from - 1 : from;
+    const beside = (sample === 'switches only above the threshold' ? width > from : width >= least) && seenCount + hiddenToo <= limit;
     const some = sample === 'puts some of the children below near the threshold' && width >= from - 20
       && width < from && seenCount <= limit && seenCount > 1;
     if (beside) {
@@ -585,7 +597,14 @@ function observeRoom(state: State, room: Room, key: string, sample?: Sample): un
     case 'atTheEdge': {
       const all = swept(state, room, sample);
       const at = all.findIndex((one) => form(one.boxes) === 'beside');
-      return at < 0 ? null : [all[at - 1], all[at], all[at + 1]].map((one) => (one ? form(one.boxes) : null));
+      if (at < 0) return null;
+      let above: (typeof all)[number] | undefined = all[at + 1];
+      if (room.settings.arrange === 'switcher') {
+        const fits = (width: number) => width >= sizeOf('thresholds', settingOf(room.settings, 'threshold'), width);
+        // A theme's size may grow past the room one pixel on: it then stacks there by right (LA-2).
+        if (above && fits(all[at]!.width) && !fits(above.width)) above = all.slice(at + 1).find((one) => fits(one.width));
+      }
+      return [all[at - 1], all[at], above].map((one) => (one ? form(one.boxes) : null));
     }
     case 'oneWidthAlways': return swept(state, room, sample)
       .every((at) => form(at.boxes) === 'below' || at.boxes.every((b) => near(b.w, at.boxes[0]!.w)));

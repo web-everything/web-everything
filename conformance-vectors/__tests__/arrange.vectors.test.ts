@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { arrangeSuite } from '../arrange.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { conformanceSuites } from '../index.js';
-import { otherThemes, runVector, samples, unread, type Sample } from './arrange.fixture.js';
+import { otherThemes, runVector, samples, tooEarly, unread, type Sample } from './arrange.fixture.js';
 
 const short = (id: string) => id.replace('arrange/roles/', '');
 const cases = arrangeSuite.vectors;
@@ -96,6 +96,13 @@ describe('the layout roles on the model', () => {
     expect(fails(undefined, between)).toEqual([]);
     expect(fails('switches only above the threshold', between)).toEqual([]);
     expect(fails('switches only above the threshold').length).toBeGreaterThan(0);
+  });
+
+  it('fails a switcher beside one pixel too early where the size jumps just above the switching room', () => {
+    const theme = otherThemes['thresholds that jump one pixel above a width where they fit']!;
+    const v = cases.find((one) => short(one.id) === 'switcher-threshold-xs')!;
+    expect(broken(v, runVector(v, undefined, theme))).toEqual([]);
+    expect(broken(v, runVector(v, tooEarly, theme))).toContain('besideFromThreshold');
   });
 
   it('reports a key that it cannot read as incomplete, by its name', () => {
