@@ -229,6 +229,30 @@ export function readRedTeamStatus({ repo, pr, head, env = process.env } = {}) {
   return status;
 }
 
+/** Take a head's one further pass before its model call, so that of all the ways in only one gets it. False when it is
+ *  taken, when the status says it was spent, or when its status is missing. Missing evidence cannot admit a retry. */
+export function spendRedTeamRetry({ repo, pr, head, env = process.env } = {}) {
+  const path = statusPath({ repo, pr, head }, env);
+  const status = readStatusFile(path, { repo, pr, head });
+  if (status === null) return false;
+  if (![undefined, 0].includes(status.retryCount) && !retryMarkerSpent(path)) return false;
+  return takeRetryMark(path);
+}
+
+/** The exclusive take shared by model-call admission and the queued writer. Model-call takes are never refunded:
+ *  nothing stored tells a process that ended before its call from one that ended after it. */
+function takeRetryMark(path) {
+  try { closeSync(openSync(`${path}.retry-1`, 'wx', 0o600)); return true; }
+  catch (e) { if (e.code === 'EEXIST') return false; throw e; }
+}
+
+/** Only a still-queued writer that explicitly took the mark may refund it. A folded count proves no ownership. */
+function refundQueuedRetry(path, writer) {
+  if (writer?.status !== 'queued' || writer.retryCount !== 1 || writer.retryOwned !== true) return false;
+  rmSync(`${path}.retry-1`, { force: true });
+  return true;
+}
+
 /** Absence is null even beside a marker: only the writer may read that state, and it keeps the marker's spend. */
 function readStatusFile(path, { repo, pr, head }) {
   let status;
@@ -1051,7 +1075,7 @@ export function restoreRecoveryWriter(key, witness, admissionId) {
     const writer = JSON.parse(current);
     if (writer.admissionId !== admissionId || writer.status !== 'queued') return;
     // No runner was admitted. Refund only the spend this queued writer introduced.
-    if (writer.retryCount === 1 && witness.markers?.retry === false) rmSync(`${path}.retry-1`, { force: true });
+    if (witness.markers?.retry === false) refundQueuedRetry(path, writer);
     if (witness.rawWriter.parsed === null) rmSync(path, { force: true });
     else {
       writeJsonAtomic(path, witness.rawWriter.parsed);
@@ -1177,19 +1201,11 @@ function writeRedTeamStatusLocked(path, { repo, pr, head, loopPayload, status, r
   // The start time rules out a later process that reused a dead admitter's pid.
   const refund = refundRetry === true && retryCount === undefined && prior?.status === 'queued' && prior.retryCount === 1
     && prior.pid === process.pid && prior.host === host && prior.pidNamespace === namespace
-    && prior.pidStart === readPidStart(process.pid);
-  if (refund) rmSync(retryMarker, { force: true });
-  // The exclusive create is the spend: status read/write/read cannot arbitrate workers.
+    && prior.pidStart === readPidStart(process.pid) && refundQueuedRetry(path, prior);
+  // The exclusive take is the spend: status read/write/read cannot arbitrate workers.
   // Keep the marker even if the subsequent write fails; an operator must inspect that attempt.
-  if (retryCount === 1) {
-    if (spent >= 1) throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
-    let fd;
-    try { fd = openSync(retryMarker, 'wx', 0o600); }
-    catch (e) {
-      if (e.code === 'EEXIST') throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
-      throw e;
-    }
-    closeSync(fd);
+  if (retryCount === 1 && (spent >= 1 || !takeRetryMark(path))) {
+    throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
   }
   let claimed = 0;
   try { statSync(retryMarker); claimed = 1; }
@@ -1199,6 +1215,8 @@ function writeRedTeamStatusLocked(path, { repo, pr, head, loopPayload, status, r
   // Consumers must classify the stored net read; the drain may resolve a different setting in its own process.
   writeJsonAtomic(path, { repo, pr, head, loopPayload, status, result,
     ...(admissionId ? { admissionId } : {}),
+    // Set only by the successful explicit take above, never by folding in another caller's marker.
+    ...(status === 'queued' && retryCount === 1 ? { retryOwned: true } : {}),
     // The sealed stored breaks and the legacy hold flag survive a rewrite that keeps the sealed result (a retry or recovery
     // that has no new result yet) (PR #6622): dropping them lifts the hold. A NEW result drops them, so the status reads
     // as unsealed (or as the seat's own findings) until the publisher seals it: a seal never vouches for another result.

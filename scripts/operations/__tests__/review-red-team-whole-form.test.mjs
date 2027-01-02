@@ -276,7 +276,9 @@ const world = ({ records, verdict = 'accept', findings = [] }) => {
   let status = { repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' };
   const posted = [];
   const asked = vi.fn(async () => ({ report: { lastMessage: JSON.stringify({ lenses: { 'red-team': { verdict, findings } } }) } }));
+  let taken = false;
   const io = { env: {}, now: () => Date.parse('2026-12-30T12:00:00Z'), log: () => {},
+    spendRedTeamRetry: () => !taken && (taken = true),
     readRecords: () => [...records], append: r => records.push(r),
     readRedTeamStatus: () => status, readRecoveryComments: () => [], listComments: () => [],
     redTeamStatus: next => { status = { ...status, ...next, head: REV }; },
