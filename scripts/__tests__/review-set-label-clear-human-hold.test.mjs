@@ -8,7 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { evaluatePrGates } from '../lib/merge-gate-ci.mjs';
 import { computeNetDiffSignals, readDrainAcceptance } from '../merge-ai-prs.mjs';
 import { buildVerdictCarriedMarker } from '../lib/review-verdict-carried-marker.mjs';
-import { decideSetLabel, newRulingsSince, REVIEW_LABEL_TARGETS,runReviewLabelCli, buildVerdictComment,defaultReadHumanOnlyHold, defaultReadTestGamingHold, reassertHumanClearance, isHumanSurfacePark, HUMAN_SURFACE_REPARK_RE, buildMechanicalHandoffMarker, withdrawParkOnLiveClearance } from '../review-set-label.mjs';
+import { normalizeFinding, referralFindingKey, mandatoryReferralReviewer, renderReferralRecord } from '../lib/jury-core.mjs';
+import { decideSetLabel,newRulingsSince,REVIEW_LABEL_TARGETS,runReviewLabelCli, buildVerdictComment,defaultReadHumanOnlyHold, defaultReadTestGamingHold, reassertHumanClearance, isHumanSurfacePark, HUMAN_SURFACE_REPARK_RE, buildMechanicalHandoffMarker, withdrawParkOnLiveClearance } from '../review-set-label.mjs';
 import { buildHumanSurfaceReparkComment } from '../conveyor/human-surface-repark.mjs';
 import { buildClearedHumanMarker, buildReviewedShaMarker, REVIEW_LABELS } from '../lib/review-escalation.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
@@ -426,6 +427,19 @@ describe('clear-human CLI hold ceremony', () => {
       expect(held([...seen, ruling])).toBeNull();
       expect(held([...seen, late, ruling])).not.toBeNull();
     });
+    it.each([
+      ['a result it saw', 0, body => body.replace('two writers', 'three writers')],
+      ['a hold record it saw', 1, body => `${body}\nand more.`],
+    ])('releases nothing once %s is edited after the clearance', (_name, at, edit) => {
+      const r = ceremony(labels, seen);
+      const ruling = asRuling(r.provider.postComment.mock.calls[0][2]);
+      const edited = seen.map((c, i) => (i === at ? { ...c, body: edit(c.body) } : c));
+      expect(edited[at].body).not.toBe(seen[at].body);
+      const read = comments => readRedTeamDisposition({ comments, pr: 7, head, setting: CONFIRMED_BREAKS_DEFAULTS }).held.length;
+      expect(read([...seen, ruling])).toBe(0);
+      expect(read([...edited, ruling])).toBe(1);
+      expect(held([...edited, ruling])).not.toBeNull();
+    });
     it('counts a clearance without the field as before', () => {
       const ruling = asRuling(buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: head, reason: 'ruled' }));
       expect(ruling.body).not.toContain('cleared-seen');
@@ -510,7 +524,8 @@ describe('clear-human CLI hold ceremony', () => {
         swap: () => { if (failed) throw new Error('offline'); },
       });
       expect(r.exitCode).toBe(1);
-      expect(r.live).not.toContain(REVIEW_LABELS.pending);
+      // The swap of an accepted PR takes no hold off before the comment is recorded.
+      expect(r.live).toContain(REVIEW_LABELS.pending);
       const [, named] = r.printed.split('could NOT put back ');
       expect(named).toContain(REVIEW_LABELS.pending);
       expect(named).toContain(REVIEW_LABELS.human);
@@ -534,6 +549,111 @@ describe('clear-human CLI hold ceremony', () => {
         const verdict = { ...bot, id: 'IC_plain', body: `${heading}\n\nRecorded by reviewer.` };
         expect(newRulingsSince(asThread(...seen, verdict)).map(r => r.id)).toEqual(['IC_plain']);
       }
+    });
+
+    const referral = () => {
+      const original = { summary: 'broken', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
+      return { ...bot, id: 'IC_referral', createdAt: '2026-10-18T02:30:00Z', body: renderReferralRecord({ version: 1, repo: 'o/n', pr: 7, head, runId: 'run-late-referral',
+        reviewer: mandatoryReferralReviewer('run-late-referral'), authorBody: '<!-- authored-by-actor: author -->', attempted: true,
+        referrals: [{ key: referralFindingKey('judgeAdvisory', original), seat: 'judgeAdvisory', original, finding: normalizeFinding(original) }], rulings: [] }) };
+    };
+    const fullPage = () => Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ ...bot, id: `IC_note_${i}`, body: `note ${i}` }));
+    it.each([
+      ['before the ledger row', () => true, []],
+      ['after the swap', written => written.includes('labels'), ['labels']],
+    ])('posts no clearance when a referral past the first page arrives %s', (_name, when, wrote) => {
+      const page = fullPage();
+      let reads = 0;
+      let r = null;
+      const written = [];
+      r = ceremony(swapFirst, [], () => false, late, {
+        state: w => { written.splice(0, written.length, ...w); return { comments: page }; },
+        comments: () => [...page, ...(reads++ > 0 && when(written) ? [referral()] : [])],
+      });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.provider.postComment).not.toHaveBeenCalled();
+      expect(r.written.filter(w => w !== 'labels').length).toBe(0);
+      expect(r.written.slice(0, 1)).toEqual(wrote);
+      expect(r.live).toContain('review:human');
+    });
+    it('takes no hold label off before the clearance comment is recorded', () => {
+      const r = ceremony(swapFirst, seen);
+      expect(r.exitCode).toBe(0);
+      const [postedAt] = r.provider.postComment.mock.invocationCallOrder;
+      const removedAt = r.provider.setLabels.mock.invocationCallOrder
+        .filter((_n, i) => (r.provider.setLabels.mock.calls[i][2].remove ?? []).includes('review:human'));
+      expect(removedAt.length).toBe(1);
+      expect(removedAt[0]).toBeGreaterThan(postedAt);
+      expect(r.live).not.toContain('review:human');
+    });
+    it('keeps the hold, and says so, when it cannot be removed after the comment', () => {
+      let writes = 0;
+      const r = ceremony(swapFirst, seen, () => false, late, { swap: () => { if (writes++) throw new Error('offline'); } });
+      expect(r.exitCode).toBe(1);
+      expect(r.live).toContain('review:human');
+      expect(r.printed).toContain('hold labels read on the PR now: review:human');
+    });
+
+    describe('what arrives while the clearance comment is posted', () => {
+      const isPosted = written => written.some(w => w !== 'labels');
+      const keeps = (hooks, arrive = () => false) => {
+        const r = ceremony(swapFirst, seen, arrive, late, hooks);
+        expect(r.exitCode).toBe(1);
+        expect(r.provider.postComment).toHaveBeenCalledOnce();
+        expect(r.provider.setLabels).toHaveBeenCalledOnce();
+        expect(r.live).toContain('review:human');
+        expect(r.printed).toContain('the clearance comment');
+        return r;
+      };
+      it('keeps the hold when a hold record arrives', () => keeps({}, isPosted));
+      it('keeps the hold when a hold label arrives', () => {
+        const r = keeps({ state: written => (isPosted(written) ? { labels: [...swapFirst, 'review:changes'] } : {}) });
+        expect(r.printed).toContain('new since the swap: review:changes');
+      });
+      it('keeps the hold when the head changes', () => {
+        keeps({ state: written => (isPosted(written) ? { headRefOid: 'b'.repeat(40) } : {}) });
+      });
+      it('keeps the hold when the PR cannot be read again', () => {
+        keeps({ state: written => { if (isPosted(written)) throw new Error('offline'); return {}; } });
+      });
+    });
+    // The removal after the comment is the second label write.
+    const lateWrite = ({ restoreFails = false } = {}) => {
+      let writes = 0;
+      const r = ceremony(swapFirst, seen, () => false, late, {
+        swap: () => { if (++writes === 3 && restoreFails) throw new Error('offline'); },
+        swapped: () => { if (writes === 2) throw new Error('offline'); },
+      });
+      expect(r.exitCode).toBe(1);
+      return r;
+    };
+    it('puts the hold back when the removal after the comment lands and reports a failure', () => {
+      const r = lateWrite();
+      expect(r.live).toContain('review:human');
+      expect(r.printed).toContain('hold labels read on the PR now: review:human');
+    });
+    it('promises no hold when the put-back after the comment fails', () => {
+      const r = lateWrite({ restoreFails: true });
+      expect(r.live).not.toContain('review:human');
+      expect(r.printed).toContain('could NOT put back review:human');
+      expect(r.printed).toContain('hold labels read on the PR now: none');
+      expect(r.printed).not.toContain('stays on');
+    });
+    it('writes no approval row when a hold arrives after the verdict row', () => {
+      const r = ceremony(swapFirst, seen, (_written, ledger) => ledger.appendLedgerVerdict.mock.calls.length > 0);
+      expect(r.exitCode).toBe(1);
+      expect(r.ledger.appendApproval).not.toHaveBeenCalled();
+      expect(r.written).toEqual([]);
+      expect(r.printed).toContain('already recorded and still standing: the ledger verdict row');
+    });
+    it('counts an identical clearance posted by another run before this one posted', () => {
+      const body = ceremony(swapFirst, seen).provider.postComment.mock.calls[0][2];
+      vi.restoreAllMocks();
+      let reads = 0;
+      const r = ceremony(swapFirst, seen, () => reads++ > 0, { ...asRuling(body), id: 'IC_other_run' });
+      expect(r.exitCode).toBe(1);
+      expect(r.provider.postComment).not.toHaveBeenCalled();
+      expect(r.ledger.appendLedgerVerdict).not.toHaveBeenCalled();
     });
   });
   it('refuses an absent hold without writing', () => {
@@ -688,7 +808,7 @@ describe('clear-human on a test-gaming hold', () => {
   const acceptedAt = head => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) });
 
   // As on GitHub, a posted comment is in every later reading (`later` still replaces what it names).
-  function ceremony({ headSha, prLabels = accepted, comments = [acceptedAt(headSha)], thread = comments, later = null, identity = human, heads = [], to = 'clear-human', extra = {} }) {
+  function ceremony({ headSha, prLabels = accepted, comments = [acceptedAt(headSha)], thread = comments, later = null, identity = human, heads = [], to = 'clear-human', extra = {}, onPost = () => {} }) {
     const posted = [];
     let reads = 0;
     const provider = {
@@ -696,7 +816,7 @@ describe('clear-human on a test-gaming hold', () => {
       readPostingIdentity: () => identity,
       readPrState: () => ({ state: 'OPEN', headRefOid: heads.length ? heads.shift() : headSha, headRefName: 'lane/x', baseRefName: 'main', labels: prLabels, comments: [...comments, ...posted], body: '', ...(reads++ ? later?.() : null) }),
       readComments: () => [...thread, ...posted], readLabels: () => prLabels,
-      setLabels: vi.fn(), postComment: vi.fn((_r, _n, body) => posted.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body })),
+      setLabels: vi.fn(), postComment: vi.fn((_r, _n, body) => { posted.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }); onPost(); }),
     };
     const chunks = [];
     const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
@@ -802,9 +922,32 @@ describe('clear-human on a test-gaming hold', () => {
     expect(r.exitCode).not.toBe(0);
     nothingWritten(r);
   });
+  const pending = [...accepted, 'review:pending'];
+  it('takes the pending label off after the comment of a test-removal clearance', () => {
+    const r = ceremony({ headSha: removing, prLabels: pending });
+    expect(r.exitCode).toBe(0);
+    expect(r.provider.setLabels.mock.calls.at(-1)[2].remove).toEqual(['review:pending']);
+  });
+  it.each(arrivals().map(([name], i) => [name, i]))('takes no hold label off when %s arrives during the post', (_name, i) => {
+    let arrived = false;
+    const r = ceremony({ headSha: removing, prLabels: pending, onPost: () => { arrived = true; }, later: () => (arrived ? arrivals()[i][1] : null) });
+    expect(r.exitCode).toBe(1);
+    expect(r.provider.setLabels).toHaveBeenCalledOnce();
+  });
   it('names both holds when the round-cap ruling and the test-gaming hold are cleared together', () => {
     expect(decideSetLabel({ to: 'clear-human', currentLabels: accepted, testGamingHold: true, acceptanceStillCoversHead: true, redTeamRulingHold: true }).reason)
       .toMatch(/test-gaming hold.*red-team round-cap ruling/);
+  });
+  it('asks for a new merge-gate run after the clearance comment, and reports it', () => {
+    const refreshGate = vi.fn(() => ({ ok: true, refreshed: true }));
+    const r = ceremony({ headSha: removing, extra: { refreshGate } });
+    expect(r.exitCode).toBe(0);
+    expect(refreshGate).toHaveBeenCalledWith(expect.objectContaining({ repo: 'o/n', head: removing }));
+    expect(refreshGate.mock.invocationCallOrder[0]).toBeGreaterThan(r.provider.postComment.mock.invocationCallOrder[0]);
+    expect(r.payload.gateRefresh).toEqual({ ok: true, refreshed: true });
+  });
+  it('reads the pinned commit when origin has no branch of that name', () => {
+    expect(read(removing, { headRefName: 'only-in-a-fork' })).toBe(true);
   });
   it('holds the next head again, and can clear it only as a new act', () => {
     const first = ceremony({ headSha: removing });
