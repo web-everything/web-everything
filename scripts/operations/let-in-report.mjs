@@ -21,6 +21,25 @@ const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const combination = (r) => JSON.stringify([r.question, r.model, r.effort]);
 const headKey = (repo, pr, head) => `${String(repo).toLowerCase()}#${Number(pr)}@${head}`;
 
+const pick = (object, keys) => Object.fromEntries(keys.filter((k) => object?.[k] !== undefined).map((k) => [k, object[k]]));
+
+/** Only what `answerOf` reads, so that a whole run record is not held while the others are read. */
+const slim = (run) => ({
+  ...pick(run, ['op']),
+  input: pick(run.input, ['repo', 'pr']),
+  verdict: pick(run.verdict, ['letIn']),
+  findings: { read: pick(run.findings?.read, ['repo', 'pr', 'netBasis', 'netChangedFiles', 'netRenameSources',
+    'degraded', 'headMismatch', 'headUnpinned']) },
+  telemetry: (Array.isArray(run.telemetry) ? run.telemetry : []).filter((t) => t?.step === 'judgeSecurity').slice(-1),
+});
+
+/** When the security seat finished; a record without that time is ordered by its file's. */
+function answeredAt(run, fallback) {
+  const rows = (Array.isArray(run.stepTimings) ? run.stepTimings : []).filter((t) => t?.step === 'judgeSecurity');
+  const at = Date.parse(rows.at(-1)?.finishedAt);
+  return Number.isFinite(at) ? at : fallback;
+}
+
 /** The newest review-pr records, bounded in number and size. A damaged or oversized one is counted and skipped. */
 export function readReviewRecords(dir, { since = 0, limits = REPORT_LIMITS } = {}) {
   let damaged = 0, names;
@@ -40,7 +59,9 @@ export function readReviewRecords(dir, { since = 0, limits = REPORT_LIMITS } = {
       if (file.size > limits.recordBytes) throw new Error('oversized');
       const parsed = parseRunRecord(readFileSync(file.path, 'utf8'));
       if (!parsed.ok) throw new Error('damaged');
-      records.push({ run: parsed.record, at: file.at });
+      // A file written before `since` cannot hold an answer after it; a later write can still hold an older one.
+      const at = answeredAt(parsed.record, file.at);
+      if (at >= since) records.push({ run: slim(parsed.record), at });
     } catch { damaged += 1; }
   }
   return { records, damaged, overLimit: Math.max(0, files.length - limits.records), unreadable: false };
@@ -120,9 +141,19 @@ export function buildLetInReport({ records, rows }) {
   for (const row of rows) {
     if (!isRecord(row)) { damaged += 1; continue; }
     if (row.seat !== 'red-team' || !row.rev) continue;
+    if (typeof row.repo !== 'string' || typeof row.rev !== 'string' || !['number', 'string'].includes(typeof row.pr)) {
+      damaged += 1;
+      continue;
+    }
     const key = headKey(row.repo, row.pr, row.rev);
-    redTeams.set(key, [...(redTeams.get(key) ?? []), row]);
+    const held = redTeams.get(key);
+    if (held) held.push(row); else redTeams.set(key, [row]);
   }
+  const results = new Map();
+  const resultOf = (key) => {
+    if (!results.has(key)) results.set(key, redTeams.has(key) ? redTeamOf(redTeams.get(key)) : null);
+    return results.get(key);
+  };
   answers.sort((a, b) => b.at - a.at);
   const newest = answers[0] ? combination(answers[0]) : null;
   const heads = new Map();
@@ -130,7 +161,7 @@ export function buildLetInReport({ records, rows }) {
   for (const a of answers) {
     const key = headKey(a.repo, a.pr, a.head);
     let redTeam;
-    try { redTeam = redTeams.has(key) ? redTeamOf(redTeams.get(key)) : null; } catch { damaged += 1; continue; }
+    try { redTeam = resultOf(key); } catch { damaged += 1; continue; }
     if (!redTeam) continue;
     if (combination(a) !== newest) { leftOut += 1; continue; }
     const held = heads.get(key);

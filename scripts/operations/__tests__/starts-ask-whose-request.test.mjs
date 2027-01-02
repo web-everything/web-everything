@@ -25,7 +25,9 @@ import { dispatchFix, resumeBgSession } from '../../conveyor/reconcile-fix-dispa
 import { dispatchCiHeal } from '../ci-heal-pr-dispatch.mjs';
 import { dispatchReview } from '../review-dispatch.mjs';
 import { runReviewJob } from '../review-job.mjs';
-import { reviewStartRefusal } from '../review-loop-cli.mjs';
+import { owedFilingsLine, reviewStartRefusal } from '../review-loop-cli.mjs';
+import { createFileOutbox } from '../../lib/follow-up-outbox.mjs';
+import { createLiveOwnerWatchIo } from '../../conveyor/pr-live-owner-watch-io.mjs';
 import { dispatchInspection, noInspectionStarted } from '../../conveyor/stuck-pr-inspect-dispatch.mjs';
 import { dispatchConvertAdvisory } from '../../conveyor/convert-advisory-dispatch.mjs';
 import { reviewPreparePr } from '../../conveyor/prep-review.mjs';
@@ -98,6 +100,9 @@ describe('planner', () => {
     ['another account', row(1, OTHER)],
     ['a fork', row(1, OURS, { isCrossRepository: true })],
     ['an unread owner', row(1, OURS, { requestOwner: 'unknown' })],
+    ['another account with a settled pause', row(1, OTHER, {
+      referralHold: { kind: 'same-head', head: 'a'.repeat(40), count: 1, attemptsSinceWake: 1 },
+      referralHoldAutoResolve: { outcome: 'resume', head: 'a'.repeat(40), why: 'every finding is ruled' } })],
   ])('orders and notes nothing for %s', (_name, pr) => {
     const out = plan([pr]);
     expect(out.dispatch).toEqual([]);
@@ -259,6 +264,20 @@ describe('each program asks again at its start', () => {
       expect(readOwner).toHaveBeenCalled();
     } finally { vi.unstubAllEnvs(); }
   });
+  it('a refused review start says how many filings are owed and leaves them as they were', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owed-'));
+    try {
+      const outbox = createFileOutbox(dir);
+      expect(owedFilingsLine(outbox)).toBe('');
+      outbox.owe({ repo: 'o/r', pr: 12, head: 'a'.repeat(40), part: 'p1' }, 'run-1');
+      outbox.owe({ repo: 'o/r', pr: 13, head: 'a'.repeat(40), part: 'p1' }, 'run-2');
+      const before = outbox.list();
+      expect(owedFilingsLine(outbox)).toBe('follow-up outbox: 2 filing(s) still owed; a later review start that passes finishes them');
+      expect(outbox.list()).toEqual(before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    expect(owedFilingsLine({ list: () => { throw new Error('x'); } }))
+      .toBe('follow-up outbox: the number of owed filings could not be read');
+  });
   it('a missing reader is a refusal, not a pass', async () => {
     const claim = vi.fn();
     expect(runReviewJob({ pr: 12, repo: 'web-everything/web-everything' }, { now: () => 0, log: () => {}, claim }))
@@ -412,6 +431,42 @@ describe('an unread owner starts nothing, with each program\'s own reader', () =
     // The same inputs with an answered owner reach the write, so the hold above is the owner check.
     expect(step({ readOwner: () => 'ours' }).ready).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('the readers and starts a program brings itself', () => {
+  const slug = 'web-everything/web-everything', head = 'a'.repeat(40);
+
+  it('a CI repair of an ordinary request asks, with the smoke marker set and sinks handed in', async () => {
+    vi.stubEnv('WE_SMOKE_DRYRUN_ONLY', '');
+    try {
+      const readOwner = vi.fn(() => 'not-ours'), acquireClaim = vi.fn(() => ({ ok: false }));
+      const out = await dispatchCiHeal({ pr: 12, itemNum: null, lane: 3, scope: [], headRefOid: head },
+        { readOwner, acquireClaim, sinks: {}, pollAttempts: () => [] });
+      expect(out.reason).toBe('not-our-request');
+      expect(readOwner).toHaveBeenCalled();
+      expect(acquireClaim).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('the live owner watch reads the owner of the row it observed, through its own GitHub reader', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-watch-'));
+    try {
+      writeFileSync(join(dir, 'platform.json'), '{}');
+      const reconcileFixDispatch = vi.fn(() => ({ dispatched: [] }));
+      const readGhText = vi.fn((args) => {
+        if (args[1] === '-X') return JSON.stringify(pull(OTHER));
+        if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0 } } } } });
+        return '[]';
+      });
+      const io = await createLiveOwnerWatchIo({ home: dir, root: dir, env: { GH_REPO: slug, WE_LIVE_OWNER_WATCH_ACT: '1',
+        WE_PLATFORM_PREFERENCES_FILE: join(dir, 'platform.json'), WE_COORDINATION_ROOT: join(dir, 'coordination'),
+        WE_LIVE_OWNER_WATCH_DIR: join(dir, 'watch'), WE_NEEDS_YOU_FEED: join(dir, 'feed.jsonl'), WE_POLICY_CASCADE_LOG: '0' },
+      adapters: { readGhText, reconcileFixDispatch, resolveLiveQueueBaseline: () => ({ slots: 1, backlogMinutes: 0, maxWaitMinutes: 30 }),
+        buildFixThrottle: () => ({ tryAdmit: () => ({ admit: false }) }) } });
+      await io.execute({ action: 'fix-dispatch', pr: { repo: slug, number: 12, headRefOid: head, labels: [] } });
+      expect(reconcileFixDispatch.mock.calls[0][0].readPrs()[0].requestOwner).toBe('not-ours');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
 });
 
 describe('the shared list file the runner hands to its passes', () => {

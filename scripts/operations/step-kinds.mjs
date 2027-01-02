@@ -121,13 +121,16 @@ export function compute({ reads, fn } = {}) {
  * @param {object} spec
  * @param {string[]} [spec.reads]
  * @param {(view: object) => {mandate: string, input: string, shape: object}} spec.request
+ * @param {string[]} [spec.keptApart] - answer fields stored in the run record's `private` field instead of the
+ *   step's finding. A later step that reads the finding still sees them; no output or log does.
  * @returns {object} a frozen `judge` step.
  */
-export function judge({ reads, request } = {}) {
+export function judge({ reads, request, keptApart } = {}) {
   if (typeof request !== 'function') {
     throw new TypeError('operations: `judge` step needs a `request` function returning {mandate, input, shape}');
   }
-  return seal({ kind: 'judge', reads: normalizeReads(reads, 'judge'), request });
+  return seal({ kind: 'judge', reads: normalizeReads(reads, 'judge'), request,
+    ...(keptApart ? { keptApart: Object.freeze([...keptApart]) } : {}) });
 }
 
 /**

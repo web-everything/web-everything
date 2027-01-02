@@ -2368,6 +2368,8 @@ export function planReconcile({
   // `review:human` keeps its existing advisory-only path: a current advisory leaves the next step to the human;
   // without one (#5773), resume once to publish it. Every path requires exactly one finished review and one attempt.
   prs = prs.map(pr => {
+    // Nothing is noted about a request that is not ours; the loop below refuses it.
+    if (plannedRequestOwner(pr) !== 'ours') return pr;
     const auto = pr?.referralHoldAutoResolve;
     const hold = pr?.referralHold;
     if (auto?.outcome !== 'resume' || !hold || auto.head !== pr.headRefOid || hold.kind !== 'same-head'

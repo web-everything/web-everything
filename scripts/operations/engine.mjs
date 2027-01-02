@@ -112,7 +112,8 @@ export function projectReads(run, reads = []) {
       }
     } else if (root === 'findings') {
       view.findings = view.findings && typeof view.findings === 'object' ? view.findings : {};
-      view.findings[leaf] = frozenCopy(run.findings?.[leaf]);
+      view.findings[leaf] = frozenCopy(run.private?.[leaf]
+        ? { ...run.findings?.[leaf], ...run.private[leaf] } : run.findings?.[leaf]);
     }
   }
   if (view.input) Object.freeze(view.input);
@@ -254,9 +255,14 @@ function pendingOn(declaration, fields) {
 
 /** Record a step's result: its finding, and the run verdict when the declaration says this step sets it. */
 function withFinding(run, declaration, stepName, value) {
-  const findings = { ...run.findings, [stepName]: frozenCopy(value) ?? null };
-  const verdict = declaration.verdictFrom === stepName ? (frozenCopy(value) ?? null) : run.verdict;
-  return { ...run, findings, verdict };
+  // A step's `keptApart` fields go to `run.private`, which no projection of the run includes.
+  const apart = declaration.steps.find((s) => s.name === stepName)?.step.keptApart ?? [];
+  const held = apart.filter((key) => isPlainObject(value) && value[key] !== undefined);
+  const shown = held.length ? Object.fromEntries(Object.entries(value).filter(([key]) => !held.includes(key))) : value;
+  const findings = { ...run.findings, [stepName]: frozenCopy(shown) ?? null };
+  const verdict = declaration.verdictFrom === stepName ? (frozenCopy(shown) ?? null) : run.verdict;
+  return { ...run, findings, verdict, ...(held.length ? { private: { ...run.private,
+    [stepName]: frozenCopy(Object.fromEntries(held.map((key) => [key, value[key]]))) } } : {}) };
 }
 
 /** Turn one declared effect descriptor into a run-record entry. Refuses a malformed descriptor. */
@@ -525,6 +531,7 @@ export function rewindRunToStep(run, { registry = defaultRegistry, step, at = nu
     cursor: index,
     pending: null,
     findings,
+    ...(run.private ? { private: Object.fromEntries(Object.entries(run.private).filter(([name]) => !drop.has(name))) } : {}),
     verdict: null,
     effects: (run.effects ?? []).filter((e) => e.stepIndex < index),
     stepTimings: (run.stepTimings ?? []).filter((t) => t.stepIndex < index),

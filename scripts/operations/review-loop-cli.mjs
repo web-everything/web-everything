@@ -1237,6 +1237,17 @@ function renderReviewOutcome({ outcome, json = false, declaration = null }) {
   return { code: 1, lines: json ? [JSON.stringify(payload, null, 2)] : diagnosticLines(outcome.reviewError) };
 }
 
+/** How many follow-up filings wait in the outbox, for a start that is refused and so finishes none; `''` when none. Reads only. */
+export function owedFilingsLine(outbox) {
+  try {
+    const { records, unreadable } = outbox.list();
+    const owed = records.length + unreadable.length;
+    return owed ? `follow-up outbox: ${owed} filing(s) still owed; a later review start that passes finishes them` : '';
+  } catch {
+    return 'follow-up outbox: the number of owed filings could not be read';
+  }
+}
+
 /**
  * The line that refuses a start, or `null` when the request is ours. The PR and repository come from the flags, else
  * from the saved run being resumed. With no PR at all there is nothing to ask about: the run refuses on its own input.
@@ -2142,7 +2153,8 @@ if (IS_CLI) {
   // Asked again at the start, before any AI seat.
   const refusal = reviewStartRefusal(argv, { store, cwd: cwdFlagValue(argv) ?? undefined });
   if (refusal) {
-    writeAllSync(2, `${refusal}\n`);
+    const owed = owedFilingsLine(createCliOutbox());
+    writeAllSync(2, `${refusal}\n${owed ? `${owed}\n` : ''}`);
     process.exit(1);
   }
   runReviewLoopCliOnce({

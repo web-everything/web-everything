@@ -2,8 +2,8 @@
  * The security seat's own answer to "could a fault here let somebody in?". It is collected to be compared with what
  * the red team found. One thing follows from it: a yes or a named way puts the label `could-let-somebody-in` on the
  * request, which only makes the change stricter (`change-kind.mjs`). The verdict, the red team, holds and carried
- * accepts do not depend on it. `way` may describe an open weakness, so it stays in the run record and never goes into
- * a public text. PURE.
+ * accepts do not depend on it. `way` may describe an open weakness, so it stays in the run record's private field and
+ * never goes into a verdict, an output, a log or a public text. PURE.
  */
 import { createHash } from 'node:crypto';
 
@@ -35,6 +35,11 @@ export function withLetInQuestion(request) {
     mandate: `${request.mandate}\n\n## One more question\n\n${LET_IN_QUESTION}`,
     shape: { ...request.shape, properties: { ...request.shape.properties, letIn: LET_IN_SCHEMA } },
   };
+}
+
+/** A read answer as the verdict carries it: only whether a way was named, never the words. */
+export function withoutWay({ way, ...read }) {
+  return { ...read, ...(String(way ?? '').trim() ? { wayNamed: true } : {}) };
 }
 
 /** What a seat's answer says. Never throws; what cannot be read is `none` with the reason. */

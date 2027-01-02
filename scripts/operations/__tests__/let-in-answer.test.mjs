@@ -1,9 +1,11 @@
 /** The security seat's run-along "could this let somebody in?" answer: asked of one seat, stored, and only a label on it. */
 import { afterAll, describe, it, expect } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { advance, advanceWhileRunning, runStatus, startRun } from '../engine.mjs';
+import { advance, advanceWhileRunning, rewindRunToStep, runStatus, startRun } from '../engine.mjs';
+import { buildOutcome } from '../call-log.mjs';
+import { outcomePayload, renderOutcome } from '../cli-adapter.mjs';
 import { applyPendingEffects } from '../effect-executor.mjs';
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
@@ -12,7 +14,8 @@ import { REVIEW_EFFECTS, REVIEW_PR_OP, REVIEW_JUDGE_SHAPE, SECURITY_LENS, DEFAUL
 import { LET_IN_FINGERPRINT, LET_IN_QUESTION, LET_IN_SCHEMA, readLetIn } from '../../lib/let-in-answer.mjs';
 import { acceptAnyLetIn, buildJudgeArgv } from '../../lib/judge-spawn.mjs';
 import { requireAllProperties, stripNulls } from '../../lib/codex-judge-spawn.mjs';
-import { buildLetInReport, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
+import { buildLetInReport, readReviewRecords, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
+import { newRunRecord } from '../run-record.mjs';
 import { createReviewPrSinks } from '../review-pr-io.mjs';
 
 const MARKER = 'MARKED-WAY-7731';
@@ -28,7 +31,7 @@ const readPr = (labels) => ({ pr, repo }) => ({
 });
 
 /** Drive one whole review, applying every effect to a recorder. */
-async function drive(securityAnswer, labels = ['review:pending']) {
+async function drive(securityAnswer, labels = ['review:pending'], stopAt = null) {
   const registry = createRegistry();
   registry.register(reviewPrOperation({ readPr: readPr(labels), codexAdvisory: true }));
   const store = createMemoryRunStore(), effects = [], requests = {};
@@ -40,6 +43,7 @@ async function drive(securityAnswer, labels = ['review:pending']) {
   run = advanceWhileRunning(run, { registry });
   for (let turn = 0; turn < 60; turn += 1) {
     const status = runStatus(run, { registry });
+    if (stopAt && status === `awaiting-${stopAt}`) break;
     if (status === 'awaiting-judge') {
       const step = run.pending.step;
       requests[step] = run.pending.request;
@@ -54,7 +58,7 @@ async function drive(securityAnswer, labels = ['review:pending']) {
       run = advance(run, { registry });
     } else break;
   }
-  return { run, effects, requests, status: runStatus(run, { registry }) };
+  return { run, effects, requests, registry, status: runStatus(run, { registry }) };
 }
 const without = ({ letIn: _letIn, ...rest }) => rest;
 
@@ -148,10 +152,25 @@ describe('nothing depends on the answer', () => {
     }
   });
 
-  it('keeps the answer for this head in the run record', async () => {
+  it('keeps the answer for this head in the run record, the words apart', async () => {
     const { run } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } });
-    expect(run.verdict.letIn).toMatchObject({ answer: 'yes', way: MARKER, question: LET_IN_FINGERPRINT });
+    expect(run.private.judgeSecurity).toEqual({ letIn: { answer: 'yes', way: MARKER } });
+    expect(run.verdict.letIn).toEqual({ answer: 'yes', wayNamed: true, question: LET_IN_FINGERPRINT, model: SECURITY_JUDGE_MODEL, effort: 'high' });
     expect(run.findings.read.netBasis.rev).toBe(HEAD);
+  });
+
+  it.each(['confirm', 'complete'])('shows the way in no output and no call-log line (%s)', async (at) => {
+    const { run } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } }, ['review:pending'], at);
+    const logged = buildOutcome({ stopped: at, error: null, pending: run.pending, verdict: run.verdict });
+    const outcome = { run, stopped: at, applied: [] };
+    const shown = JSON.stringify([outcomePayload(outcome), renderOutcome({ outcome }),
+      renderOutcome({ outcome, json: true }), logged]);
+    expect(shown).not.toContain(MARKER);
+  });
+
+  it('drops the kept-apart words when the run goes back before the seat', async () => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } }, ['review:pending'], 'confirm');
+    expect(rewindRunToStep(run, { registry, step: 'judgeSecurity' }).private).toEqual({});
   });
 });
 
@@ -169,6 +188,19 @@ describe('the label a yes puts on the request', () => {
     for (const letIn of [undefined, null, '', 'no idea', { answer: 'not sure', way: '' }, { answer: 'no, unless the flag is on', way: '' }]) {
       expect(labelled(await drive({ ...CLEAN, letIn })), JSON.stringify(letIn)).toBe(1);
     }
+  });
+
+  it('is declared again when a run saved with the way in its finding goes back to this step', async () => {
+    const { run, registry } = await drive({ ...CLEAN, letIn: { answer: 'no', way: MARKER } });
+    const labelsAfter = (letIn) => {
+      const saved = structuredClone(run);
+      saved.findings.reduce.letIn = letIn;
+      const back = advanceWhileRunning(rewindRunToStep(saved, { registry, step: 'mandatoryReferrals' }), { registry });
+      return back.effects.filter((e) => e.type === REVIEW_EFFECTS.LET_IN_LABEL).length;
+    };
+    const { wayNamed: _wayNamed, ...older } = run.findings.reduce.letIn;
+    expect(labelsAfter({ ...older, way: MARKER })).toBe(1);
+    expect(labelsAfter({ ...older, way: ' ' })).toBe(0);
   });
 
   it('is created and added, never removed', async () => {
@@ -238,6 +270,44 @@ describe('the report', () => {
     const out = buildLetInReport({ records: [record(1, 30, { answer: 'no', way: '' })],
       rows: [row(1, [{ ...finding, confirmedByRecheck: false, [flag]: true }])] });
     expect(out.sums).toMatchObject({ headsWithSecurityBreak: 1 });
+  });
+
+  it('orders answers by when the security seat answered, not by when the file was last written', () => {
+    const dir = mkdtempSync(join(root, 'order-'));
+    const save = (id, answeredAt, writtenAt, model) => {
+      const path = join(dir, `review-pr-${id}.json`);
+      writeFileSync(path, JSON.stringify({ ...newRunRecord({ id: `review-pr-${id}`, op: 'review-pr' }),
+        stepTimings: [{ step: 'judgeSecurity', stepIndex: 2, startedAt: answeredAt, finishedAt: answeredAt, durationMs: 0 }],
+        telemetry: [{ step: 'judgeSecurity', model, effort: 'high' }],
+        verdict: { letIn: { question: 'q1', answer: 'no' } }, findings: { read: { netBasis: { rev: HEAD } } } }));
+      utimesSync(path, new Date(writtenAt), new Date(writtenAt));
+    };
+    save('old', '2026-01-01T00:00:00Z', '2026-03-01T00:00:00Z', 'older-model');
+    save('new', '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z', 'opus');
+    const at = (found) => found.records.map((r) => r.run.telemetry[0].model).sort();
+    expect(buildLetInReport({ records: readReviewRecords(dir).records, rows: [row(0, [])] }).counted.model).toBe('opus');
+    expect(at(readReviewRecords(dir, { since: Date.parse('2026-01-15T00:00:00Z') }))).toEqual(['opus']);
+  });
+
+  it('keeps only the small answer part of each record it reads', () => {
+    const dir = mkdtempSync(join(root, 'slim-'));
+    writeFileSync(join(dir, 'review-pr-a.json'), JSON.stringify({ ...newRunRecord({ id: 'review-pr-a', op: 'review-pr' }),
+      findings: { read: { netBasis: { rev: HEAD }, diff: MARKER }, reduce: { text: MARKER } }, private: { judgeSecurity: { letIn: { way: MARKER } } } }));
+    expect(JSON.stringify(readReviewRecords(dir).records)).not.toContain(MARKER);
+  });
+
+  it('reads each head once, and counts a row with an unreadable identity as damaged', () => {
+    let reads = 0;
+    const counted = { ...row(1, []), get status() { reads += 1; return 'ok'; } };
+    const answers = [record(1, 30, { answer: 'no', way: '' }), record(1, 20, { answer: 'no', way: '' })];
+    const once = buildLetInReport({ records: answers.slice(0, 1), rows: [counted] });
+    const first = reads;
+    reads = 0;
+    buildLetInReport({ records: answers, rows: [counted] });
+    expect(reads).toBe(first);
+    const bad = buildLetInReport({ records: answers, rows: [row(1, []), row({ toString: null }, []), row(1, [], { repo: { toString: 1 } })] });
+    expect(bad.damaged).toBe(2);
+    expect(bad.lines).toHaveLength(once.lines.length);
   });
 
   it('prints neither way nor finding texts', () => {

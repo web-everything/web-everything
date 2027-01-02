@@ -1,7 +1,7 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { followUpOnly, holdsNoWayIn, missingTestOnly, rawCouldBeSecurity, securityMark, redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
-import { LET_IN_FINGERPRINT, readLetIn, withLetInQuestion } from '../lib/let-in-answer.mjs';
+import { LET_IN_FINGERPRINT, readLetIn, withLetInQuestion, withoutWay } from '../lib/let-in-answer.mjs';
 import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { resolveCodexAdvisorySeat, resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
@@ -2797,6 +2797,7 @@ export function reviewPrOperation({
       judgeSecurity: judgeStep({
         reads: ['input.aim', 'findings.read'],
         // Only this seat is also asked whether the change could let somebody in; see `let-in-answer.mjs`.
+        keptApart: ['letIn'],
         request: (view) => withLetInQuestion(buildReviewJudgeRequest({
           read: view.findings.read,
           lens: SECURITY_LENS,
@@ -3252,7 +3253,7 @@ export function reviewPrOperation({
           // the request `could-let-somebody-in`. No verdict depends on it, and the way is in no public text. Model and
           // effort are the ones asked for; the run's telemetry says what ran.
           ...(securitySeat !== false ? { letIn: {
-            ...readLetIn(view.findings.judgeSecurity),
+            ...withoutWay(readLetIn(view.findings.judgeSecurity)),
             question: LET_IN_FINGERPRINT,
             model: view.findings.judgeSecurity?.seatProvider?.model ?? SECURITY_JUDGE_MODEL,
             effort: JUDGE_EFFORT,
@@ -3305,9 +3306,10 @@ export function reviewPrOperation({
       reads: ['findings.reduce', 'findings.read'],
       effects: (view) => {
         // Anything but the security seat's clear no (a yes, a named way, no readable answer) is put on the request first,
-        // where CI and the merge service read it (`lib/change-kind.mjs`). The way itself stays in the run record.
+        // where CI and the merge service read it (`lib/change-kind.mjs`). The way itself stays in the run's private field.
         const { letIn } = view.findings.reduce;
-        const label = letIn && (letIn.answer !== 'no' || String(letIn.way ?? '').trim())
+        // A run saved earlier holds the way itself and no `wayNamed`.
+        const label = letIn && (letIn.answer !== 'no' || letIn.wayNamed || String(letIn.way ?? '').trim())
           ? [{ type: REVIEW_EFFECTS.LET_IN_LABEL, idempotent: true, payload: { pr: view.findings.read.pr, repo: view.findings.read.repo } }] : [];
         return view.findings.reduce.referrals.length || view.findings.read.hasReferralRecord || view.findings.reduce.verifications?.length
           ? [...label, { type: REVIEW_EFFECTS.MANDATORY_REFERRALS, idempotent: true,

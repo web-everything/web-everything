@@ -41,7 +41,7 @@ const mk = (head, runId, rulings = []) => { const reviewer = jury.mandatoryRefer
 const cm = (rec, min) => ({ body: jury.renderReferralRecord(rec), createdAt: new Date(T0 + min * 60000).toISOString(), author: { login: 'web-everything' } });
 const thread = (n) => [cm(mk(H[0], 'run-1'), 1), cm(mk(H[0], 'run-1', ['block']), 3), ...[1, 2, 3].slice(0, n - 1).map((i) => cm(mk(H[i], 'run-' + (i + 1)), 20 * i))];
 const ladder = ladderMod ? ladderMod.loadFixerLadder({ override: null }) : null;
-const plan = (n) => { let pr = { number: 3833, state: 'OPEN', headRefName: 'lane/x', headRefOid: H[n - 1], labels: [{ name: 'review:human' }, { name: 'advisory:changes' }],
+const plan = (n) => { let pr = { number: 3833, state: 'OPEN', requestOwner: 'ours', headRefName: 'lane/x', headRefOid: H[n - 1], labels: [{ name: 'review:human' }, { name: 'advisory:changes' }],
     mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: thread(n) };
   if (pass.enrichPrsWithIgnoredRulings) [pr] = pass.enrichPrsWithIgnoredRulings([pr], ladder ? { humanAt: ladder.humanAt } : {});
   return core.planReconcile({ prs: [pr], agents: [], now: T0 + 3600e3, requiredChecks: ['gate'], ...(ladder ? { fixerLadder: ladder } : {}) }); };
