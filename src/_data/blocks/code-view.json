@@ -40,6 +40,7 @@
   "name": "Code View",
   "status": "concept",
   "type": "Component",
+  "tagName": "we-code-view",
   "summary": "Shows source code with its syntax in colour and a control to copy it. It can point at some of the lines and step through them.",
   "composesIntents": [
     "data-transfer"
