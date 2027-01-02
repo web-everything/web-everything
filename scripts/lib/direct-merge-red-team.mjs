@@ -16,7 +16,8 @@ import { changeKind, GITHUB_FILE_LIMIT, readRequestFacts } from './change-kind.m
 import { readDrainQueueSafety, redTeamEnqueueHold, sendBackReason, redTeamLabelHoldReason } from './drain-queue-safety.mjs';
 import { readDrainRedTeamEvidence, readRedTeamPublicationHold, settleUnknownEvidenceByComment } from './drain-red-team-evidence.mjs';
 import { readRedTeamGateSource, readRedTeamCheckFact, resolveWeAppId } from './red-team-check-run.mjs';
-import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { standingRulingScope, readStandingRuling, headIsCardOnly } from '../conveyor/standing-ruling-io.mjs';
+import { readHumanSurfaceNetFiles } from './human-surface-net-diff.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { readGh } from './proc-read.mjs';
 
@@ -84,7 +85,14 @@ export function directMergeRedTeamHold({ slug, num, headSha, usesMergeQueue = fa
     }
     const comments = readCompletePrComments(num, { repo: slug, exec: (_file, args) => gh(args) });
     let standingRuling = null;
-    try { standingRuling = readStanding({ repo: slug, pr: { number: num, headRefOid: headSha, comments } }) ?? null; } catch { /* no automatic credit */ }
+    try {
+      // Both default readers log failed-read text; keep their diagnostics out of the drain log.
+      const quiet = () => {};
+      standingRuling = readStanding({ repo: slug, pr: { number: num, headRefOid: headSha, comments } }, {
+        readRuling: (repo) => readStandingRuling(repo, { log: quiet }),
+        cardOnly: (target) => headIsCardOnly(target, { readNet: (row) => readHumanSurfaceNetFiles(row, { log: quiet }) }),
+      }) ?? null;
+    } catch { /* no automatic credit */ }
     const read = readEvidence({ repo: slug, pr: num, head: headSha, env });
     if (!read || typeof read !== 'object' || Array.isArray(read)) throw new Error('unreadable evidence');
     const evidence = settleUnknownEvidenceByComment(read, comments, num, headSha, live.reviews);

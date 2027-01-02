@@ -12,6 +12,7 @@ import { liveResultGateState, redTeamGateMarker, redTeamMarker } from '../red-te
 import { buildClearedHumanMarker, buildReviewedShaMarker } from '../review-escalation.mjs';
 import { OUR_ACCOUNTS } from '../github-app-identity.mjs';
 import { gqlAccount } from './helpers/our-account-facts.mjs';
+import { buildStandingRulingBody } from '../../conveyor/standing-ruling-mark.mjs';
 
 vi.mock('node:child_process', async () => (await import('../../__tests__/fixtures/merge-ai-prs-cli-harness.mjs')).childProcessMock);
 const stored = vi.hoisted(() => ({ evidence: null, asked: 0, mixed: false, reviewAfterMerge: false }));
@@ -68,14 +69,36 @@ const notOwed = (pr) => [bot(`${redTeamMarker(pr, sha)}\nRed team not required o
 /** One drain pass with direct merges. `comments(num)` is each request's thread; `couple` adds an impl half (#42) ahead of its carrier (#43). */
 async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple = false, liveLabels,
   mixed = false, wait = 'on', classificationFailure, files, changedFiles = 1, liveHead,
-  gateSource = 'both', checks } = {}) {
-  const merged = [], labelled = [], checkReads = [];
+  gateSource = 'both', checks, standingReadFailure, standingNetReadFailure } = {}) {
+  const merged = [], labelled = [], checkReads = [], standingReads = [], standingNetReads = [];
+  let readingStandingNet = false;
   stored.mixed = mixed;
   const ports = { ...prestagePorts, node: () => ({ status: 0, stdout: '', stderr: '' }),
-    git: (args, env, input) => prestagePorts.git(args, mixed && args.some((arg) => arg.endsWith('/frontierui'))
-      ? { ...env, PRESTAGE_REPO: FUI, PRESTAGE_PR: join(dirname(env.PRESTAGE_PR), 'impl.json') } : env, input),
+    git: (args, env, input) => {
+      if (readingStandingNet && args.includes('fetch')) {
+        standingNetReads.push(args);
+        return { status: 1, stdout: '', stderr: standingNetReadFailure };
+      }
+      return prestagePorts.git(args, mixed && args.some((arg) => arg.endsWith('/frontierui'))
+        ? { ...env, PRESTAGE_REPO: FUI, PRESTAGE_PR: join(dirname(env.PRESTAGE_PR), 'impl.json') } : env, input);
+    },
     gh: (args, env, input) => {
     const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
+    if (standingReadFailure && args.some((arg) => arg.includes('issues(first:100'))) {
+      standingReads.push(args);
+      return { status: 1, stdout: '', stderr: standingReadFailure };
+    }
+    if (standingNetReadFailure && args.some((arg) => arg.includes('issues(first:100'))) {
+      standingReads.push(args);
+      return ok({ data: { repository: { issues: { nodes: [{ number: 123, state: 'OPEN',
+        author: { login: 'chalbert', ...gqlAccount('chalbert') }, lastEditedAt: null,
+        body: buildStandingRulingBody({ repos: [WE], ruledAt: '2026-10-21', confirmedAt: '2026-10-21', words: 'Fixture ruling' }),
+      }], pageInfo: { hasNextPage: false } } } } });
+    }
+    if (standingNetReadFailure && args.includes(`repos/${WE}/commits/${sha}/pulls`)) {
+      readingStandingNet = true;
+      return { status: 0, stdout: '42\n', stderr: '' };
+    }
     const checkPath = /^repos\/(.+)\/commits\/([a-f0-9]+)\/check-runs\?/.exec(args[1] ?? '');
     if (checks && checkPath) {
       const [, repo, head] = checkPath;
@@ -140,7 +163,7 @@ async function pass({ body = SENSITIVE, comments = () => [], recordHead, couple 
     const next = await run(false, { mainOnlyEnv: { WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: wait === 'default' ? undefined : wait,
       WE_RED_TEAM_GATE_SOURCE: gateSource, WE_APP_ID: String(TRUSTED_APP) },
       ...(mixed ? { thisRepo: false, args: [`--repos=${WE},${FUI}`] } : {}) });
-    out = { ...next, merged, labelled, checkReads };
+    out = { ...next, merged, labelled, checkReads, standingReads, standingNetReads };
   }, { slug: WE, overlapYield: couple });
   return out;
 }
@@ -503,6 +526,27 @@ describe('a head nobody reviews', () => {
 });
 
 describe('a failed read is said without the error text', () => {
+  it('keeps a failed default standing-ruling read out of process stderr and holds the merge', async () => {
+    const detail = 'private-standing-read-diagnostic';
+    const grant = bot(`<!-- round-extension: ${JSON.stringify({ head: sha, standingRuling: 123 })} -->`);
+    const out = await pass({ comments: () => [grant], standingReadFailure: detail });
+    heldBy(out, 'unknown(missing)');
+    expect(out.standingReads.length).toBeGreaterThan(0);
+    expect(out.stderr).not.toContain(detail);
+    expect(out.report.enqueueOutcomes[0].reason).not.toContain(detail);
+  });
+
+  it('keeps a failed default standing-ruling net read out of process stderr and holds the merge', async () => {
+    const detail = 'private-standing-net-diagnostic';
+    const grant = bot(`<!-- round-extension: ${JSON.stringify({ head: sha, standingRuling: 123 })} -->`);
+    const out = await pass({ comments: () => [grant], standingNetReadFailure: detail });
+    heldBy(out, 'unknown(missing)');
+    expect(out.standingReads.length).toBeGreaterThan(0);
+    expect(out.standingNetReads.length).toBeGreaterThan(0);
+    expect(out.stderr).not.toContain(detail);
+    expect(out.report.enqueueOutcomes[0].reason).not.toContain(detail);
+  });
+
   const leaks = [
     ['a quoted value with blanks', 'token="made up secret value"', 'made up'],
     ['a lowercase variable name', 'gh_token=madeupvalue123abc', 'madeupvalue'],
