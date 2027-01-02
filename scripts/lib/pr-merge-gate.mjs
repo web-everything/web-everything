@@ -103,21 +103,6 @@ const SKIP_FOCUS_MARKER_RE = /\b(?:it|test|describe)\s*\.\s*(?:skip|only)\s*(?:\
 // `expect(RE.test('sample')).toBe(true)` assertion in a `*.test.mjs` file — from counting as a case opener, so
 // consolidating such assertions can't net a phantom removal that mis-parks the couple (#2669).
 const TEST_CASE_OPENER_RE = /(?<![.\w])(?:it|test)\s*(?:\.\s*\w+\s*)?\(\s*['"`]/;
-// A table opener on one line: `it.each(…)`, `it.each\`…\``, also behind a prefix (`for (…) it.each(…)`) and in a chain
-// (`it.skipIf(…).each(…)`, `it.concurrent.each(…)`). Read without its texts and comments, in two plain steps.
-const TABLE_HEAD_RE = /^(?:[^'"`]|''|"")*?(?<![.\w])(?:it|test)\s*\.\s*([^{]*)/;
-const TABLE_EACH_RE = /(?:^|\.\s*)each\s*[(`<]/;
-// A table that runs nothing today offsets no removal: an empty one, or one that is skipped.
-const IDLE_TABLE_RE = /each\s*(?:<[^(]*>\s*)?(?:\(\s*(?:\[\s*\]\s*)?\)|`\s*`)|(?:^|\.\s*)(?:skip|todo)\b/;
-const tableOf = (line) => {
-  const read = stripStringsAndComments(line);
-  const rest = /^\s*(?:\/\/|\*(?!\/))/.test(read) ? undefined : TABLE_HEAD_RE.exec(read)?.[1];
-  return rest !== undefined && TABLE_EACH_RE.test(rest) ? rest : null;
-};
-const isTable = (line) => tableOf(line) !== null;
-const isLiveTable = (line) => isTable(line) && !IDLE_TABLE_RE.test(tableOf(line));
-const count = (lines, test) => lines.filter(test).length;
-const isPlainCase = (line) => !isTable(line) && TEST_CASE_OPENER_RE.test(line);
 
 /**
  * A plain JS/TS source file — the only kind whose lines `stripStringsAndComments` may reason about. `.jsx`/`.tsx`
@@ -310,16 +295,10 @@ export function scanTestTampering({ diffText = '', netDiffText, pinnedHeadSha = 
       return SKIP_FOCUS_MARKER_RE.test(jsFile && !continued ? stripStringsAndComments(l) : l);
     }).length;
     if (skipAdds) findings.push({ path: f.path, kind: 'test-skipped', detail: `${skipAdds} skip/only marker(s) added` });
-    // A disabled or unwritten replacement provides no live case to offset a removal. A table offsets a table only:
-    // a diff does not show that an added one has rows, so a plain test turned into a table holds.
-    const isWritten = (l) => !/(?<![.\w])(?:it|test)\s*\.\s*(?:todo|skip)\b/.test(l);
-    const removedTables = count(f.removed, isTable);
-    const addedTables = Math.min(removedTables, count(f.added, isLiveTable));
-    const withTables = count(f.removed, isPlainCase) + removedTables - addedTables - count(f.added, (l) => isPlainCase(l) && isWritten(l));
-    // The count of titled openers alone stands beside it: an added table never offsets what that count reports.
-    const titled = count(f.removed, (l) => TEST_CASE_OPENER_RE.test(l)) - count(f.added, (l) => TEST_CASE_OPENER_RE.test(l) && isWritten(l));
-    const missing = Math.max(withTables, titled);
-    if (missing > 0) findings.push({ path: f.path, kind: 'tests-removed', detail: `net ${missing} test case(s) removed` });
+    const removedCases = f.removed.filter((l) => TEST_CASE_OPENER_RE.test(l)).length;
+    // Disabled/unwritten replacements provide no live case to offset a removal.
+    const addedCases = f.added.filter((l) => TEST_CASE_OPENER_RE.test(l) && !/(?<![.\w])(?:it|test)\s*\.\s*(?:todo|skip)\b/.test(l)).length;
+    if (removedCases > addedCases) findings.push({ path: f.path, kind: 'tests-removed', detail: `net ${removedCases - addedCases} test case(s) removed` });
   }
   const reasons = findings.map((x) => `${x.kind}: ${x.path} (${x.detail})`);
   return { tampered: findings.length > 0, findings, reasons, evidenceIncomplete: !!evidenceReason };

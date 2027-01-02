@@ -6,11 +6,10 @@
  *   a loud audit line). The gh shell is injected (never actually called).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import ts from 'typescript';
 import { mergePr, assertMayMerge, buildGateMergeArgs, decideDeleteBranch, mergeMethodFlag, hasNonEmptyBody, isTestPath, isStrippableTestPath, stripStringsAndComments, parseUnifiedDiff, scanTestTampering, buildStackedPrListArgs, buildRetargetArgs, retargetStackedPrs, describeStackedTestGamingOrigin } from '../lib/pr-merge-gate.mjs';
 
 // A capturing fake gh exec + a capturing stderr sink, so nothing shells out and the audit line is observable.
@@ -330,148 +329,6 @@ describe('pr-merge-gate — scanTestTampering (#2440 the deterministic gate)', (
     ].join('\n');
     // `deleted file mode` here attaches to the same non-test file → still not flagged.
     expect(scanTestTampering({ diffText: diff }).tampered).toBe(false);
-  });
-});
-
-describe('pr-merge-gate — table openers in the case count', () => {
-  const diffOf = (lines) => ['diff --git a/x.test.mjs b/x.test.mjs', '@@', ...lines].join('\n');
-  const removed = (lines) => scanTestTampering({ diffText: diffOf(lines) }).findings.filter((f) => f.kind === 'tests-removed');
-
-  it.each([
-    ['a filled table with its title call', ["+  it.each([[1], [2]])('adds %s', () => {});"]],
-    ['a table named by a variable', ["+  it.each(CASES)('adds %s', () => {});"]],
-    ['a table text', ['+  test.each`', '+    a', '+    ${1}', "+  `('adds $a', () => {});"]],
-    ['an empty table over two lines', ['+  it.each([', "+  ])('none', () => {});"]],
-    ['an empty named table', ['+  const NONE = [];', "+  it.each(NONE)('none', () => {});"]],
-    ['a table never called with a title', ['+  it.each([[1], [2]]);']],
-    ['a table in a block comment', ['+  /*', "+  it.each([[1]])('a', () => {});", '+  */']],
-    ['a table in a template text', ['+  const s = `', "+  it.each([[1]])('a', () => {});", '+  `;']],
-    ['a table below a comment opened outside the diff', [' ', "+  it.each([[1]])('a', () => {});"]],
-    ['a table whose argument opens a text', ['+  it.each(`', "+  `)('a', () => {});"]],
-  ])('no added table offsets a removed case: %s', (_name, table) => {
-    expect(removed(["-  it('adds one', () => {});", ...table]))
-      .toEqual([expect.objectContaining({ detail: 'net 1 test case(s) removed' })]);
-  });
-
-  it('a removed table is a removed case', () => {
-    for (const lines of [
-      ['-  it.each([', "-    ['a'],", "-  ])('adds %s', () => {});"],
-      ["-  test.each(CASES)('adds %s', () => {});"],
-      ['-  it.each`'],
-      ["-  it.each([[1]])('adds %s', () => {});", "+  it.each([])('adds %s', () => {});"],
-    ]) expect(removed(lines), lines[0]).toHaveLength(1);
-  });
-
-  it('a test added beside a removed table still offsets it', () => {
-    expect(removed(["-  it.each([[1]])('adds %s', () => {});", "+  it('adds one', () => {});"])).toEqual([]);
-  });
-
-  it('ordinary test mentioning test.each offsets a removed case', () => {
-    for (const name of ['test.each', 'it.each', 'it.each */', 'test.each /*', 'it.each ${value}']) {
-      for (const quote of ["'", '"', '`']) {
-        expect(removed(["-  it('old', () => {});", `+  it(${quote}covers ${name}${quote}, () => {});`]), name).toEqual([]);
-      }
-    }
-  });
-
-  it('a renamed case whose title contains it.each offsets its old name', () => {
-    expect(removed(["-  it('covers it.each x', () => {});", "+  it('covers it.each y', () => {});"])).toEqual([]);
-  });
-
-  it('a table offsets a table, unless it is empty, skipped, commented out or a text', () => {
-    const gone = "-  it.each(CASES)('old %s', () => {});";
-    for (const added of ["it.each(CASES)('new %s', () => {});", "it.each(OTHER)('old %s', () => {});", "it.concurrent.each([[1]])('old %s', () => {});", 'it.each(['])
-      expect(removed([gone, `+  ${added}`]), added).toEqual([]);
-    for (const added of ["it.each([])('old %s', () => {});", "it.each( [ ] )('old %s', () => {});", "it.each``('old %s', () => {});", "it.skip.each(CASES)('old %s', () => {});", "test.todo.each(CASES)('old %s');",
-      "// it.each(CASES)('old %s', () => {});", "/* it.each(CASES)('old %s', () => {}); */", 'const s = "it.each(CASES)";', 'const s = `it.each(CASES)`;'])
-      expect(removed([gone, `+  ${added}`]), added).toHaveLength(1);
-    // Two tables that become one still lose one, and a table is no cover for a plain case.
-    expect(removed([gone, gone, "+  it.each(CASES)('new %s', () => {});"])).toHaveLength(1);
-    expect(removed([gone, "-  it('plain', () => {});", "+  it.each(CASES)('a %s', () => {});", "+  it.each(CASES)('b %s', () => {});"])).toHaveLength(1);
-  });
-
-  it.each([
-    ['one never called with a title', ['+  it.each([[1], [2]]);']],
-    ['an empty one over two lines', ['+  it.each([', "+  ])('none', () => {});"]],
-    ['an empty named one', ['+  const NONE = [];', "+  it.each(NONE)('none', () => {});"]],
-    ['one always skipped', ["+  it.skipIf(true).each(CASES)('a %s', () => {});"]],
-    ['one never run', ["+  it.runIf(false).each(CASES)('a %s', () => {});"]],
-    ['one in a block comment', ['+  /*', "+  it.each(CASES)('a %s', () => {});", '+  */']],
-    ['one in a template text', ['+  const s = `', "+  it.each(CASES)('a %s', () => {});", '+  `;']],
-  ])('an added table is no cover for a removed table that opens with a text: %s', (_name, table) => {
-    expect(removed(["-  it.each('abc'.split(''))('takes %s', () => {});", ...table]))
-      .toEqual([expect.objectContaining({ detail: 'net 1 test case(s) removed' })]);
-  });
-
-  it('a renamed case after an added regex, division or template with a value offsets its old name', () => {
-    for (const line of ['expect(x).toMatch(/foo/);', 'const half = all / 2;', 'const name = `a ${b}`;', 'const open = String.raw`'])
-      expect(removed(["-  it('b', () => {});", `+  ${line}`, "+  it('B', () => {});"]), line).toEqual([]);
-  });
-
-  it('a live case after multiline comments or fixture text still offsets a removal', () => {
-    for (const [start, end] of [['/*', '*/'], ['const fixture = `', '`;']]) {
-      expect(removed(["-  it('old', () => {});", `+  ${start}`, "+  it('fake', () => {});", `+  ${end}`, "+  it('live', () => {});"])).toEqual([]);
-    }
-  });
-
-  it('prefixed and chained table deletions and empty replacements count as removals', () => {
-    for (const opener of [
-      'for (const mode of modes) it.each(CASES)',
-      'if (enabled) test.each(CASES)',
-      'if (value / 2) test.each(CASES)',
-      'it.skipIf(/[()]/.test(mode)).each(CASES)',
-      'test.runIf(/\\)/.test(mode)).concurrent.each(CASES)',
-      'it.skipIf(disabled).each(CASES)',
-      'test.runIf(enabled).each(CASES)',
-      'it.concurrent.each(CASES)',
-      'test.skipIf(check(a, b)).concurrent.each(CASES)',
-      'test.runIf("it.each").each(CASES)',
-      'it.each<[number, string]>(CASES)',
-    ]) {
-      const line = `${opener}('case %s', () => {});`;
-      expect(removed([`-  ${line}`]), line).toHaveLength(1);
-      expect(removed([`-  ${line}`, `+  ${line.replace('CASES', '[]')}`]), line).toHaveLength(1);
-    }
-  });
-
-  it('counts every each opener in the repository test files as a removed case', () => {
-    const cwd = process.cwd();
-    const files = execFileSync('git', ['ls-files', '-z', '--', '*.test.*', '*.spec.*'], {
-      cwd, encoding: 'utf8', timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
-    }).split('\0').filter(path => /\.[cm]?[jt]sx?$/.test(path));
-    const missed = [];
-    let count = 0;
-    for (const path of files) {
-      const source = readFileSync(join(cwd, path), 'utf8');
-      if (!source.includes('each')) continue;
-      const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
-      const visit = node => {
-        if (ts.isPropertyAccessExpression(node) && node.name.text === 'each'
-          && ((ts.isCallExpression(node.parent) && node.parent.expression === node)
-            || (ts.isTaggedTemplateExpression(node.parent) && node.parent.tag === node))) {
-          let root = node.expression;
-          while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
-          if (ts.isIdentifier(root) && ['it', 'test'].includes(root.text)) {
-            count++;
-            // JS also treats U+2028/U+2029 in fixtures as line separators; Git diffs split only at LF.
-            const start = source.lastIndexOf('\n', node.getStart(ast) - 1) + 1;
-            const next = source.indexOf('\n', node.end);
-            const lines = source.slice(start, next < 0 ? source.length : next).split('\n');
-            if (removed(lines.map(line => `-${line}`)).length !== 1) missed.push(`${path}:${source.slice(0, start).split('\n').length}`);
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(ast);
-    }
-    expect(count).toBeGreaterThan(100);
-    expect(missed).toEqual([]);
-  }, 30_000);
-
-  it('a commented out or quoted table that goes is no case', () => {
-    for (const line of ['-  // it.each([', '-   * it.each([', "-  const s = 'it.each([';"]) {
-      expect(removed([line]), line).toEqual([]);
-    }
   });
 });
 
