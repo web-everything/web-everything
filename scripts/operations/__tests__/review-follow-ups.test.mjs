@@ -21,6 +21,7 @@ import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { buildRoundCardsFilingInput, roundCardsByKeyLine, roundCardsFindingKeys, roundCardsFindingsFingerprint, roundCardsHeldKeys, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
 import { SECURITY_MARKS, couldBeSecurity, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { normalizeFinding, sendsBack } from '../../lib/jury-core.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
@@ -66,6 +67,19 @@ const CLEAN = { summary: 'nothing blocking', findings: [] };
 const finding = (o = {}) => ({ summary: 'the guard is inverted', file: PLAIN, line: 4, disposition: 'blocker', impactIfUnfixed: 'degraded', category: 'style', ...o });
 const BLOCKING = { summary: 'one blocker', findings: [finding()] };
 const BROKEN = { summary: 'one break', findings: [finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] };
+const ACCESS_WORDS = [
+  'anyone can read every customer record', 'any visitor can read the records',
+  'the list is publicly readable', 'arbitrary file read through the name',
+  'the ACL is not asked', 'the check of the caller is skipped', 'user input reaches eval',
+  'the page shows another customer record', 'the request uses unvalidated input',
+  'An attacker could get into the merge queue: an empty approver passes the new check',
+  'Somebody could gain access without a password', 'Authentication is bypassed when the header is empty',
+  'The new guard fails open on an empty value', 'The access token is written to the public log',
+  'There are two ways in through this port',
+];
+const noCasePoint = over => finding({ file: 'scripts/a.mjs', category: 'logs', summary: 'the log line is vague',
+  disposition: undefined, sendBackCase: 'none', securityReachableToday: false,
+  introduced: true, worseThanBase: true, parallelizable: false, ...over });
 // A referral with no category counts as security, so a claim that may be dropped or followed up names one.
 const MISSING_TEST = finding({ summary: 'COVERAGE: no test pins the refusal', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', category: 'coverage' });
 
@@ -87,17 +101,66 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(missingTestOnly(finding({ category: 'logic', summary, impactIfUnfixed }))).toBe(expected);
   });
 
-  it.each([
-    'anyone can read every customer record', 'any visitor can read the records',
-    'the list is publicly readable', 'arbitrary file read through the name',
-    'the ACL is not asked', 'the check of the caller is skipped', 'user input reaches eval',
-    'the page shows another customer record', 'the request uses unvalidated input',
-  ])('keeps an effect-only access finding in the strict review: %s', summary => {
+  it.each(ACCESS_WORDS)('keeps an effect-only access finding in the strict review: %s', summary => {
     const f = finding({ category: 'correctness', summary });
     expect(couldBeSecurity(f)).toBe(true);
     const v = reduce({ correctness: { summary: 's', findings: [f] } });
     expect(v.verdict).toBe('changes');
     expect(v.followUps).toBeUndefined();
+  });
+
+  it.each(ACCESS_WORDS)('security text contradicts none before and after normalization: %s', summary => {
+    const f = noCasePoint({ summary });
+    expect(sendsBack(f)).toBe(true);
+    expect(sendsBack(normalizeFinding(f))).toBe(true);
+    expect(normalizeFinding(f)).not.toHaveProperty('sendBackCase');
+  });
+
+  it.each(ACCESS_WORDS.flatMap(summary => ['correctness', 'security'].map(seat => [seat, summary])))
+  ('the reduce step sends back none with security text from %s: %s', (seat, summary) => {
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN,
+      [seat]: { summary: 's', findings: [noCasePoint({ summary })] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it.each(['correctness', 'security'])('a harmless %s point still accepts with none', seat => {
+    const f = noCasePoint();
+    expect(sendsBack(f)).toBe(false);
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: CLEAN, [seat]: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.listedPoints).toHaveLength(1);
+  });
+
+  it('does not join independent harmless fields into a security phrase', () => {
+    const f = noCasePoint({ failure_scenario: 'In any case none is lost.' });
+    expect(couldBeSecurity(f)).toBe(false);
+    expect(sendsBack(f)).toBe(false);
+    expect(couldBeSecurity(noCasePoint({ failure_scenario: 'The client logs in.' }))).toBe(true);
+  });
+
+  it.each([
+    ['scenario', { failure_scenario: 'anyone can read every customer record' }],
+    ['root cause', { rootCause: 'the guard fails open' }],
+    ['prevention', { prevention: 'check authorization', preventionCaptured: true }],
+    ['nested text', { extra: { why: ['the guard fails open'] } }],
+    ['own category', { category: 'authentication' }],
+    ['security category', { category: 'security' }],
+    ['prefixed own category', { category: 'security/authentication' }],
+    ['camel case', { detail: 'failsOpen' }],
+    ['separators', { detail: 'fails_open / access.control' }],
+    ['line endings', { detail: 'fails\r\nopen\u2028on an empty value' }],
+    ['quoted words', { detail: '`authentication` is bypassed' }],
+    ['oversized text', { detail: 'x'.repeat(20_001) }],
+    ['deep text', { extra: { a: { b: { c: { d: { e: { f: 'unread' } } } } } } }],
+  ])('checks %s before none can discard a point or normalization can discard text', (_name, over) => {
+    const f = noCasePoint(over);
+    expect(sendsBack(f)).toBe(true);
+    expect(sendsBack(normalizeFinding(f))).toBe(true);
+    const v = reduce({ paths: ['scripts/a.mjs'], correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.listedPoints ?? []).toHaveLength(0);
   });
 
   it('a confirmed broken advisory claim beside a cosmetic correctness finding keeps its referral', () => {

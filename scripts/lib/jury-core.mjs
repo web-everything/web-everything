@@ -1,4 +1,5 @@
 import { FINDING_CLASSES, classAction, readFindingClassPolicy, validAlsoClasses } from './finding-class-policy.mjs';
+import { hasSecurityText } from './finding-security-text.mjs';
 /**
  * jury-core.mjs — the subject-agnostic JURY ENGINE core (#2653, foundational slice of epic #2649).
  *
@@ -411,6 +412,12 @@ const namesCaseOneOrTheTestRule = (text) => {
 
 /** Do the finding's own words speak against its answer `none`? The second net beside the way-in answer. PURE. */
 function contradictsNoCase(raw) {
+  // Panel categories carry a lens prefix. Ask about the point's own category, so the security seat can still
+  // list harmless points. Other text (including nested fields) is checked before normalization shortens it.
+  const category = typeof raw.category === 'string' ? raw.category : '';
+  const slash = category.indexOf('/');
+  const ownCategory = slash >= 0 && PANEL_LENSES.includes(category.slice(0, slash)) ? category.slice(slash + 1) : category;
+  if (hasSecurityText({ ...raw, category: ownCategory })) return true;
   return [raw.summary ?? raw.finding, raw.failure_scenario].map((text) => String(text ?? ''))
     .some((text) => namesACase(text) || OPENS_WITH_A_CASE.test(text) || BRACKETED_CASE.test(text)
       || namesCaseOneOrTheTestRule(text));
