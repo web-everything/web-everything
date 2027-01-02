@@ -260,6 +260,13 @@ jobs:
         working-directory: web-everything
         run: npm run check:standards
 
+      # Two queue tests read every card's text, and the light way runs neither. This asks them about the cards the
+      # request adds or changes. It runs also when the step above failed, so both answers come at once.
+      - name: Card wording (merge queue)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        working-directory: web-everything
+        run: node scripts/lib/card-queue-check.mjs
+
   # Shards wait for changes: skipping depends on changes.outputs.light. Starting them in parallel
   # is deliberately deferred; shallow checkout brings changes to roughly 30-40 seconds.
   test-shard:

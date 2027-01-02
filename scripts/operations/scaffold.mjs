@@ -36,6 +36,7 @@ import { compute, effect as effectStep } from './step-kinds.mjs';
 import { BACKLOG_KINDS } from '../check-standards-rules.mjs';
 import { nextHash, stampBornAs, isNum } from '../backlog/id.mjs';
 import { renderItem, sizeRefusal, parseSize } from '../backlog/scaffold.mjs';
+import { cardQueueFinding } from '../lib/card-queue-check.mjs';
 
 export const SCAFFOLD_OP = 'scaffold';
 
@@ -43,7 +44,7 @@ export const SCAFFOLD_OP = 'scaffold';
 export const SCAFFOLD_EFFECT = 'scaffold.write';
 
 /** Why a scaffold was refused. A closed set, so a caller branches on a reason rather than prose. */
-export const SCAFFOLD_REFUSALS = Object.freeze(['bad-kind', 'no-title', 'story-needs-size', 'bad-size', 'size-not-allowed', 'id-exhausted']);
+export const SCAFFOLD_REFUSALS = Object.freeze(['bad-kind', 'no-title', 'story-needs-size', 'bad-size', 'size-not-allowed', 'id-exhausted', 'stops-merge-queue']);
 
 /**
  * Resolve the `kind` axis from the three flag shapes. PURE.
@@ -159,6 +160,9 @@ export function planScaffold(read, input = {}, { alloc = nextHash } = {}) {
   });
 
   if (bornAs) content = stampBornAs(content, bornAs);
+
+  const stops = cardQueueFinding({ path: `backlog/${name}`, text: content });
+  if (stops) refuse('stops-merge-queue', `this card ${stops.reason}`);
 
   return {
     num,

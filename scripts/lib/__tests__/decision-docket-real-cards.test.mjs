@@ -17,6 +17,8 @@ import { describe, expect, it } from 'vitest';
 import { buildDecisionRecord } from '../decision-docket-data.mjs';
 import { renderDocketHtml } from '../decision-docket-render.mjs';
 import { findRawMarkers } from './fixtures/docket-raw-markers.mjs';
+// The card filter and the one-card page are shared with the check asked when a card is made.
+import { liveDecisionCard, renderDocketCard } from '../card-queue-check.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const TEMPLATE = readFileSync(join(ROOT, 'skills-src/decision-docket/template.html'), 'utf8');
@@ -25,11 +27,8 @@ function liveDecisionCards() {
   const cards = [];
   for (const file of readdirSync(join(ROOT, 'backlog')).filter((f) => /^\d+-.*\.md$/.test(f)).sort()) {
     const text = readFileSync(join(ROOT, 'backlog', file), 'utf8');
-    const fm = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
-    if (!/^kind:\s*decision\b/m.test(fm) || !/^preparedDate:\s*\S/m.test(fm)) continue;
-    if (/^status:\s*(resolved|folded)\b/m.test(fm)) continue;
-    const title = /^title:\s*"?(.*?)"?\s*$/m.exec(fm)?.[1] ?? file;
-    cards.push({ num: file.match(/^(\d+)-/)[1], title, text });
+    const card = liveDecisionCard(file, text);
+    if (card) cards.push(card);
   }
   return cards;
 }
@@ -38,14 +37,7 @@ const NOW = new Date('2026-09-21T00:00:00Z');
 const cards = liveDecisionCards();
 
 /** Render ONE card as a page of its own, so a failure names the card. */
-function renderOne({ num, title, text }) {
-  const record = buildDecisionRecord(
-    { num, title, prepared: true, preparedDate: '2026-09-01', leverageScore: 1, directUnblocks: 1, unblocksToReady: 1 },
-    text,
-    NOW,
-  );
-  return renderDocketHtml({ generatedFromRef: 'test', items: [record] }, TEMPLATE, { now: NOW });
-}
+const renderOne = (card) => renderDocketCard(card, NOW);
 
 describe('the real decision cards render with no raw markdown', () => {
   it('finds a meaningful set of live prepared decision cards (the check below is not vacuous)', () => {

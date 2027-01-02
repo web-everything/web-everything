@@ -245,6 +245,8 @@ fi
   ],
   'standards': [
     "npm run check:standards",
+    // Asks about the cards of a pull request only. The full suite that runs here holds the two tests it asks.
+    "node scripts/lib/card-queue-check.mjs",
   ],
 };
 
@@ -338,7 +340,8 @@ function mirroredRunContext(job, text) {
   ][index]) : job === 'changes' && index === 1 ? "github.event_name == 'pull_request'"
     : job === 'changes' && index === 2 ? "github.event_name == 'push' && github.ref == 'refs/heads/main'"
       : job === 'integration-part' && (setup || index === 1) ? fullIntegration
-        : job === 'integration-part' && index === 2 ? "${{ steps.suite.outputs.full == 'true' }}" : undefined;
+        : job === 'integration-part' && index === 2 ? "${{ steps.suite.outputs.full == 'true' }}"
+          : job === 'standards' && index === 1 ? "${{ !cancelled() && github.event_name == 'pull_request' }}" : undefined;
   return {
     'working-directory': directory, if: condition, shell: undefined,
     'continue-on-error': (job === 'test-shard' && [3, 4].includes(index)) || (job === 'changes' && index === 2) ? true : undefined,

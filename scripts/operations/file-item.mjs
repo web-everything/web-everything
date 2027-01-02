@@ -68,6 +68,7 @@ import { BACKLOG_KINDS } from '../check-standards-rules.mjs';
 import { planScaffold, shapeScaffoldRead, SCAFFOLD_EFFECT } from './scaffold.mjs';
 import { setFrontmatterField } from '../backlog/frontmatter.mjs';
 import { validatePrepareCard } from '../conveyor/prepare-result.mjs';
+import { cardQueueFinding } from '../lib/card-queue-check.mjs';
 
 /** Validate before either filing effect; ordinary scaffold output stays byte-identical. An explicit card
  *  priority (P0..P4) for operator tasks is card #xqqmw6g, with the authority it needs. */
@@ -290,6 +291,9 @@ export function fileItemOperation({ readScaffoldContext, searchDuplicates, now =
         const verdict = planFileItem(view.findings.read, view.input);
         if (admission.related) verdict.content = setFrontmatterField(verdict.content, 'related', JSON.stringify([admission.related]));
         if (admission.reason) verdict.content += `\n## Duplicate admission\n\n${admission.reason}\n`;
+        // Asked again: the reason above is added after the scaffold plan asked.
+        const stops = cardQueueFinding({ path: verdict.rel, text: verdict.content });
+        if (stops) throw Object.assign(new Error(`file-item: this card ${stops.reason}`), { reason: 'stops-merge-queue' });
         return verdict;
       },
     }),
