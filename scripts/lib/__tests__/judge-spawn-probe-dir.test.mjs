@@ -765,7 +765,7 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
       it.each([
         ['warns', () => ({ stderr: 'lsof: WARNING: made up\n' }), /\(WARNED\)$/],
         ['ends with an error', () => ({ error: Object.assign(new Error('made up'), { code: 1 }) }), /\(1\)$/],
-        ['is cut off', (stdout) => ({ stdout: stdout.slice(0, 20) }), /the listing is not complete$/],
+        ['is cut off', (stdout) => ({ stdout: stdout.slice(0, stdout.indexOf('\nn')) }), /the listing is not complete$/],
       ])('a listing that %s', async (_name, say, why) => {
         tamper = (bin, stdout) => ({ stdout, ...(bin === 'lsof' ? say(stdout) : {}) });
         const { result, left } = await run();
