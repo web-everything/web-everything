@@ -18,6 +18,20 @@ const specCondition = "${{ needs.changes.result == 'success' && (needs.changes.o
 const smokeCondition = "${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}";
 // The standards tier's own guard: one more `git diff` on the two events it can apply to.
 const DECIDER_GUARD = 'git diff --quiet --no-ext-diff --no-textconv HEAD^1 HEAD -- scripts .github package.json package-lock.json vitest.config.ts';
+// The deciding assignment at PR base 95eb8bb4a2f8851446869059a150e8c7777fa5ce.
+// Execute this baseline only in the temporary shell fixture; never rewrite the workflow.
+const BASE_DECIDED = String.raw`DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" && printf x)`;
+const ZERO_BYTE_REPAIR_PROOF = [
+  ['a zero byte inside a word', 'light=tr\\000ue\\n', 'light=true\n'],
+  ['a zero byte after the answer', 'light=true\\n\\000', 'light=true\n'],
+  ['a zero byte inside a tier', 'light=true\\ntier=sp\\000ec\\n', 'light=true\ntier=spec\n'],
+];
+
+function withBaseDecider(script) {
+  const assignment = script.split('\n').filter(line => line.trimStart().startsWith('DECIDED=$('));
+  expect(assignment).toHaveLength(1);
+  return script.replace(assignment[0], `  ${BASE_DECIDED}`);
+}
 
 function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), 'ci-spec-tier-'));
@@ -105,15 +119,36 @@ describe('spec tier detect interlock', () => {
 
 describe('the answer of the deciding script', () => {
   // The script's answer, with the tiers this step allowed: git stub exit 0 = deciding files untouched.
-  const written = (said, { untouched = true, group = true, event = 'pull_request', bytes } = {}) => fixture(({ root, env, program, shell }) => {
+  const answer = (said, { untouched = true, group = true, event = 'pull_request', bytes, exitStatus = 0, script = detect.run } = {}) => fixture(({ env, program, shell }) => {
     Object.assign(env, { SPEC_TIER: 'pr', EVENT_NAME: event, BASE_REF: 'main', MG_BASE_REF: 'refs/heads/main', SAID: said });
     program('git', ['case "$*" in', `  rev-parse*|merge-base*) printf "%s\\n" ${'c'.repeat(40)} ;;`, `  *"diff --quiet"*HEAD^1*) exit ${untouched ? 0 : 1} ;;`, `  *"diff --quiet"*) exit ${group ? 0 : 1} ;;`, 'esac'].join('\n'));
     program('timeout', 'shift\nexec "$@"');
     program('sh', 'exit 0');
-    program('node', `[ -z "\${GITHUB_OUTPUT+set}" ] || exit 9\n${bytes ? `printf '${bytes}'` : 'printf "%s\\n" "$SAID"'}`);
-    const result = shell(detect.run);
+    program('node', `[ -z "\${GITHUB_OUTPUT+set}" ] || exit 9\n${bytes ? `printf '${bytes}'` : 'printf "%s\\n" "$SAID"'}\nexit ${exitStatus}`);
+    const result = shell(script);
+    return { ...result, output: existsSync(env.GITHUB_OUTPUT) ? readFileSync(env.GITHUB_OUTPUT, 'utf8') : '' };
+  });
+  const written = (said, options) => {
+    const result = answer(said, options);
     expect(result.status, result.stderr).toBe(0);
-    return readFileSync(join(root, 'output'), 'utf8');
+    return result.output;
+  };
+  const expectFailedDecider = result => {
+    expect(result.status, result.stderr).toBe(7);
+    expect(result.output).toBe('');
+  };
+
+  it.each(['pull_request', 'merge_group'])('fails the detect step when the deciding script exits nonzero after printing light=true on %s', event => {
+    expectFailedDecider(answer('light=true', { event, exitStatus: 7 }));
+  });
+
+  it('the failure-propagation test rejects removal of the pipeline pipefail protection', () => {
+    expect(detect.run).toContain('set -o pipefail;');
+    const mutant = detect.run.replace('set -o pipefail;', '');
+    const result = answer('light=true', { exitStatus: 7, script: mutant });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.output).toBe('light=true\n');
+    expect(() => expectFailedDecider(result)).toThrow();
   });
 
   it.each(['light=false', 'light=true', 'light=true\ntier=spec', 'light=true\ntier=standards'])('passes on %j where it is allowed', (said) => {
@@ -145,14 +180,22 @@ describe('the answer of the deciding script', () => {
     expect(written(said)).toBe('light=false\n');
   });
 
-  // The stub prints its bytes as given: a byte the shell would drop must not turn an odd answer into a known one.
-  it.each([
-    ['a zero byte inside a word', 'light=tr\\000ue\\n'],
-    ['a zero byte after the answer', 'light=true\\n\\000'],
-    ['a zero byte inside a tier', 'light=true\\ntier=sp\\000ec\\n'],
-    ['another control byte', 'light=true\\001\\n'],
-  ])('%s means the full suite', (_name, bytes) => {
+  // Repair proof: the shell drops these zero bytes without the byte filter.
+  it.each(ZERO_BYTE_REPAIR_PROOF)('%s means the full suite (repair proof)', (_name, bytes) => {
     expect(written('', { bytes })).toBe('light=false\n');
+  });
+
+  it.each(ZERO_BYTE_REPAIR_PROOF)('baseline check: %s would accept a light answer before the repair', (_name, bytes, baselineOutput) => {
+    const baseline = written('', { bytes, script: withBaseDecider(detect.run) });
+    expect(baseline).toBe(baselineOutput);
+    expect(baseline).not.toBe('light=false\n');
+  });
+
+  // Regression coverage: command substitution already preserves this control byte.
+  it('another control byte means the full suite (regression coverage)', () => {
+    const bytes = 'light=true\\001\\n';
+    expect(written('', { bytes })).toBe('light=false\n');
+    expect(written('', { bytes, script: withBaseDecider(detect.run) })).toBe('light=false\n');
   });
 
   describe.each(['pull_request', 'merge_group'])('on %s', event => {

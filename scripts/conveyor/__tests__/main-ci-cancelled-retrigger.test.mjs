@@ -6,6 +6,7 @@ import { sweepMainCancelledRetrigger, rerunMainCancelledRun, formatMainCancelled
   mainRetriggerRecordPath, withMainRetriggerLock } from '../ci-red-recovery-watch.mjs';
 import { DEFAULT_MAIN_WORKFLOW_NAME } from '../main-red-recovery.mjs';
 import { budgetBlockedMessage, runGhSync, writeBudgetBlock } from '../../lib/gh-throttle.mjs';
+import * as ghThrottle from '../../lib/gh-throttle.mjs';
 
 const sha = 'a'.repeat(40);
 const now = Date.parse('2026-10-26T12:00:00Z');
@@ -48,8 +49,8 @@ describe('main cancelled CI retrigger', () => {
     expect(f.record()).toEqual({});
   });
 
-  // The limit: one repeat for each commit, and only while it is main's tip, however often the run is cancelled.
-  it('repeats the tip\'s run once and never again, over many sweeps and cancellations', () => {
+  // Regression coverage: the base already limited repeats to one per commit.
+  it('repeats the tip\'s run once and never again, over many sweeps and cancellations (regression coverage)', () => {
     const runs = [run()];
     const f = fixture(runs);
     for (let i = 1; i <= 10; i++) {
@@ -307,6 +308,39 @@ describe('main cancelled CI retrigger', () => {
 });
 
 describe('main cancelled CI rerun IO', () => {
+  it.each([
+    ['the current main tip', 'main', () => JSON.stringify({ sha }), null],
+    ['a superseded commit', 'main', () => JSON.stringify({ sha: 'b'.repeat(40) }), 'superseded'],
+    ['an unreadable tip', 'main', () => { throw Error('unreadable'); }, 'main-tip-unreadable'],
+    ['a missing commit', 'main', () => '{}', 'main-tip-unreadable'],
+    ['a custom default branch', 'trunk', () => JSON.stringify({ sha }), null],
+  ])('uses the default tip reader through the throttle for %s', (_name, defaultBranch, response, refusal) => {
+    const f = fixture();
+    delete f.options.readMainTip;
+    f.options.defaultBranch = defaultBranch;
+    const exec = vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation((bin, args) => {
+      expect(bin).toBe('gh');
+      expect(args).toEqual(['api', `repos/${f.options.repo}/commits/${defaultBranch}`]);
+      return response();
+    });
+    try {
+      const result = f.tick();
+      expect(exec).toHaveBeenCalledOnce();
+      expect(exec).toHaveBeenCalledWith('gh', ['api', `repos/${f.options.repo}/commits/${defaultBranch}`],
+        expect.objectContaining({ encoding: 'utf8', timeout: expect.any(Number) }));
+      if (refusal) {
+        expect(result.refusals).toEqual([expect.objectContaining({ reason: refusal, sha, runId: 123 })]);
+        expect(f.options.rerun).not.toHaveBeenCalled();
+        expect(f.record()).toEqual({});
+      } else {
+        expect(result.refusals).toEqual([]);
+        expect(result.applied).toEqual([{ action: 'main-ci-retriggered', sha, runId: 123, ok: true }]);
+        expect(f.options.rerun).toHaveBeenCalledOnce();
+        expect(f.options.rerun).toHaveBeenCalledWith(123, { repo: f.options.repo });
+      }
+    } finally { exec.mockRestore(); }
+  });
+
   it('posts a bounded whole-run rerun through the injected throttle executor', () => {
     const exec = vi.fn();
     expect(rerunMainCancelledRun(123, { repo: 'owner/repo', exec })).toEqual({ ok: true });
