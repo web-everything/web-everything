@@ -165,9 +165,10 @@ jobs:
           fi
           # The answer counts only in one of its known forms, and a tier only where this step allowed it.
           # The "x" keeps every line end of the answer: $() would drop them, and the whole answer is compared.
+          # $() also drops some bytes: any byte that is not printable ASCII or a line end becomes "?" before it.
           DECIDED=$'light=false\nx'
           if [ "$DECIDERS_SAME" = "1" ]; then
-            DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" && printf x)
+            DECIDED=$(set -o pipefail; unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" | LC_ALL=C tr -c '\n -~' '?' && printf x)
           else
             echo "ci-card-only: the deciding files differ, or this event decides nothing; full suite" >&2
           fi

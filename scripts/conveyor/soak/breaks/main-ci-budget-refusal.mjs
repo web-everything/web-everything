@@ -30,7 +30,7 @@ export default {
       let reads = 0;
       let submissions = 0;
       const events = [];
-      const options = { apply: true, repo: REPO, recordPath,
+      const options = { apply: true, repo: REPO, recordPath, readMainTip: () => ({ sha }),
         emitEvent: event => { events.push(event); },
         readMainRuns: () => {
           // Simulate another watcher exhausting core after this history read succeeds.
@@ -75,7 +75,7 @@ export default {
       const sharedSubmissions = [];
       for (let tick = 0; tick < 3; tick++) {
         for (const [repo, runId] of repos) {
-          const result = sweepMainCancelledRetrigger({ apply: true, repo, now: clock,
+          const result = sweepMainCancelledRetrigger({ apply: true, repo, now: clock, readMainTip: () => ({ sha }),
             recordPath: mainRetriggerRecordPath(repo, sharedHome), emitEvent: () => {},
             readMainRuns: () => [{ databaseId: runId, headSha: sha, workflowName: DEFAULT_MAIN_WORKFLOW_NAME,
               createdAt: '2026-10-26T11:00:00Z', status: 'completed', conclusion: 'cancelled',

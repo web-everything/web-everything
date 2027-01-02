@@ -25,6 +25,7 @@ function fixture(run) {
   mkdirSync(bin);
   // Every executable in PATH is fixture-owned; no Git, npm, timeout or host discovery escapes.
   const program = (name, body) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  program('tr', 'exec /usr/bin/tr "$@"'); // the real one: it only filters its input
   const env = { PATH: bin, HOME: root, TMPDIR: root, TRACE: join(root, 'trace'), GITHUB_OUTPUT: join(root, 'output'),
     EVENT_NAME: 'pull_request', BASE_REF: '', BASE_SHA: 'a'.repeat(40), MG_BASE_SHA: '', SPEC_TIER: '',
     GIT_STATUS: '0', TIMEOUT_STATUS: '0', PICK_STATUS: '0', PICK_LIST: 'scripts/fixture.test.mjs', NPM_STATUS: '0', QUARANTINE_STATUS: '0' };
@@ -104,12 +105,12 @@ describe('spec tier detect interlock', () => {
 
 describe('the answer of the deciding script', () => {
   // The script's answer, with the tiers this step allowed: git stub exit 0 = deciding files untouched.
-  const written = (said, { untouched = true, group = true, event = 'pull_request' } = {}) => fixture(({ root, env, program, shell }) => {
+  const written = (said, { untouched = true, group = true, event = 'pull_request', bytes } = {}) => fixture(({ root, env, program, shell }) => {
     Object.assign(env, { SPEC_TIER: 'pr', EVENT_NAME: event, BASE_REF: 'main', MG_BASE_REF: 'refs/heads/main', SAID: said });
     program('git', ['case "$*" in', `  rev-parse*|merge-base*) printf "%s\\n" ${'c'.repeat(40)} ;;`, `  *"diff --quiet"*HEAD^1*) exit ${untouched ? 0 : 1} ;;`, `  *"diff --quiet"*) exit ${group ? 0 : 1} ;;`, 'esac'].join('\n'));
     program('timeout', 'shift\nexec "$@"');
     program('sh', 'exit 0');
-    program('node', '[ -z "${GITHUB_OUTPUT+set}" ] || exit 9\nprintf "%s\\n" "$SAID"');
+    program('node', `[ -z "\${GITHUB_OUTPUT+set}" ] || exit 9\n${bytes ? `printf '${bytes}'` : 'printf "%s\\n" "$SAID"'}`);
     const result = shell(detect.run);
     expect(result.status, result.stderr).toBe(0);
     return readFileSync(join(root, 'output'), 'utf8');
@@ -142,6 +143,16 @@ describe('the answer of the deciding script', () => {
 
   it.each(['light=true\n', 'light=true\n\n', 'light=true\ntier=spec\n', 'light=true\ntier=standards\n'])('extra blank lines in %j mean the full suite', (said) => {
     expect(written(said)).toBe('light=false\n');
+  });
+
+  // The stub prints its bytes as given: a byte the shell would drop must not turn an odd answer into a known one.
+  it.each([
+    ['a zero byte inside a word', 'light=tr\\000ue\\n'],
+    ['a zero byte after the answer', 'light=true\\n\\000'],
+    ['a zero byte inside a tier', 'light=true\\ntier=sp\\000ec\\n'],
+    ['another control byte', 'light=true\\001\\n'],
+  ])('%s means the full suite', (_name, bytes) => {
+    expect(written('', { bytes })).toBe('light=false\n');
   });
 
   describe.each(['pull_request', 'merge_group'])('on %s', event => {
