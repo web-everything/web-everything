@@ -37,6 +37,8 @@ const assignThenWait = (...values: Given[]): ConformanceStep => ({ do: 'assign',
 const set = (id: string, member: string, value: unknown): ConformanceStep => ({ do: 'set', context: id, member, value });
 const setNow = (id: string, member: string, value: unknown): ConformanceStep => (
   { do: 'set', context: id, member, value, until: 'nothing' });
+const setThenWait = (id: string, member: string, value: unknown): ConformanceStep => (
+  { do: 'set', context: id, member, value, until: 'wait' });
 const changeInside = (id: string, member: string, value: unknown): ConformanceStep => (
   { do: 'change-inside', context: id, member, value });
 const move = (from: string, to: string): ConformanceStep => ({ do: 'move', box: from, to });
@@ -48,7 +50,9 @@ const type = (name: string, what: string): ConformanceStep => ({ do: 'type', box
 const subscribe = (
   id: string, from: string, path = 'note.text', rest: { as?: string; whenTold?: { stop: string } } = {},
 ): ConformanceStep => ({ do: 'subscribe', id, from, path, ...rest });
-const subscribeOne = (id: string, to: string, member = 'text'): ConformanceStep => ({ do: 'subscribe-one', id, context: to, member });
+const subscribeOne = (
+  id: string, to: string, rest: { as?: string; whenTold?: { stop: string } } = {},
+): ConformanceStep => ({ do: 'subscribe-one', id, context: to, member: 'text', ...rest });
 const select = (name: string): ConformanceStep => ({ do: 'select', box: name });
 const stop = (id: string): ConformanceStep => ({ do: 'stop', id });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
@@ -220,6 +224,11 @@ export const contextsSuite: ConformanceVectorSuite = {
       subscribed(), subscribe('s', 'words'), subscribeOne('t', 'n'), setNow('n', 'text', 'First'), read('calls'), set('n', 'text', 'Second'),
     ], { readings: [{ calls: { s: ['First'], t: ['First'] } }], calls: { s: ['First', 'Second'], t: ['First', 'Second'] } }),
 
+    one('cx-3', 'two-sets-in-one-go', [
+      render(page(words('words', 'note.text', { mark: true })), [note()]), read('seen'), subscribe('s', 'words'),
+      setNow('n', 'text', 'One'), setThenWait('n', 'text', 'Two'),
+    ], { readings: [{ seen: { words: 'Old' } }], seen: { words: 'Two' }, writes: { words: 1 }, calls: { s: ['One', 'Two'] } }),
+
     // CX-4 Only what changed.
     one('cx-4', 'a-new-object-with-the-same-members-writes-nothing', [
       kept(), read('seen', 'attributes'), focus('pen'), type('pen', 'mine'), subscribe('s', 'words', 'note.count'), assign(give('n', { text: 'Old', tag: 'Tip', count: 2 })),
@@ -363,14 +372,30 @@ export const contextsSuite: ConformanceVectorSuite = {
       assign(give('l', { text: 'First' })), assign(give('r', { text: 'Second' })),
     ], { calls: { s: ['First'], t: ['Second'] } }),
 
+    one('cx-6', 'a-provider-that-comes-after-none-was-left', [
+      alone(box('both', { boxes: [words('words'), tag('tag')] }), { text: 'Old' }), read('seen', 'attributes'),
+      subscribe('s', 'words'), detach('i'), read('seen', 'attributes'),
+      attach(note({ text: 'Back' }, 'mid', 'k')), read('seen', 'attributes'), assign(give('k', { text: 'Next' })),
+    ], {
+      readings: [
+        { seen: { words: 'Old' }, attributes: { tag: 'Old' } },
+        { seen: { words: '' }, attributes: { tag: null } },
+        { seen: { words: 'Back' }, attributes: { tag: 'Back' } },
+      ],
+      seen: { words: 'Next' }, attributes: { tag: 'Next' }, calls: { s: ['Next'] },
+    }),
+
     // CX-7 Paths.
     one('cx-7', 'a-member-called-value', [
       render(page(words('words', 'note.value')), [note({ value: 'Five', text: 'Other' })]),
     ], { seen: { words: 'Five' } }),
     one('cx-7', 'a-member-further-down', [
-      render(page(words('words', 'note.who.name')), [note({ who: { name: 'Ann' } })]), read('seen'),
-      assign(give('n', { who: { name: 'Bo' } })), read('seen'), assign(give('n', { who: {} })),
-    ], { readings: [{ seen: { words: 'Ann' } }, { seen: { words: 'Bo' } }], seen: { words: '' } }),
+      render(page(words('words', 'note.who.name')), [note({ who: { name: 'Harbour-3' } })]), read('seen'),
+      assign(give('n', { who: { name: 'Harbour-4' } })), read('seen'), assign(give('n', { who: {} })),
+    ], {
+      readings: [{ seen: { words: 'Harbour-3' } }, { seen: { words: 'Harbour-4' } }], seen: { words: '' },
+      told: 0, dataTold: false,
+    }),
     one('cx-7', 'a-missing-member-shows-nothing', [
       render(page(words('words', 'note.title'), tag('tag', 'note.title'), words('here', 'note.other')), [note({ title: 'Old', other: 'x' })]), read('seen', 'attributes'),
       assign(give('n', { other: 'y' })),
@@ -528,8 +553,17 @@ export const contextsSuite: ConformanceVectorSuite = {
       assign(give('n', { text: 'First' })),
     ], { calls: { either: ['First'], t: ['First'] } }),
 
+    one('cx-9', 'a-subscriber-of-one-context-stops-another-while-told', [
+      subscribed(), subscribeOne('s', 'n', { as: 'either', whenTold: { stop: 'u' } }),
+      subscribeOne('u', 'n', { as: 'either', whenTold: { stop: 's' } }), subscribeOne('t', 'n'),
+      assign(give('n', { text: 'First' })),
+    ], { calls: { either: ['First'], t: ['First'] } }),
+
     // CX-10 Asking from a script.
     one('cx-10', 'a-script-gets-the-nearest', [asking(), ask('note', 'here')], { asked: [{ by: 'near' }] }),
+    one('cx-10', 'two-places-each-get-their-own', [sides(), ask('note', 'card'), ask('note', 'right')], {
+      asked: [{ by: 'left' }, { by: 'right' }],
+    }),
     one('cx-10', 'asked-from-inside-a-closed-shadow-root', [
       render(page(box('host', { shadow: 'closed', boxes: [box('here')] })), [note()]), ask('note', 'here'),
     ], { asked: [{ by: 'page' }] }),

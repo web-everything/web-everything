@@ -125,6 +125,18 @@ export const behavioursSuite: ConformanceVectorSuite = {
         set('e2', 'x-a', '3'), wait],
       { comings: { 'A@e1/1': ['connected'] } }),
 
+    vector('bh-4/a-container-out-and-back',
+      [page(AB, [node('box', [['x-b', '2']], [node('mid', [], [node('e1', [['x-a', '1']])])])]),
+        define('x-a', 'A'), define('x-b', 'B'), wait, takeOut('box'), wait, putBack('box'), wait, set('e1', 'x-a', '3'), wait],
+      {
+        made: { A: 1, B: 1 }, kept: { 'A@e1/1': true, 'B@box/1': true },
+        calls: {
+          'A@e1/1': [...start('e1', 'x-a', '1'), disconnected(at('e1', 'x-a', '1')),
+            connected(at('e1', 'x-a', '1')), changed('1', '3', at('e1', 'x-a', '3'))],
+          'B@box/1': [...start('box', 'x-b', '2'), disconnected(at('box', 'x-b', '2')), connected(at('box', 'x-b', '2'))],
+        },
+      }),
+
     vector('bh-5/kept-after-out-and-in',
       [...one(), takeOut('e1'), wait, putBack('e1'), wait, set('e1', 'x-a', '2'), wait],
       {
@@ -135,6 +147,12 @@ export const behavioursSuite: ConformanceVectorSuite = {
     vector('bh-5/kept-after-a-move', moved(move('e1', 'box')), afterMove),
     vector('bh-5/kept-after-move-before', moved(moveBefore('e1', 'box')), afterMove),
     vector('bh-5/removed-and-set-again', [...one(), drop('e1', 'x-a'), wait, set('e1', 'x-a', '2'), wait],
+      {
+        made: { A: 2 },
+        calls: { 'A@e1/1': [...start('e1', 'x-a', '1'), disconnected(null)], 'A@e1/2': start('e1', 'x-a', '2') },
+      }),
+
+    vector('bh-5/removed-and-set-again-in-one-go', [...one(), go(drop('e1', 'x-a'), set('e1', 'x-a', '2')), wait],
       {
         made: { A: 2 },
         calls: { 'A@e1/1': [...start('e1', 'x-a', '1'), disconnected(null)], 'A@e1/2': start('e1', 'x-a', '2') },
@@ -152,7 +170,7 @@ export const behavioursSuite: ConformanceVectorSuite = {
       }),
     vector('bh-6/two-changes-while-away-in-one-go',
       [...one(), takeOut('e1'), wait, go(set('e1', 'x-a', '2'), set('e1', 'x-a', '3')), wait, putBack('e1'), wait],
-      { state: { 'A@e1/1': ['connected', true] }, net: { 'A@e1/1': ['1', '3', true] } }),
+      { state: { 'A@e1/1': ['connected', true] }, net: { 'A@e1/1': ['1', '3', true] }, toldAtReturn: { 'A@e1/1': '3' } }),
     vector('bh-6/an-empty-value-is-a-value', [...one(''), set('e1', 'x-a', 'b'), wait, set('e1', 'x-a', ''), wait],
       {
         calls: { 'A@e1/1': [...start('e1', 'x-a', ''), changed('', 'b', at('e1', 'x-a', 'b')),
@@ -325,5 +343,19 @@ export const behavioursSuite: ConformanceVectorSuite = {
       [page(AB, [node('e1', [['x-a', '1']])]), loader('x-a', 'A'), wait, define('x-a', 'B'), wait,
         answer('x-a', 'class'), wait],
       { threw: [null, null], asked: { 'x-a': 1 }, made: { B: 1 }, calls: { 'B@e1/1': start('e1', 'x-a', '1') } }),
+    vector('bh-11/a-late-answer-leaves-the-name-with-the-class',
+      [page(AB, [node('e1', [['x-a', '1']])], [node('e2', [['x-a', '2']])]), loader('x-a', 'A'), wait, define('x-a', 'B'), wait,
+        answer('x-a', 'class'), wait, insert('e2'), wait],
+      {
+        threw: [null, null], asked: { 'x-a': 1 }, made: { B: 2 },
+        calls: { 'B@e1/1': start('e1', 'x-a', '1'), 'B@e2/1': start('e2', 'x-a', '2') },
+      }),
+    vector('bh-11/asked-when-the-first-element-comes',
+      [page(A, [], [node('e1', [['x-a', '1']])]), loader('x-a', 'A'), wait, insert('e1'), wait, answer('x-a', 'class'), wait],
+      { asked: { 'x-a': 1 }, made: { A: 1 }, calls: { 'A@e1/1': start('e1', 'x-a', '1') } }),
+    vector('bh-11/an-element-that-comes-while-it-loads',
+      [page(A, [node('e1', [['x-a', '1']])], [node('e2', [['x-a', '2']])]), loader('x-a', 'A'), wait, insert('e2'), wait,
+        answer('x-a', 'class'), wait],
+      { asked: { 'x-a': 1 }, made: { A: 2 }, calls: { 'A@e1/1': start('e1', 'x-a', '1'), 'A@e2/1': start('e2', 'x-a', '2') } }),
   ],
 };

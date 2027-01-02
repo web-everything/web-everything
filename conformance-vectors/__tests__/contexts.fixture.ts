@@ -14,7 +14,7 @@ export const samples = [
   'never looks at a list again', 'tells no script at assign', 'tells no script at set', 'notices a change inside',
   'compares a new value with the object it holds',
   // CX-3: one redraw
-  'draws at each assignment', 'draws the first value of a go only', 'draws at the next frame and not within one wait',
+  'draws at each assignment', 'draws at every set', 'draws the first value of a go only', 'draws at the next frame and not within one wait',
   'tells a script the last value of a go only', 'tells a script only after a wait',
   'tells a script of a set only after a wait',
   // CX-4: only what changed
@@ -27,7 +27,7 @@ export const samples = [
   'adds no row after the first drawing',
   'takes the member id as the key whatever the list names',
   // CX-6: the page moves
-  'hears nothing from a provider that was not read at first',
+  'hears nothing from a provider that no text read at first', 'forgets a reader that was left with no provider',
   'keeps the provider after a move', 'leaves a script with the first provider it had', 'does not notice a provider put between',
   'does not notice a replaced provider', 'does not notice a provider taken away', 'does not draw when a provider is taken away',
   'takes back a provider that was taken away when it gets a value',
@@ -39,6 +39,7 @@ export const samples = [
   'tells nothing about a missing member', 'tells about a missing member at each place',
   'tells about a missing member at each drawing', 'tells with the data in it', 'tells about a deeper member too',
   'tells the data in a second message',
+  'tells the old value when a member goes',
   'reads no member further down', 'reads a member further down only once',
   // CX-8: a value is text
   'lets a data address pass', 'lets a vbscript address pass', 'refuses only the addresses that run a script',
@@ -51,14 +52,15 @@ export const samples = [
   'removes only the first address control character',
   'removes only one of each address control character',
   'checks no address on first conditional drawing', 'checks no address on conditional update',
+  'leaves an empty address where it refuses one',
   'refuses every address', 'keeps the old address when it refuses one',
   // CX-9: letting go
   'still tells the script of a row that went', 'still tells the script of a condition that went',
   'still tells the script of a box that was taken out', 'still writes into what left the page', 'does not stop',
   'stops every subscriber at one stop', 'finishes the go for one that stopped itself',
-  'tells one that another has just stopped',
+  'tells one that another has just stopped', 'calls the subscribers of one context from a copy of the list',
   // CX-10: asking
-  'gives a script the farthest provider', 'does not leave a shadow root for a script', 'loads once for each that asks',
+  'gives a script the farthest provider', 'gives a script the first provider it found for a name', 'does not leave a shadow root for a script', 'loads once for each that asks',
   'loads again for one that asks later', 'gives nothing to a second that asks while it loads', 'gives nothing where nobody has it', 'fails without the name',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -73,7 +75,7 @@ type Row = { key: unknown; nodes: Drawn[] };
 type Drawn = {
   spec: Box; parent?: Drawn; name: string; item?: Value; boxes: Drawn[]; held: Drawn[] | null; rows: Row[];
   text: string; node: number; attr: string | null; writes: number; typed: string; gone: boolean; drawn: boolean;
-  pinned?: Map<string, Context>; way?: 'row' | 'condition' | 'box';
+  pinned?: Map<string, Context>; way?: 'row' | 'condition' | 'box'; deaf?: boolean;
 };
 type Sub = { id: string; as: string; from?: Drawn; to?: Context; path: string; stopped: boolean; first?: Context; stops?: string };
 type Step = {
@@ -102,7 +104,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let root: Drawn | undefined;
   const readings: Record<string, unknown>[] = [];
   const given = new Set<string>();
-  const keep = (value: Value) => Object.values(value).forEach((v) => { if (typeof v === 'string') given.add(v); });
+  /** Every string of a value, however deep it stands. */
+  const keep = (value: unknown): void => {
+    if (typeof value === 'string') given.add(value);
+    else if (typeof value === 'object' && value !== null) Object.values(value).forEach(keep);
+  };
 
   // The page.
   const make = (spec: Box, parent?: Drawn, item?: Value): Drawn => {
@@ -196,6 +202,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return (kind === 'row' ? parent.rows.some((row) => row.nodes.includes(at)) : Boolean(parent.held?.includes(at)))
       || inBranch(parent, kind);
   };
+  /** A build that lets a reader go for good once it finds no provider. */
+  const lose = (at: Drawn, got: Read) => {
+    if (got.none && is('forgets a reader that was left with no provider')) at.deaf = true;
+  };
   const setText = (at: Drawn, words: string) => {
     if (words !== at.text) {
       at.text = words;
@@ -210,8 +220,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   const drawText = (at: Drawn) => {
     const path = at.spec.text!;
+    if (at.deaf) return;
     const got = read(at, path);
     tell(at, got);
+    lose(at, got);
+    if (got.missing !== undefined && at.drawn && at.text !== '' && is('tells the old value when a member goes')) {
+      told.push({ namesIt: false, message: `it was ${at.text}` });
+    }
     if (got.none && is('keeps the last text with none left')) return;
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     const words = shown(got, path) ?? '';
@@ -234,9 +249,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   const drawAttribute = (at: Drawn) => {
     const { name, path } = at.spec.attribute!;
-    if (at.drawn && is('never draws an attribute again')) return;
+    if ((at.drawn && is('never draws an attribute again')) || at.deaf) return;
     const got = read(at, path);
     tell(at, got);
+    lose(at, got);
     if (got.none && is('keeps the last attribute with none left')) return;
     if (got.missing !== undefined && is('keeps the old words when a member goes') && at.drawn) return;
     let value = shown(got, path);
@@ -258,7 +274,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('refuses every address')) value = null;
       else if (refused(seen)) {
         if (is('keeps the old address when it refuses one')) return;
-        value = null;
+        value = is('leaves an empty address where it refuses one') ? '' : null;
       }
     }
     if (value !== at.attr) {
@@ -268,9 +284,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   const drawCondition = (at: Drawn) => {
     const when = at.spec.when!;
-    if (at.drawn && is('never looks at a condition again')) return;
+    if ((at.drawn && is('never looks at a condition again')) || at.deaf) return;
     const got = read(at, when.path);
     tell(at, got);
+    lose(at, got);
     if (got.none && is('keeps what a condition held with none left')) return;
     const on = got.missing === undefined && Boolean(got.value);
     if (at.held && (!on || is('makes what a condition holds anew'))) {
@@ -281,9 +298,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   const drawList = (at: Drawn) => {
     const list = at.spec.list!;
-    if (at.drawn && is('never looks at a list again')) return;
+    if ((at.drawn && is('never looks at a list again')) || at.deaf) return;
     const got = read(at, list.path);
     tell(at, got);
+    lose(at, got);
     if (got.none && is('keeps the rows with none left')) return;
     const items = (Array.isArray(got.value) ? got.value : []) as Value[];
     const key = is('keeps rows by place although there is a key') ? undefined
@@ -351,8 +369,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   // Scripts.
   let unwaited = false;
+  let setWaiting = false;
+  const foundFor = new Map<string, Context>();
   const readAtFirst = new Set<Context>();
-  const unheard = (ctx: Context) => is('hears nothing from a provider that was not read at first') && !readAtFirst.has(ctx);
+  const unheard = (ctx: Context) => is('hears nothing from a provider that no text read at first') && !readAtFirst.has(ctx);
   const heard = (ctx: Context, bySet = false) => {
     if (unheard(ctx)) return () => {};
     const stoppedLater: string[] = [];
@@ -373,7 +393,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       (calls[sub.as] ??= []).push(copy(ctx.value[member] ?? null));
       if (!sub.stops) continue;
       const self = sub.stops === sub.id;
-      if ((self && is('finishes the go for one that stopped itself')) || (!self && is('tells one that another has just stopped'))) {
+      if ((self && is('finishes the go for one that stopped itself')) || (!self && is('tells one that another has just stopped'))
+        || (!self && sub.to && is('calls the subscribers of one context from a copy of the list'))) {
         stoppedLater.push(sub.stops);
       } else subs.filter((one) => one.id === sub.stops).forEach((one) => { one.stopped = true; });
     }
@@ -453,11 +474,18 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     } else if (step.do === 'set') {
       const ctx = byId(step.context!);
       ctx.value = { ...ctx.value, [step.member!]: copy(step.value) };
-      unwaited = step.until === 'nothing';
+      const goesOn = step.until === 'nothing';
+      unwaited = goesOn;
       if (!is('tells no script at set')) heard(ctx, true)();
+      // A right build draws once the script waits; a step that waits for nothing leaves the drawing to a later one.
+      const atOnce = is('draws at each assignment') || is('draws at every set') || is('draws the whole page anew')
+        || (is('draws the first value of a go only') && !setWaiting);
+      const skipped = is('draws nothing after set') || (is('draws the first value of a go only') && setWaiting)
+        || (step.until === 'wait' && is('draws at the next frame and not within one wait'));
       drawingSet = true;
-      if (!is('draws nothing after set')) redraw();
+      if (!skipped && (!goesOn || atOnce)) redraw();
       drawingSet = false;
+      setWaiting = goesOn;
     } else if (step.do === 'change-inside') {
       const ctx = byId(step.context!);
       ctx.value[step.member!] = copy(step.value);
@@ -482,6 +510,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       redraw();
     } else if (step.do === 'detach') {
       if (!is('does not notice a provider taken away')) byId(step.context!).attached = false;
+      if (is('forgets a reader that was left with no provider')) {
+        for (const sub of subs) if (sub.from && !provider(sub.from, sub.path.split('.')[0]!, true)) sub.stopped = true;
+      }
       if (!is('does not draw when a provider is taken away')) redraw();
     } else if (step.do === 'take-out') {
       const out = find(step.box!);
@@ -506,16 +537,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         ...(first ? { first } : {}), ...(step.whenTold ? { stops: step.whenTold.stop } : {}),
       });
     } else if (step.do === 'subscribe-one') {
-      calls[step.id!] ??= [];
+      const as = step.as ?? step.id!;
+      calls[as] ??= [];
       const to = byId(step.context!);
-      subs.push({ id: step.id!, as: step.id!, to, path: `${to.name}.${step.member}`, stopped: false });
+      subs.push({
+        id: step.id!, as, to, path: `${to.name}.${step.member}`, stopped: false,
+        ...(step.whenTold ? { stops: step.whenTold.stop } : {}),
+      });
     } else if (step.do === 'stop') {
       if (is('does not stop')) continue;
       subs.filter((one) => one.id === step.id || is('stops every subscriber at one stop')).forEach((one) => { one.stopped = true; });
     } else if (step.do === 'ask') {
       let loading = false;
       for (const name of step.from as string[]) {
-        const ctx = provider(find(name), step.name!, true);
+        const kept = is('gives a script the first provider it found for a name') ? foundFor.get(step.name!) : undefined;
+        const ctx = kept ?? provider(find(name), step.name!, true);
+        if (ctx) foundFor.set(step.name!, ctx);
         if (!ctx) {
           asked.push(is('gives nothing where nobody has it') ? { nothing: true }
             : { failed: is('fails without the name') ? null : step.name });

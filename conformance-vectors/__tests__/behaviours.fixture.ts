@@ -3,7 +3,8 @@
  * read from a build that keeps the rules, or from one with a single fault. Every case takes the one path below, and
  * every fault is at work in every case.
  *
- * A right build may do its work when the script waits (`batched`) or at every single change (`eager`); both must pass.
+ * A right build may do its work when the script waits (`batched`) or at every single change (`eager`), and it may tell a
+ * change made while an element is away only when the element is back (`late`); all three must pass.
  */
 import type { ConformanceVector } from '../schema.js';
 
@@ -19,12 +20,13 @@ export const samples = [
   'reads the value from the first time', 'cannot read its element while it is away',
   'gives no element in the first call', 'gives no name',
   // BH-4
-  'never disconnects when an element leaves', 'does not connect again', 'connects an element that is not in the page',
+  'never disconnects when an element leaves', 'disconnects the element taken out but nothing inside it', 'does not connect again', 'connects an element that is not in the page',
   'connects again at each change', 'connects before it tells the first value', 'hears only the leaving of one go',
   // BH-5
   'makes a new object when an element returns', 'makes a new object at a move',
   'forgets what the object kept at a move', 'leaves a moved behaviour disconnected',
   'leaves a behaviour disconnected after move before', 'keeps the object when the attribute is set again',
+  'sees only whether the attribute is there when it does its work',
   // BH-6
   'tells no first value', 'tells the value as the old one at the start', 'tells no change',
   'tells only the first change', 'swaps old and new', 'tells an empty value as null',
@@ -51,9 +53,11 @@ export const samples = [
   'gives what was loaded to the first element only', 'misses an element that comes after the load',
   'tries a failed load again', 'tells nothing of a failed load', 'tells of a failed load at each element',
   'starts a loaded behaviour a frame late', 'stops the neighbours at a failed load', 'lets a late loader take the place of a class',
+  'gives the name to a late answer and keeps the objects', 'asks only for what is in the page when the loader is given',
+  'gives what was loaded only to the elements that were there when it asked',
 ] as const;
 export type Sample = (typeof samples)[number];
-export type Build = 'batched' | 'eager';
+export type Build = 'batched' | 'eager' | 'late';
 
 type Pair = [string, string];
 type Element = { element: string; attributes?: Pair[]; children?: Element[] };
@@ -67,7 +71,7 @@ type Node = { element: string; attributes: Pair[]; children: Node[]; parent: Nod
 type Entry = { loader: boolean; as: string; asked: Set<string>; failed: boolean };
 type Obj = {
   as: string; node: Node; name: string; first: string; told: string | null; changes: number; connected: boolean;
-  was: boolean; dead: boolean; stuck: boolean; removed: boolean; forgot: boolean; held: boolean; again: boolean;
+  was: boolean; dead: boolean; stuck: boolean; removed: boolean; forgot: boolean; held: boolean; again: boolean; cut: boolean;
 };
 type Call = {
   obj: Obj; cb: 'changed' | 'connected' | 'disconnected'; before?: string | null; after?: string | null;
@@ -95,6 +99,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
   const nextFrame = new Set<string>();
   let goNow = 0;
   let inGo = false;
+  /** The names whose attribute stood in the page when their loader was given, and the elements there at each asking. */
+  const thereAtDefinition = new Set<string>();
+  const thereAtAsking = new Map<string, Node[]>();
 
   const key = (node: Node, name: string) => `${node.element}|${name}`;
   const valueOf = (node: Node, name: string) => node.attributes.find((pair) => pair[0] === name)?.[1];
@@ -121,6 +128,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     if (pair) pair[1] = value; else node.attributes.push([name, value]);
   };
   const cut = (node: Node, name: string) => {
+    // A removal ends the object, also when the attribute is set again before the build does its work.
+    for (const obj of objects) if (obj.node === node && obj.name === name) obj.cut = true;
     node.attributes = node.attributes.filter((pair) => pair[0] !== name);
     history.delete(key(node, name));
   };
@@ -216,7 +225,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     if (value === undefined) return false;
     const obj: Obj = {
       as: entry.as, node, name, first: value, told: null, changes: 0, connected: false, was: false, dead: false,
-      stuck: false, removed: false, forgot: false, held: false, again: false,
+      stuck: false, removed: false, forgot: false, held: false, again: false, cut: false,
     };
     objects.push(obj);
     history.delete(key(node, name));
@@ -241,7 +250,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     let did = false;
     const value = obj.removed ? undefined : valueOf(obj.node, obj.name);
     const away = !inPage(obj.node);
-    const held = is('tells a change made while away after connected') && away;
+    const held = (is('tells a change made while away after connected') || build === 'late') && away;
     if (value !== undefined && value !== obj.told && !held) {
       if (is('makes a new object at each change')) {
         forget(obj);
@@ -267,7 +276,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
   const removals = (atFrame: boolean): boolean => {
     let did = false;
     for (const obj of [...objects]) {
-      if (obj.removed || valueOf(obj.node, obj.name) !== undefined) continue;
+      const final = is('sees only whether the attribute is there when it does its work')
+        || is('keeps the object when the attribute is set again');
+      if (obj.removed || (valueOf(obj.node, obj.name) !== undefined && (final || !obj.cut))) continue;
       if (is('disconnects only at the next frame') && !atFrame) continue;
       if (is('keeps the object when the attribute is set again')) {
         did = disconnect(obj, true) || did;
@@ -288,7 +299,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
   const ask = (node: Node, name: string, entry: Entry) => {
     const who = is('loads once for each element') ? node.element : '';
     if (entry.failed || entry.asked.has(who)) return false;
+    if (is('asks only for what is in the page when the loader is given') && !thereAtDefinition.has(name)) return false;
     entry.asked.add(who);
+    thereAtAsking.set(name, subtree(root).filter((one) => valueOf(one, name) !== undefined));
     asked[name] = (asked[name] ?? 0) + 1;
     return true;
   };
@@ -356,6 +369,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     threw.push(null);
     const entry: Entry = { loader, as, asked: old?.asked ?? new Set(), failed: false };
     registry.set(name, entry);
+    if (loader && subtree(root).some((node) => valueOf(node, name) !== undefined)) thereAtDefinition.add(name);
     if (is('misses what was there before the definition')) {
       for (const node of subtree(root)) if (valueOf(node, name) !== undefined) ignored.add(key(node, name));
     }
@@ -372,7 +386,10 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     const name = step.name ?? '';
     const entry = registry.get(name);
     const late = is('lets a late loader take the place of a class');
-    if (!entry || (!entry.loader && !late)) return;
+    const stale = is('gives the name to a late answer and keeps the objects');
+    if (!entry || (!entry.loader && !late && !stale)) return;
+    // A loader that was never asked has nothing to answer.
+    if (is('asks only for what is in the page when the loader is given') && entry.asked.size === 0) return;
     if (step.with === 'failure') {
       entry.failed = true;
       if (!is('tells nothing of a failed load')) {
@@ -390,6 +407,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     }
     registry.set(name, { loader: false, as: loaded, asked: entry.asked, failed: false });
     const carriers = subtree(root).filter((node) => valueOf(node, name) !== undefined);
+    if (is('gives what was loaded only to the elements that were there when it asked')) {
+      for (const node of carriers) if (!thereAtAsking.get(name)?.includes(node)) ignored.add(key(node, name));
+    }
     if (is('gives what was loaded to the first element only')) {
       for (const node of carriers.slice(1)) ignored.add(key(node, name));
     }
@@ -444,6 +464,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
     } else if (step.do === 'take-out') {
       const node = found(step.element ?? '');
       unhook(node);
+      if (is('disconnects the element taken out but nothing inside it')) {
+        for (const obj of objects) if (obj.node !== node && subtree(node).includes(obj.node)) obj.held = true;
+      }
       if (inGo && is('hears only the leaving of one go')) {
         for (const obj of objects.filter((o) => subtree(node).includes(o.node))) { disconnect(obj, false); obj.stuck = true; }
       }
@@ -515,6 +538,12 @@ export function runVector(vector: ConformanceVector, sample?: Sample, build: Bui
       if (!first) return undefined;
       const chained = inLast.every((one, i) => i === 0 || one.before === inLast[i - 1]?.after);
       return [first.before, inLast[inLast.length - 1]?.after, chained];
+    }),
+    toldAtReturn: () => per((own) => {
+      const back = own.map((one) => one.cb).lastIndexOf('connected');
+      const before = own.slice(0, Math.max(back, 0));
+      if (!before.some((one) => one.cb === 'disconnected')) return undefined;
+      return before.filter((one) => one.cb === 'changed').at(-1)?.after ?? null;
     }),
     kept: () => per((own) => (own.length > 1 ? own.every((one) => one.kept) : undefined)),
     made: () => made,
