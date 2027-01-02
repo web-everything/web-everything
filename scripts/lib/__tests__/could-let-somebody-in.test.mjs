@@ -99,7 +99,7 @@ describe('could a fault here let somebody in', () => {
     // From one sweep over every file of three repositories: what runs in a build beside a token, and what holds or calls a check of markup, links or keys.
     ...['src/_includes/card.njk', 'src/_includes/block-descriptions/router-example/route-view.mjs', 'src/_layouts/base.txt', 'src/index.html', 'src/posts/first.md', '.gitattributes'].map(path => [WE, path]),
     ...['src/plateau/types/platform-settings/decide.mjs', 'src/plateau/types/brief/report-format.mjs', 'src/plateau/data/dom.ts', 'src/plateau/data/text-only.test.ts',
-      'src/plateau/feed/feed.ts', 'src/plateau/types/feed/views.ts', 'src/explorer-history/view.ts'].map(path => ['plateauapp/plateau-app', path]),
+      'src/plateau/feed/feed.ts', 'src/explorer-history/view.ts'].map(path => ['plateauapp/plateau-app', path]),
     ...['blocks/rich-text-editor/engine.ts', 'packages/rich-text-editor-slate/serialize.ts', 'packages/jsx-runtime/renderToString.ts', 'plugs/webexpressions/CustomTextNodeRegistry.ts',
       'blocks/router/RouteLinkBehavior.ts', 'blocks/state-view/StateView.ts', 'blocks/app-shell/AppShell.ts', 'blocks/button/Button.ts', 'blocks/button/ButtonHostElement.ts',
       'blocks/disclosure-nav/DisclosureNav.ts', 'blocks/sectioned-nav/SectionedNav.ts', 'blocks/detail-panel/DetailPanelElement.ts', 'blocks/record-lanes/RecordLanesElement.ts',
@@ -131,7 +131,9 @@ describe('could a fault here let somebody in', () => {
       'src/api-token.mjs', 'src/middleware.ts', 'src/authGuard.ts', 'src/useAuth.ts', 'src/accessToken.ts', 'src/APIToken.ts', 'src/sessionStore.ts',
       'src/signIn.ts', 'src/apiKey.ts', 'src/apiToken.ts', 'src/sessions.ts', 'src/sessions/store.ts', 'src/sessionStores.ts',
       'src/accessTokens.ts', 'src/apiTokens.ts', 'src/tokens.ts', 'src/auths.ts', 'src/middlewares.ts',
-      'src/plateau/types/sessions/views.ts', 'src/designAuth.ts', 'src/designSessions.ts', 'src/designMiddlewares.ts'].map(path => [repo, path])),
+      'src/designAuth.ts', 'src/designSessions.ts', 'src/designMiddlewares.ts'].map(path => [repo, path])),
+    // a folder word in Plateau's types folder does not count there (below)
+    ...Object.keys(WAY_IN_PATHS).filter(repo => repo !== 'plateauapp/plateau-app').map(repo => [repo, 'src/plateau/types/sessions/views.ts']),
     // Rows written out, so that dropping one from the list fails here.
     ...['src/plateau/data/sign-out.ts', 'src/logout.ts', 'src/signOut.ts', 'tools/local/serve-page.mjs', 'tools/local/run.mjs', 'tools/local/page/key.ts',
       'src/plateau/data/site-stream.ts', 'src/mock-server/server.ts', 'packages/saas/src/profiles/roster.ts',
@@ -400,6 +402,87 @@ describe('could a fault here let somebody in', () => {
     ['nothing at all', undefined],
   ])('fails closed on %s', (_name, change) => {
     expect(couldLetSomebodyIn(change).answer).toBe(true);
+  });
+});
+
+describe('Plateau files that are off the list', () => {
+  const PL = 'plateauapp/plateau-app';
+  const data = name => `src/plateau/data/${name}`;
+  const types = name => `src/plateau/types/${name}`;
+
+  it.each([
+    // the two page folders, whatever word a folder there holds
+    data('format.ts'), types('changes/views.ts'), types('sessions/views.ts'), types('backlog/documents/ready.view.json'), types('brief/shape.d.mts'),
+    // style sheets under src/
+    'src/styles/main.css', 'src/admin/page.css', 'src/backlog-view/board.css', 'src/plateau/view-docs/page.css',
+    // tests under src/
+    'src/mock-server/server.test.ts', 'src/plateau/delivery-dated.test.ts', 'src/admin/page.test.ts',
+    // in scripts/
+    'scripts/live-figures-accepted.json',
+    ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-policy', 'live-usage-page']
+      .map(name => `scripts/${name}.test.mjs`),
+    // known names that hold a word and show pages only
+    data('role-words.ts'), data('whole-session.ts'), types('capacity/roles.ts'), types('context/session.test.ts'),
+    types('reviews/unknown-role.test.ts'), types('sessions/sessions.test.ts'),
+  ])('is off: %s', path => {
+    expect(ask(PL, path)).toEqual({ answer: false, reason: 'no path is behind one of the five ways in' });
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toEqual([]);
+  });
+
+  it.each([
+    ...['live.ts', 'site-stream.ts', 'stored-keys.ts', 'stored-keys.test.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts',
+      'text-only.test.ts', 'dom-links.test.ts'].map(data),
+    ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts'].map(types),
+    // code that can send data, also a new file
+    data('values.mjs'), data('brand-new.mjs'), data('brand-new.js'), data('brand-new.cjs'), types('order/records.mjs'), types('x/brand-new.mts'),
+    // the file's own name holds a word
+    data('session.ts'), types('x/auth-view.ts'), types('x/useSignIn.ts'), data('permissions.json'), types('x/sanitize.ts'), data('redact.ts'),
+    types('x/admin.d.mts'), 'src/styles/login.css', 'src/plateau/token.test.ts', types('sessions/session.ts'),
+    // tests of these folders stay
+    ...['plateau/view-docs', 'plateau/standards', 'backlog-view', 'wip', 'signed-out'].map(folder => `src/${folder}/a.test.ts`),
+    // all else as before
+    'scripts/live-adapter-auto.test.mjs', 'scripts/live-policy.mjs', 'tools/live-adapters/a.test.mjs', '.github/workflows/ci.yml',
+    'src/plateau/shell.ts', 'src/plateau/view-docs/document.ts', 'package.json',
+  ])('stays: %s', path => {
+    expect(ask(PL, path)).toMatchObject({ answer: true });
+    expect(Object.values(waysIn({ repo: PL, paths: [path], complete: true }).ways).flat()).toContain(path);
+  });
+
+  it.each([
+    'SRC/plateau/data/format.ts', 'src/Plateau/data/format.ts', 'src\\plateau\\data\\format.ts', './src/plateau/data/format.ts',
+    'src/plateau/types/../../main.ts', data('./live.ts'), data('/live.ts'), data('live.ts:42'), data('format.ts '), `"${data('format.ts')}"`,
+    data('Live.ts'), data('Stored-Keys.ts'), data('new.MJS'), 'src/plateau/View-Docs/a.test.ts', 'scripts/Live-Policy.test.mjs',
+  ])('another spelling of a path is not off: %s', path => {
+    expect(ask(PL, path)).toMatchObject({ answer: true });
+  });
+
+  it('a renamed file whose old name stays answers yes', () => {
+    expect(ask(PL, types('x/moved.ts'), data('live.ts'))).toEqual({ answer: true, reason: `sign-in and access: ${data('live.ts')}` });
+  });
+
+  it('a mixed change is asked about every file that is not off', () => {
+    const paths = [data('format.ts'), 'src/plateau/shell.ts', 'src/admin/page.css'];
+    expect(ask(PL, ...paths)).toEqual({ answer: true, reason: 'sign-in and access: src/plateau/shell.ts' });
+    expect(waysIn({ repo: PL, paths, complete: true }).ways[WAY_IDS['sign-in and access']]).toEqual(['src/plateau/shell.ts']);
+  });
+
+  it('a list that is incomplete or holds an unreadable path answers as before', () => {
+    expect(couldLetSomebodyIn({ repo: PL, paths: [data('format.ts')], complete: false })).toEqual({ answer: true, reason: 'file list missing or cut off' });
+    expect(ask(PL, data('format.ts'), data('../x.ts'))).toEqual({ answer: true, reason: 'unreadable path' });
+  });
+
+  it('no other repository has a shorter list', () => {
+    for (const repo of Object.keys(WAY_IN_PATHS).filter(name => name !== PL))
+      for (const path of ['src/admin/page.css', 'src/admin/page.test.ts', data('session.ts')]) expect(ask(repo, path), `${repo} ${path}`).toMatchObject({ answer: true });
+  });
+
+  it('the red team is left out only when every file is off or on no list', () => {
+    const noWayIn = paths => redTeamPathsNoWayIn({ repo: PL, read: {
+      repo: PL, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: paths, netRenameSources: [],
+    } });
+    expect(noWayIn([data('format.ts'), 'src/styles/main.css'])).toBe(true);
+    expect(noWayIn([data('format.ts'), 'package.json'])).toBe(false);
   });
 });
 

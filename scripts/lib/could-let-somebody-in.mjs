@@ -130,6 +130,32 @@ export const NOT_A_WAY_IN = {
 };
 
 /**
+ * Files left out of the question, in one repository (operator ruling 2027-01-02): what only shows pages. Every other file
+ * of the same change is still asked. A file is off when it is below `folders`, is a style sheet or a test under `src/`,
+ * or stands in `files`, and nothing keeps it: `stays`, `staysStartingWith`, code in `folders` that can send data, tests
+ * below `testsStayUnder`, or a file name that is itself behind a way in (`namedButOff` excepted).
+ */
+export const OFF_THE_LIST = Object.freeze({
+  'plateauapp/plateau-app': Object.freeze({
+    folders: ['src/plateau/types/', 'src/plateau/data/'],
+    files: ['scripts/live-figures-accepted.json',
+      ...['live-machines-list36', 'live-machines-states', 'live-machines-only', 'live-figures-machines-now', 'live-policy', 'live-usage-page']
+        .map(name => `scripts/${name}.test.mjs`)],
+    // Lower case: a path is held against these whatever its letter case. The tests here guard the pages.
+    stays: [...['live.ts', 'site-stream.ts', 'sign-in.ts', 'sign-out.ts', 'unsent.ts', 'dom.ts', 'closed-links.ts', 'text-only.test.ts', 'dom-links.test.ts']
+      .map(name => `src/plateau/data/${name}`),
+    // the first two load pictures from outside
+    ...['brief/report-page.ts', 'brief/report-pictures.ts', 'feed/standard/schema.json', 'off-pages.test.ts', 'private-pages.test.ts']
+      .map(name => `src/plateau/types/${name}`)],
+    staysStartingWith: 'src/plateau/data/stored-keys',
+    testsStayUnder: ['src/plateau/view-docs/', 'src/plateau/standards/', 'src/backlog-view/', 'src/wip/', 'src/signed-out/'],
+    namedButOff: ['src/plateau/data/role-words.ts', 'src/plateau/data/whole-session.ts',
+      ...['capacity/roles.ts', 'context/session.test.ts', 'reviews/unknown-role.test.ts', 'sessions/sessions.test.ts']
+        .map(name => `src/plateau/types/${name}`)],
+  }),
+});
+
+/**
  * The plain names of an access check, in every repository: a file or folder name that holds one as a whole word
  * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`), including plurals. The short names count only as a whole part
  * (`sso` is not found in `lossofocus`). `_` counts as `-`, and the uncut name is tried too (`middleWare.ts`). Only explicitly named design tokens
@@ -152,6 +178,34 @@ const spellings = path => [...new Set([path, splitWords(path)].flatMap(form => [
 
 const yes = reason => ({ answer: true, reason });
 
+// The first way in that a readable path is behind, as a reason, or null.
+function behind(repo, path) {
+  const listed = WAY_IN_PATHS[repo], out = NOT_A_WAY_IN[repo] ?? [];
+  const way = WAYS_IN.find(w => matchesSome(path, listed[w]) && !(w === 'who may approve or merge' && out.some(start => path.startsWith(start))));
+  if (way) return `${way}: ${path}`;
+  const forms = spellings(path);
+  if (forms.some(form => ACCESS_WORD.test(form))) return `sign-in and access: ${path}`;
+  const respelled = WAYS_IN.find(w => forms.slice(1).some(form => matchesSome(form, EVERYWHERE[w])));
+  return respelled ? `${respelled}: ${path}` : null;
+}
+
+// Only a path in its plain form can be off: no empty, `.` or `..` part, no backslash, quote, blank or line number.
+const PLAIN_PATH = /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*$/;
+
+function isOff(repo, path) {
+  if (!Object.hasOwn(OFF_THE_LIST, repo) || !PLAIN_PATH.test(path)) return false;
+  const off = OFF_THE_LIST[repo], lower = path.toLowerCase();
+  if (off.stays.includes(lower) || lower.startsWith(off.staysStartingWith)) return false;
+  const inFolder = off.folders.some(folder => path.startsWith(folder));
+  // `.d.mts` holds types only.
+  if (inFolder && /\.([cm]?js|mts)$/i.test(path) && !path.endsWith('.d.mts')) return false;
+  const underSrc = path.startsWith('src/');
+  const covered = inFolder || off.files.includes(path) || (underSrc && path.endsWith('.css'))
+    || (underSrc && path.endsWith('.test.ts') && !off.testsStayUnder.some(folder => lower.startsWith(folder)));
+  // The file name is asked alone, so a word in a folder name does not count.
+  return covered && (off.namedButOff.includes(path) || !behind(repo, path.slice(path.lastIndexOf('/') + 1)));
+}
+
 /**
  * @param {{repo: string, paths: string[], complete: boolean}} change - `paths` holds every changed file AND the old
  *   name of every renamed or copied one; `complete` is true only when the caller knows the list was not cut off.
@@ -160,16 +214,11 @@ const yes = reason => ({ answer: true, reason });
 export function couldLetSomebodyIn({ repo, paths, complete } = {}) {
   if (typeof repo !== 'string' || !Object.hasOwn(WAY_IN_PATHS, repo)) return yes('unknown repository');
   if (complete !== true || !Array.isArray(paths) || !paths.length) return yes('file list missing or cut off');
-  const listed = WAY_IN_PATHS[repo], out = NOT_A_WAY_IN[repo] ?? [];
   for (const path of paths) {
     // With no pattern at all, only a path that cannot be parsed matches.
     if (matchesSome(path, [])) return yes('unreadable path');
-    const way = WAYS_IN.find(w => matchesSome(path, listed[w]) && !(w === 'who may approve or merge' && out.some(start => path.startsWith(start))));
-    if (way) return yes(`${way}: ${path}`);
-    const forms = spellings(path);
-    if (forms.some(form => ACCESS_WORD.test(form))) return yes(`sign-in and access: ${path}`);
-    const respelled = WAYS_IN.find(w => forms.slice(1).some(form => matchesSome(form, EVERYWHERE[w])));
-    if (respelled) return yes(`${respelled}: ${path}`);
+    const reason = !isOff(repo, path) && behind(repo, path);
+    if (reason) return yes(reason);
   }
   return { answer: false, reason: 'no path is behind one of the five ways in' };
 }
@@ -197,6 +246,7 @@ export function waysIn({ repo, paths, complete } = {}) {
   if (paths.some(path => matchesSome(path, []))) return { known: false, why: 'unreadable path' };
   const listed = WAY_IN_PATHS[repo], out = NOT_A_WAY_IN[repo] ?? [];
   const touches = (way, path) => {
+    if (isOff(repo, path)) return false;
     if (matchesSome(path, listed[way]) && !(way === 'who may approve or merge' && out.some(start => path.startsWith(start)))) return true;
     const forms = spellings(path);
     return (way === 'sign-in and access' && forms.some(form => ACCESS_WORD.test(form))) || forms.slice(1).some(form => matchesSome(form, EVERYWHERE[way]));
