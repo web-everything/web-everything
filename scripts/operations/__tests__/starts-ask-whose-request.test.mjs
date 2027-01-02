@@ -264,6 +264,27 @@ describe('each program asks again at its start', () => {
       expect(readOwner).toHaveBeenCalled();
     } finally { vi.unstubAllEnvs(); }
   });
+  it('the review command prints the owner refusal and owed filing count on stderr', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'review-refused-cli-'));
+    try {
+      const outbox = createFileOutbox(join(dir, 'follow-up-outbox'));
+      outbox.owe({ repo: 'o/r', pr: 12, head: 'a'.repeat(40), part: 'p1' }, 'run-1');
+      const before = outbox.list();
+      // The child has no external executables: the owner read deterministically refuses unread evidence.
+      const script = join(dirname(fileURLToPath(import.meta.url)), '../review-loop-cli.mjs');
+      const child = spawnSync(process.execPath, [script, '--pr=12', '--repo=o/r', `--cwd=${dir}`], {
+        encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
+        env: { PATH: dir, TMPDIR: dir, CONVEYOR_STATE_ROOT: dir, WE_COORDINATION_ROOT: dir,
+          WE_DAEMON_JOBS_ROOT: join(dir, 'jobs'), WE_GH_THROTTLE_LOCK_ROOT: join(dir, 'locks'),
+          WE_GH_THROTTLE_PERSONAL_ROUTE: '0', WE_GH_ETAG_CACHE: '0' },
+      });
+      expect(child.status, child.stderr).toBe(1);
+      expect(child.stderr).toContain('review-loop: not started (owner-unread).');
+      expect(child.stderr).toContain('follow-up outbox: 1 filing(s) still owed; a later review start that passes finishes them');
+      expect(outbox.list()).toEqual(before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
   it('a refused review start says how many filings are owed and leaves them as they were', () => {
     const dir = mkdtempSync(join(tmpdir(), 'owed-'));
     try {

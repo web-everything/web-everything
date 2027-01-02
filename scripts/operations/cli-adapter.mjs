@@ -1552,6 +1552,7 @@ export async function runOperationCli({ declaration, argv, registry, store, sink
 
   // The command line genuinely is a person at a terminal.
   const outcome = await driveRun({ run, registry, store, sinks, judge: activeJudge, resume, attemptedBy: 'human' });
+  outcome.run = withoutRunLetInWay(outcome.run);
   // #3451 — ONE call-log line per CLI invocation, once the drive actually settled (never on a pre-drive
   // refusal like --help, a bad argv, or a stale --resume — those never reached `driveRun` at all).
   // `callLog` is INJECTED, exactly like `store`: a caller that does not need it (most tests) passes

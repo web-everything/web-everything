@@ -12,7 +12,7 @@ import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { REVIEW_EFFECTS, REVIEW_PR_OP, REVIEW_JUDGE_SHAPE, SECURITY_LENS, DEFAULT_LENS, SECURITY_JUDGE_MODEL,
   buildReviewJudgeRequest, reviewPrOperation } from '../review-pr.mjs';
-import { LET_IN_FINGERPRINT, LET_IN_QUESTION, LET_IN_SCHEMA, readLetIn } from '../../lib/let-in-answer.mjs';
+import { LET_IN_FINGERPRINT, LET_IN_QUESTION, LET_IN_SCHEMA, readLetIn, withoutRunLetInWay } from '../../lib/let-in-answer.mjs';
 import { acceptAnyLetIn, buildJudgeArgv } from '../../lib/judge-spawn.mjs';
 import { requireAllProperties, stripNulls } from '../../lib/codex-judge-spawn.mjs';
 import { buildLetInReport, readReviewRecords, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
@@ -69,13 +69,19 @@ function legacyAnswer(run, way = MARKER) {
   delete saved.private;
   saved.findings.judgeSecurity.letIn = { answer: 'no', way };
   for (const value of [saved.findings.reduce, saved.findings.referralVerdict, saved.verdict]) {
-    delete value.letIn.wayNamed;
-    value.letIn.way = way;
+    const { answer, wayNamed: _wayNamed, ...metadata } = value.letIn;
+    value.letIn = { answer, way, ...metadata };
   }
   return saved;
 }
 
 describe('reading the answer', () => {
+  it.each([{}, { findings: null }])('projects a partial run without requiring findings: %j', partial => {
+    const run = { op: REVIEW_PR_OP, ...partial, verdict: { letIn: { answer: 'no', way: MARKER } } };
+    expect(withoutRunLetInWay(run)).toEqual({ ...run, verdict: { letIn: { answer: 'no', wayNamed: true } } });
+    expect(run.verdict.letIn.way).toBe(MARKER);
+  });
+
   it.each([
     ['no', { answer: 'no', way: '' }, { answer: 'no', way: '' }],
     ['yes', { answer: 'yes', way: 'an open route' }, { answer: 'yes', way: 'an open route' }],
@@ -292,8 +298,14 @@ describe('nothing depends on the answer', () => {
     const saved = legacyAnswer(run);
     store.write(saved);
     const declaration = registry.get(REVIEW_PR_OP);
-    const cli = await runOperationCli({ declaration, registry, store, argv: [`--resume=${run.id}`, '--json'] });
+    const calls = [];
+    const callLog = { append: call => calls.push(call) };
+    const cli = await runOperationCli({ declaration, registry, store, callLog, argv: [`--resume=${run.id}`, '--json'] });
     expect(cli.stopped).toBe(at);
+    expect(JSON.stringify(cli.run)).not.toContain(MARKER);
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(calls)).not.toContain(MARKER);
+    expect(buildOutcome(calls[0].source).digest).not.toContain(MARKER);
     expect(cli.lines.join('\n')).not.toContain(MARKER);
     expect(renderOutcome({ outcome: { run: saved, stopped: at, applied: [] }, declaration }).lines.join('\n')).not.toContain(MARKER);
     const http = await handleOperationRequest({ method: 'GET', url: `/operations/review-pr/runs/${run.id}` }, {
@@ -302,6 +314,14 @@ describe('nothing depends on the answer', () => {
     expect(http.status).toBe(200);
     expect(JSON.stringify(http.body)).not.toContain(MARKER);
     expect(http.body.verdict.letIn).toMatchObject({ answer: 'no', wayNamed: true });
+    const advanced = await handleOperationRequest({ method: 'POST', url: `/operations/review-pr/runs/${run.id}/advance`, body: {} }, {
+      resolve: () => ({ declaration, registry, sinks: {} }), names: () => [REVIEW_PR_OP], newRunId: () => 'unused', store, callLog,
+    });
+    expect(advanced.status).toBe(200);
+    expect(JSON.stringify(advanced.body)).not.toContain(MARKER);
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls)).not.toContain(MARKER);
+    expect(buildOutcome(calls[1].source).digest).not.toContain(MARKER);
     expect(store.read(run.id)).toEqual(saved);
   });
 });

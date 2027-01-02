@@ -1259,6 +1259,51 @@ describe('defaultFindResumableRun — the wiring from the PR thread to the hold 
 });
 
 
+it.each(['mandatoryReferrals', 'record', 'CI-held record', 'advise'].flatMap(stage =>
+  [0, RESUME_MAX_ATTEMPTS].flatMap(attempts => [
+    { stage, attempts, seats: { codexAdvisory: true } },
+    { stage, attempts, seats: { securitySeat: false } },
+  ])))('refuses an incompatible suspended review without minting a new run: %j', async ({ stage, attempts, seats }) => {
+  const readPr = input => {
+    const view = stubReader()(input);
+    return stage === 'advise' ? view : { ...view, body: '<!-- authored-by-actor: author -->',
+      detail: { ...view.detail, humanRequired: false, labels: ['review:pending'], reviewClass: 'agent' } };
+  };
+  const store = createMemoryRunStore(), seen = [];
+  const judge = vi.fn(async () => judgeOutcome(stage === 'mandatoryReferrals' ? REFERRAL_ANSWER : { summary: 'clean', findings: [] }, {}));
+  const sinks = sinksWith({ seen, ruled: { value: true } });
+  const effect = stage === 'mandatoryReferrals' ? REVIEW_EFFECTS.MANDATORY_REFERRALS
+    : stage === 'advise' ? REVIEW_EFFECTS.ADVISORY_NOTE : REVIEW_EFFECTS.LABEL;
+  sinks[effect] = async () => { throw Error(stage === 'CI-held record' ? 'CI still pending on reviewed head'
+    : stage === 'record' ? '--body-file=gone is unreadable (ENOENT)' : 'interrupted effect'); };
+  const args = { ...setup(readPr, { codexAdvisory: false }), argv, store, sinks, makeJudge: () => judge,
+    readAcceptancePr: () => ({ headRefOid: HEAD_1, body: '<!-- authored-by-actor: author -->', createdAt: '', comments: [] }),
+    advisorySettings: () => ({ value: { mode: 'off' } }),
+    redTeamOnSkipSettings: () => ({ value: { ciHeldRecordRetryMax: 3 } }) };
+  await runReviewLoopOnce({ ...args, mintRunId: () => 'suspended' });
+  const saved = structuredClone(store.read('suspended'));
+  expect(saved.pending).toMatchObject({ kind: 'effect', step: stage === 'CI-held record' ? 'record' : stage });
+  const pendingEffect = saved.effects.find(e => e.type === effect);
+  Object.assign(pendingEffect, { status: stage === 'CI-held record' ? 'failed' : 'pending',
+    unknownAttempts: stage === 'CI-held record' ? 1 : 0 });
+  if (stage === 'mandatoryReferrals') saved.referralEffectResumeAttempts = attempts;
+  else if (stage === 'advise') saved.resumeOf = { attempts: 1, adviseAttempts: attempts };
+  else saved.recordEffectResumeAttempts = attempts;
+  if (stage === 'CI-held record') expect(reviewRunEvidence(saved).ciHeldRecordRetry).toEqual({ attempts: 1, resumeAttempts: attempts });
+  if (stage === 'advise') expect(reviewRunEvidence(saved).resumeAdvise).toBe(true);
+  store.write(saved);
+  judge.mockClear();
+  seen.length = 0;
+  const mintRunId = vi.fn(() => 'must-not-start');
+  const result = await runReviewLoopOnce({ ...args, ...setup(readPr, seats), findResumableRun: () => saved.id, mintRunId });
+  expect(result).toMatchObject({ code: 2, stopped: 'refused' });
+  expect(mintRunId).not.toHaveBeenCalled();
+  expect(judge).not.toHaveBeenCalled();
+  expect(seen).toEqual([]);
+  expect(store.read(saved.id)).toEqual(saved);
+  expect(store.read('must-not-start')).toBeFalsy();
+});
+
 it('resumes a body-file-refused record in place without replaying the panel or applied effects, and bounds retries', async () => {
   const { declaration, registry } = setup(input => {
     const view = stubReader()(input);

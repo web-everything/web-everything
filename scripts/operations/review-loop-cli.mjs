@@ -1621,6 +1621,17 @@ async function driveReviewRound({
       if (retryableRecordEffect && recordAttempts >= RESUME_MAX_ATTEMPTS) {
         return refuseSavedRun(parked, 'record effect resume attempts spent; inspect run store and body-file refusal before retrying.');
       }
+      const persistBudgetSpent = parkedEvidence?.persistenceFailed
+        && (persistRetryBudgetSpent(parkedEvidence) || attempts >= RESUME_MAX_ATTEMPTS);
+      // An unfinished effect belongs to its saved panel, even if the new roster or retry
+      // budget would otherwise select the fresh-review fallback.
+      if (!persistBudgetSpent && parked?.op === declaration.name && parked.pending?.kind === 'effect') {
+        if (!rosterMatches) return refuseSavedRun(parked,
+          'the declaration changed under a suspended run; refusing to resume it.');
+        try { parked = sanitizeRunFindings(parked, { registry }); }
+        catch { return refuseSavedRun(parked,
+          'the declaration changed under a suspended run; refusing to resume it.'); }
+      }
       // Every visited step (including finished earlier seats), the parked seat and every saved answer must
       // retain its name at the same index. New seats after those positions are still asked by driveRun.
       const seatResume = parkedEvidence?.seatResumeReady === true
@@ -1628,13 +1639,15 @@ async function driveReviewRound({
         && [...parked.stepTimings, parked.pending, ...parked.prefilledSeats].every(s =>
           Number.isSafeInteger(s?.stepIndex) && s.stepIndex >= 0
           && typeof s.step === 'string' && declaration.steps[s.stepIndex]?.name === s.step);
-      if (parkedEvidence?.persistenceFailed && (persistRetryBudgetSpent(parkedEvidence) || attempts >= RESUME_MAX_ATTEMPTS)) {
+      if (persistBudgetSpent) {
         persistSpent = parked.id;
       } else if (parked && parked.op === declaration.name && (resumeAdvise ? adviseAttempts : attempts) < RESUME_MAX_ATTEMPTS && rosterMatches
         && (parked.pending?.kind === 'confirm' || unfinishedResume || parkedEvidence?.referralStageRefused || suspendedEffect || retryableRecordEffect || seatResume)) {
         const prepared = ciHeldRecordRetry ? resumeCiHeldRecord(parked, ciHeldRecordRetryMax) : null;
         if (prepared?.refusal) return prepared.refusal;
-        parked = sanitizeRunFindings(prepared?.run ?? parked, { registry });
+        try { parked = sanitizeRunFindings(prepared?.run ?? parked, { registry }); }
+        catch { return refuseSavedRun(parked,
+          'the saved run is incompatible with this declaration; refusing to resume it.'); }
         // Continue an interrupted advisory step in place: its effect history skips applied writes and refuses
         // unknown non-idempotent outcomes. Rewinding it would discard both protections. Persistence attempts do
         // not consume this later step's retry budget.

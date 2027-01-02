@@ -52,7 +52,8 @@ export function withoutLetInWay(value) {
 export function withoutRunLetInWay(run) {
   if (run.op !== 'review-pr') return run;
   return { ...run, verdict: withoutLetInWay(run.verdict),
-    findings: Object.fromEntries(Object.entries(run.findings).map(([name, value]) => [name, withoutLetInWay(value)])) };
+    ...(run.findings ? { findings: Object.fromEntries(Object.entries(run.findings)
+      .map(([name, value]) => [name, withoutLetInWay(value)])) } : {}) };
 }
 
 /** What a seat's answer says. Never throws; what cannot be read is `none` with the reason. */
